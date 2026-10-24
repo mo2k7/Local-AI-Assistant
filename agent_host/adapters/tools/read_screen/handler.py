@@ -42,17 +42,18 @@ async def handle(
     await ctx.send_status(ctx.request_id)
     await ctx.send_capture_request(ctx.request_id)
 
-    _SCREEN_CAPTURE_TIMEOUT = object()
+    timed_out = False
+    capture_data: dict | None = None
     try:
         capture_data = await asyncio.wait_for(capture_future, timeout=30.0)
     except asyncio.TimeoutError:
-        capture_data = _SCREEN_CAPTURE_TIMEOUT
+        timed_out = True
     finally:
         ctx.pending_screen_captures.pop(ctx.request_id, None)
 
     screen_image_bytes: bytes | None = None
 
-    if capture_data is _SCREEN_CAPTURE_TIMEOUT:
+    if timed_out:
         execution: dict[str, object] = {
             "ok": False,
             "output": (

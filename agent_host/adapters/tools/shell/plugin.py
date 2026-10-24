@@ -80,6 +80,9 @@ from agent_host.adapters.tools.shell.session_client import (
     new_run_id,
 )
 from agent_host.contracts.types.approval import ApprovalRequest, PermissionClass
+from agent_host.contracts.types.computer_shell import (
+    INSTALL_PROTECTION_UNAVAILABLE, SHELL_INSTALL_PROTECTION,
+)
 from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.errors import AgentError, ErrorCode
 from agent_host.contracts.types.result import Failure, Result, Success
@@ -386,6 +389,10 @@ class ShellPlugin:
         if CAP_SHELL not in ctx.client_capabilities:
             self._audit_decision(ctx, command, None, "no_engine", None)
             return _failure(NO_ENGINE_TEXT)
+        if (SHELL_INSTALL_PROTECTION not in ctx.client_capabilities
+                or not self._client.hard_denied_writes):
+            self._audit_decision(ctx, command, None, "no_engine", None)
+            return _failure(INSTALL_PROTECTION_UNAVAILABLE)
         if text_problem is None and not background and leaves_background_processes(command):
             text_problem = BACKGROUND_IDIOM_TEXT
         if text_problem is not None:

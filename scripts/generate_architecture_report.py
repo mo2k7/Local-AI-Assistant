@@ -781,7 +781,6 @@ def page_executive_summary(pdf: PdfPages, commit_data: list[dict], test_func_cou
     exec_after = after["executor_py_lines"]
     exec_pct = ((exec_before - exec_after) / exec_before * 100) if exec_before > 0 else 0
 
-    rings = after["contracts_count"] + after["core_count"] + after["adapters_count"]
     ring_count = sum(1 for c in [after["contracts_count"], after["core_count"], after["adapters_count"]] if c > 0)
     # Add 1 for infrastructure (always exists)
     ring_count += 1
@@ -876,12 +875,12 @@ def page_modularization(pdf: PdfPages, commit_data: list[dict]):
     adapters = [d["adapters_count"] for d in commit_data]
     other = [d["other_count"] for d in commit_data]
 
-    b1 = ax.bar(x, contracts, width, label="contracts/", color=BLUE, edgecolor="white")
-    b2 = ax.bar(x, core, width, bottom=contracts, label="core/", color=GREEN, edgecolor="white")
-    b3 = ax.bar(x, adapters, width,
+    ax.bar(x, contracts, width, label="contracts/", color=BLUE, edgecolor="white")
+    ax.bar(x, core, width, bottom=contracts, label="core/", color=GREEN, edgecolor="white")
+    ax.bar(x, adapters, width,
                 bottom=[c + co for c, co in zip(contracts, core)],
                 label="adapters/", color=ORANGE, edgecolor="white")
-    b4 = ax.bar(x, other, width,
+    ax.bar(x, other, width,
                 bottom=[c + co + a for c, co, a in zip(contracts, core, adapters)],
                 label="infrastructure", color=GRAY, edgecolor="white", alpha=0.6)
 

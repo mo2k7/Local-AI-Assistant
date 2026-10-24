@@ -146,6 +146,7 @@ actor ShellSession {
     static let modelOutputBudget = 65_536 + 196_608
 
     private let allowedRoots: [URL]
+    private let hardDeniedWrites: [URL]
     private let home: URL
     private let basePath: String
     private let graceSeconds: TimeInterval
@@ -195,12 +196,14 @@ actor ShellSession {
     private var terminated = false
 
     init(sessionId: String, allowedRoots: [URL], home: URL, path: String,
+         hardDeniedWrites: [URL] = [],
          tempRoot: URL = FileManager.default.temporaryDirectory, graceSeconds: TimeInterval = 2,
          outputCap: Int = ShellSession.modelOutputBudget, disclaim: @escaping DisclaimedSpawn.Disclaim = DisclaimedSpawn.systemDisclaim,
          privilegedProgram: String = "/usr/bin/sudo") {
         self.privilegedProgram = privilegedProgram
         self.sessionId = sessionId
         self.allowedRoots = allowedRoots
+        self.hardDeniedWrites = hardDeniedWrites
         self.home = home
         self.basePath = path
         self.graceSeconds = graceSeconds
@@ -633,10 +636,11 @@ actor ShellSession {
                               allowOpen: Bool, gitCreation: URL? = nil,
                               gitConfigWrites: [URL] = []) -> (String) -> String {
         let (roots, home, temp, control) = (allowedRoots, self.home, tempDir, controlDir)
+        let denied = hardDeniedWrites + [control]
         return { tty in
             SandboxProfile.make(writeRoots: roots, deniedWrites: SandboxProfile.defaultDeniedWrites(home: home),
                                 extraWritePaths: extraWritePaths, allowNetwork: allowNetwork, allowOpen: allowOpen,
-                                tempDirectory: temp, ttyPath: tty, hardDeniedWrites: [control],
+                                tempDirectory: temp, ttyPath: tty, hardDeniedWrites: denied,
                                 gitCreation: gitCreation, gitConfigWrites: gitConfigWrites)
         }
     }
@@ -1565,7 +1569,7 @@ actor ShellSession {
         for snapshot in snapshots {
             guard let problem = snapshot.resultProblem() else { continue }
             refusedAfter = problem
-            if !snapshot.restore() {
+            if !snapshot.restore(hardDeniedWrites: hardDeniedWrites) {
                 refusedAfter = "the submodule URLs aren't allowed, and the git config could not be restored; "
                     + "check .git/config before using this repository."
             }
@@ -1576,7 +1580,7 @@ actor ShellSession {
         var quarantined = 0
         if let plan = creation, let problem = Self.gitEntryProblem(plan.gitDir, destination: plan.destination) {
             quarantined = 1
-            notice = Self.moveAside(plan.gitDir, because: problem)
+            notice = Self.moveAside(plan.gitDir, because: problem, hardDeniedWrites: hardDeniedWrites)
         }
         return ShellRunResult(exitCode: exitCode, durationMs: Self.ms(since: started), cwd: cwd,
                               timedOut: end == .timeout, stopped: end == .stopped,
@@ -1600,15 +1604,21 @@ actor ShellSession {
     }
 
     /// Moves an unsafe `.git` aside, app-side, inside its repository; the notice.
-    static func moveAside(_ git: URL, because problem: String, now: Date = Date()) -> String {
+    static func moveAside(_ git: URL, because problem: String, now: Date = Date(),
+                          hardDeniedWrites: [URL] = []) -> String {
         let target = git.deletingLastPathComponent()
             .appendingPathComponent(".git.quarantined-\(Int(now.timeIntervalSince1970))")
-        do {
-            try FileManager.default.moveItem(at: git, to: target)
+        // App-side cleanup has no sandbox. Pin every parent and apply the same
+        // mandatory install policy before its exclusive, fd-relative rename.
+        if let parent = ShellNativeDirectory(git.deletingLastPathComponent().path),
+           parent.permitsMutation(git.lastPathComponent, hardDeniedWrites: hardDeniedWrites),
+           parent.permitsMutation(target.lastPathComponent, hardDeniedWrites: hardDeniedWrites),
+           renameatx_np(parent.fd, git.lastPathComponent, parent.fd, target.lastPathComponent,
+                        UInt32(RENAME_EXCL)) == 0 {
             DebugLogger.log("shell_git_quarantined", fields: ["moved": "true"])
             return "The new repository's .git was moved to \(target.lastPathComponent) because \(problem); "
                 + "nothing will run from it."
-        } catch {
+        } else {
             DebugLogger.log("shell_git_quarantined", fields: ["moved": "false"])
             return "The new repository's .git is unsafe (\(problem)) and could not be moved aside; do not use it."
         }
@@ -2096,12 +2106,48 @@ final class JobLog: @unchecked Sendable {
         return ftruncate(fd, 0) == 0
     }
 }
-/// Ruling 78g addendum: the exact bytes of a repository's config before a run that copies
-/// submodule URLs into it (read pinned: no symlink, one link, the owner's; its dev/inode
-/// recorded). After the run the app parses the
-/// result itself (no shell, no git): every `submodule.*.url` and every remote url/pushurl
-/// the run added must be a network URL; otherwise (or when the file can't be parsed or was
-/// replaced) the snapshot is written back atomically (temp file in the same folder + rename).
+/// Held parents for app-side git helpers, which do not inherit the command's sandbox.
+private final class ShellNativeDirectory {
+    let fd: Int32
+
+    init?(_ path: String) {
+        guard path.hasPrefix("/"), !path.split(separator: "/").contains("..") else { return nil }
+        let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+        var current = open("/", flags)
+        guard current >= 0 else { return nil }
+        // Foundation standardizes existing /private/var paths to /var. Expand
+        // only macOS's fixed system aliases, never a model-controlled link.
+        let walkPath = ["/var", "/tmp", "/etc"].contains(where: { path == $0 || path.hasPrefix($0 + "/") })
+            ? "/private" + path : path
+        for component in walkPath.split(separator: "/") where component != "." {
+            let next = openat(current, String(component), flags)
+            close(current)
+            guard next >= 0 else { return nil }
+            current = next
+        }
+        fd = current
+    }
+
+    deinit { close(fd) }
+
+    func permitsMutation(_ name: String, hardDeniedWrites: [URL]) -> Bool {
+        guard !name.isEmpty, !name.contains("/"), name != ".", name != ".." else { return false }
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard buffer.withUnsafeMutableBufferPointer({ fcntl(fd, F_GETPATH, $0.baseAddress!) }) == 0
+        else { return false }
+        let candidate = ShellSession.normalise(String(cString: buffer) + "/" + name)
+        return !hardDeniedWrites.contains { root in
+            [root.standardizedFileURL.path, SandboxProfile.canonicalPath(root.path) ?? root.path].contains { spelling in
+                let denied = ShellSession.normalise(spelling)
+                return denied == "/" || candidate == denied || candidate.hasPrefix(denied + "/")
+                    || denied.hasPrefix(candidate + "/")
+            }
+        }
+    }
+}
+
+/// Ruling 78g: exact pre-run config bytes. Judge the resulting entries and, if
+/// needed, restore atomically through no-follow parents with A-17 still applied.
 final class ConfigSnapshot: @unchecked Sendable {
     let path: String
     let bytes: [UInt8]
@@ -2121,7 +2167,10 @@ final class ConfigSnapshot: @unchecked Sendable {
 
     /// Reads `path` without following a symlink: a regular, one-link file of this user.
     private static func read(_ path: String) -> (bytes: [UInt8], st: stat)? {
-        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        let url = URL(fileURLWithPath: path)
+        guard let parent = ShellNativeDirectory(url.deletingLastPathComponent().path) else { return nil }
+        defer { withExtendedLifetime(parent) {} }
+        let fd = openat(parent.fd, url.lastPathComponent, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
         var st = stat()
@@ -2245,18 +2294,26 @@ final class ConfigSnapshot: @unchecked Sendable {
 
     /// Writes the snapshot back atomically: a new file in the same folder, then rename over
     /// the config (the rename replaces whatever entry is there; it never writes through it).
-    func restore() -> Bool {
-        let dir = (path as NSString).deletingLastPathComponent
-        let temp = dir + "/.config.aia-restore-" + UUID().uuidString
-        let fd = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode == 0 ? 0o644 : mode)
+    func restore(hardDeniedWrites: [URL] = []) -> Bool {
+        let url = URL(fileURLWithPath: path)
+        guard let parent = ShellNativeDirectory(url.deletingLastPathComponent().path),
+              parent.permitsMutation(url.lastPathComponent, hardDeniedWrites: hardDeniedWrites) else { return false }
+        let temp = ".config.aia-restore-" + UUID().uuidString
+        guard parent.permitsMutation(temp, hardDeniedWrites: hardDeniedWrites) else { return false }
+        let fd = openat(parent.fd, temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                        mode == 0 ? 0o644 : mode)
         guard fd >= 0 else { return false }
+        defer { _ = unlinkat(parent.fd, temp, 0) }
         let written = bytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
         var st = stat()
         let pinned = fstat(fd, &st) == 0 ? (st.st_dev, st.st_ino) : (0, 0)
         close(fd)
-        guard written == bytes.count, rename(temp, path) == 0 else { unlink(temp); return false }
+        guard written == bytes.count,
+              parent.permitsMutation(url.lastPathComponent, hardDeniedWrites: hardDeniedWrites),
+              renameat(parent.fd, temp, parent.fd, url.lastPathComponent) == 0 else { return false }
         var now = stat()
-        return lstat(path, &now) == 0 && (now.st_dev, now.st_ino) == pinned
+        return fstatat(parent.fd, url.lastPathComponent, &now, AT_SYMLINK_NOFOLLOW) == 0
+            && (now.st_dev, now.st_ino) == pinned
     }
 }
 #endif

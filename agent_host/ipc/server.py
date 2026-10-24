@@ -321,6 +321,10 @@ class IPCServer:
             "system.memory_events",
         }
         base_features.update(self._handlers.keys())
+        if "shell.done" in self._handlers:
+            from agent_host.contracts.types.computer_shell import SHELL_INSTALL_PROTECTION
+
+            base_features.add(SHELL_INSTALL_PROTECTION)
         return sorted(base_features)
 
     def _build_auth_success_payload(

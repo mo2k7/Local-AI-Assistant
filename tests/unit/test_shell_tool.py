@@ -144,6 +144,7 @@ def h(tmp_path: Path) -> Harness:
     outside = (tmp_path / "outside").resolve()
     outside.mkdir()
     client = ShellSessionClient(home=str(home), base_path="/usr/bin:/bin:/usr/sbin:/sbin",
+                                hard_denied_writes=[str(tmp_path / "backend")],
                                 allowed_roots=[str(home)], done_grace_s=1.0, stop_wait_s=0.2,
                                 poll_s=0.01)
     store = ExactCommandAllowStore(tmp_path / "shell" / "allow.bin", KEY)
@@ -153,7 +154,7 @@ def h(tmp_path: Path) -> Harness:
                      audit=lambda event, data: audit.append((event, data)))
     harness = Harness(plugin=plugin, client=client, app=FakeApp(client), approver=Approver(),
                       audit=audit, store=store, home=home, proj=proj, outside=outside,
-                      caps={CAP_SHELL})
+                      caps={CAP_SHELL, "shell.install_protection.v1"})
     client.session("chat-1", ADDR).cwd = str(proj)
     return harness
 
@@ -163,6 +164,15 @@ def _stub(**fields: Any) -> CommandAssessment:
                                 outside_writes=(), refusal=None, confident=True)
     base.update(fields)
     return CommandAssessment(**base)
+
+
+@pytest.mark.asyncio
+async def test_old_app_cannot_run_without_install_protection(h):
+    h.caps = {CAP_SHELL}
+    result = await h.run("pwd")
+    assert result["ok"] is False
+    assert "install protection" in result["output"].lower()
+    assert not h.app.runs
 
 
 # ---------------------------------------------------------------------------
@@ -787,6 +797,7 @@ async def test_no_engine_and_classifier_errors_are_audited_by_hash(h: Harness):
     h.caps.clear()
     await h.run("rm notes.txt")
     h.caps.add(CAP_SHELL)
+    h.caps.add("shell.install_protection.v1")
 
     def boom(*a: Any, **k: Any) -> CommandAssessment:
         raise RuntimeError("classifier exploded")

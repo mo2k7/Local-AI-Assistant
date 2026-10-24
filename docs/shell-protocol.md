@@ -67,6 +67,7 @@ cancelled or finished.
 | `env_overrides` | {string: string} | Environment variables for this run only. Apply every key; they win over the session environment. Sent only with a hardened read-only git command, and only the classifier's git hardening keys (`GIT_NO_LAZY_FETCH`, `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS`) with single-line values of at most 4 KB. The app refuses a run with any other key or value (fail closed). |
 | `base_path` | string | The session's base PATH (Ruling 46). See below. |
 | `allowed_roots` | [string] | The folders the sandbox lets commands write. These are the same roots the backend classified against. |
+| `hard_denied_writes` | [string] | Required immutable install protection (A-17): the backend install root and lexical and real virtualenv paths. Nonempty, at most 32 absolute non-root paths, each at most 4096 UTF-8 bytes, without NUL. Denied after every write grant in sandboxed runs; missing or malformed values refuse the run. Changing this list resets the native session. |
 | `home` | string | The owner's home folder (the initial cwd). |
 | `cwd` | string | Informational: the directory the backend classified the command against (its view of the session cwd). |
 
@@ -77,7 +78,7 @@ shell can't write (not inside `allowed_roots` or a shared temp folder, except sa
 
 **The app MUST:**
 - create the session's shell on the first `shell.run` for a `session_id`, using
-  `allowed_roots`, `home` and `base_path`;
+  `allowed_roots`, `hard_denied_writes`, `home` and `base_path`;
 - run `command` with `/bin/bash` under the default sandbox profile, plus only what
   `extra_write_paths`, `allow_network` and `allow_open` re-allow for this one run;
 - inside any git folder, deny every write except the ALLOWLIST of what ordinary

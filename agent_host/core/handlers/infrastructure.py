@@ -1178,6 +1178,10 @@ class InfrastructureHandlers:
         )
         pending = PendingOps()
         ui_sink = IPCUiSink(outbox)
+        shell_context = (
+            self._computer_shell.for_capabilities(self._runtime.client_capabilities_for(client.address))
+            if self._computer_shell is not None else None
+        )
         session = LiveSession(
             reasoner,
             IPCScreenSource(outbox, pending),
@@ -1185,8 +1189,8 @@ class InfrastructureHandlers:
                 outbox, pending, act_timeout_s=policy.act_timeout_s,
                 shell_act_timeout_s=policy.shell_act_timeout_s,
                 shell_sandbox=(
-                    self._computer_shell.sandbox_payload()
-                    if self._computer_shell is not None else None
+                    shell_context.sandbox_payload()
+                    if shell_context is not None else None
                 ),
             ),
             ui_sink,
@@ -1203,7 +1207,7 @@ class InfrastructureHandlers:
             scope=approved_scope,
             checkpoints=self._computer_checkpoints if save_progress else None,
             resume_id=resume_id,
-            shell_context=self._computer_shell,
+            shell_context=shell_context,
         )
         self._computer_live = session
         self._computer_pending = pending

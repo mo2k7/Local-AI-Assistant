@@ -10,6 +10,7 @@ It also provides IPC server mode for communication with the SwiftUI frontend.
 
 import argparse
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -19,7 +20,7 @@ import sys
 from pathlib import Path
 from typing import Any, NoReturn
 
-from dotenv import load_dotenv
+from agent_host.startup_environment import load_dotenv
 
 from agent_host.audit_logger import AuditLogger, AuditLogError, EventType
 from agent_host.config import Config, ConfigurationError
@@ -50,7 +51,7 @@ from agent_host.response_sanitizer import (
 )
 from agent_host.tools.executor import ToolExecutionError, ToolExecutor
 from agent_host.cli_output import print_error, print_info, print_success
-from agent_host.composition import _build_async_plugins, _build_strict_tool_executor
+from agent_host.composition import _build_async_plugins, _build_strict_tool_executor, build_blocked_paths
 from agent_host.secret_handoff import consume_api_key_from_stdin
 
 logger = logging.getLogger(__name__)
@@ -314,12 +315,14 @@ async def run_server(
 
     # Build tool plugins strictly (composition root).
     try:
+        blocked_paths = build_blocked_paths(config)
         tool_executor, roots_list = _build_strict_tool_executor(
             config,
             event_bus,
             circuit_breaker=tool_circuit_breaker,
             idempotency_store=tool_idempotency_store,
             operation_journal=operation_journal,
+            blocked=blocked_paths,
         )
         logger.info(
             "Tool executor initialized (roots=%s, plugins=%s)",
@@ -615,7 +618,7 @@ async def run_server(
         prompt_timeout_seconds=prompt_timeout_seconds,
         prompt_timeout_max_seconds=prompt_timeout_max_seconds,
         plan_mode_nlp_state=plan_mode_nlp_state,
-        normalize_path_fn=normalize_user_path,
+        normalize_path_fn=functools.partial(normalize_user_path, blocked=blocked_paths),
         computer_checkpoints=computer_checkpoints,
         approval_responses=approval_responses,
     )
@@ -729,6 +732,7 @@ async def run_server(
             code_version=reload_manager.version,
             features=[
                 "auth.hello",
+                "shell.install_protection.v1",
                 "device.register",
                 "prompt",
                 "prompt.execution_mode",
@@ -1008,7 +1012,7 @@ def main(args: list[str] | None = None) -> int:
     """
     # A key handed over by the Mac app (stdin) must be in place before .env.
     consume_api_key_from_stdin()
-    # Load environment variables from .env file (if exists)
+    # A-17: the pinned install .env supplies non-security keys only.
     load_dotenv()
     
     parser = create_argument_parser()
@@ -1099,6 +1103,7 @@ def main(args: list[str] | None = None) -> int:
         cli_plugins = []
         cli_plugin_specs: list[tuple[Any, dict[str, Any]]] = [
             (FilesPlugin, {"allowed_roots": cli_roots, "plan_store": InMemoryPlanStore(),
+                           "blocked": build_blocked_paths(config),
                            "search_scan_limit": max(200, int(config.search_scan_limit))}),
             (BrowseWebPlugin, {}),
         ]

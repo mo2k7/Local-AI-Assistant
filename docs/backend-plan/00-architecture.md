@@ -551,3 +551,34 @@ this list wins.
   WP it names, before that WP is implemented. Phase specs were written against `c4dc0b3`;
   re-verify every cited `path:line` against the current `main` before implementing, and adapt to
   code that already exists. Never re-implement or weaken it.
+
+## Proposed amendments (backend implementation; pending owner decision)
+
+### PA-24: A-17 and the existing unsandboxed sudo path
+
+Verified against `main` `7f15ef0`: `ui/AIAgentUI/Services/Shell/ShellSession.swift:1792-1831`
+documents and implements a privileged argv run outside `sandbox-exec`, via
+`ShellProcess.launchRaw`. Its comment says sudo cannot run inside sandbox-exec. The ordinary
+and git-argv paths use `profileMaker`, so adding the install root and real `.venv` to
+`hardDeniedWrites` protects those paths but cannot protect a privileged run. The shell protocol
+and CLAUDE.md retain the Touch ID sudo feature. Computer use already refuses sudo.
+
+A-17/H2 does not state whether this existing privileged path is an exception. Silently claiming
+that `hardDeniedWrites` covers it would be false. No real sudo authentication or owner Keychain
+access was performed to investigate this.
+
+Options:
+
+1. **Recommended: refuse model-driven sudo while install protection is mandatory.** Surface an
+   honest refusal directing the owner to perform the privileged operation in their own Terminal.
+   Retain ordinary elevated shell runs, their exact path/network cards, and hard-denied install
+   paths. A separately reviewed privileged helper could restore bounded privileged operations
+   later. This changes the existing sudo feature, so it requires an explicit plan decision.
+2. **Explicit owner-authenticated exception.** Keep the current privileged argv path and document
+   that Touch ID-approved sudo can change the agent's code, environment and stores. The UI/card
+   must communicate the exception. This weakens the unconditional interpretation of A-17 and
+   must not be presented as an always-enforced code-write boundary.
+
+Status: pending. File-side protection and sandboxed-shell protection can be implemented and
+verified independently; the WP0.1/WP0.1b pair must not be declared complete without resolving
+this exception.

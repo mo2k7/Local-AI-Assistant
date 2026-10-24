@@ -207,6 +207,7 @@ class ShellSessionClient:
         home: str,
         base_path: str,
         allowed_roots: Sequence[str],
+        hard_denied_writes: Sequence[str] = (),
         done_grace_s: float = DEFAULT_DONE_GRACE_S,
         stop_wait_s: float = DEFAULT_STOP_WAIT_S,
         background_start_s: float = DEFAULT_BACKGROUND_START_S,
@@ -217,6 +218,7 @@ class ShellSessionClient:
         self.home = home
         self.base_path = base_path
         self.allowed_roots = [str(r) for r in allowed_roots]
+        self.hard_denied_writes = tuple(hard_denied_writes)
         self._done_grace_s = done_grace_s
         self._stop_wait_s = stop_wait_s
         self._background_start_s = background_start_s
@@ -337,6 +339,7 @@ class ShellSessionClient:
             "env_overrides": dict(env_overrides or {}),
             "base_path": self.base_path,
             "allowed_roots": list(self.allowed_roots),
+            "hard_denied_writes": list(self.hard_denied_writes),
             "home": self.home,
             "cwd": session.cwd,
         }

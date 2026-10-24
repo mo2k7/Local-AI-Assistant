@@ -3206,12 +3206,28 @@ async def test_unreadable_image_refused_done_takes_a_fresh_capture() -> None:
 # --- S7 scenario: the real IPC handlers, live_ipc, LiveSession and Reasoner ---------------
 
 
+@pytest.mark.asyncio
+async def test_scenario_old_app_never_receives_computer_shell_act(monkeypatch) -> None:
+    from tests.unit.test_cu_live_ipc import Model, call, make, run, textedit_state
+
+    model = Model([call("run_shell", intent="Check folder", command="pwd"),
+                   call("done", intent="Finish", summary="Shell unavailable", evidence="Untitled")])
+    infra, app, _, client = make(model)
+    infra.set_computer_shell(_shell_context())
+    monkeypatch.setattr(infra._runtime, "client_capabilities_for", lambda _: {"shell"})
+    app.on_perceive = lambda op_id, n: textedit_state(op_id)
+    await run(infra, client, task="Check folder")
+    assert not app.acts()
+    assert not app.ui("guard")
+
+
 def _shell_context() -> Any:
     from agent_host.adapters.tools.shell.redact import redact
     from agent_host.contracts.types.computer_shell import ComputerShellContext
 
     return ComputerShellContext(allowed_roots=("/Users/me/proj",), home="/Users/me",
-                                base_path="/usr/bin:/bin:/usr/sbin:/sbin", redact=redact)
+                                base_path="/usr/bin:/bin:/usr/sbin:/sbin", redact=redact,
+                                hard_denied_writes=("/fixture/backend",))
 
 
 @pytest.mark.asyncio
@@ -3247,7 +3263,8 @@ async def test_scenario_model_runs_a_command_sees_redacted_output_and_finishes()
     [shell_act] = app.acts()
     # The act names the chat shell's sandbox, so the app runs it in a ShellSession.
     assert shell_act["shell"] == {"allowed_roots": ["/Users/me/proj"], "home": "/Users/me",
-                                  "base_path": "/usr/bin:/bin:/usr/sbin:/sbin"}
+                                  "base_path": "/usr/bin:/bin:/usr/sbin:/sbin",
+                                  "hard_denied_writes": ["/fixture/backend"]}
     # The model's next turn saw the command's output, redacted and stripped of controls.
     assert len(model.contents) == 2
     second = model.contents[1]
@@ -3455,7 +3472,7 @@ async def test_scenario_network_command_shows_and_carries_its_rights(tmp_path: A
     infra, app, audit, client = make(model)
     infra.set_computer_shell(ComputerShellContext(
         allowed_roots=(str(home),), home=str(home), base_path="/usr/bin:/bin", redact=redact,
-        assess=assess))
+        assess=assess, hard_denied_writes=(str(home / "backend"),)))
     app.on_perceive = lambda op_id, n: textedit_state(op_id)
     app.on_guard = lambda card: (True, "once")
     app.on_act = lambda action: {

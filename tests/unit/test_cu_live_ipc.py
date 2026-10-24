@@ -67,6 +67,9 @@ class Audit:
 
 
 class Runtime:
+    def client_capabilities_for(self, address: str) -> set[str]:
+        return {"shell.install_protection.v1"}
+
     def cancel_requests_for_client(self, address: str) -> int:
         return 0
 
