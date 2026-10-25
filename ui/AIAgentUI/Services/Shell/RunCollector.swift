@@ -470,7 +470,7 @@ final class RunCollector: @unchecked Sendable {
     // Secret anchors (the start of every whole-match secret pattern); `boundary`
     // = the pattern requires a word boundary before it.
     private static let anchors: [(units: [UInt16], boundary: Bool, minPartial: Int)] = {
-        var a: [(String, Bool, Int)] = [("sk-", true, 1), ("sk_live_", true, 1), ("sk_test_", true, 1),
+        var a: [(String, Bool, Int)] = [("aia-proxy-", true, 1), ("sk-", true, 1), ("sk_live_", true, 1), ("sk_test_", true, 1),
                                         ("rk_live_", true, 1), ("rk_test_", true, 1),
                                         ("ghp_", true, 1), ("gho_", true, 1), ("ghu_", true, 1), ("ghs_", true, 1),
                                         ("ghr_", true, 1), ("github_pat_", true, 1), ("AIza", true, 1),
@@ -491,7 +491,7 @@ final class RunCollector: @unchecked Sendable {
     }()
 
     /// The rule names whose pattern starts at one of `anchors` (kept in sync by a test).
-    static let anchoredRuleNames: Set<String> = ["openssh_key_body", "pem_body_line", "anthropic_api_key",
+    static let anchoredRuleNames: Set<String> = ["shell_proxy_token", "openssh_key_body", "pem_body_line", "anthropic_api_key",
         "openai_api_key", "stripe_key", "aws_access_key_id", "github_token", "google_api_key",
         "google_oauth_token", "slack_token", "slack_webhook", "jwt"]
 

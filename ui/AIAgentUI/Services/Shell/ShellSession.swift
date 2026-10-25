@@ -20,6 +20,7 @@ struct ShellRunRequest: Sendable {
     /// Wire `env_overrides` (S4b hook): set for this one run, winning over the
     /// session environment. Not used by a privileged run.
     var envOverrides: [String: String] = [:]
+    var networkProxyPort: Int? = nil
     /// Wire `git_argv` (Ruling 77f): the one kind of run that may create a `.git`,
     /// a plain `git init`/`git clone` run as argv (no shell). Empty: a normal run.
     var gitArgv: [String] = []
@@ -280,6 +281,10 @@ actor ShellSession {
         guard activeRunId == nil else {
             return refuse("Another command is still running in this shell; try again in a few seconds.")
         }
+        guard ShellNetworkScope.valid(port: r.networkProxyPort, environment: r.envOverrides,
+                                      network: r.allowNetwork, privileged: r.privileged, allowOpen: r.allowOpen) else {
+            return refuse(ShellNetworkScope.refusal)
+        }
         do { try ShellToolCaches.prepare(home: home) }
         catch {
             return refuse("The shell tool cache is unsafe or unavailable. Its home/Library/Caches path must contain only owned directories without group/other writes, and com.aiagent.shell must have mode 0700; nothing was run.")
@@ -380,7 +385,7 @@ actor ShellSession {
         }
         guard let report = StateReportPipe() else { jobLog?.close(); return refuse("The shell could not start (pipe).") }
         let profile = profileMaker(extraWritePaths: resolvedExtra, allowNetwork: r.allowNetwork,
-                                   allowOpen: r.allowOpen)
+                                   allowOpen: r.allowOpen, networkProxyPort: r.networkProxyPort)
         let launched = ShellProcess.launch(script: script, environment: env, workingDirectory: cwd,
                                            childFd3: report.childFd, childFd4: jobLog?.fd, disclaim: disclaim,
                                            profile: profile)
@@ -462,7 +467,8 @@ actor ShellSession {
             onOutput("\n[" + Self.rebaseExecWarning + "]\n" + pending)
         }
         let hint = [Self.commandHint(output: modelOutput, command: r.command, cwd: newCwd, home: home,
-                                     exitCode: exitCode), execWarning].compactMap { $0 }.joined(separator: "\n")
+                                     exitCode: exitCode), execWarning,
+                    r.networkProxyPort != nil && exitCode != 0 ? ShellNetworkScope.hint : nil].compactMap { $0 }.joined(separator: "\n")
         return ShellRunResult(exitCode: exitCode, durationMs: Self.ms(since: started), cwd: newCwd,
                                     timedOut: end == .timeout, stopped: end == .stopped,
                                     refused: end == .prompt ? Self.promptRefusal : nil,
@@ -651,14 +657,14 @@ actor ShellSession {
     /// The sandbox profile builder for a run.
     private func profileMaker(extraWritePaths: [URL], allowNetwork: Bool,
                               allowOpen: Bool, gitCreation: URL? = nil,
-                              gitConfigWrites: [URL] = []) -> (String) -> String {
+                              gitConfigWrites: [URL] = [], networkProxyPort: Int? = nil) -> (String) -> String {
         let (roots, home, temp, control) = (allowedRoots, self.home, tempDir, controlDir)
         return { tty in
             SandboxProfile.make(writeRoots: roots, deniedWrites: SandboxProfile.defaultDeniedWrites(home: home),
                                 extraWritePaths: extraWritePaths, allowNetwork: allowNetwork, allowOpen: allowOpen,
                                 tempDirectory: temp, ttyPath: tty, hardDeniedWrites: [control],
                                 gitCreation: gitCreation, gitConfigWrites: gitConfigWrites,
-                                toolCacheRoot: ShellToolCaches.root(home: home))
+                                toolCacheRoot: ShellToolCaches.root(home: home), networkProxyPort: networkProxyPort)
         }
     }
 
@@ -1551,9 +1557,10 @@ actor ShellSession {
         let profile = profileMaker(extraWritePaths: resolvedExtra, allowNetwork: r.allowNetwork, allowOpen: false,
                                    gitCreation: gitDir,
                                    gitConfigWrites: configWrites.map {
-                                       URL(fileURLWithPath: SandboxProfile.canonicalPath($0.path) ?? $0.path) })
+                                       URL(fileURLWithPath: SandboxProfile.canonicalPath($0.path) ?? $0.path) },
+                                   networkProxyPort: r.networkProxyPort)
         let launched = ShellProcess.launchSandboxedArgv(arguments: arguments,
-                                                         environment: commandEnvironment(elevated: true),
+                                                         environment: commandEnvironment(elevated: true).merging(r.envOverrides) { _, override in override },
                                                          workingDirectory: runCwd, disclaim: disclaim, profile: profile)
         let process: ShellProcess
         switch launched {
@@ -1597,6 +1604,7 @@ actor ShellSession {
                               timedOut: end == .timeout, stopped: end == .stopped,
                               refused: refusedAfter ?? (end == .prompt ? Self.promptRefusal : nil),
                               truncatedBytes: collector.truncated,
+                              hint: r.networkProxyPort != nil && exitCode != 0 ? ShellNetworkScope.hint : nil,
                               resolvedExtraWritePaths: resolvedExtra.map(\.path), notice: notice,
                               modelOutput: collector.modelOutput,
                               modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes,

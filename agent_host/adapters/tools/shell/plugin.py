@@ -50,6 +50,7 @@ from agent_host.adapters.tools.shell.classifier import (
     NETWORK_CARD_TEXT,
     CommandAssessment,
     classify,
+    infer_network_hosts,
 )
 from agent_host.adapters.tools.shell.command_text import (
     command_text_problem,
@@ -73,6 +74,7 @@ from agent_host.adapters.tools.shell.output import DEFAULT_OUTPUT_LIMIT, cap_out
 from agent_host.adapters.tools.shell.program_paths import programs_from_writable_dirs
 from agent_host.adapters.tools.shell.redact import redact
 from agent_host.adapters.tools.shell.result_parsers import parse_tool_output
+from agent_host.adapters.tools.shell.egress_proxy import EgressProxy
 from agent_host.adapters.tools.shell.session_client import (
     DISCONNECTED_TEXT,
     MAX_JOBS_PER_SESSION,
@@ -221,6 +223,7 @@ class _Plan:
     privileged_argv: tuple[str, ...] = ()
     # Ruling 77f: a single `git init`/`git clone` run as argv (no shell) with a .git grant.
     git_argv: tuple[str, ...] = ()
+    network_hosts: frozenset[str] | None = None
     git_network: bool = False  # the git_argv run needs the network (an https clone)
     allow_open: bool = False
     card_free: bool = False  # read-only + confident with nothing else needing a card
@@ -670,6 +673,16 @@ class ShellPlugin:
             except Exception as exc:  # the run was approved; only "always" is lost
                 logger.warning("shell allow store not updated: %s", exc)
 
+        proxy = None
+        if plan.network_hosts is not None:
+            try:
+                proxy = await EgressProxy().start(plan.network_hosts, run_id=run_id)
+            except Exception:
+                # No exception text/credential in audit or model output. Never broaden egress.
+                outcome = RunOutcome(run_id, error="The scoped network proxy could not start; nothing was run.")
+                self._audit_done(command, outcome)
+                return _failure(outcome.error or "The scoped network proxy could not start.")
+
         # An owner-approved run has its own limit (timeout_s, up to 30 min), so it
         # doesn't count toward the prompt timeout; a card-less run does.
         try:
@@ -693,6 +706,7 @@ class ShellPlugin:
                                    if assessment.hardened_command and not plan.privileged_argv
                                    else {}),
                     may_change_env=not assessment.read_only,
+                    egress=proxy,
                 )
         except asyncio.CancelledError:
             # M1 / Ruling 76f: the prompt went away mid-run (owner Stop, prompt timeout,
@@ -703,6 +717,11 @@ class ShellPlugin:
             self._audit_done(command, RunOutcome(run_id),
                              outcome_name="cancelled" if connected else "disconnected")
             raise
+        if proxy is not None and proxy.blocked:
+            from dataclasses import replace
+            outcome = replace(outcome, hint="The host-scoped proxy refused a destination or exceeded its "
+                              "connection/request/byte budget. Only the approved hosts and public IPs "
+                              "are reachable; there is no whole-network retry.")
         self._audit_done(command, outcome)
         result = self._result(outcome, self._assessment_filter(assessment),
                               background=background, command=command, session=session)
@@ -834,6 +853,16 @@ class ShellPlugin:
             not assessment.offers_always or assessment.sudo or bool(plan.extra_write_paths)
             or plan.allow_open or bool(flagged) or path_unknown or background
         )
+        network = plan.git_network if plan.git_argv else assessment.network
+        if network and os.environ.get("AI_AGENT_SHELL_HOST_SCOPED_NETWORK", "").lower() in {"1", "true", "yes"}:
+            hosts = infer_network_hosts(command)
+            if hosts is None or plan.privileged_argv or plan.allow_open:
+                return ("Host-scoped network is enabled, but this command's destination hosts cannot be "
+                        "determined safely. Nothing was run; there is no whole-network fallback.")
+            plan.network_hosts = hosts
+            plan.reasons = [r for r in plan.reasons if NETWORK_CARD_TEXT not in r]
+            plan.reasons.append("network access only through an authenticated proxy to: " + ", ".join(sorted(hosts))
+                                + "; private addresses and direct connections stay blocked")
         return plan
 
     async def _approve(self, plan: _Plan, ctx: Any, *, timeout_s: int) -> tuple[str, bool]:

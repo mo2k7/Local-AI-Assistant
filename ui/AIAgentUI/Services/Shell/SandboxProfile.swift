@@ -401,7 +401,7 @@ enum SandboxProfile {
     static func make(writeRoots: [URL], deniedWrites: [URL], extraWritePaths: [URL], allowNetwork: Bool,
                      allowOpen: Bool = false, tempDirectory: URL? = nil, ttyPath: String? = nil,
                      hardDeniedWrites: [URL] = [], gitCreation: URL? = nil,
-                     gitConfigWrites: [URL] = [], toolCacheRoot: URL? = nil) -> String {
+                     gitConfigWrites: [URL] = [], toolCacheRoot: URL? = nil, networkProxyPort: Int? = nil) -> String {
         var lines = ["(version 1)", "(allow default)", "(deny file-write*)"]
 
         var allowed: [String] = []
@@ -589,7 +589,7 @@ enum SandboxProfile {
         // submission out of reach by default — later rules win in SBPL.
         lines.append("(deny mach-lookup)")
         var machGlobal = Self.baseMachServices
-        if allowNetwork { machGlobal += Self.networkMachServices }
+        if allowNetwork && networkProxyPort == nil { machGlobal += Self.networkMachServices }
         if allowOpen { machGlobal += Self.launchServicesMachServices }
         var machAllow = machGlobal.map { "(global-name \(quote($0)))" }
         if allowOpen { machAllow.append("(global-name-regex \(quote(Self.launchServicesMachRegex)))") }
@@ -599,7 +599,12 @@ enum SandboxProfile {
         // narrow binding or accepting to loopback: its `(local ip "localhost:*")` filter also
         // matches a bind to 0.0.0.0 and a connection arriving on a LAN address (probed with
         // sandbox-exec), so a network run's profile leaves the network open, as before.
-        if !allowNetwork { lines.append("(deny network*)") }
+        if let port = networkProxyPort {
+            lines.append("(deny network*)")
+            if allowNetwork && (1...65535).contains(port) {
+                lines.append("(allow network-outbound (remote ip \"localhost:\(port)\"))")
+            }
+        } else if !allowNetwork { lines.append("(deny network*)") }
         return lines.joined(separator: "\n") + "\n"
     }
 

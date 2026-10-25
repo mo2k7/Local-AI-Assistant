@@ -38,8 +38,69 @@ from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from agent_host.adapters.tools.shell.program_paths import is_tool_cache_path
+
+
+_REGISTRY_HOSTS = {
+    "pip": frozenset({"pypi.org", "files.pythonhosted.org"}),
+    "pip3": frozenset({"pypi.org", "files.pythonhosted.org"}),
+    "uv": frozenset({"pypi.org", "files.pythonhosted.org"}),
+    "npm": frozenset({"registry.npmjs.org"}),
+    "pnpm": frozenset({"registry.npmjs.org"}),
+    "yarn": frozenset({"registry.npmjs.org"}),
+    "cargo": frozenset({"crates.io", "static.crates.io", "index.crates.io"}),
+    "go": frozenset({"proxy.golang.org", "sum.golang.org"}),
+    "brew": frozenset({"formulae.brew.sh", "ghcr.io"}),
+}
+
+
+def infer_network_hosts(command: str) -> frozenset[str] | None:
+    """Conservative host scope; never authorizes a command or changes read-only rules.
+
+    Dynamic destinations and unsupported commands have no inferred scope. With the
+    experimental flag enabled, the plugin refuses them rather than widening egress.
+    """
+    from agent_host.adapters.tools.shell.egress_proxy import normalise_host
+
+    if "$" in command or "`" in command:
+        return None
+    scan = _scan(command)
+    if scan.unterminated:
+        return None
+    try:
+        segments, functions = _segments(_tokenize(scan.text))
+        if functions:
+            return None
+        hosts: set[str] = set()
+        for segment in segments:
+            words = list(segment.words)
+            while words and _ASSIGN_RE.match(words[0]):
+                words.pop(0)
+            if not words:
+                continue
+            name = os.path.basename(words[0]).lower()
+            if name in _REGISTRY_HOSTS:
+                hosts.update(_REGISTRY_HOSTS[name])
+                continue
+            if name in {"cd", "echo", "printf", "pwd", "true", "false"}:
+                continue
+            if name not in {"curl", "wget"} and not (name == "git" and words[1:2] == ["clone"]):
+                return None
+            urls = [word for word in words[1:] if "://" in word]
+            if not urls:
+                return None
+            for url in urls:
+                parsed = urlsplit(url)
+                if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+                        or parsed.username is not None or parsed.password is not None
+                        or (name == "git" and parsed.scheme != "https")):
+                    return None
+                hosts.add(normalise_host(parsed.hostname))
+        return frozenset(hosts) if 0 < len(hosts) <= 32 else None
+    except (ValueError, _ParseError):
+        return None
 
 APP_CONTROL_REFUSAL = "Use computer use to control apps."
 

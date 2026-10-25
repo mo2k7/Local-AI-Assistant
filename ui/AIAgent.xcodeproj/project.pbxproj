@@ -346,6 +346,7 @@
 		45CE191387C3E26BC14EC8D4 /* ShellProcess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 104F15E4B4A5C78F0307C20F /* ShellProcess.swift */; };
 		74C98E6DD268F5816A537AA2 /* ShellRedactor.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFD79D94FF8AB3D855D95868 /* ShellRedactor.swift */; };
 		DB0D6E83A8AE42F87CB49FBD /* ShellSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95B6F7BBD8D68873126CD114 /* ShellSession.swift */; };
+		7B69D413B938397E1FB4BC55 /* ShellNetworkScope.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7D75C290DDCB7FB6E561CF2 /* ShellNetworkScope.swift */; };
 		2D7C95B421C5E0A655F25709 /* ShellToolCaches.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB4F4303C40E636040537B2D /* ShellToolCaches.swift */; };
 		3896DC22C1321B55D975B582 /* ShellOutputSelector.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4877F862EE32AC868D5603D /* ShellOutputSelector.swift */; };
 		3D28F45CC52D26A488EAFC18 /* ShellWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = F696ADD1A481952AB6512F2E /* ShellWire.swift */; };
@@ -563,6 +564,7 @@
 		70E18E9BA790092A7A78B962 /* ShellSessionFixRound5Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6E9BD094434DD7A76147681 /* ShellSessionFixRound5Tests.swift */; };
 		C5E92055B38C8F7E2E918F0E /* ShellSessionFixRoundTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4DB13EC457B77EA9792CAC53 /* ShellSessionFixRoundTests.swift */; };
 		E21C22E92F5449C7195C609B /* ShellSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C53896089B0637228D183467 /* ShellSessionTests.swift */; };
+		7EE4DB79F947C9B948937F34 /* ShellScopedNetworkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8C0416F2AB08589574EF7BE /* ShellScopedNetworkTests.swift */; };
 		516E248899DD5FB2993FBEE2 /* ShellToolCacheTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C7C210AE428120FFBB66988 /* ShellToolCacheTests.swift */; };
 		3322C4A042C225853339D31A /* BackgroundJobStatusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7EF4F1A33D161B3702B7C6A /* BackgroundJobStatusTests.swift */; };
 		0FC1F700555031818EF4377A /* ShellPromptBoundsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B147D6BC2DA3F32BC58169D /* ShellPromptBoundsTests.swift */; };
@@ -830,6 +832,7 @@
 		104F15E4B4A5C78F0307C20F /* ShellProcess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellProcess.swift; sourceTree = "<group>"; };
 		DFD79D94FF8AB3D855D95868 /* ShellRedactor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellRedactor.swift; sourceTree = "<group>"; };
 		95B6F7BBD8D68873126CD114 /* ShellSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellSession.swift; sourceTree = "<group>"; };
+		D7D75C290DDCB7FB6E561CF2 /* ShellNetworkScope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellNetworkScope.swift; sourceTree = "<group>"; };
 		BB4F4303C40E636040537B2D /* ShellToolCaches.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellToolCaches.swift; sourceTree = "<group>"; };
 		B4877F862EE32AC868D5603D /* ShellOutputSelector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellOutputSelector.swift; sourceTree = "<group>"; };
 		F696ADD1A481952AB6512F2E /* ShellWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellWire.swift; sourceTree = "<group>"; };
@@ -1047,6 +1050,7 @@
 		B6E9BD094434DD7A76147681 /* ShellSessionFixRound5Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellSessionFixRound5Tests.swift; sourceTree = "<group>"; };
 		4DB13EC457B77EA9792CAC53 /* ShellSessionFixRoundTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellSessionFixRoundTests.swift; sourceTree = "<group>"; };
 		C53896089B0637228D183467 /* ShellSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellSessionTests.swift; sourceTree = "<group>"; };
+		C8C0416F2AB08589574EF7BE /* ShellScopedNetworkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellScopedNetworkTests.swift; sourceTree = "<group>"; };
 		5C7C210AE428120FFBB66988 /* ShellToolCacheTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellToolCacheTests.swift; sourceTree = "<group>"; };
 		D7EF4F1A33D161B3702B7C6A /* BackgroundJobStatusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundJobStatusTests.swift; sourceTree = "<group>"; };
 		9B147D6BC2DA3F32BC58169D /* ShellPromptBoundsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellPromptBoundsTests.swift; sourceTree = "<group>"; };
@@ -1721,6 +1725,7 @@
 				104F15E4B4A5C78F0307C20F /* ShellProcess.swift */,
 				DFD79D94FF8AB3D855D95868 /* ShellRedactor.swift */,
 				95B6F7BBD8D68873126CD114 /* ShellSession.swift */,
+				D7D75C290DDCB7FB6E561CF2 /* ShellNetworkScope.swift */,
 				BB4F4303C40E636040537B2D /* ShellToolCaches.swift */,
 				B4877F862EE32AC868D5603D /* ShellOutputSelector.swift */,
 				F696ADD1A481952AB6512F2E /* ShellWire.swift */,
@@ -2145,6 +2150,7 @@
 				B6E9BD094434DD7A76147681 /* ShellSessionFixRound5Tests.swift */,
 				4DB13EC457B77EA9792CAC53 /* ShellSessionFixRoundTests.swift */,
 				C53896089B0637228D183467 /* ShellSessionTests.swift */,
+				C8C0416F2AB08589574EF7BE /* ShellScopedNetworkTests.swift */,
 				5C7C210AE428120FFBB66988 /* ShellToolCacheTests.swift */,
 				D7EF4F1A33D161B3702B7C6A /* BackgroundJobStatusTests.swift */,
 				9B147D6BC2DA3F32BC58169D /* ShellPromptBoundsTests.swift */,
@@ -2628,6 +2634,7 @@
 				45CE191387C3E26BC14EC8D4 /* ShellProcess.swift in Sources */,
 				74C98E6DD268F5816A537AA2 /* ShellRedactor.swift in Sources */,
 				DB0D6E83A8AE42F87CB49FBD /* ShellSession.swift in Sources */,
+				7B69D413B938397E1FB4BC55 /* ShellNetworkScope.swift in Sources */,
 				2D7C95B421C5E0A655F25709 /* ShellToolCaches.swift in Sources */,
 				3896DC22C1321B55D975B582 /* ShellOutputSelector.swift in Sources */,
 				3D28F45CC52D26A488EAFC18 /* ShellWire.swift in Sources */,
@@ -2878,6 +2885,7 @@
 				70E18E9BA790092A7A78B962 /* ShellSessionFixRound5Tests.swift in Sources */,
 				C5E92055B38C8F7E2E918F0E /* ShellSessionFixRoundTests.swift in Sources */,
 				E21C22E92F5449C7195C609B /* ShellSessionTests.swift in Sources */,
+				7EE4DB79F947C9B948937F34 /* ShellScopedNetworkTests.swift in Sources */,
 				516E248899DD5FB2993FBEE2 /* ShellToolCacheTests.swift in Sources */,
 				3322C4A042C225853339D31A /* BackgroundJobStatusTests.swift in Sources */,
 				0FC1F700555031818EF4377A /* ShellPromptBoundsTests.swift in Sources */,

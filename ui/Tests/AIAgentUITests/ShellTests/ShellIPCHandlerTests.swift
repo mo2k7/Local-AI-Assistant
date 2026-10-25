@@ -249,7 +249,7 @@ struct ShellIPCHandlerTests {
         }
     }
 
-    /// The allowlist is exactly the backend's `_GIT_HARDENING_ENV` keys.
+    /// The allowlist is exactly the backend's git hardening plus bound proxy keys.
     @Test func envOverrideAllowlistMatchesTheBackend() throws {
         let classifier = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -264,7 +264,17 @@ struct ShellIPCHandlerTests {
             Range($0.range(at: 1), in: text).map { String(text[$0]) }
         })
         #expect(!keys.isEmpty)
-        #expect(keys == ShellRunPayload.allowedEnvOverrides)
+        let proxySource = try String(contentsOf: classifier.deletingLastPathComponent()
+            .appendingPathComponent("egress_proxy.py"), encoding: .utf8)
+        let proxyStart = try #require(proxySource.range(of: "PROXY_ENV_KEYS = ("))
+        let proxyBody = try #require(proxySource[proxyStart.upperBound...].split(separator: ")", maxSplits: 1).first)
+        let proxyText = String(proxyBody)
+        let proxyRegex = try NSRegularExpression(pattern: "\"([A-Za-z_]+)\"")
+        let proxyKeys = Set(proxyRegex.matches(in: proxyText, range: NSRange(proxyText.startIndex..., in: proxyText)).compactMap {
+            Range($0.range(at: 1), in: proxyText).map { String(proxyText[$0]) }
+        })
+        #expect(proxyKeys == ShellNetworkScope.keys)
+        #expect(keys.union(proxyKeys) == ShellRunPayload.allowedEnvOverrides)
     }
 
     // MARK: Background jobs → shell.jobs; stop kills the job

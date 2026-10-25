@@ -364,12 +364,20 @@ variables); Tests both languages.
 - Profile variant: network outbound allowed only to `localhost:<proxy port>`.
 - The approval card lists the hosts. Approval semantics otherwise unchanged (owner decision).
 
-- [ ] **Step 1:** Failing tests: proxy refuses a non-allowed host and a private IP; allows an allowed
+- [x] **Step 1:** Failing tests: proxy refuses a non-allowed host and a private IP; allows an allowed
   host (local test origin with injected DNS, as browse tests do); sandbox run with the variant profile
   cannot reach anything but the proxy port (real `sandbox-exec`); `pip download` against a local
   fake index through the proxy works; a tool ignoring proxy env gets EPERM and a clear hint.
-- [ ] **Step 2–4:** Run (fail) → implement → pass.
-- [ ] **Step 5:** Flag off by default; document enabling it in `docs/shell-protocol.md`. Commit.
+- [x] **Step 2–4:** Run (fail) → implement → pass.
+- [x] **Step 5:** Flag off by default; document enabling it in `docs/shell-protocol.md`. Commit.
+
+**Task11 complete:** default-off host scope, bound native proxy capability, shared token
+redaction, lifecycle revocation and local pip/verified-HTTPS proof are implemented.
+Unknown hosts fail closed under the owner no-fallback instruction. Native shell gate
+reports 388 tests passed (one existing opt-in skip); the combined Python/workload gate
+had 2489 passes and one fixture digest mismatch, then all 35 equivalence/performance
+tests passed after a one-field update with the old 3000 fuzz cases proven unchanged.
+Evidence: `codex-evidence/scoped-network.md`.
 
 ## Phase 5 — Prove it on complex tasks
 

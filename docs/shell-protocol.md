@@ -55,6 +55,7 @@ cancelled or finished.
 |---|---|---|
 | `run_id` | string | `shell-<uuid4>`, minted by the backend. It correlates every later message. |
 | `session_id` | string | The chat session. One shell session per chat (cwd and exported variables carry over). |
+| `network_proxy_port` | integer, optional | Experimental scoped egress capability. Requires `allow_network=true`, no `privileged` or `allow_open`, a port 1–65535, and the complete bound proxy environment below. The profile denies network except outbound `localhost:<port>`; no DNS service. Absent preserves existing behavior. |
 | `log_read_job_id` | string, optional | Internal log read binding (1–200 UTF-8 bytes). The engine requires a currently held, intact log of this session and pins its descriptor until the read completes. Unknown, expired or replaced logs refuse before execution; no extra privilege is granted. |
 | `command` | string | What to run, exactly: the normalised command, or the classifier's hardened git form. For a privileged run it is `shlex.join(privileged_argv)` and is for display only. |
 | `timeout_s` | int 1–1800 | Stop the foreground command after this many seconds. For a background run it limits only the start, not the job. |
@@ -65,7 +66,7 @@ cancelled or finished.
 | `privileged` | bool | A sudo run. True if and only if `privileged_argv` is non-empty. |
 | `privileged_argv` | [string] | `["sudo", "-k", program, …args]`, or empty (Ruling 47). |
 | `git_argv` | [string] | Ruling 77f: `["git", "init"\|"clone", safe options…, (absolute local source or https URL,) absolute destination]` for the one kind of run that may create a `.git`, or empty. The app runs it WITHOUT a shell, as argv, still under `sandbox-exec`, with git resolved from the base PATH and forced hardening prepended (`-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.allow=never -c protocol.https.allow=always`, `-c protocol.file.allow=user` only for a local source inside `allowed_roots`, `--template=`, and `--no-recurse-submodules` for a clone). It re-validates the argv (only `-q`/`--quiet`, `-b`/`--initial-branch`; for a clone `-q`, `-b`/`--branch`, `--depth`, `--single-branch`, `-o`/`--origin`), refuses a clone whose destination exists or an init whose `.git` exists, and refuses `background`. `extra_write_paths` must name exactly the destination's `.git` (and the destination for a clone or a new folder). Ruling 77g: an existing repository's protected `<gitdir>/config` is likewise written ONLY by one simple git command sent as `git_argv` (`config`, `remote`, `branch`, `checkout`, `switch`, `submodule`, `fetch`, `push`, `pull`; Ruling 77j removed `sparse-checkout`), run with `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.ext.allow=never -c protocol.fd.allow=never`. Ruling 77h: each subcommand has an exact option table (flags, value-taking options as `--opt value` or `--opt=value`, allowed verbs, a positional limit), shared by the backend (`command_parts.GIT_CONFIG_TABLES`) and the app (`ShellSession.gitConfigTables`) and pinned by `grant_rules.json` `git_config_argv` plus a fuzz on both sides; anything outside it (`--upload-pack`, `--receive-pack`, `--exec`, `-u` for fetch/pull, `-c`, `--template`, `--recurse-submodules`, `submodule foreach/update/add`, `--file`/`--global`, `maintenance`, …) gets no grant. A `git config` write must use a key from the shared allowlist (`tests/fixtures/shell/grant_rules.json`: `user.*`, `init.defaultBranch`, `pull.rebase`/`ff`, `push.default`/`autoSetupRemote`, `fetch.prune`, `core.autocrlf`/`eol`, `merge.conflictStyle`, `rerere.enabled`, `rebase.autoStash`, `diff.renames`, `log.date`, `color.*`, `branch.<n>.{remote,merge,rebase,description}`, `remote.<n>.{url,pushurl,fetch,prune,tagOpt}`), and no argument may contain `::` (`ext::`/`fd::`). Rulings 77j (M1) and 78f: a remote it records (`remote add`/`set-url`, `remote.<n>.url`/`pushurl`, `submodule set-url`) must be a network URL: `https://`, `ssh://` or `user@host:path` (local paths and `file://` are refused: a local repository's hooks run on the owner's push); where git takes a repository (`push -u`, `fetch`/`pull --set-upstream`, `branch.<n>.remote`) a remote name is fine only when the repository's `.git/config` already defines it validly: with at least one `url`, every `url` and `pushurl` of it a network URL (78f addendum 2); since 78f addendum 4 every config judged for a security decision is read by GIT'S OWN parser, never a hand parser: its bytes (read without following a symlink, one link, the owner's, bounded) are copied to a private temp file and listed with `/usr/bin/git config --file <copy> --no-includes --null --list` (argv, no shell; env `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, a private `HOME`); any `include.`, `includeif.` or `url.` key (insteadOf can rewrite a safe URL into a local path, 78f addendum 3), a NUL, an oversized file or a git error counts no remote at all (`grant_rules.json` `git_config_remotes`, the same cases on both sides); after a config run the app also refuses and restores a result where a remote the run touched isn't valid, or a `branch.<b>.remote` / `extensions.partialclone` names anything but `.`, a valid remote or a network URL, and any other word gets the URL check (shared rule `git_remote_argv`). A local `git clone` source must be a working copy whose `.git` is a real folder, and is sent as `<dir>/.git`, so git never reads `<dir>` as a bare repository (78f extension). Ruling 78g: `git submodule init`/`sync` get the config run only when every URL in the repository's `.gitmodules` (read bounded, never through a symlink or a hard link) is a network URL (`grant_rules.json` `gitmodules`); that pre-read is only an early, friendly refusal. The boundary is the result (78g addenda): before EVERY granted config run (`git config`, `remote`, `branch`, `checkout`/`switch --track`, every `submodule` verb, `fetch`/`pull --set-upstream`, `push -u`) the app snapshots the exact bytes of each `.git/config` it may write (no symlink, one link, the owner's); after it the app reads the config with git's own parser on a private copy (as above; no shell, no hooks) and every entry the run added (one not present, identically, before) must be an allowed key with a safe value: the 77g safe keys, the submodule keys git writes (`url`, `active`, `branch`, `update` without `!`, …), partial-clone and repository-format keys; remote and submodule `url`/`pushurl` network-only; `branch.<b>.remote` a configured remote, `.` or a network URL. Anything else (`core.fsmonitor`, `core.hooksPath`, `core.sshCommand`, `*.helper`, filter/diff/merge drivers, `alias.*`, …; and any `url.`, `include.` or `includeif.` key at all, 78f addenda 3-4), an unparseable result or one that isn't a plain file gets the snapshot written back atomically (a new file in the same folder, renamed over the config, its inode re-checked), and the run is refused ("the submodule URLs aren't allowed; the git config was restored." or "the run left a git setting or remote URL that isn't allowed; the git config was restored."). Any other command needing that config gets no grant. |
-| `env_overrides` | {string: string} | Environment variables for this run only. Apply every key; they win over the session environment. Sent only with a hardened read-only git command, and only the classifier's git hardening keys (`GIT_NO_LAZY_FETCH`, `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS`) with single-line values of at most 4 KB. The app refuses a run with any other key or value (fail closed). |
+| `env_overrides` | {string: string} | Environment variables for this run only. Apply every key; they win over the session environment. The classifier's git hardening keys (`GIT_NO_LAZY_FETCH`, `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS`) accept single-line values of at most 4 KB. Scoped egress additionally accepts exactly `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `https_proxy`, `http_proxy`, `npm_config_proxy`, `npm_config_https_proxy`, `PIP_PROXY`; all eight must equal the canonical authenticated IPv4 loopback URL bound to `network_proxy_port`. Partial, arbitrary, privileged or unbound proxy overrides refuse before execution. Other keys remain forbidden. |
 | `base_path` | string | The session's base PATH (Ruling 46). See below. |
 | `allowed_roots` | [string] | The folders the sandbox lets commands write. These are the same roots the backend classified against. |
 | `home` | string | The owner's home folder (the initial cwd). |
@@ -203,7 +204,7 @@ shell can't write (not inside `allowed_roots` or a shared temp folder, except sa
   sandbox (sudo can't exec under it), a clean environment plus the cwd, the session's
   timeout, output caps and redaction (Ruling 26);
 - apply every `env_overrides` key to that run (and refuse a run whose keys aren't the git
-  hardening set above);
+  hardening set or the complete bound proxy set above);
 - after recreating a chat's shell (its `allowed_roots`, `home` or `base_path` changed), run
   the command in `cwd` when that is `home` or an existing directory inside the new
   `allowed_roots`, and otherwise refuse it ("run it again"), never run it elsewhere;
@@ -887,3 +888,62 @@ hashes/lengths. Shell validation/exception messages are hashed because they can 
 rejected values or output. The backend's schema-warning log records only the error
 class for shell calls; repair feedback still reaches the requesting model. Audit
 history, encryption and chaining are unchanged.
+
+
+### Experimental host-scoped shell networking
+
+`AI_AGENT_SHELL_HOST_SCOPED_NETWORK=1` (also `true` or `yes`) enables this backend
+experiment. It is **off by default**. Existing per-command classification, read-only
+proofs, approval/deny/always rules, and audit-before-act remain in place. For a
+network-approved run, the card lists exact destination hosts. When enabled, an
+unknown/dynamic destination, unsupported network command or unavailable proxy is
+refused with an explanation; there is **no whole-network fallback or retry**.
+This intentionally supersedes Task 11's original unknown-host fallback per the
+owner's later instruction. Leave the flag off to retain today's networking policy.
+
+Inference covers pip/pip3/uv (pypi.org, files.pythonhosted.org), npm/pnpm/yarn
+(registry.npmjs.org), cargo (crates.io, static.crates.io, index.crates.io), go
+(proxy.golang.org, sum.golang.org), brew (formulae.brew.sh, ghcr.io), a plain
+`git clone https://host/...`, and literal HTTP(S) curl/wget URLs. Exact hosts only:
+no wildcard/subdomain grant. Registry mirrors, additional download/redirect hosts,
+SSH, dynamic URLs, servers and unknown wrappers are not automatically granted.
+Programs that ignore proxy variables fail under the sandbox with a proxy hint.
+Only commands already classified as network-using receive the capability. Opaque
+executable paths stay network-disabled. For a virtualenv, an explicit literal
+`PATH=/approved/project/venv/bin:/usr/bin:/bin pip download ...` selects pip while
+retaining the normal environment-change/program approval; no read-only proof is added.
+No environment/cache/batch change extends the read-only fast path.
+
+The per-run proxy binds a random IPv4 loopback port and uses a fresh 192-bit
+credential. Seatbelt accepts `localhost:<port>` rather than numeric loopback;
+the backend reserves the same IPv6 loopback port without listening so an unrelated
+IPv6 service cannot occupy that allowed endpoint. Both reservations must succeed.
+Native parsing **and execution** validate the canonical URL
+`http://shell:aia-proxy-<48 lowercase hex>@127.0.0.1:<port>` and all eight bindings.
+No app opening or unsandboxed privileged run may carry this capability. The
+sandbox denies inbound networking and every other outbound port; DNS Mach access
+is not granted. Environment values never carry to the next run.
+
+The proxy imports browse_web's resolver, public-IP checks and numeric-IP connector.
+Every GET/HEAD/CONNECT checks the approved host before DNS and vets every DNS answer
+against private/reserved/metadata ranges before numeric dialing. A redirect must
+pass another host check. Invalid credentials/requests return 403, never a 407
+password challenge. Plain HTTP forwards no proxy credential and accepts only GET
+and HEAD. CONNECT tunnels opaque TLS: this is a **destination-host restriction**,
+not a destination-port restriction, TLS SNI/HTTP Host inspection, payload filtering or a guarantee against
+multi-tenant services on an approved IP. Tools remain responsible for TLS certificate
+verification. No new trustd or system credential services are exposed.
+
+Limits are 32 approved hosts, 512 authenticated requests, 128 MiB per connection,
+512 MiB total and 120 seconds per connection. Backpressure bounds accepted clients
+to 131; listen backlog is 100. Exceeding limits fails closed. These are shell-specific
+budgets; browser-proxy defaults are unchanged. A background job retains its proxy
+until exit/Stop/chat end/disconnect/replacement; native job snapshots normally
+report exit within one second. Foreground return/error/cancellation closes and
+drains it. Session revocation closes the listener synchronously before async drain.
+
+Credentials are confined to this capability's lifetime and injected environment.
+They are absent from command/audit metadata. Shared Python/Swift output rules mask
+canonical URLs, authorization headers and bare `aia-proxy-…` tokens, including
+stream boundaries. Arbitrary transformations of an environment secret are not a
+DLP boundary; a process can read its own capability. Approval is still required.

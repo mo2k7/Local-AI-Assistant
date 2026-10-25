@@ -334,11 +334,18 @@ def _table_fields(heading: str) -> list[str]:
 async def test_protocol_doc_lists_exactly_the_shell_run_fields():
     client, app = make_client(), FakeApp()
     session = client.session("chat-1", ADDR)
-    # Exercise the full envelope, including the optional internal log binding.
+    # Union of legal envelopes: log reads and scoped egress are intentionally disjoint.
     task, run_id = await start_run(client, app, session, log_read_job_id="retained-job")
     client.handle_done(ADDR, done(run_id))
     await task
-    assert sorted(_table_fields("### 2.1 `shell.run`")) == sorted(app.events[0][1])
+    from agent_host.adapters.tools.shell.egress_proxy import EgressProxy
+    proxy = await EgressProxy().start(frozenset({"example.com"}), run_id="contract")
+    task2, id2 = await start_run(client, app, session, allow_network=True, egress=proxy)
+    client.handle_done(ADDR, done(id2))
+    await task2
+    assert set(_table_fields("### 2.1 `shell.run`")) == set(app.events[0][1]) | set(app.events[1][1])
+    assert "network_proxy_port" not in app.events[0][1]
+    assert "log_read_job_id" not in app.events[1][1]
 
 
 def test_protocol_doc_lists_every_shell_done_field_the_backend_reads():

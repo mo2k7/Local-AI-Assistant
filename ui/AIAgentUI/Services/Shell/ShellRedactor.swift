@@ -108,6 +108,7 @@ struct ShellRedactor: @unchecked Sendable {      // NSRegularExpression is immut
                               ["-----BEGIN "], false, 0, false),
         "private_key_unterminated": (#"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*"#, ["-----BEGIN "], false, 0, false),
         "openssh_key_body": (#"b3BlbnNzaC1rZXktdjE[A-Za-z0-9+/=]*"#, ["b3BlbnNzaC1rZXktdjE"], false, 0, false),
+        "shell_proxy_token": (#"\baia-proxy-[a-f0-9]{48,}"#, ["aia-proxy-"], false, 0, false),
         "pem_body_line": (#"\bMII[A-Za-z0-9+/]{60,}={0,2}"#, ["MII"], false, 0, false),
         "anthropic_api_key": (#"\bsk-ant-[A-Za-z0-9_\-]{20,}"#, ["sk-ant-"], false, 0, false),
         "openai_api_key": (#"\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_\-]{20,}"#, ["sk-"], false, 0, false),

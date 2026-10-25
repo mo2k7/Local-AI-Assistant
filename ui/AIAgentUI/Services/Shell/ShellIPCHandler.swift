@@ -654,7 +654,7 @@ struct ShellRunPayload {
         case nil, is NSNull: env = [:]
         case let value as [String: String] where value.allSatisfy(isAllowedOverride): env = value
         default:
-            return refuse("env_overrides may only set the git hardening variables ("
+            return refuse("env_overrides may only set git hardening and bound proxy variables ("
                           + allowedEnvOverrides.sorted().joined(separator: ", ")
                           + ") to short single-line values")
         }
@@ -665,6 +665,14 @@ struct ShellRunPayload {
             if !env.isEmpty { return refuse("a privileged run can't take env_overrides") }
         }
 
+        let proxyPort: Int?
+        if let raw = payload["network_proxy_port"] {
+            guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  let value = raw as? Int, (1...65535).contains(value) else { return refuse("invalid network_proxy_port") }
+            proxyPort = value
+        } else { proxyPort = nil }
+        guard ShellNetworkScope.valid(port: proxyPort, environment: env, network: allowNetwork, privileged: privileged, allowOpen: allowOpen)
+        else { return refuse(ShellNetworkScope.refusal) }
         var run = ShellRunRequest(runId: runId, command: command, timeout: timeout,
                                   extraWritePaths: extraPaths.map { URL(fileURLWithPath: $0) },
                                   allowNetwork: allowNetwork, background: background)
@@ -677,6 +685,7 @@ struct ShellRunPayload {
         run.allowOpen = allowOpen
         run.privilegedArgv = argv
         run.envOverrides = env
+        run.networkProxyPort = proxyPort
         run.gitArgv = gitArgv
         run.sharedTextRule = true      // Ruling 82a: the backend carded it under the same rule
         return .success(ShellRunPayload(sessionId: sessionId, allowedRoots: roots, home: home, basePath: basePath,
@@ -686,9 +695,9 @@ struct ShellRunPayload {
     /// M-3: the only `env_overrides` keys the backend sends: its git hardening
     /// set (`classifier._GIT_HARDENING_ENV`). Anything else fails closed, so a
     /// backend bug can never override the hardened base (`BASH_ENV`, `PATH`, …).
-    static let allowedEnvOverrides: Set<String> = [
+    static let allowedEnvOverrides: Set<String> = Set([
         "GIT_NO_LAZY_FETCH", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
-    ]
+    ]).union(ShellNetworkScope.keys)
     static let maxEnvOverrideBytes = 4096
 
     static func isAllowedOverride(_ entry: (key: String, value: String)) -> Bool {

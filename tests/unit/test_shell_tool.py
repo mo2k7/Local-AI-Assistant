@@ -1097,3 +1097,153 @@ def test_schema_description_says_when_exported_variables_carry_over():
         "inside the command, e.g. `source .venv/bin/activate && pip install …`)."
     ) in description
     assert "`cd` and exported variables carry over" not in description
+
+# Host-scoped egress has no silent whole-network fallback when explicitly enabled.
+@pytest.fixture
+def scoped_proxies(monkeypatch):
+    from agent_host.adapters.tools.shell.egress_proxy import EgressProxy
+    monkeypatch.setenv("AI_AGENT_SHELL_HOST_SCOPED_NETWORK", "1")
+    handles = []
+    original = EgressProxy.start
+
+    async def start(self, hosts, *, run_id):
+        handle = await original(self, hosts, run_id=run_id)
+        handles.append((hosts, handle))
+        return handle
+
+    monkeypatch.setattr(EgressProxy, "start", start)
+    return handles
+
+
+@pytest.mark.asyncio
+async def test_scoped_flag_off_preserves_existing_wire_and_card(h, scoped_proxies, monkeypatch):
+    monkeypatch.delenv("AI_AGENT_SHELL_HOST_SCOPED_NETWORK")
+    assert (await h.run("curl https://example.com"))["ok"]
+    assert not scoped_proxies
+    assert "network_proxy_port" not in h.app.runs[0]
+    assert "other devices" in str(h.approver.requests)
+
+
+@pytest.mark.asyncio
+async def test_scoped_network_card_hosts_wire_binding_lifetime_and_audit(h, scoped_proxies):
+    assert (await h.run("pip download example"))["ok"]
+    assert len(scoped_proxies) == 1
+    hosts, handle = scoped_proxies[0]
+    assert hosts == frozenset({"pypi.org", "files.pythonhosted.org"})
+    card = str(h.approver.requests)
+    assert all(host in card for host in hosts)
+    assert "other devices" not in card
+    assert h.app.runs[0]["network_proxy_port"] == handle.port
+    assert h.app.runs[0]["env_overrides"] == handle.env()
+    assert handle.closed and not handle._proxy._tasks
+    assert handle.url not in str(h.audit) and "aia-proxy-" not in str(h.audit)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["ssh example.com", "git fetch", "curl $TARGET"])
+async def test_scoped_unknown_hosts_fail_closed_before_card(h, scoped_proxies, command):
+    result = await h.run(command)
+    assert not result["ok"]
+    assert "host" in result["summary"].lower()
+    assert not h.app.runs and not h.approver.requests and not scoped_proxies
+
+
+@pytest.mark.asyncio
+async def test_scoped_deny_does_not_start_proxy(h, scoped_proxies):
+    h.approver.decisions = ["deny"]
+    assert not (await h.run("curl https://example.com"))["ok"]
+    assert not scoped_proxies and not h.app.runs
+
+
+@pytest.mark.asyncio
+async def test_scoped_proxy_start_failure_has_no_broad_retry(h, monkeypatch):
+    from agent_host.adapters.tools.shell.egress_proxy import EgressProxy
+    monkeypatch.setenv("AI_AGENT_SHELL_HOST_SCOPED_NETWORK", "1")
+
+    async def fail(*args, **kwargs):
+        raise OSError("listener unavailable")
+
+    monkeypatch.setattr(EgressProxy, "start", fail)
+    result = await h.run("curl https://example.com")
+    assert not result["ok"] and "proxy" in result["summary"]
+    assert not h.app.runs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", ["stop", "app_stop", "end", "disconnect", "takeover", "exited", "missing"])
+async def test_scoped_background_proxy_owned_until_job_or_session_ends(h, scoped_proxies, end):
+    h.app.done.update(background_pid=123, log_path=str(h.home / "job.log"))
+    result = await h.run("curl https://example.com", background=True)
+    assert result["ok"]
+    _, handle = scoped_proxies[0]
+    session = h.client.existing_session("chat-1")
+    assert not handle.closed
+    if end == "stop":
+        await h.client.stop_job(session, handle.run_id, h.app.send_control)
+    elif end == "app_stop":
+        assert h.client.handle_app_stop(ADDR, {"run_id": handle.run_id})
+    elif end == "end":
+        await h.client.end_session("chat-1")
+    elif end == "disconnect":
+        h.client.forget_client(ADDR)
+    elif end == "takeover":
+        h.client.session("chat-1", "new-app")
+    else:
+        jobs = [{"run_id": handle.run_id, "running": False, "exit_code": 0}] if end == "exited" else []
+        assert h.client.handle_jobs(ADDR, {"session_id": "chat-1", "jobs": jobs})
+    assert handle.closed  # synchronous revocation, before asynchronous drain
+    await asyncio.gather(*h.client._tasks)
+    assert not handle._proxy._tasks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["cancel", "send_failed", "quick_exit"])
+async def test_scoped_proxy_cleanup_when_run_never_becomes_live_job(h, scoped_proxies, mode):
+    if mode == "quick_exit":
+        h.app.done.update(background_pid=123, background_exited=True)
+        await h.run("curl https://example.com", background=True)
+    else:
+        started = asyncio.Event()
+
+        async def send(action, payload):
+            started.set()
+            return mode != "send_failed"
+
+        task = asyncio.create_task(h.call({"action": "run", "command": "curl https://example.com"}, send_event=send))
+        await asyncio.wait_for(started.wait(), 2)
+        if mode == "cancel":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            assert not (await task)["ok"]
+    assert scoped_proxies[0][1].closed
+    assert not scoped_proxies[0][1]._proxy._tasks
+
+@pytest.mark.asyncio
+async def test_scoped_app_stop_revokes_foreground_proxy_immediately_and_checks_owner(h, scoped_proxies):
+    started = asyncio.Event()
+    sent = []
+
+    async def send(action, payload):
+        sent.append(payload)
+        started.set()
+        return True
+
+    task = asyncio.create_task(h.call({"action": "run", "command": "curl https://example.com"}, send_event=send))
+    await asyncio.wait_for(started.wait(), 2)
+    handle = scoped_proxies[0][1]
+    try:
+        assert not h.client.handle_app_stop("different-app", {"run_id": handle.run_id})
+        assert not handle.closed
+        assert h.client.handle_app_stop(ADDR, {"run_id": handle.run_id})
+        assert handle.closed
+        h.client.handle_done(ADDR, {"run_id": handle.run_id, "exit_code": 143, "stopped": True, "output": ""})
+        assert (await task)["stopped"]
+        await asyncio.gather(*h.client._tasks)
+    finally:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        await handle.close()

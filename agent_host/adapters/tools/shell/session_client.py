@@ -42,6 +42,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from .egress_proxy import ProxyHandle
 from .output_store import OutputStore
 
 logger = logging.getLogger(__name__)
@@ -179,6 +180,7 @@ class ShellSession:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     jobs: OrderedDict[str, ShellJob] = field(default_factory=OrderedDict)
     outputs: OutputStore = field(default_factory=OutputStore)
+    egress: dict[str, ProxyHandle] = field(default_factory=dict, repr=False)
     send_control: SendFn | None = None
     last_used: float = field(default_factory=time.monotonic)
     # Ruling 82e: names (never values) of the variables the app's session carries.
@@ -251,6 +253,8 @@ class ShellSessionClient:
             existing.last_used = time.monotonic()
             self._sessions.move_to_end(session_id)
             return existing
+        if existing is not None:
+            self._revoke_proxies(existing)
         fresh = ShellSession(session_id=session_id, client_address=client_address,
                              cwd=self.home, path=self.base_path)
         self._sessions[session_id] = fresh
@@ -279,9 +283,28 @@ class ShellSessionClient:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
+    @staticmethod
+    async def _drain_proxy(proxy: ProxyHandle) -> None:
+        try:
+            await proxy.close()
+        except Exception:
+            # Never log exception text from an object containing proxy credentials.
+            logger.warning("shell egress cleanup failed after capability revocation")
+
+    def _revoke_proxy(self, session: ShellSession, run_id: str) -> None:
+        if (proxy := session.egress.pop(run_id, None)) is not None:
+            proxy.close_now()
+            self._spawn(self._drain_proxy(proxy))
+
+    def _revoke_proxies(self, session: ShellSession) -> None:
+        for run_id in tuple(session.egress):
+            self._revoke_proxy(session, run_id)
+
     async def end_session(self, session_id: str) -> None:
         """The chat ended: fail its waiting runs and tell the app (``shell.end``)."""
         session = self._sessions.pop(session_id, None)
+        if session is not None:
+            self._revoke_proxies(session)
         self._abort_runs(lambda run: run.session_id == session_id,
                          "The chat ended, so its shell was closed.")
         if session is None or session.send_control is None:
@@ -292,7 +315,8 @@ class ShellSessionClient:
         """An app connection closed: its sessions and waiting runs are gone. The app ends
         its shells when it loses the backend, so fresh state on both sides stays in sync."""
         for sid in [s for s, v in self._sessions.items() if v.client_address == client_address]:
-            self._sessions.pop(sid, None)
+            if (session := self._sessions.pop(sid, None)) is not None:
+                self._revoke_proxies(session)
         self._abort_runs(lambda run: run.client_address == client_address,
                          DISCONNECTED_TEXT + ".")
 
@@ -326,6 +350,7 @@ class ShellSessionClient:
         may_change_env: bool = True,
         run_id: str | None = None,
         log_read_job_id: str | None = None,
+        egress: ProxyHandle | None = None,
     ) -> RunOutcome:
         """Send one ``shell.run`` and wait for its ``shell.done`` (see the module rules).
 
@@ -335,6 +360,8 @@ class ShellSessionClient:
         if self._sessions.get(session.session_id) is not session:
             # A batch/queued command may still hold the old object after chat end,
             # disconnect or takeover. It must not recreate a shell on that authority.
+            if egress is not None:
+                await self._drain_proxy(egress)
             return RunOutcome(run_id, cwd=session.cwd, stopped=True,
                               error="The chat shell was closed or replaced; the command was not run.")
         session.send_control = send_control
@@ -362,6 +389,11 @@ class ShellSessionClient:
         }
         if log_read_job_id is not None:
             payload["log_read_job_id"] = log_read_job_id
+        if egress is not None:
+            session.egress[run_id] = egress
+            payload["network_proxy_port"] = egress.port
+            payload["env_overrides"].update(egress.env())
+        keep_proxy = False
         self._runs[run_id] = run
         if background:
             # Register before sending: a very short job can report its final status
@@ -388,11 +420,17 @@ class ShellSessionClient:
             outcome = self._outcome(run, params)
             self._record(session, outcome, command=command, background=background,
                          params=params, may_change_env=may_change_env)
+            job = session.jobs.get(run_id)
+            keep_proxy = (background and job is not None and job.running is True
+                          and not outcome.background_exited and not outcome.stopped
+                          and not outcome.timed_out and outcome.refused is None)
             return outcome
         finally:
             self._runs.pop(run_id, None)
             if background and (job := session.jobs.get(run_id)) is not None and job.pid is None:
                 session.jobs.pop(run_id, None)
+            if not keep_proxy and (proxy := session.egress.pop(run_id, None)) is not None:
+                await self._drain_proxy(proxy)
 
     async def _await_done(
         self, run: _Run, wait_s: float, client_connected: Callable[[], bool]
@@ -516,6 +554,7 @@ class ShellSessionClient:
         """Ask the app to stop one of THIS session's background jobs."""
         if job_id not in session.jobs:
             return False
+        self._revoke_proxy(session, job_id)
         return await self._send_quietly(send_control, "stop",
                                         {"run_id": job_id, "session_id": session.session_id})
 
@@ -555,8 +594,15 @@ class ShellSessionClient:
     def handle_app_stop(self, client_address: str, params: Mapping[str, Any]) -> bool:
         """``shell.stop {run_id}`` from the app: the owner pressed Stop in the drawer."""
         run = self._owned_run(client_address, params)
+        revoked = False
+        run_id = params.get("run_id")
+        if isinstance(run_id, str):
+            for session in self._sessions.values():
+                if session.client_address == client_address and run_id in session.egress:
+                    self._revoke_proxy(session, run_id)
+                    revoked = True
         if run is None:
-            return False
+            return revoked
         run.owner_stopped = True
         return True
 
@@ -585,7 +631,9 @@ class ShellSessionClient:
             if job.running is False:
                 job.exit_code = _int(item.get("exit_code"), job.exit_code)
                 job.signal = _int(item.get("signal"), job.signal)
+                self._revoke_proxy(session, run_id)
         for job_id, job in session.jobs.items():
             if job_id not in seen and job.running:
                 job.running = False
+                self._revoke_proxy(session, job_id)
         return True
