@@ -20,9 +20,13 @@ missing data refuses execution. A changed list replaces the native session and e
 
 All sandboxed command paths, including approved git argv runs, apply these denies after every
 grant. Ancestors cannot be renamed or removed to move the protected tree out of its policy.
-Ordinary sibling files remain writable. The separate legacy sudo path is pending the explicit
-PA-24 decision in `backend-plan/00-architecture.md`; this work package is not complete until
-that contradiction is resolved.
+Ordinary sibling files remain writable. A-24 in `backend-plan/00-architecture.md` explicitly
+retains chat sudo as an administrator exception. The agent may request it, but nothing runs
+until the owner approves that exact command with owner authentication. Each run also uses
+`sudo -k` for fresh macOS Touch ID escalation. The card is high risk, never offers Always Allow,
+and discloses that the command runs outside the sandbox and can change the agent's code,
+environment and stored data. Mandatory denies still apply to every later sandboxed run;
+computer-use `run_shell` continues to refuse sudo.
 
 <!-- example: shell.install_protection.sandbox -->
 ```json
@@ -31,5 +35,26 @@ that contradiction is resolved.
   "home": "/Users/me",
   "base_path": "/usr/bin:/bin:/usr/sbin:/sbin",
   "hard_denied_writes": ["/Users/me/Developer/ai-agent", "/Users/me/envs/ai-agent"]
+}
+```
+
+The existing T0 approval fields carry the administrator scope; there is no new approval path
+or model-supplied permission. Missing/failed owner authentication, denial, timeout, disconnect,
+an Always response or a replay authorizes nothing. `detail` is the exact, normalized argv
+displayed to the owner. The real wire adds the host-minted `approval_id`.
+
+<!-- example: shell.admin_approval -->
+```json
+{
+  "tool": "shell",
+  "title": "Run administrator command",
+  "detail": "sudo -k /usr/bin/printf 'admin marker'",
+  "reasons": [
+    "Runs as administrator outside the shell sandbox. Can change the agent's code, environment and stored data.",
+    "runs as root (sudo)"
+  ],
+  "risk": "high",
+  "offers_always": false,
+  "requires_owner_auth": true
 }
 ```

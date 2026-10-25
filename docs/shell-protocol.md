@@ -201,7 +201,11 @@ shell can't write (not inside `allowed_roots` or a shared temp folder, except sa
 - for a privileged run: require `privileged_argv[:2] == ["sudo", "-k"]`, ignore
   `command`, and exec `/usr/bin/sudo -k -- privileged_argv[2:]` directly. No shell, no
   sandbox (sudo can't exec under it), a clean environment plus the cwd, the session's
-  timeout, output caps and redaction (Ruling 26);
+  timeout, output caps and redaction (Ruling 26). A-24 explicitly retains this administrator
+  exception: `hard_denied_writes` cannot constrain it. Each run needs a fresh high-risk card,
+  owner authentication and macOS Touch ID escalation; saved rules never authorize it. The card
+  discloses that it can change the agent's code, environment and stored data. Subsequent
+  sandboxed commands retain all mandatory denies;
 - apply every `env_overrides` key to that run (and refuse a run whose keys aren't the git
   hardening set above);
 - after recreating a chat's shell (its `allowed_roots`, `home` or `base_path` changed), run
@@ -511,9 +515,9 @@ answered with `tool.confirm`). Its `arguments` are:
 | Field | Meaning |
 |---|---|
 | `approval_id` | `approval-<uuid>`. |
-| `title` | `"Run command"`. |
+| `title` | `"Run administrator command"` for sudo; otherwise `"Run command"`. |
 | `detail` | Exactly what runs: the normalised command, the hardened git form, or for sudo `sudo -k <argv…>` (`shlex.join`). |
-| `reasons` | The classifier's reasons (Ruling 84b: a network reason reads "uses the network; servers it starts can be reached from other devices on your network (<program>)"), plus as applicable: `creates a git repository`, `changes git configuration (.git/config)`, `allows writes to: <paths>` (at most 12 listed, then `and N more`; every path is still sent), `runs a program from your folders (<names>)`, `can't confirm which program runs (the shell's PATH is unknown)`, `opens apps or files (LaunchServices is allowed for this run)`, `runs up to N min`, `keeps running in the background until stopped or the chat ends`. |
+| `reasons` | For sudo, starts with `Runs as administrator outside the shell sandbox. Can change the agent's code, environment and stored data.` (A-24). Then the classifier's reasons (Ruling 84b: a network reason reads "uses the network; servers it starts can be reached from other devices on your network (<program>)"), plus as applicable: `creates a git repository`, `changes git configuration (.git/config)`, `allows writes to: <paths>` (at most 12 listed, then `and N more`; every path is still sent), `runs a program from your folders (<names>)`, `can't confirm which program runs (the shell's PATH is unknown)`, `opens apps or files (LaunchServices is allowed for this run)`, `runs up to N min`, `keeps running in the background until stopped or the chat ends`. |
 | `risk` | `high` (sudo, writes outside the allowed folders, to `.git` or to `.git/config`), `low` (a read-only command carded only for its timeout), otherwise `medium`. |
 | `offers_always` | False for sudo, outside writes, `.git` and `.git/config` writes, `open`, background runs, programs from writable folders, an unknown PATH, or the classifier's `offers_always=False`. |
 | `requires_owner_auth` | Touch ID or the login password, whenever the run is `high` risk: sudo, writes outside the allowed folders, and any protected git path in `extra_write_paths` (`<dest>/.git`, `<gitdir>/config`, `<gitdir>/info`). |

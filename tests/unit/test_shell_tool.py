@@ -231,6 +231,26 @@ async def test_sudo_requires_owner_auth_and_never_always(h: Harness):
 
 
 @pytest.mark.asyncio
+async def test_admin_card_discloses_the_install_protection_exception(h: Harness):
+    """A-24: the owner sees the administrator scope before allowing the exact argv."""
+    h.caps.add(CAP_SUDO_TOUCH_ID)
+    h.approver.decisions = ["deny"]
+    result = await h.run("sudo /usr/bin/printf 'admin marker'")
+
+    assert result["ok"] is False
+    assert h.app.runs == []
+    card = h.approver.requests[0]
+    assert card.title == "Run administrator command"
+    assert card.detail == "sudo -k /usr/bin/printf 'admin marker'"
+    assert card.reasons[0] == (
+        "Runs as administrator outside the shell sandbox. Can change the agent's code, "
+        "environment and stored data."
+    )
+    assert card.risk == "high" and card.requires_owner_auth
+    assert not card.offers_always
+
+
+@pytest.mark.asyncio
 async def test_outside_write_requires_owner_auth_and_passes_paths(h: Harness):
     target = h.outside / "x.txt"
     await h.run(f"touch {target}")

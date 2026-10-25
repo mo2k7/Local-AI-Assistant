@@ -54,9 +54,10 @@ backend features (iOS UI code must keep compiling, nothing more).
   pre-check, restart notice, optional `read_only_paths` on `act.shell`), P4 (`owner_policy` guard
   category for `computer.type`) and P8 (signed owner auth on owner-auth guard categories). Real-click
   provenance, the latch, sticky denials and ⌘⌥Esc never change.
-- **Shell** (`docs/shell-protocol.md`). The app runs every command in `sandbox-exec`; the backend
-  classifies it and cards it. The allow store (`adapters/tools/shell/allow_store.py`) is
-  AES-GCM-sealed, exact-command.
+- **Shell** (`docs/shell-protocol.md`). Ordinary commands run in `sandbox-exec`; the backend
+  classifies them and cards risky runs. A-24 retains separately approved administrator commands
+  outside the sandbox, with fresh owner authentication for each exact command. The allow store
+  (`adapters/tools/shell/allow_store.py`) is AES-GCM-sealed, exact-command, and never approves sudo.
 - **Files.** `adapters/tools/files/` handles propose → digest-pinned plan → apply (a T0 card), with
   trash-only deletion. `UndoStore` holds 1 h, in memory, for direct actions only.
   `OperationJournal` (`core/reliability.py`) is a plaintext crash journal.
@@ -512,7 +513,8 @@ this list wins.
   - `AI_AGENT_OWNER_AUTH_MODE`, `AI_AGENT_AUDIT_ENCRYPT`, `AI_AGENT_ALLOWED_ROOTS` and every
     secure-default flag are read from `os.environ` captured **before** dotenv loads.
   - Dotenv is pinned to `install_root/.env` and may only set non-security keys.
-  - The install root and the real `.venv` are hard-denied shell writes.
+  - The install root and the real `.venv` are hard-denied writes for sandboxed shell runs.
+    A-24 defines the explicit, owner-approved administrator exception.
   - Asserted mode is a launch flag (`--owner-auth=asserted`), never `.env`.
   - P0 WP0.1 + P8.
 - **A-18 (from review H4): nothing sensitive in plaintext journals.**
@@ -552,33 +554,29 @@ this list wins.
   re-verify every cited `path:line` against the current `main` before implementing, and adapt to
   code that already exists. Never re-implement or weaken it.
 
-## Proposed amendments (backend implementation; pending owner decision)
+## Accepted amendment A-24 (owner decision, 2026-10-25)
 
-### PA-24: A-17 and the existing unsandboxed sudo path
+**PA-24 is resolved: keep administrator commands, blocked until explicitly approved with
+Touch ID for each run.** The owner clarified: "agent can run it but it requires escalation".
 
-Verified against `main` `7f15ef0`: `ui/AIAgentUI/Services/Shell/ShellSession.swift:1792-1831`
-documents and implements a privileged argv run outside `sandbox-exec`, via
-`ShellProcess.launchRaw`. Its comment says sudo cannot run inside sandbox-exec. The ordinary
-and git-argv paths use `profileMaker`, so adding the install root and real `.venv` to
-`hardDeniedWrites` protects those paths but cannot protect a privileged run. The shell protocol
-and CLAUDE.md retain the Touch ID sudo feature. Computer use already refuses sudo.
+- Chat-shell sudo remains a separate administrator command, with a fresh high-risk card for the
+  exact `sudo -k` argv. The card is titled "Run administrator command" and discloses that the
+  run is outside the shell sandbox and can change the agent's code, environment and stored data.
+- Approval requires owner authentication through the existing T0 path, from the connection that
+  received the card. Missing/failed authentication, denial, timeout, disconnect or replay never
+  authorizes a run. A saved rule or "Always Allow" never authorizes sudo. P8 adds the required
+  signature to the same high-risk approval; it does not remove this administrator capability.
+- The app executes `/usr/bin/sudo -k -- <exact argv>` without a shell, using the fixed base
+  environment, timeout and output limits. macOS sudo Touch ID must be configured; password
+  prompts cannot be answered by the agent. No inherited sudo timestamp skips fresh escalation.
+- This is an explicit exception to A-17/H2's sandbox write protection. `hardDeniedWrites` cannot
+  constrain an approved administrator run; do not claim otherwise. Ordinary, elevated and git
+  sandboxed runs retain the mandatory install/real-environment denies after every grant.
+- The files/prompt always-blocked boundary is unchanged. Computer-use `run_shell` continues to
+  refuse sudo; the owner-approved chat administrator route does not grant it to computer use.
 
-A-17/H2 does not state whether this existing privileged path is an exception. Silently claiming
-that `hardDeniedWrites` covers it would be false. No real sudo authentication or owner Keychain
-access was performed to investigate this.
-
-Options:
-
-1. **Recommended: refuse model-driven sudo while install protection is mandatory.** Surface an
-   honest refusal directing the owner to perform the privileged operation in their own Terminal.
-   Retain ordinary elevated shell runs, their exact path/network cards, and hard-denied install
-   paths. A separately reviewed privileged helper could restore bounded privileged operations
-   later. This changes the existing sudo feature, so it requires an explicit plan decision.
-2. **Explicit owner-authenticated exception.** Keep the current privileged argv path and document
-   that Touch ID-approved sudo can change the agent's code, environment and stores. The UI/card
-   must communicate the exception. This weakens the unconditional interpretation of A-17 and
-   must not be presented as an always-enforced code-write boundary.
-
-Status: pending. File-side protection and sandboxed-shell protection can be implemented and
-verified independently; the WP0.1/WP0.1b pair must not be declared complete without resolving
-this exception.
+Evidence rechecked against `main` `b2a8e34`: `ShellSession.swift:1792-1831` implements this
+separate path through `ShellProcess.launchRaw`. Tests use temporary directories and harmless
+stand-ins, never real sudo authentication or the owner's Keychain. WP0.1 implements the
+disclosure and pins the approval/exception behavior; WP0.1b remains required before the first
+security pair is integrated. No proposed amendment remains open.
