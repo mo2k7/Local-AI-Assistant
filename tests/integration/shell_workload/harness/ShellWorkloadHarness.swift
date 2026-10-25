@@ -270,8 +270,8 @@ final class Harness: ShellIPCSending {
         try await rpc("shell.stop", ShellWire.stopParams(runId: runId))
     }
 
-    func sendShellJobs(sessionId: String, runningRunIds: [String]) async throws {
-        try await rpc("shell.jobs", ShellWire.jobsParams(sessionId: sessionId, runningRunIds: runningRunIds))
+    func sendShellJobs(sessionId: String, jobs: [BackgroundJobs.Job]) async throws {
+        try await rpc("shell.jobs", ShellWire.jobsParams(sessionId: sessionId, jobs: jobs))
     }
 
     // MARK: Control

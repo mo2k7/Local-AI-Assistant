@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import time
 from typing import Any
 
 from agent_host.adapters.tools._helpers import (
@@ -36,16 +35,6 @@ def _compose_tab_content(
     if title:
         result = f"## {title}\n{result}"
     return result.strip()
-
-
-def _append_markdown(existing: str, addition: str) -> str:
-    existing_trimmed = existing.strip()
-    addition_trimmed = addition.strip()
-    if not existing_trimmed:
-        return addition_trimmed
-    if not addition_trimmed:
-        return existing_trimmed
-    return f"{existing_trimmed}\n\n---\n\n{addition_trimmed}"
 
 
 async def handle(ctx: NoteToolContext, arguments: dict[str, Any]) -> dict[str, object]:
@@ -147,16 +136,17 @@ async def _handle_create(ctx: NoteToolContext, arguments: dict[str, Any]) -> dic
         note_tags=note_tags,
         include_metadata_comments=not bool(existing.get("is_default_tab")),
     )
-    updated_content = _append_markdown(str(existing.get("content", "")), appended_block)
     updated = await ctx.run_blocking(
         label="notes.append",
         timeout_seconds=ctx.db_timeout_seconds,
-        func=ctx.memory_manager.update_note,
+        func=ctx.memory_manager.append_note,
         args=(ctx.session_id, resolved_nid),
-        kwargs={"content": updated_content},
+        kwargs={"content": appended_block},
         request_id=ctx.request_id,
         method=ctx.method,
     )
+    if updated is None:
+        return {"ok": False, "output": f"Note target '{target_note_id}' is missing or unreadable."}
     return {
         "ok": True,
         "output": f"Updated '{updated['title']}' (id={updated['note_id'][:8]}). The notes panel now reflects the latest session notes.",
@@ -243,24 +233,25 @@ async def _handle_reorder(ctx: NoteToolContext, arguments: dict[str, Any]) -> di
     if unresolved:
         return {"ok": False, "output": f"Could not resolve note IDs: {', '.join(unresolved)}."}
 
-    base_ts = time.time()
-    reorder_ok = True
-    for idx, rid in enumerate(resolved_ids):
-        fake_ts = base_ts - idx
-        try:
-            await ctx.run_blocking(
-                label="notes.reorder_touch",
-                timeout_seconds=ctx.db_timeout_seconds,
-                func=ctx.memory_manager.update_note,
-                args=(ctx.session_id, rid),
-                kwargs={"touch_timestamp": fake_ts},
-                request_id=ctx.request_id,
-                method=ctx.method,
-            )
-        except Exception:
-            logger.warning("manage_notes(reorder): failed to touch %s", rid[:8])
-            reorder_ok = False
+    try:
+        reordered = await ctx.run_blocking(
+            label="notes.reorder",
+            timeout_seconds=ctx.db_timeout_seconds,
+            func=ctx.memory_manager.reorder_notes,
+            args=(ctx.session_id, resolved_ids),
+            request_id=ctx.request_id,
+            method=ctx.method,
+        )
+    except Exception:
+        logger.exception("manage_notes(reorder): transaction failed")
+        return {"ok": False, "output": "Could not confirm note reorder. Refresh the notes before retrying."}
+    if not reordered:
+        return {
+            "ok": False,
+            "output": "Could not reorder notes: IDs must be unique and current, with the "
+            "session pad first and pinned tabs before ordinary tabs.",
+        }
+    return {"ok": True, "output": f"Reordered {len(resolved_ids)} notes."}
 
-    return {"ok": reorder_ok, "output": f"Reordered {len(resolved_ids)} notes." if reorder_ok else "Some notes could not be reordered."}
 
 register_note_handler("manage_notes", handle)

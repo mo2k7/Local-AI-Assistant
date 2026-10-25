@@ -90,15 +90,25 @@ final class AXTestWindow {
 
     /// This window's AX element, found by title among the test process's windows.
     func axWindow() -> AXUIElement? {
-        let app = AXUIElementCreateApplication(getpid())
-        var raw: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &raw) == .success,
-              let windows = raw as? [AXUIElement] else { return nil }
-        return windows.first { element in
-            var t: CFTypeRef?
-            AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &t)
-            return (t as? String) == title
-        }
+        // Cold SwiftPM/AppKit accessibility registration can take several seconds.
+        // Pump only this test process's run loop until AX exposes the real fixture;
+        // never activate it or substitute a fake element. Assertions retain their
+        // original traversal budgets after this bounded fixture-readiness wait.
+        let deadline = Date().addingTimeInterval(15)
+        repeat {
+            let app = AXUIElementCreateApplication(getpid())
+            var raw: CFTypeRef?
+            if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &raw) == .success,
+               let windows = raw as? [AXUIElement] {
+                if let found = windows.first(where: { element in
+                    var t: CFTypeRef?
+                    AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &t)
+                    return (t as? String) == title
+                }) { return found }
+            }
+            _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        } while Date() < deadline
+        return nil
     }
 
     func close() { window.orderOut(nil); window.close() }

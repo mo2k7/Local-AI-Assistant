@@ -4358,6 +4358,9 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// The call an owner-approval card interrupted, resumed by the decision's update.
+    private var toolCallInterruptedByApproval: ToolCall?
+
     private func handleToolCallUpdate(_ incomingToolCall: ToolCall) {
         if shouldSuppressToolCallCard(incomingToolCall) {
             if currentToolCall?.name == incomingToolCall.name {
@@ -4374,11 +4377,11 @@ final class AppState: ObservableObject {
             normalizedIncoming.result = ToolResultFormatter.normalizeContent(result)
         }
 
-        if let current = currentToolCall {
-            currentToolCall = current.merged(with: normalizedIncoming)
-        } else {
-            currentToolCall = normalizedIncoming
-        }
+        // One identity per call, across an approval card in the middle (ToolCallContinuity).
+        let resolution = ToolCallContinuity.resolve(
+            current: currentToolCall, interrupted: toolCallInterruptedByApproval, incoming: normalizedIncoming)
+        currentToolCall = resolution.call
+        toolCallInterruptedByApproval = resolution.interrupted
 
         // Tools whose PENDING card means the backend is blocked on tool.confirm.
         // request_permission is the model's T1+ attestation (answered by the

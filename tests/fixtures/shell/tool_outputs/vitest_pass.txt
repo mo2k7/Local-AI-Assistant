@@ -1,0 +1,10 @@
+
+ RUN  v5.0.5 /fixture/vitest_pass
+
+ ✓ example.test.js > correct 1ms
+ ✓ example.test.js > wrong 0ms
+
+ Test Files  1 passed (1)
+      Tests  2 passed (2)
+   Start at  20:35:26
+   Duration  79ms (transform 51%, import 27%, worker 13%, tests 8%)

@@ -117,7 +117,7 @@ struct MainInputAreaView: View {
                 UIPasteboard.general.string
                 #endif
             },
-            openTerminal: { ShellState.shared.isDrawerOpen = true },
+            openTerminal: { AppNavigation.shared.openFullWindow(tab: .terminal) },
             noteFromReply: { done in
                 guard let reply = lastReply else { return }
                 appState.createNote(content: reply) { note in

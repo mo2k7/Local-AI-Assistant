@@ -72,6 +72,7 @@ class SecretPattern:
 # include those, and the rest of each finder repeats the pattern's own text
 # under the same (?i) flag.
 _ACCELERATORS: dict[str, tuple[str, str, str]] = {
+    "shell_proxy_token": ("b7dead04c3c514c1", "finder", r"aia-proxy-"),
     # \bMII... starts at "MII"; \bsk-ant-... at "sk-ant-"; and so on.
     "pem_body_line": ("3b343e3271a207f9", "finder", r"MII"),
     "anthropic_api_key": ("c5c405d6b92089bb", "finder", r"sk-ant-"),

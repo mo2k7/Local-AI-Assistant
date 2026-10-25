@@ -1,0 +1,5 @@
+xcrun: error: couldn't create cache file '/var/folders/n5/tv_w_zb52gz329ln2100xynh0000gn/T/xcrun_db-8GcGWGKF' (errno=Operation not permitted)
+example.c:1:25: error: use of undeclared identifier 'missing_symbol'
+    1 | int main(void) { return missing_symbol; }
+      |                         ^~~~~~~~~~~~~~
+1 error generated.

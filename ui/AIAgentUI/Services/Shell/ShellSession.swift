@@ -20,6 +20,7 @@ struct ShellRunRequest: Sendable {
     /// Wire `env_overrides` (S4b hook): set for this one run, winning over the
     /// session environment. Not used by a privileged run.
     var envOverrides: [String: String] = [:]
+    var networkProxyPort: Int? = nil
     /// Wire `git_argv` (Ruling 77f): the one kind of run that may create a `.git`,
     /// a plain `git init`/`git clone` run as argv (no shell). Empty: a normal run.
     var gitArgv: [String] = []
@@ -28,6 +29,9 @@ struct ShellRunRequest: Sendable {
     /// selectors. Any other caller (computer use's latch-approved runs) keeps the
     /// latch's stricter rule (`ShellApprovalLatch.isAcceptableCommand`).
     var sharedTextRule = false
+    /// Internal log read: retain this session's pinned descriptor for the entire run.
+    /// This adds no filesystem/network privilege and fails if the log expired.
+    var logReadJobId: String? = nil
 }
 
 struct ShellRunResult: Sendable, Equatable {
@@ -57,6 +61,10 @@ struct ShellRunResult: Sendable, Equatable {
     /// Bytes not in `modelOutput`: past the cap, plus a dropped incomplete last
     /// line (`shell.done.output_truncated_bytes`).
     var modelOutputTruncatedBytes: Int = 0
+    /// Redacted wire selection removed non-contiguous source text. Section filters
+    /// must fail closed, since an identifying header might be among the gaps.
+    var modelOutputHasGaps: Bool = false
+    var modelOutputOmittedBytes: Int = 0
     /// The signal that ended the shell (B-M5); nil when it exited normally.
     var signal: Int32? = nil
     /// Ruling 77e: new `.git` folders this run created that failed the post-run
@@ -67,6 +75,8 @@ struct ShellRunResult: Sendable, Equatable {
     var backgroundExited: Bool = false
     /// Ruling 82f: where a background run's output goes (set for every background run).
     var logPath: String? = nil
+    var logDevice: Int64? = nil
+    var logInode: UInt64? = nil
 }
 
 /// One chat's shell. Rulings 56 / 62a: NOT a persistent bash — each command
@@ -78,9 +88,9 @@ struct ShellRunResult: Sendable, Equatable {
 ///
 /// Ruling 62a: there is NO in-band end marker. The run ends when the bash
 /// process EXITS (its exit status comes from `waitpid`, which a command can't
-/// forge); background jobs are discovered from the OS (the live members of the
-/// run's process group after the shell exits), never from text the command
-/// printed; and the post-command cwd + exports are returned over an app-private
+/// forge); background jobs remain owned direct children, with status observed through
+/// waitpid, never from text the command printed; and the post-command cwd + exports
+/// are returned over an app-private
 /// pipe (fd 3) written by an EXIT trap. A command can tamper with that report,
 /// but it only steers the NEXT command's cwd/env, which are re-validated: a
 /// malformed, oversized or missing report, or one naming a directory that no
@@ -104,22 +114,24 @@ struct ShellRunResult: Sendable, Equatable {
 ///   from the session's FIXED clean environment plus the cwd only — NO exported
 ///   variables are carried in, so nothing the model set earlier can steer it.
 ///   Ruling 62d: only its (validated) cwd is carried back, never its exports.
-/// - The environment is exactly PATH, HOME, TMPDIR, LANG and TERM=dumb, plus
+/// - The environment is PATH, HOME, TMPDIR, LANG and TERM=dumb, fixed native
+///   home/temp overrides (CFFIXED_USER_HOME, DIRHELPER_USER_DIR_SUFFIX), plus
 ///   the non-interactive / git hardening (PAGER, NO_COLOR, GIT_*), set fresh for
 ///   each `bash -c`; functions, aliases and shell options never carry (new
 ///   process each time), so nothing a prior command left can hijack the next.
-/// - Output is capped at `outputCap` bytes per run (the rest is counted). The
-///   model's text (`ShellRunResult.modelOutput`) is one redaction pass over the
-///   raw output (Ruling 62h); the drawer stream is a best-effort, fail-closed
-///   live view (`RunCollector`).
+/// - The drawer streams into a bounded UI window. Independent model capture keeps up
+///   to `modelCaptureCap` (head and rolling tail), redacting contiguous text once and
+///   overflow fragments independently (Rulings 62h/82c),
+///   then selects diagnostics into the bounded wire payload. Raw capture loss
+///   and selection omissions are reported separately. The drawer is a
+///   best-effort, fail-closed live view (`RunCollector`).
 /// - A timeout or Stop sends SIGTERM to the shell's group and to descendants
 ///   that left it, SIGKILL after `graceSeconds`; the next command runs in the
 ///   carried cwd (or a fallback if it is gone).
 /// - A password or confirmation prompt left waiting stops the run.
-/// - Background runs leave their work in the shell's own process group; the app
-///   discovers it from the OS after the shell exits and tracks it in
-///   `backgroundJobs` (group verified against recorded identities before any
-///   signal — Ruling 62g); `terminate()` kills them all.
+/// - Background runs retain an owned child and its process group in
+///   `backgroundJobs`; waitpid supplies the exit/signal status. Stop and
+///   `terminate()` kill and reap them, retaining identity until the final signal.
 /// - A privileged (`sudo -k …`) run goes through `runPrivileged`: it is an
 ///   argv (not a shell string) exec'd OUTSIDE the sandbox on its own pty.
 ///
@@ -151,6 +163,9 @@ actor ShellSession {
     private let basePath: String
     private let graceSeconds: TimeInterval
     private let outputCap: Int
+    private let modelCaptureCap: Int
+    static let defaultModelCaptureCap = 32 * 1_048_576
+    static let modelWireCap = 4_000_000
     private let disclaim: DisclaimedSpawn.Disclaim
     /// Test seam (Ruling 47): the program the privileged argv is exec'd as.
     /// Production is `/usr/bin/sudo`; a test substitutes a harmless stand-in
@@ -159,6 +174,8 @@ actor ShellSession {
     private let sessionDir: URL
     private let controlDir: URL
     private let tempDir: URL
+    private let nativeTempSuffix: String?
+    private let sdkRoot: String?
     private let externalDiffScript: URL
     /// Ruling 77b: an EMPTY template folder (in the never-writable control
     /// folder) for `git init` / `clone`, so they copy no hooks or info files —
@@ -183,7 +200,7 @@ actor ShellSession {
     /// (bounded). Such a run never starts.
     private var pendingStops: [String] = []
     static let maxPendingStops = 256
-    /// S4b test seam: runs after a background run's shell has exited and before
+    /// S4b test seam: runs after a background child has spawned and before
     /// its job is registered (the window a late stop can land in). Nil in
     /// production.
     private var backgroundExitHook: (@Sendable (String) async -> Void)?
@@ -198,7 +215,8 @@ actor ShellSession {
     init(sessionId: String, allowedRoots: [URL], home: URL, path: String,
          hardDeniedWrites: [URL] = [],
          tempRoot: URL = FileManager.default.temporaryDirectory, graceSeconds: TimeInterval = 2,
-         outputCap: Int = ShellSession.modelOutputBudget, disclaim: @escaping DisclaimedSpawn.Disclaim = DisclaimedSpawn.systemDisclaim,
+         outputCap: Int = 1_048_576, modelCaptureCap: Int? = nil,
+         disclaim: @escaping DisclaimedSpawn.Disclaim = DisclaimedSpawn.systemDisclaim,
          privilegedProgram: String = "/usr/bin/sudo") {
         self.privilegedProgram = privilegedProgram
         self.sessionId = sessionId
@@ -206,8 +224,10 @@ actor ShellSession {
         self.hardDeniedWrites = hardDeniedWrites
         self.home = home
         self.basePath = path
+        self.sdkRoot = Self.xcodeSDKRoot(path: path)
         self.graceSeconds = graceSeconds
         self.outputCap = outputCap
+        self.modelCaptureCap = modelCaptureCap ?? Self.defaultModelCaptureCap
         self.disclaim = disclaim
         let safeId = String(sessionId.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : "-" }
             .prefix(40))
@@ -222,6 +242,7 @@ actor ShellSession {
         }
         fm.createFile(atPath: externalDiffScript.path, contents: Data(Self.externalDiffSource.utf8),
                       attributes: [.posixPermissions: 0o500])
+        nativeTempSuffix = Self.nativeTemporarySuffix(for: tempDir)
         lastCwd = fm.fileExists(atPath: home.path) ? home.path : (allowedRoots.first?.path ?? "/")
         startDir = lastCwd
     }
@@ -235,6 +256,9 @@ actor ShellSession {
                            stopped: false, refused: message, truncatedBytes: 0)
         }
         if terminated { return refuse("The shell session has ended.") }
+        guard nativeTempSuffix != nil else {
+            return refuse("The shell cannot map its private temporary directory to the native macOS temporary root; nothing was run.")
+        }
         if let index = pendingStops.firstIndex(of: r.runId) {
             pendingStops.remove(at: index)
             return ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: lastCwd, timedOut: false,
@@ -260,10 +284,31 @@ actor ShellSession {
         guard activeRunId == nil else {
             return refuse("Another command is still running in this shell; try again in a few seconds.")
         }
+        guard ShellNetworkScope.valid(port: r.networkProxyPort, environment: r.envOverrides,
+                                      network: r.allowNetwork, privileged: r.privileged, allowOpen: r.allowOpen) else {
+            return refuse(ShellNetworkScope.refusal)
+        }
+        do { try ShellToolCaches.prepare(home: home) }
+        catch {
+            return refuse("The shell tool cache is unsafe or unavailable. Its home/Library/Caches path must contain only owned directories without group/other writes, and com.aiagent.shell must have mode 0700; nothing was run.")
+        }
         // Ruling 77f: a grant must not outlive its run (no background job holds one).
         if r.background, !r.extraWritePaths.isEmpty || !r.gitArgv.isEmpty {
             return refuse(Self.backgroundGrantRefusal)
         }
+        var logReadPin: JobLog?
+        if let jobId = r.logReadJobId {
+            guard !r.background, !r.privileged, r.gitArgv.isEmpty, r.extraWritePaths.isEmpty,
+                  !r.allowNetwork, !r.allowOpen, r.envOverrides.isEmpty else {
+                return refuse("A job log read must be an ordinary sandboxed read-only run.")
+            }
+            guard let log = jobLogs[jobId], log.isIntact else {
+                return refuse("The job log has expired or was replaced; nothing was read.")
+            }
+            logReadPin = log
+        }
+        defer { withExtendedLifetime(logReadPin) {} }
+
         if !r.gitArgv.isEmpty {
             activeRunId = r.runId
             stopRequested = false
@@ -333,6 +378,9 @@ actor ShellSession {
         // it only through the fd it keeps, after checking the path is still that file.
         var jobLog: JobLog?
         if r.background {
+            guard backgroundJobs.list().count < 50 else {
+                return refuse("This chat already has 50 live background jobs; stop one before starting another.")
+            }
             guard let log = JobLog.create(at: logURL(for: r.runId).path) else {
                 return refuse("The background job's log file could not be created; nothing was run.")
             }
@@ -340,7 +388,7 @@ actor ShellSession {
         }
         guard let report = StateReportPipe() else { jobLog?.close(); return refuse("The shell could not start (pipe).") }
         let profile = profileMaker(extraWritePaths: resolvedExtra, allowNetwork: r.allowNetwork,
-                                   allowOpen: r.allowOpen)
+                                   allowOpen: r.allowOpen, networkProxyPort: r.networkProxyPort)
         let launched = ShellProcess.launch(script: script, environment: env, workingDirectory: cwd,
                                            childFd3: report.childFd, childFd4: jobLog?.fd, disclaim: disclaim,
                                            profile: profile)
@@ -356,66 +404,52 @@ actor ShellSession {
         case .failure(.spawn(let e)): report.cancel(); return refuse("The shell could not start (error \(e)).")
         }
 
+        if r.background {
+            // Keep the actual command shell as an owned child. Its exit status is
+            // waitpid metadata, never an in-band marker or an orphan's guessed status.
+            report.cancel()
+            if let hook = backgroundExitHook { await hook(r.runId) }
+            var job = BackgroundJobs.Job(
+                runId: r.runId, pid: process.pid, command: r.command, startedAt: started,
+                logPath: logURL(for: r.runId).path, identity: process.leaderIdentity,
+                leader: process.leaderIdentity)
+            job.cwd = cwd
+            backgroundJobs.adopt(job, process: process)
+            // Preserve early-failure reporting, using the owned child's real status.
+            for _ in 0..<Self.backgroundSettleSteps {
+                if backgroundJobs.job(runId: r.runId)?.running == false || stopRequested || terminated { break }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            if stopRequested || terminated {
+                await backgroundJobs.stop(runId: r.runId, grace: graceSeconds)
+                return ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: cwd,
+                                      timedOut: false, stopped: true, refused: nil, truncatedBytes: 0)
+            }
+            let ended = backgroundJobs.job(runId: r.runId)
+            let exited = ended?.running == false
+            return ShellRunResult(exitCode: exited ? ended?.exitCode : nil,
+                                  durationMs: Self.ms(since: started), cwd: cwd,
+                                  timedOut: false, stopped: false, refused: nil, truncatedBytes: 0,
+                                  backgroundPid: exited ? nil : process.pid, notice: notice,
+                                  modelOutput: exited ? jobLog?.tail(limit: Self.logTailBytes) ?? JobLog.replacedText : "",
+                                  signal: exited ? ended?.signal : nil, backgroundExited: exited,
+                                  logPath: jobLog?.path, logDevice: jobLog.map { Int64($0.device) },
+                                  logInode: jobLog.map { UInt64($0.inode) })
+        }
+
         let timeout = r.timeout.isFinite ? min(max(r.timeout, 0.1), Self.maxTimeout) : Self.maxTimeout
         let (end, collector) = await perform(in: process, timeout: timeout, runId: r.runId,
                                              cap: outputCap, forward: onOutput, capture: false, detectPrompts: true)
-
         var exitCode: Int32?
         var signal: Int32?
-        var backgroundPid: Int32?
-        var backgroundExited = false
-        var stoppedAfterLaunch = false
         var newCwd = cwd
-        if r.background, end == .exited {
-            // F1 / Ruling 62a: the job is discovered from the OS, never from text
-            // the command printed. Reap the shell WITHOUT killing its group, then
-            // register the live group members that outlived it (its own process
-            // group — the backgrounded subshell shares it).
-            let status = await process.reapOnly()
+        if end != .exited { newCwd = ProcessTree.workingDirectory(of: process.pid) ?? cwd }
+        let status = await process.terminate(grace: end == .exited ? 0 : graceSeconds,
+                                             keepGroups: backgroundJobs.groupIds)
+        if end == .exited {
             exitCode = status.flatMap(ShellProcess.exitCode(fromWaitStatus:))
-            signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
-            if let hook = backgroundExitHook { await hook(r.runId) }
-            var members = ProcessTree.liveGroupMembers(pgid: process.pid, excluding: process.pid)
-            // Ruling 82f: give a job that fails at once (a typo, a missing program) a
-            // moment to end, so it is reported as exited rather than as started.
-            var settle = 0
-            while !members.isEmpty, settle < Self.backgroundSettleSteps {
-                try? await Task.sleep(nanoseconds: 50_000_000)
-                settle += 1
-                members = ProcessTree.liveGroupMembers(pgid: process.pid, excluding: process.pid)
-            }
-            if members.isEmpty, !stopRequested {
-                backgroundExited = true
-                exitCode = jobExitCode(runId: r.runId)
-                signal = nil
-            }
-            if let rep = members.first {
-                backgroundPid = rep.pid
-                // Ruling 62g: record the shell's identity (taken at launch,
-                // before the reap) and every member, so a later signal can
-                // prove the group is still this job's.
-                backgroundJobs.add(BackgroundJobs.Job(
-                    runId: r.runId, pid: rep.pid, pgid: process.pid, command: r.command, startedAt: started,
-                    logPath: logURL(for: r.runId).path, identity: rep, leader: process.leaderIdentity),
-                    members: members)
-                // S4b hook (M-1): a stop that came in once the shell had
-                // already exited (so it couldn't end the run) kills the job now.
-                if stopRequested {
-                    await backgroundJobs.stop(runId: r.runId, grace: graceSeconds)
-                    backgroundPid = nil
-                    stoppedAfterLaunch = true
-                }
-            }
-        } else {
-            if end != .exited { newCwd = ProcessTree.workingDirectory(of: process.pid) ?? cwd }
-            let status = await process.terminate(grace: end == .exited ? 0 : graceSeconds,
-                                                 keepGroups: backgroundJobs.groupIds)
-            if end == .exited {
-                exitCode = status.flatMap(ShellProcess.exitCode(fromWaitStatus:))
-            }
-            // Ruling 76g: a timed-out or stopped run reports the signal that ended it.
-            signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
         }
+        signal = status.flatMap(ShellProcess.signal(fromWaitStatus:))
 
         // Adopt the post-command cwd + exports only from a well-formed report
         // whose cwd still exists; otherwise keep the previous cwd/env (a forged,
@@ -427,7 +461,7 @@ actor ShellSession {
         }
         lastCwd = newCwd
 
-        var modelOutput = collector.modelOutput
+        let modelOutput = collector.modelOutput
         // Ruling 78h: pending rebase/cherry-pick exec lines: a fixed warning for the model,
         // the lines themselves in the drawer only.
         var execWarning: String?
@@ -435,24 +469,18 @@ actor ShellSession {
             execWarning = Self.rebaseExecWarning
             onOutput("\n[" + Self.rebaseExecWarning + "]\n" + pending)
         }
-        if backgroundExited {
-            modelOutput += jobLogs[r.runId]?.tail(limit: Self.logTailBytes) ?? JobLog.replacedText
-            dropJobLog(r.runId)
-        }
         let hint = [Self.commandHint(output: modelOutput, command: r.command, cwd: newCwd, home: home,
-                                     exitCode: exitCode), execWarning].compactMap { $0 }.joined(separator: "\n")
-        var result = ShellRunResult(exitCode: exitCode, durationMs: Self.ms(since: started), cwd: newCwd,
-                                    timedOut: end == .timeout, stopped: end == .stopped || stoppedAfterLaunch,
+                                     exitCode: exitCode), execWarning,
+                    r.networkProxyPort != nil && exitCode != 0 ? ShellNetworkScope.hint : nil].compactMap { $0 }.joined(separator: "\n")
+        return ShellRunResult(exitCode: exitCode, durationMs: Self.ms(since: started), cwd: newCwd,
+                                    timedOut: end == .timeout, stopped: end == .stopped,
                                     refused: end == .prompt ? Self.promptRefusal : nil,
                                     truncatedBytes: collector.truncated, hint: hint.isEmpty ? nil : hint,
-                                    resolvedExtraWritePaths: resolvedExtra.map(\.path), backgroundPid: backgroundPid,
+                                    resolvedExtraWritePaths: resolvedExtra.map(\.path),
                                     notice: notice, modelOutput: modelOutput,
-                                    modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes, signal: signal)
-        if r.background {
-            result.backgroundExited = backgroundExited
-            result.logPath = logURL(for: r.runId).path
-        }
-        return result
+                                    modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes,
+                                    modelOutputHasGaps: collector.modelOutputHasGaps,
+                                    modelOutputOmittedBytes: collector.modelOutputOmittedBytes, signal: signal)
     }
 
     /// Ruling 78h: the fixed, model-visible warning.
@@ -511,11 +539,9 @@ actor ShellSession {
     /// Ruling 82f: how much of a job's log end is shown when it exited at once.
     static let logTailBytes = 16_384
 
-    /// Ruling 82f: the exit status a background job's subshell wrote when it ended (its
-    /// status file; a command can forge it, but it is informational only), or nil.
+    /// The owned background child's actual waitpid exit status, or nil.
     nonisolated func jobExitCode(runId: String) -> Int32? {
-        guard let data = Self.readRegularFile(statusURL(for: runId).path, limit: 16) else { return nil }
-        return Int32(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+        backgroundJobs.job(runId: runId)?.exitCode
     }
 
     /// Ruling 82f: the app-held logs of this session's background jobs (bounded).
@@ -526,7 +552,10 @@ actor ShellSession {
     private func keepJobLog(_ log: JobLog, runId: String) {
         jobLogs[runId] = log
         jobLogOrder.append(runId)
-        while jobLogOrder.count > Self.maxHeldJobLogs { dropJobLog(jobLogOrder[0]) }
+        while jobLogOrder.count > Self.maxHeldJobLogs,
+              let ended = jobLogOrder.first(where: { $0 != runId && backgroundJobs.job(runId: $0)?.running != true }) {
+            dropJobLog(ended)
+        }
     }
 
     /// M4: job logs are capped at `jobLogCap` with two-file rotation (`<log>.1` holds the
@@ -542,7 +571,8 @@ actor ShellSession {
     }
 
     private func dropJobLog(_ runId: String) {
-        jobLogs.removeValue(forKey: runId)?.close()
+        // A current read may still hold this descriptor. Last-owner deinit closes it.
+        jobLogs.removeValue(forKey: runId)
         jobLogOrder.removeAll { $0 == runId }
     }
 
@@ -559,10 +589,6 @@ actor ShellSession {
         var buffer = [UInt8](repeating: 0, count: max(0, min(limit, Int(st.st_size))))
         let n = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
         return n >= 0 ? Array(buffer.prefix(n)) : nil
-    }
-
-    private static func readRegularFile(_ path: String, limit: Int) -> Data? {
-        readUntouchedFile(path, limit: limit).map { Data($0) }
     }
 
     /// S4b hook: `env_overrides` are for their one run. A variable the report
@@ -634,14 +660,15 @@ actor ShellSession {
     /// The sandbox profile builder for a run.
     private func profileMaker(extraWritePaths: [URL], allowNetwork: Bool,
                               allowOpen: Bool, gitCreation: URL? = nil,
-                              gitConfigWrites: [URL] = []) -> (String) -> String {
+                              gitConfigWrites: [URL] = [], networkProxyPort: Int? = nil) -> (String) -> String {
         let (roots, home, temp, control) = (allowedRoots, self.home, tempDir, controlDir)
         let denied = hardDeniedWrites + [control]
         return { tty in
             SandboxProfile.make(writeRoots: roots, deniedWrites: SandboxProfile.defaultDeniedWrites(home: home),
                                 extraWritePaths: extraWritePaths, allowNetwork: allowNetwork, allowOpen: allowOpen,
                                 tempDirectory: temp, ttyPath: tty, hardDeniedWrites: denied,
-                                gitCreation: gitCreation, gitConfigWrites: gitConfigWrites)
+                                gitCreation: gitCreation, gitConfigWrites: gitConfigWrites,
+                                toolCacheRoot: ShellToolCaches.root(home: home), networkProxyPort: networkProxyPort)
         }
     }
 
@@ -663,9 +690,8 @@ actor ShellSession {
     /// EXIT trap writes the post-command cwd + exports to the app-private fd 3,
     /// then the command runs. The run ends when this bash process EXITS; its
     /// exit status comes from `waitpid`, so the command can't forge it. A
-    /// background command is launched into THIS shell's process group (so the
-    /// app can find it from the OS after the shell exits — F1) with fd 3 closed
-    /// so it never holds the report pipe open.
+    /// background command runs in this owned child with stdout/stderr redirected
+    /// to its log and fd 3 closed; it never updates the chat's cwd or exports.
     private func framedScript(_ r: ShellRunRequest) -> String {
         // The report: a magic header, then `NAME=VALUE\0` for every exported
         // variable (the cwd is `PWD`) — all on fd 3. Written by the EXIT trap so
@@ -676,14 +702,8 @@ actor ShellSession {
         let report = "{ builtin printf '\(Self.reportMagic)\\0'; /usr/bin/env -0; } >&3 2>/dev/null"
         let trap = "trap \(Self.quoted(report)) EXIT\n"
         if r.background {
-            // Ruling 82f: the job's subshell writes its exit status to its status file
-            // when it ends (informational: the next `shell.jobs` carries it).
-            let status = Self.quoted(statusURL(for: r.runId).path)
-            return Self.startupScript + "\n" + trap
-                + "__aia_c=\(Self.quoted(r.command))\n"
-                + "( trap \"builtin printf %d \\$? > \(status)\" EXIT; trap '' HUP; eval \"$__aia_c\" ) </dev/null "
-                + ">&4 2>&1 3>&- 4>&- &\n"
-                + "unset __aia_c\n"
+            return "exec </dev/null >&4 2>&1 3>&- 4>&-\n"
+                + Self.startupScript + "\n" + r.command + "\n"
         }
         return Self.startupScript + "\n" + trap + r.command + "\n"
     }
@@ -766,15 +786,15 @@ actor ShellSession {
                        // Ruling 77e: names an archive / sync tool reads as options or a program.
                        "RSH", "OPT"]
         where u.hasSuffix(suffix) { return false }
-        if u.contains("_CONFIG") || u.contains("CONFIG_") { return false }
+        if u.contains("_CONFIG") || u.contains("CONFIG_") || u.contains("CACHE") { return false }
         for prefix in ["LD_", "DYLD_", "BASH", "ENV", "GIT_", "PYTHON", "PERL", "RUBY", "GEM_", "BUNDLE_",
-                       "NODE_", "NPM_", "YARN_", "PNPM_", "PIP_", "CARGO_", "RUSTUP_", "GO", "JAVA_", "JDK_",
+                       "NODE_", "NPM_", "YARN_", "PNPM_", "PIP_", "POETRY_", "HOMEBREW_", "CARGO_", "RUSTUP_", "GO", "JAVA_", "JDK_",
                        "MAVEN", "GRADLE", "CLASSPATH", "LESS", "PAGER", "MANPAGER", "EDITOR", "VISUAL", "XDG_",
                        "ZDOTDIR", "INPUTRC", "TERMINFO", "TERMCAP", "MAN", "MAKE", "CC", "CXX", "CPP", "CFLAGS",
                        "LDFLAGS", "SSL_", "CURL", "REQUESTS_", "HTTP", "HTTPS", "FTP", "ALL_PROXY", "NO_PROXY",
                        "SSH_", "GPG", "GNUPG", "TZ", "LC_", "LANG", "HOME", "TMPDIR", "PS1", "PS2", "PS3", "PS4",
                        "PROMPT", "IFS", "CDPATH", "GLOBIGNORE", "HIST", "SHELLOPTS", "BASHOPTS", "POSIXLY",
-                       "MALLOC", "OBJC_", "__CF", "CFFIXED", "DISPLAY", "LUA", "OPENSSL", "AUTH", "KUBE",
+                       "MALLOC", "OBJC_", "__CF", "CFFIXED", "DIRHELPER_", "DISPLAY", "LUA", "OPENSSL", "AUTH", "KUBE",
                        "AWS_SHARED", "AWS_CONFIG", "DOCKER_", "TERM",
                        // Ruling 62f (+ verifier B's list): tool / interpreter families.
                        "UV_", "TK_", "TCL_", "RUSTC", "RUST", "SWIFT", "VIM", "EXINIT", "GVIM", "EMACS", "CMAKE",
@@ -850,6 +870,7 @@ actor ShellSession {
         for denied in deniedResolvedPaths() {
             let d = Self.normalise(denied)
             if SandboxProfile.isInsideLibraryCarveOut(r, deniedRoot: d) { continue }
+            if SandboxProfile.isInsideToolCache(r, deniedRoot: d) { continue }
             if r.hasPrefix(d + "/") { return .failure("approved path resolves into a protected folder") }
         }
         // Ruling 77: a folder grant is a subtree grant: never one that is or
@@ -1540,9 +1561,10 @@ actor ShellSession {
         let profile = profileMaker(extraWritePaths: resolvedExtra, allowNetwork: r.allowNetwork, allowOpen: false,
                                    gitCreation: gitDir,
                                    gitConfigWrites: configWrites.map {
-                                       URL(fileURLWithPath: SandboxProfile.canonicalPath($0.path) ?? $0.path) })
+                                       URL(fileURLWithPath: SandboxProfile.canonicalPath($0.path) ?? $0.path) },
+                                   networkProxyPort: r.networkProxyPort)
         let launched = ShellProcess.launchSandboxedArgv(arguments: arguments,
-                                                         environment: commandEnvironment(elevated: true),
+                                                         environment: commandEnvironment(elevated: true).merging(r.envOverrides) { _, override in override },
                                                          workingDirectory: runCwd, disclaim: disclaim, profile: profile)
         let process: ShellProcess
         switch launched {
@@ -1586,9 +1608,12 @@ actor ShellSession {
                               timedOut: end == .timeout, stopped: end == .stopped,
                               refused: refusedAfter ?? (end == .prompt ? Self.promptRefusal : nil),
                               truncatedBytes: collector.truncated,
+                              hint: r.networkProxyPort != nil && exitCode != 0 ? ShellNetworkScope.hint : nil,
                               resolvedExtraWritePaths: resolvedExtra.map(\.path), notice: notice,
                               modelOutput: collector.modelOutput,
-                              modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes, signal: signal,
+                              modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes,
+                              modelOutputHasGaps: collector.modelOutputHasGaps,
+                              modelOutputOmittedBytes: collector.modelOutputOmittedBytes, signal: signal,
                               gitQuarantined: quarantined)
     }
 
@@ -1635,6 +1660,35 @@ actor ShellSession {
         if let ps = psHint(output: output, command: command, exitCode: exitCode) { return ps }
         return tccHint(output: output, command: command, cwd: cwd, home: home, exitCode: exitCode)
             ?? gitHint(output: output, command: command, exitCode: exitCode)
+            ?? swiftPMHint(output: output, command: command, exitCode: exitCode)
+    }
+
+    /// SwiftPM's manifest sandbox cannot be nested inside the terminal sandbox.
+    /// This is guidance only: no command is rewritten or automatically retried.
+    static func swiftPMHint(output: String, command: String, exitCode: Int32?) -> String? {
+        guard let exitCode, exitCode != 0 else { return nil }
+        let nestedSandbox = output.contains("sandbox_apply: Operation not permitted")
+        let linkerEnvironment = output.contains("error: permissionDenied") && output.contains("error: Ld ")
+            && output.contains("swiftc") && output.contains(" -emit-executable ")
+        guard nestedSandbox || linkerEnvironment else { return nil }
+        for segment in command.split(whereSeparator: { "|;&\n".contains($0) }) {
+            let words = segment.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            guard words.count >= 2, words[0].split(separator: "/").last == "swift",
+                  ["build", "test", "package", "run"].contains(String(words[1])) else { continue }
+            if linkerEnvironment {
+                return "Swift Build's linker can fail here when its subprocess environment drops the shell's "
+                    + "temporary-directory mapping. Keep the terminal sandbox enabled and select a compatible "
+                    + "build configuration explicitly (SwiftPM --build-system native, when supported, with "
+                    + "project-local caches and --disable-sandbox for the inner manifest sandbox). The command "
+                    + "was not retried and its failure is unchanged."
+            }
+            return "SwiftPM cannot apply its nested manifest sandbox here. Use explicit project-local "
+                + "--scratch-path, --cache-path, --config-path and --security-path, project-local "
+                + "SWIFTPM_MODULECACHE_OVERRIDE and CLANG_MODULE_CACHE_PATH, and --disable-sandbox "
+                + "for SwiftPM's inner sandbox. The terminal sandbox remains enabled; this does not grant "
+                + "network or access to other folders."
+        }
+        return nil
     }
 
     static let gitHintText = "The sandbox lets commands write only a repository's ordinary git data inside .git "
@@ -1678,13 +1732,56 @@ actor ShellSession {
 
     private enum Outcome<T> { case success(T), failure(String) }
 
+    /// Direct Xcode compiler binaries need the matching SDK which an xcrun shim
+    /// normally supplies. Resolve it from the fixed, validated base PATH once; do
+    /// not run xcrun, read owner configuration, or carry a model-supplied SDKROOT.
+    private static func xcodeSDKRoot(path: String) -> String? {
+        let suffix = "/Toolchains/XcodeDefault.xctoolchain/usr/bin"
+        for entry in path.split(separator: ":") where entry.hasSuffix(suffix) {
+            let developer = URL(fileURLWithPath: String(entry.dropLast(suffix.count)))
+            let sdk = developer.appendingPathComponent("Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk")
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: sdk.path, isDirectory: &isDirectory),
+                  isDirectory.boolValue else { return nil }
+            return SandboxProfile.canonicalPath(sdk.path)
+        }
+        return nil
+    }
+
+    /// Foundation uses the Darwin temp root plus a native suffix, not TMPDIR.
+    /// Direct that native lookup into the SAME private directory the sandbox already
+    /// allows. Never grant the login user's shared temp root. The suffix is trusted
+    /// session state; a carried export cannot replace it.
+    private static func nativeTemporarySuffix(for directory: URL) -> String? {
+        let length = confstr(_CS_DARWIN_USER_TEMP_DIR, nil, 0)
+        guard length > 1, length <= 4096 else { return nil }
+        var buffer = [CChar](repeating: 0, count: length)
+        guard confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, length) == length else { return nil }
+        let root = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        guard let base = SandboxProfile.canonicalPath(root),
+              let target = SandboxProfile.canonicalPath(directory.path),
+              target.hasPrefix(base + "/") else { return nil }
+        let relative = String(target.dropFirst(base.count + 1))
+        // confstr returns the unsuffixed Darwin root even when the app itself
+        // has a DIRHELPER_USER_DIR_SUFFIX. The canonical relative path already
+        // includes any such parent prefix; never append it twice.
+        return relative + "/"
+    }
+
     /// The shell's whole environment (nothing is inherited from the app).
     private nonisolated var environment: [String: String] {
         var env = ["PATH": basePath,
                    "HOME": home.path,
+                   // Foundation otherwise resolves the login user's real home even
+                   // when HOME points at this isolated session's home.
+                   "CFFIXED_USER_HOME": home.path,
+                   "__CFPREFERENCES_AVOID_DAEMON": "1",
                    "TMPDIR": tempDir.path + "/",
                    "LANG": ProcessInfo.processInfo.environment["LANG"].flatMap { $0.isEmpty ? nil : $0 } ?? "en_US.UTF-8",
                    "TERM": "dumb"]
+        env["DIRHELPER_USER_DIR_SUFFIX"] = nativeTempSuffix
+        env["SDKROOT"] = sdkRoot
+        env.merge(ShellToolCaches.environment(home: home)) { _, fixed in fixed }
         env.merge(Self.nonInteractiveEnvironment(externalDiff: externalDiffScript.path)) { _, new in new }
         env["GIT_TEMPLATE_DIR"] = gitTemplateDir.path          // wins over init.templateDir config
         return env
@@ -1759,14 +1856,21 @@ actor ShellSession {
         let box = CollectorBox()
         let end: RunCollector.End = await withTaskCancellationHandler {
             await withCheckedContinuation { (cont: CheckedContinuation<RunCollector.End, Never>) in
-                let collector = RunCollector(cap: cap, forward: forward, capture: capture,
+                let collector = RunCollector(cap: cap,
+                                             modelCaptureCap: runId == nil ? cap : modelCaptureCap,
+                                             wireCap: runId == nil ? nil : Self.modelWireCap,
+                                             forward: forward, capture: capture,
                                              detectPrompts: detectPrompts, queue: process.queue) { end in
                     cont.resume(returning: end)
                 }
                 box.collector = collector
                 if let runId { active = (runId, process, collector) }
                 process.attach(collector)
-                process.queue.asyncAfter(deadline: .now() + timeout) { collector.finish(.timeout) }
+                // Active runs are owned by the process, box and session. A finished
+                // run must not retain its raw/model output until this deadline.
+                process.queue.asyncAfter(deadline: .now() + timeout) { [weak collector] in
+                    collector?.finish(.timeout)
+                }
             }
         } onCancel: {
             if let collector = box.collector { process.queue.async { collector.finish(.stopped) } }
@@ -1816,7 +1920,9 @@ actor ShellSession {
                            timedOut: end == .timeout, stopped: end == .stopped,
                            refused: end == .prompt ? Self.sudoPasswordRefusal : nil, truncatedBytes: truncated,
                            modelOutput: collector?.modelOutput ?? "",
-                           modelOutputTruncatedBytes: collector?.modelOutputTruncatedBytes ?? 0, signal: signal)
+                           modelOutputTruncatedBytes: collector?.modelOutputTruncatedBytes ?? 0,
+                           modelOutputHasGaps: collector?.modelOutputHasGaps ?? false,
+                           modelOutputOmittedBytes: collector?.modelOutputOmittedBytes ?? 0, signal: signal)
         }
         let cwd = lastCwd
         func refuse(_ message: String) -> ShellRunResult {
@@ -1878,11 +1984,6 @@ actor ShellSession {
         tempDir.appendingPathComponent("job-\(Self.safeJobName(runId)).log")
     }
 
-    /// Ruling 82f: where a background job's subshell writes its exit status.
-    private nonisolated func statusURL(for runId: String) -> URL {
-        tempDir.appendingPathComponent("job-\(Self.safeJobName(runId)).status")
-    }
-
     private static func safeJobName(_ runId: String) -> String {
         String(runId.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : "-" }.prefix(64))
     }
@@ -1905,38 +2006,46 @@ final class StateReportPipe: @unchecked Sendable {
 
     private let readEnd: Int32
     private var writeEnd: Int32
+    private let readerQueue: DispatchQueue
+    private let source: DispatchSourceRead
     private let lock = NSLock()
     private var buffer = [UInt8]()
-    /// More than `readCap` arrived: the report is discarded (B-M1).
     private var overflowed = false
     private let done = DispatchSemaphore(value: 0)
     private var finished = false
 
-    init?() {
+    init?(readerQueue: DispatchQueue = DispatchQueue(label: "aiagent.shell.state-report")) {
         var fds: [Int32] = [0, 0]
         guard pipe(&fds) == 0 else { return nil }
         readEnd = fds[0]
         writeEnd = fds[1]
+        self.readerQueue = readerQueue
         _ = fcntl(readEnd, F_SETFD, FD_CLOEXEC)
         _ = fcntl(writeEnd, F_SETFD, FD_CLOEXEC)
-        let (fd, cap) = (readEnd, Self.readCap)
-        DispatchQueue.global().async { [weak self] in
-            var chunk = [UInt8](repeating: 0, count: 16_384)
-            while true {
-                let n = chunk.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
-                if n > 0 {
-                    self?.append(chunk[0..<n], cap: cap)
-                } else if n == 0 {
-                    break
-                } else if errno == EINTR {
-                    continue
-                } else {
-                    break
-                }
-            }
-            self?.done.signal()
+        _ = fcntl(readEnd, F_SETFL, fcntl(readEnd, F_GETFL) | O_NONBLOCK)
+        source = DispatchSource.makeReadSource(fileDescriptor: readEnd, queue: readerQueue)
+        let (fd, complete) = (readEnd, done)
+        // Only this cancellation handler closes the read fd, AFTER every queued
+        // reader has stopped. No cancelled reader can touch a reused descriptor.
+        source.setCancelHandler { close(fd); complete.signal() }
+        source.setEventHandler { [weak self] in self?.drain() }
+        source.resume()
+    }
+
+    private func drain() {
+        var chunk = [UInt8](repeating: 0, count: 16_384)
+        // Bounded work per dispatch turn even if a descendant keeps fd 3 open.
+        for _ in 0..<17 where !source.isCancelled {
+            let n = chunk.withUnsafeMutableBytes { Darwin.read(readEnd, $0.baseAddress, $0.count) }
+            if n > 0 { append(chunk[0..<n], cap: Self.readCap) }
+            else if n == 0 { source.cancel(); return }
+            else if errno == EINTR { continue }
+            else if errno == EAGAIN || errno == EWOULDBLOCK { return }
+            else { source.cancel(); return }
         }
     }
+
+    deinit { cancel() }
 
     /// The fd to hand the child as fd 3.
     var childFd: Int32 { writeEnd }
@@ -1963,6 +2072,8 @@ final class StateReportPipe: @unchecked Sendable {
         // Wait for EOF (the usual case); a lingering fd-3 holder (a double-forked
         // daemon) never closes it, so cap the wait and take what was buffered.
         _ = done.wait(timeout: .now() + 0.3)
+        // Drain already-written bytes even if a busy queue delayed its event.
+        readerQueue.sync { drain() }
         let (data, over) = lock.withLock { (buffer, overflowed) }
         cancel()
         return over ? nil : Self.parse(data)
@@ -1973,8 +2084,8 @@ final class StateReportPipe: @unchecked Sendable {
             if finished { return }
             finished = true
             if writeEnd >= 0 { close(writeEnd); writeEnd = -1 }
-            close(readEnd)
         }
+        source.cancel()
     }
 
     /// Parses `AIA1\0(<NAME>=<value>\0)*` (`/usr/bin/env -0` after the
@@ -2023,8 +2134,8 @@ final class JobLog: @unchecked Sendable {
 
     let path: String
     let fd: Int32
-    private let device: dev_t
-    private let inode: ino_t
+    let device: dev_t
+    let inode: ino_t
     private let lock = NSLock()
     private var closed = false
 
@@ -2034,6 +2145,8 @@ final class JobLog: @unchecked Sendable {
         self.device = device
         self.inode = inode
     }
+
+    deinit { close() }
 
     static func create(at path: String) -> JobLog? {
         let opened = open(path, O_RDWR | O_APPEND | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)

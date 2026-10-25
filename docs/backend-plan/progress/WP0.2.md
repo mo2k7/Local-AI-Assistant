@@ -1,11 +1,12 @@
 # WP0.2 — Shared sealed documents and purpose keys
 
-Status: **Verified; ready for integration.** Branch
+Status: **Done and integrated** into `codex/backend-plan` through `d17be12`.
+Verified implementation commit: `ebafe04`. Branch
 `codex/backend-p0-wp0.2-sealed-documents`, based on integration `8d3bb74` after
 the verified WP0.1/WP0.1b pair. No UI stub belongs to this WP. While the final
 backend run was executing, the owner merged infra-audit into main (`5008be3`).
-After integrating this verified WP, main must be merged into the integration
-branch and the full matrix repeated before another package starts.
+The subsequent main synchronization is recorded in `MAIN-SYNC-2026-10-25.md`;
+its full matrix must pass before another package starts.
 
 ## Implementation and adaptations
 

@@ -1,0 +1,497 @@
+{
+  "pytest_pass": {
+    "command": "/tools/python/.venv/bin/python -m pytest --color=no -c pytest.ini -v",
+    "exit_code": 0,
+    "raw_sha256": "0a75cc2f8f93955d75dad736bdb1c5e4c76ff2f788e59d472fc4c074b2490e6f",
+    "text_sha256": "a0cd8a8acd244561c158077141dd25c1b8d3834c76048c5017224c3cdcd7e666",
+    "files": {
+      "test_example.py": "def test_correct():\n    assert 1 + 1 == 2\n\ndef test_wrong():\n    assert 1 + 1 == 2\n",
+      "pytest.ini": "[pytest]\n"
+    },
+    "module_links": []
+  },
+  "pytest_quiet_pass": {
+    "command": "/tools/python/.venv/bin/python -m pytest --color=no -c pytest.ini -q",
+    "exit_code": 0,
+    "raw_sha256": "f9991bfc1c7ebd12bb16ce56e1cf3117618ca286795cd280e4f6ac597c67ff48",
+    "text_sha256": "f9991bfc1c7ebd12bb16ce56e1cf3117618ca286795cd280e4f6ac597c67ff48",
+    "files": {
+      "test_example.py": "def test_correct():\n    assert 1 + 1 == 2\n\ndef test_wrong():\n    assert 1 + 1 == 2\n",
+      "pytest.ini": "[pytest]\n"
+    },
+    "module_links": []
+  },
+  "pytest_xdist_pass": {
+    "command": "/tools/python/.venv/bin/python -m pytest --color=no -c pytest.ini -q -p xdist.plugin -n 2",
+    "exit_code": 0,
+    "raw_sha256": "d84d5a8af34bac1175b99b1812112b319068c9e7dfb205caba6de659eaa70e8c",
+    "text_sha256": "d84d5a8af34bac1175b99b1812112b319068c9e7dfb205caba6de659eaa70e8c",
+    "files": {
+      "test_example.py": "def test_correct():\n    assert 1 + 1 == 2\n\ndef test_wrong():\n    assert 1 + 1 == 2\n",
+      "pytest.ini": "[pytest]\n"
+    },
+    "module_links": []
+  },
+  "unittest_pass": {
+    "command": "/tools/python/.venv/bin/python -m unittest -v test_example",
+    "exit_code": 0,
+    "raw_sha256": "6e413d5fff3b4cbfdcfbf5b22b5479b9456ff935a6f61dee79c24fd6bfba23fd",
+    "text_sha256": "6e413d5fff3b4cbfdcfbf5b22b5479b9456ff935a6f61dee79c24fd6bfba23fd",
+    "files": {
+      "test_example.py": "import unittest\n\nclass Example(unittest.TestCase):\n    def test_correct(self):\n        self.assertEqual(1 + 1, 2)\n    def test_wrong(self):\n        self.assertEqual(1 + 1, 2)\n"
+    },
+    "module_links": []
+  },
+  "jest_pass": {
+    "command": "/tools/installed/node/bin/node /tools/js/node_modules/jest/bin/jest.js --runInBand --config '{\"testMatch\":[\"**/*.test.js\"],\"testEnvironment\":\"node\"}'",
+    "exit_code": 0,
+    "raw_sha256": "81730577853dc0a195d0c255246040e344f10c423cb293192bd38d3663dcb503",
+    "text_sha256": "81730577853dc0a195d0c255246040e344f10c423cb293192bd38d3663dcb503",
+    "files": {
+      "example.test.js": "test('correct', () => expect(1 + 1).toBe(2));\ntest('wrong', () => expect(1 + 1).toBe(2));\n"
+    },
+    "module_links": []
+  },
+  "vitest_pass": {
+    "command": "/tools/installed/node/bin/node /tools/js/node_modules/vitest/vitest.mjs run --pool=threads --maxWorkers=1 --reporter=verbose",
+    "exit_code": 0,
+    "raw_sha256": "b058690ea58d09a62d00ef1eca568623e0ef3217a328a366d73b6cb15812c690",
+    "text_sha256": "27dfcaecf01417b32878b962c27e2fa9295348afbae167e49dfa335262655d81",
+    "files": {
+      "example.test.js": "import { test, expect } from 'vitest';\ntest('correct', () => expect(1 + 1).toBe(2));\ntest('wrong', () => expect(1 + 1).toBe(2));\n"
+    },
+    "module_links": [
+      "vitest"
+    ]
+  },
+  "go_test_pass": {
+    "command": "/tools/installed/go/bin/go test -v ./...",
+    "exit_code": 0,
+    "raw_sha256": "1ea7547494183ba36e8ada21f9846b540ae12e70845c0c7f0dfd313a323a9c96",
+    "text_sha256": "d05253df114c74e0f27c138d40a55bad024347b800c11a6a105f9133df50b87b",
+    "files": {
+      "go.mod": "module fixture\n\ngo 1.24\n",
+      "example_test.go": "package fixture\nimport \"testing\"\nfunc TestCorrect(t *testing.T) { if 1+1 != 2 { t.Fatal(\"bad sum\") } }\nfunc TestWrong(t *testing.T) { if 1+1 != 2 { t.Fatal(\"wrong sum\") } }\n"
+    },
+    "module_links": []
+  },
+  "cargo_test_pass": {
+    "command": "/tools/installed/rust/bin/cargo test --offline",
+    "exit_code": 0,
+    "raw_sha256": "c122cf6b4be2b96f4d9c7cc638ad7a0ecc41089b8647e17065152be182a78cd5",
+    "text_sha256": "85bc17fc7dba37bf8139006c528ac964a226463d24347e414cb6f73315e9d3ab",
+    "files": {
+      "Cargo.toml": "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+      "src/lib.rs": "#[cfg(test)]\nmod tests {\n    #[test]\n    fn correct() { assert_eq!(1 + 1, 2); }\n    #[test]\n    fn wrong() { assert_eq!(1 + 1, 2); }\n}\n"
+    },
+    "module_links": []
+  },
+  "cargo_build_pass": {
+    "command": "/tools/installed/rust/bin/cargo build --offline",
+    "exit_code": 0,
+    "raw_sha256": "5526f3b0a09536cf4d6738dbe86a96023d78069b914e1f7417db569d45a4abc4",
+    "text_sha256": "00135c89aa05ba65bbb9aa4d40741108c76660900935d1786bcebaf36c76fe33",
+    "files": {
+      "Cargo.toml": "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+      "src/main.rs": "fn main() {}\n"
+    },
+    "module_links": []
+  },
+  "swift_build_pass": {
+    "command": "/Applications/Xcode-beta.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift build --build-system native --disable-sandbox --disable-automatic-resolution --cache-path /fixture/cache/swift --config-path /fixture/config --security-path /fixture/security",
+    "exit_code": 0,
+    "raw_sha256": "2302c9d576392f8d82a2beca8a4b1d705313c541591662bb5a43906af3e4f9a0",
+    "text_sha256": "2302c9d576392f8d82a2beca8a4b1d705313c541591662bb5a43906af3e4f9a0",
+    "files": {
+      "Package.swift": "// swift-tools-version:6.0\nimport PackageDescription\nlet package = Package(name: \"Fixture\", targets: [.executableTarget(name: \"Fixture\")])\n",
+      "Sources/Fixture/main.swift": "print(\"fixture\")\n"
+    },
+    "module_links": []
+  },
+  "swift_xctest_pass": {
+    "command": "/Applications/Xcode-beta.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift test --build-system native --disable-sandbox --disable-automatic-resolution --cache-path /fixture/cache/swift --config-path /fixture/config --security-path /fixture/security",
+    "exit_code": 0,
+    "raw_sha256": "43536c9a70b0aea5fed09e4146a7b68562e60a88f2f9157b3620b245430f3c88",
+    "text_sha256": "55e638d21c031861cd83d0a6bb2e8bec38e6a07bb55ca4b20496d5b7fc318872",
+    "files": {
+      "Package.swift": "// swift-tools-version:6.0\nimport PackageDescription\nlet package = Package(name: \"Fixture\", targets: [.target(name: \"Fixture\"), .testTarget(name: \"FixtureTests\", dependencies: [\"Fixture\"])])\n",
+      "Sources/Fixture/add.swift": "public func add(_ a: Int, _ b: Int) -> Int { a + b }\n",
+      "Tests/FixtureTests/ExampleTests.swift": "import XCTest\n@testable import Fixture\nfinal class ExampleTests: XCTestCase {\n  func testCorrect() { XCTAssertEqual(Fixture.add(1, 1), 2) }\n  func testWrong() { XCTAssertEqual(Fixture.add(1, 1), 2) }\n}\n"
+    },
+    "module_links": []
+  },
+  "swift_testing_pass": {
+    "command": "/Applications/Xcode-beta.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift test --build-system native --disable-sandbox --disable-automatic-resolution --cache-path /fixture/cache/swift --config-path /fixture/config --security-path /fixture/security",
+    "exit_code": 0,
+    "raw_sha256": "8b429dc50e8142a79d34a69a2f327caa8f5de5f14147ea956bd194f99e7a16c4",
+    "text_sha256": "bdbc60cb7cf1c760694a423fdbe49f5b5af02fb4fef22b1e6791df3e6000849e",
+    "files": {
+      "Package.swift": "// swift-tools-version:6.0\nimport PackageDescription\nlet package = Package(name: \"Fixture\", targets: [.target(name: \"Fixture\"), .testTarget(name: \"FixtureTests\", dependencies: [\"Fixture\"])])\n",
+      "Sources/Fixture/add.swift": "public func add(_ a: Int, _ b: Int) -> Int { a + b }\n",
+      "Tests/FixtureTests/ExampleTests.swift": "import Testing\n@testable import Fixture\n@Test func correct() { #expect(add(1, 1) == 2) }\n@Test func wrong() { #expect(add(1, 1) == 2) }\n"
+    },
+    "module_links": []
+  },
+  "tsc_pass": {
+    "command": "/tools/installed/node/bin/node /tools/js/node_modules/typescript/bin/tsc --noEmit --pretty false example.ts",
+    "exit_code": 0,
+    "raw_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "files": {
+      "example.ts": "const value: string = \"ok\";\n"
+    },
+    "module_links": []
+  },
+  "eslint_stylish_pass": {
+    "command": "/tools/installed/node/bin/node /tools/js/node_modules/eslint/bin/eslint.js -f stylish example.js",
+    "exit_code": 0,
+    "raw_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "files": {
+      "eslint.config.mjs": "export default [{languageOptions:{globals:{console:\"readonly\"}},rules:{\"no-unused-vars\":\"error\",\"no-undef\":\"error\"}}];\n",
+      "example.js": "const value = 1;\nconsole.log(value);\n"
+    },
+    "module_links": [
+      "eslint-formatter-unix"
+    ]
+  },
+  "eslint_unix_pass": {
+    "command": "/tools/installed/node/bin/node /tools/js/node_modules/eslint/bin/eslint.js -f unix example.js",
+    "exit_code": 0,
+    "raw_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "files": {
+      "eslint.config.mjs": "export default [{languageOptions:{globals:{console:\"readonly\"}},rules:{\"no-unused-vars\":\"error\",\"no-undef\":\"error\"}}];\n",
+      "example.js": "const value = 1;\nconsole.log(value);\n"
+    },
+    "module_links": [
+      "eslint-formatter-unix"
+    ]
+  },
+  "mypy_pass": {
+    "command": "/repo/.venv/bin/python -m mypy --config-file mypy.ini --no-incremental --show-column-numbers example.py",
+    "exit_code": 0,
+    "raw_sha256": "5d4b6d285b77932e3d08212c3b4974d0a803f98ec60408ac6ccf6a063fa6c19e",
+    "text_sha256": "5d4b6d285b77932e3d08212c3b4974d0a803f98ec60408ac6ccf6a063fa6c19e",
+    "files": {
+      "mypy.ini": "[mypy]\n",
+      "example.py": "value: int = 1\n"
+    },
+    "module_links": []
+  },
+  "ruff_pass": {
+    "command": "/repo/.venv/bin/ruff check --isolated example.py",
+    "exit_code": 0,
+    "raw_sha256": "82b3e6a6c090a57601d22943bd23fca9218d1031dbe5a7b754092f9a156b4f18",
+    "text_sha256": "82b3e6a6c090a57601d22943bd23fca9218d1031dbe5a7b754092f9a156b4f18",
+    "files": {
+      "example.py": "print(\"fixture\")\n"
+    },
+    "module_links": []
+  },
+  "ruff_concise_pass": {
+    "command": "/repo/.venv/bin/ruff check --isolated --output-format concise example.py",
+    "exit_code": 0,
+    "raw_sha256": "82b3e6a6c090a57601d22943bd23fca9218d1031dbe5a7b754092f9a156b4f18",
+    "text_sha256": "82b3e6a6c090a57601d22943bd23fca9218d1031dbe5a7b754092f9a156b4f18",
+    "files": {
+      "example.py": "print(\"fixture\")\n"
+    },
+    "module_links": []
+  },
+  "clang_pass": {
+    "command": "clang -fsyntax-only example.c",
+    "exit_code": 0,
+    "raw_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "files": {
+      "example.c": "int main(void) { return 0; }\n"
+    },
+    "module_links": []
+  },
+  "gcc_pass": {
+    "command": "gcc -fsyntax-only example.c",
+    "exit_code": 0,
+    "raw_sha256": "7f22481fef77f167a7e06f3e27292d88548e2e6384b2286b726740c60a98bae3",
+    "text_sha256": "7f22481fef77f167a7e06f3e27292d88548e2e6384b2286b726740c60a98bae3",
+    "files": {
+      "example.c": "int main(void) { return 0; }\n"
+    },
+    "module_links": []
+  },
+  "make_pass": {
+    "command": "make",
+    "exit_code": 0,
+    "raw_sha256": "bac9dc56d5a9d5bf87714f625d579cd7eb6dcb1ea5b3525dc1db1ef4951575fc",
+    "text_sha256": "bac9dc56d5a9d5bf87714f625d579cd7eb6dcb1ea5b3525dc1db1ef4951575fc",
+    "files": {
+      "example.c": "int main(void) { return 0; }\n",
+      "Makefile": "all:\n\tclang -c example.c -o example.o\n"
+    },
+    "module_links": []
+  },
+  "pytest_fail": {
+    "command": "/tools/python/.venv/bin/python -m pytest --color=no -c pytest.ini -v",
+    "exit_code": 1,
+    "raw_sha256": "e359f97768849cf5a3f70b5cd72afd9437fa80c9179a1ed2d34244a31e176312",
+    "text_sha256": "9cd50c75d2a870ef6760312acbf8b8a5dde4d68b63781d152e3b51ae131edf8f",
+    "files": {
+      "test_example.py": "def test_correct():\n    assert 1 + 1 == 2\n\ndef test_wrong():\n    assert 1 + 1 == 3\n",
+      "pytest.ini": "[pytest]\n"
+    },
+    "module_links": []
+  },
+  "pytest_quiet_fail": {
+    "command": "/tools/python/.venv/bin/python -m pytest --color=no -c pytest.ini -q",
+    "exit_code": 1,
+    "raw_sha256": "0fe95e7177e9b51355445f6626eb8ab3e2c88f99806e838d737348efee9daaca",
+    "text_sha256": "0fe95e7177e9b51355445f6626eb8ab3e2c88f99806e838d737348efee9daaca",
+    "files": {
+      "test_example.py": "def test_correct():\n    assert 1 + 1 == 2\n\ndef test_wrong():\n    assert 1 + 1 == 3\n",
+      "pytest.ini": "[pytest]\n"
+    },
+    "module_links": []
+  },
+  "pytest_xdist_fail": {
+    "command": "/tools/python/.venv/bin/python -m pytest --color=no -c pytest.ini -q -p xdist.plugin -n 2",
+    "exit_code": 1,
+    "raw_sha256": "309f8bf2bd2c974e2d1a1c56284a53dd84c057a2031a51ce1dd8f57504e4898e",
+    "text_sha256": "81be6588dd761b84f627e2cadb223aadcd17cff0e1f1e5abab07af295ffde775",
+    "files": {
+      "test_example.py": "def test_correct():\n    assert 1 + 1 == 2\n\ndef test_wrong():\n    assert 1 + 1 == 3\n",
+      "pytest.ini": "[pytest]\n"
+    },
+    "module_links": []
+  },
+  "unittest_fail": {
+    "command": "/tools/python/.venv/bin/python -m unittest -v test_example",
+    "exit_code": 1,
+    "raw_sha256": "887ade0a5d18c1c83af11cef3befa7d51f33ec5b87d3a603f55ee97ab8f9dc69",
+    "text_sha256": "34f7be5c4f9432cccda5306b5f4022ec27b487d90277dcd8b52da516b169421a",
+    "files": {
+      "test_example.py": "import unittest\n\nclass Example(unittest.TestCase):\n    def test_correct(self):\n        self.assertEqual(1 + 1, 2)\n    def test_wrong(self):\n        self.assertEqual(1 + 1, 3)\n"
+    },
+    "module_links": []
+  },
+  "jest_fail": {
+    "command": "/tools/installed/node/bin/node /tools/js/node_modules/jest/bin/jest.js --runInBand --config '{\"testMatch\":[\"**/*.test.js\"],\"testEnvironment\":\"node\"}'",
+    "exit_code": 1,
+    "raw_sha256": "b04d8172c88d119c38b885bbf9b535da0a758cdcd75abb131bf5f0bde160dd38",
+    "text_sha256": "b04d8172c88d119c38b885bbf9b535da0a758cdcd75abb131bf5f0bde160dd38",
+    "files": {
+      "example.test.js": "test('correct', () => expect(1 + 1).toBe(2));\ntest('wrong', () => expect(1 + 1).toBe(3));\n"
+    },
+    "module_links": []
+  },
+  "vitest_fail": {
+    "command": "/tools/installed/node/bin/node /tools/js/node_modules/vitest/vitest.mjs run --pool=threads --maxWorkers=1 --reporter=verbose",
+    "exit_code": 1,
+    "raw_sha256": "a046b185dbd60f0f932615678bba4f4b6071f7349fca87ed834f37fcd4acd1ca",
+    "text_sha256": "d4a7527e455b51895a48fe99b81bf1f0b6b35e92e5a5fa3357e622af84051f57",
+    "files": {
+      "example.test.js": "import { test, expect } from 'vitest';\ntest('correct', () => expect(1 + 1).toBe(2));\ntest('wrong', () => expect(1 + 1).toBe(3));\n"
+    },
+    "module_links": [
+      "vitest"
+    ]
+  },
+  "go_test_fail": {
+    "command": "/tools/installed/go/bin/go test -v ./...",
+    "exit_code": 1,
+    "raw_sha256": "628d8e8998d9da4436eff14290bd1f9d1f41f779c62b51e2b0a183f08643caa1",
+    "text_sha256": "afc4b746d9cd26b1d4357bbd54167767d0e483ccc7e4e9665c72bf7df7abf0eb",
+    "files": {
+      "go.mod": "module fixture\n\ngo 1.24\n",
+      "example_test.go": "package fixture\nimport \"testing\"\nfunc TestCorrect(t *testing.T) { if 1+1 != 2 { t.Fatal(\"bad sum\") } }\nfunc TestWrong(t *testing.T) { if 1+1 != 3 { t.Fatal(\"wrong sum\") } }\n"
+    },
+    "module_links": []
+  },
+  "cargo_test_fail": {
+    "command": "/tools/installed/rust/bin/cargo test --offline",
+    "exit_code": 101,
+    "raw_sha256": "570fa5f5c9a9e48fadcf7ab69c99c461a203fcdbcc9372327fec72e64a8f1378",
+    "text_sha256": "8f556fd39920afd7e32ba5391ec961192955bf8b0bdbdc5f1f1814c3511d23a9",
+    "files": {
+      "Cargo.toml": "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+      "src/lib.rs": "#[cfg(test)]\nmod tests {\n    #[test]\n    fn correct() { assert_eq!(1 + 1, 2); }\n    #[test]\n    fn wrong() { assert_eq!(1 + 1, 3); }\n}\n"
+    },
+    "module_links": []
+  },
+  "cargo_build_fail": {
+    "command": "/tools/installed/rust/bin/cargo build --offline",
+    "exit_code": 101,
+    "raw_sha256": "7d7c360b353522a233d99895ef983800e06cccabe697335a49e3ea6174401007",
+    "text_sha256": "bebf95f8a8ff76a7059bf8e3bf5e5beb83ce63b8b57b22c0ae0541d992e0f9b2",
+    "files": {
+      "Cargo.toml": "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+      "src/main.rs": "fn main() { let _value: i32 = \"wrong\"; }\n"
+    },
+    "module_links": []
+  },
+  "swift_build_fail": {
+    "command": "/Applications/Xcode-beta.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift build --build-system native --disable-sandbox --disable-automatic-resolution --cache-path /fixture/cache/swift --config-path /fixture/config --security-path /fixture/security",
+    "exit_code": 1,
+    "raw_sha256": "d20f7c606d5046486f8ce84871a4857ecfea23e2ed940f8ea87dc4b2dfb728ff",
+    "text_sha256": "72df5954117365def9ab33c19c8675e1f81216e56cc8778b38781a7bb19dd326",
+    "files": {
+      "Package.swift": "// swift-tools-version:6.0\nimport PackageDescription\nlet package = Package(name: \"Fixture\", targets: [.executableTarget(name: \"Fixture\")])\n",
+      "Sources/Fixture/main.swift": "let value: Int = \"wrong\"\n"
+    },
+    "module_links": []
+  },
+  "swift_xctest_fail": {
+    "command": "/Applications/Xcode-beta.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift test --build-system native --disable-sandbox --disable-automatic-resolution --cache-path /fixture/cache/swift --config-path /fixture/config --security-path /fixture/security",
+    "exit_code": 1,
+    "raw_sha256": "a97ebd1238b2302b50e315f7b0b4b129127052cb00abe8c3fa30b45f74909f24",
+    "text_sha256": "7341f38f6f6f7edeb772e29793b550d25f674dd398663ecdd99d132d25bb51b5",
+    "files": {
+      "Package.swift": "// swift-tools-version:6.0\nimport PackageDescription\nlet package = Package(name: \"Fixture\", targets: [.target(name: \"Fixture\"), .testTarget(name: \"FixtureTests\", dependencies: [\"Fixture\"])])\n",
+      "Sources/Fixture/add.swift": "public func add(_ a: Int, _ b: Int) -> Int { a + b }\n",
+      "Tests/FixtureTests/ExampleTests.swift": "import XCTest\n@testable import Fixture\nfinal class ExampleTests: XCTestCase {\n  func testCorrect() { XCTAssertEqual(Fixture.add(1, 1), 2) }\n  func testWrong() { XCTAssertEqual(Fixture.add(1, 1), 3) }\n}\n"
+    },
+    "module_links": []
+  },
+  "swift_testing_fail": {
+    "command": "/Applications/Xcode-beta.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift test --build-system native --disable-sandbox --disable-automatic-resolution --cache-path /fixture/cache/swift --config-path /fixture/config --security-path /fixture/security",
+    "exit_code": 1,
+    "raw_sha256": "e7ccf8147fbd40381b94f0dd9fa04de62286fab0a4fd3e1b6f7e290b3538bc5b",
+    "text_sha256": "d23c38b090295918418d020aa3b2f68e6e5400945f0ff0c69b00a88356819de8",
+    "files": {
+      "Package.swift": "// swift-tools-version:6.0\nimport PackageDescription\nlet package = Package(name: \"Fixture\", targets: [.target(name: \"Fixture\"), .testTarget(name: \"FixtureTests\", dependencies: [\"Fixture\"])])\n",
+      "Sources/Fixture/add.swift": "public func add(_ a: Int, _ b: Int) -> Int { a + b }\n",
+      "Tests/FixtureTests/ExampleTests.swift": "import Testing\n@testable import Fixture\n@Test func correct() { #expect(add(1, 1) == 2) }\n@Test func wrong() { #expect(add(1, 1) == 3) }\n"
+    },
+    "module_links": []
+  },
+  "tsc_fail": {
+    "command": "/tools/installed/node/bin/node /tools/js/node_modules/typescript/bin/tsc --noEmit --pretty false example.ts",
+    "exit_code": 1,
+    "raw_sha256": "4f5ec2ff468a84957620edabc9cefaf94f2e2cf21910836c957c530dac29548e",
+    "text_sha256": "4f5ec2ff468a84957620edabc9cefaf94f2e2cf21910836c957c530dac29548e",
+    "files": {
+      "example.ts": "const value: string = 123;\n"
+    },
+    "module_links": []
+  },
+  "eslint_stylish_fail": {
+    "command": "/tools/installed/node/bin/node /tools/js/node_modules/eslint/bin/eslint.js -f stylish example.js",
+    "exit_code": 1,
+    "raw_sha256": "cd2dbc23e81a7dc5007a748b82023090402ee423c553ff4e197b13142e284401",
+    "text_sha256": "3655e4537d351048de6d04b7c03c8eaf9092af9090798fca71eb3e62e47a0ebf",
+    "files": {
+      "eslint.config.mjs": "export default [{languageOptions:{globals:{console:\"readonly\"}},rules:{\"no-unused-vars\":\"error\",\"no-undef\":\"error\"}}];\n",
+      "example.js": "const unused = 1;\nmissing();\n"
+    },
+    "module_links": [
+      "eslint-formatter-unix"
+    ]
+  },
+  "eslint_unix_fail": {
+    "command": "/tools/installed/node/bin/node /tools/js/node_modules/eslint/bin/eslint.js -f unix example.js",
+    "exit_code": 1,
+    "raw_sha256": "c8864cbf60a66f2586474250e40a9c814122cb769067cd44185d5c9e75f6dcf7",
+    "text_sha256": "88b3afe94ed947018a12a91b580412c3720349204648d0732985a55e1e521f85",
+    "files": {
+      "eslint.config.mjs": "export default [{languageOptions:{globals:{console:\"readonly\"}},rules:{\"no-unused-vars\":\"error\",\"no-undef\":\"error\"}}];\n",
+      "example.js": "const unused = 1;\nmissing();\n"
+    },
+    "module_links": [
+      "eslint-formatter-unix"
+    ]
+  },
+  "mypy_fail": {
+    "command": "/repo/.venv/bin/python -m mypy --config-file mypy.ini --no-incremental --show-column-numbers example.py",
+    "exit_code": 1,
+    "raw_sha256": "25f05a1e81efdfc90647a0a9fe00e56665f7a48c0afd76b582f27a03de730f55",
+    "text_sha256": "25f05a1e81efdfc90647a0a9fe00e56665f7a48c0afd76b582f27a03de730f55",
+    "files": {
+      "mypy.ini": "[mypy]\n",
+      "example.py": "value: int = \"wrong\"\n"
+    },
+    "module_links": []
+  },
+  "ruff_fail": {
+    "command": "/repo/.venv/bin/ruff check --isolated example.py",
+    "exit_code": 1,
+    "raw_sha256": "fdb04503666ae212fb86a8a12b6dd331506aeec2e7cbe822165d946b56c85888",
+    "text_sha256": "fdb04503666ae212fb86a8a12b6dd331506aeec2e7cbe822165d946b56c85888",
+    "files": {
+      "example.py": "print(undefined_name)\n"
+    },
+    "module_links": []
+  },
+  "ruff_concise_fail": {
+    "command": "/repo/.venv/bin/ruff check --isolated --output-format concise example.py",
+    "exit_code": 1,
+    "raw_sha256": "2a4966754dc9a6051a0f5a6239ca95e9808159ec1a54d2d1b8853a1b598e6454",
+    "text_sha256": "2a4966754dc9a6051a0f5a6239ca95e9808159ec1a54d2d1b8853a1b598e6454",
+    "files": {
+      "example.py": "print(undefined_name)\n"
+    },
+    "module_links": []
+  },
+  "clang_fail": {
+    "command": "clang -fsyntax-only example.c",
+    "exit_code": 1,
+    "raw_sha256": "27427abb667c0506be10d6f1efe34f33296bd6e5751306cf8526e33f754747ea",
+    "text_sha256": "27427abb667c0506be10d6f1efe34f33296bd6e5751306cf8526e33f754747ea",
+    "files": {
+      "example.c": "int main(void) { return missing_symbol; }\n"
+    },
+    "module_links": []
+  },
+  "gcc_fail": {
+    "command": "gcc -fsyntax-only example.c",
+    "exit_code": 1,
+    "raw_sha256": "8df6c9fb43514eecc7ed44ac54a9468abf4678b7c00551cb5b5506f6bb62de0a",
+    "text_sha256": "8df6c9fb43514eecc7ed44ac54a9468abf4678b7c00551cb5b5506f6bb62de0a",
+    "files": {
+      "example.c": "int main(void) { return missing_symbol; }\n"
+    },
+    "module_links": []
+  },
+  "make_fail": {
+    "command": "make",
+    "exit_code": 2,
+    "raw_sha256": "99868b8423189f66d4be11343e26a27c765cc53092fc8e65de94cd6b4c1cbe8a",
+    "text_sha256": "99868b8423189f66d4be11343e26a27c765cc53092fc8e65de94cd6b4c1cbe8a",
+    "files": {
+      "example.c": "int main(void) { return missing_symbol; }\n",
+      "Makefile": "all:\n\tclang -c example.c -o example.o\n"
+    },
+    "module_links": []
+  },
+  "pytest_two_fail": {
+    "command": "/tools/python/.venv/bin/python -m pytest -q --color=no -c pytest.ini",
+    "exit_code": 1,
+    "raw_sha256": "062fb46ba800fd72dedf6e752a25b1a8651ff902a737d4821b90bd7418478eab",
+    "text_sha256": "062fb46ba800fd72dedf6e752a25b1a8651ff902a737d4821b90bd7418478eab",
+    "files": {
+      "pytest.ini": "[pytest]\n",
+      "test_example.py": "def test_first():\n    assert 1 == 2\n\ndef test_second():\n    assert 3 == 4\n"
+    },
+    "module_links": []
+  },
+  "pytest_setup_error": {
+    "command": "/tools/python/.venv/bin/python -m pytest -q --color=no -c pytest.ini",
+    "exit_code": 1,
+    "raw_sha256": "c9535005efad41cd56bcecea10a58b741c34a61d5f54eb87315b260592ec0205",
+    "text_sha256": "c9535005efad41cd56bcecea10a58b741c34a61d5f54eb87315b260592ec0205",
+    "files": {
+      "pytest.ini": "[pytest]\n",
+      "test_example.py": "import pytest\n\n@pytest.fixture\ndef broken():\n    raise RuntimeError('fixture setup failed')\n\ndef test_use(broken):\n    pass\n"
+    },
+    "module_links": []
+  },
+  "pytest_collection_error": {
+    "command": "/tools/python/.venv/bin/python -m pytest -q --color=no -c pytest.ini",
+    "exit_code": 2,
+    "raw_sha256": "4ba147f5f3e1b26732cab9b6d21990bcd296d442b15967d6f0a0d5f2aa07572c",
+    "text_sha256": "0a237a0c9a1286e1a30903b01bfcb2db086369ece6241fa38406073d137b4e04",
+    "files": {
+      "pytest.ini": "[pytest]\n",
+      "test_example.py": "import codex_missing_fixture_module\n"
+    },
+    "module_links": []
+  }
+}

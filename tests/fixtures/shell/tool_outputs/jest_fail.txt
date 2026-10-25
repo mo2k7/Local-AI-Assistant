@@ -1,0 +1,23 @@
+FAIL ./example.test.js
+  ✓ correct (1 ms)
+  ✕ wrong (1 ms)
+
+  ● wrong
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 3
+    Received: 2
+
+      1 | test('correct', () => expect(1 + 1).toBe(2));
+    > 2 | test('wrong', () => expect(1 + 1).toBe(3));
+        |                                   ^
+      3 |
+
+      at Object.toBe (example.test.js:2:35)
+
+Test Suites: 1 failed, 1 total
+Tests:       1 failed, 1 passed, 2 total
+Snapshots:   0 total
+Time:        0.21 s
+Ran all test suites.

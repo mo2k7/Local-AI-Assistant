@@ -8437,13 +8437,14 @@
     "confident": false,
     "env_overrides": {},
     "hardened_command": null,
-    "network": false,
+    "network": true,
     "offers_always": false,
     "output_filter": null,
     "outside_writes": [],
     "read_only": false,
     "reasons": [
      "runs another command through nohup",
+     "uses the network (http.server)",
      "runs arbitrary code (python3)"
     ],
     "refusal": null,
@@ -18473,5 +18474,5 @@
   "ſecret=>=FRBNX15jp&OhAn_a1OYCUuOBFjvdtCdhqGiva5_wH83eJPa9RshUOTReksn_ll,6G50a-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAAFaKe0123456789abcdefXYZFaKe012\n-----END OPENSSH PRIVATE KEY-----w{;[MgpV2L0Yat2k[8z]82/DnG5fPlD/YgZ,secretyEi6BixEwNb/H17t2=h8f2L\twZzneaPzf;i0TLZSju8T]tmwP8Bn[Yu3Z6HoKr{749];hPUAjl3s]XiCR/NbQ7Sgho_FaKe0123456789abcdefXYZFaKe012345678": "ſecret=>[REDACTED:generic_secret_assignment]&OhAn_a1OYCUuOBFjvdtCdhqGiva5_wH83eJPa9RshUOTReksn_ll,6G50a[REDACTED:private_key_block]w{;[MgpV2L0Yat2k[8z]82/DnG5fPlD/YgZ,secretyEi6BixEwNb/H17t2=h8f2L\twZzneaPzf;i0TLZSju8T]tmwP8Bn[Yu3Z6HoKr{749];hPUAjl3s]XiCR/NbQ7Sgho_FaKe0123456789abcdefXYZFaKe012345678",
   "日本basic ": "日本basic "
  },
- "redact_fuzz_sha256": "e22a63901d9b4a95cf34d9b488ce6c3653ea290e7cf6d743cf6c0c6fc607f166"
+ "redact_fuzz_sha256": "f780459c7a3a6f5cd42a73e679af6bc8f57268b876e36b7d3e8a260d6bb292a7"
 }

@@ -11,6 +11,7 @@ from agent_host.adapters.tools._helpers import _compact_ocr_text_for_model
 from agent_host.tools.registry import ScreenToolContext, register_screen_handler
 
 logger = logging.getLogger(__name__)
+_SCREEN_CAPTURE_TIMEOUT_SECONDS = 30.0
 
 
 async def handle(
@@ -34,22 +35,22 @@ async def handle(
     capture_future: asyncio.Future[dict | None] = (
         asyncio.get_running_loop().create_future()
     )
-    ctx.pending_screen_captures[ctx.request_id] = (
-        ctx.client_address,
-        capture_future,
-    )
-
-    await ctx.send_status(ctx.request_id)
-    await ctx.send_capture_request(ctx.request_id)
-
-    timed_out = False
+    registration = (ctx.client_address, capture_future)
+    ctx.pending_screen_captures[ctx.request_id] = registration
     capture_data: dict | None = None
+    timed_out = False
     try:
-        capture_data = await asyncio.wait_for(capture_future, timeout=30.0)
-    except asyncio.TimeoutError:
+        async with asyncio.timeout(_SCREEN_CAPTURE_TIMEOUT_SECONDS):
+            await ctx.send_status(ctx.request_id)
+            await ctx.send_capture_request(ctx.request_id)
+            capture_data = await capture_future
+    except TimeoutError:
         timed_out = True
     finally:
-        ctx.pending_screen_captures.pop(ctx.request_id, None)
+        if not capture_future.done():
+            capture_future.cancel()
+        if ctx.pending_screen_captures.get(ctx.request_id) is registration:
+            ctx.pending_screen_captures.pop(ctx.request_id, None)
 
     screen_image_bytes: bytes | None = None
 

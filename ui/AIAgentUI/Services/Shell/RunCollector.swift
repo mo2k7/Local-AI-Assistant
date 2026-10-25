@@ -7,7 +7,7 @@ import Foundation
 /// the command prints is parsed).
 ///
 /// Two outputs, deliberately independent (Ruling 62h):
-/// - **Model text** (`modelOutput`): the RAW bytes (up to `cap`) are kept and,
+/// - **Model text** (`modelOutput`): the RAW bytes (up to `modelCaptureCap`) are kept and,
 ///   at the end of the run, turned into text by ONE redaction pass
 ///   (`ShellRedactor.modelText`). Nothing the drawer did — chunking, holding,
 ///   timeouts — can change what the model sees.
@@ -40,7 +40,7 @@ import Foundation
 ///   - a line whose control sequence hit the strip bound, or where a secret
 ///     pattern on the raw (pre-strip) line overlaps a removed sequence, is
 ///     masked from the point it is detected (Ruling 62i);
-///   - at `cap` the held tail is dropped and nothing more is ever shown.
+///   - the drawer keeps rolling; its UI retains a bounded display window.
 /// - optionally detects an interactive prompt left waiting on the last line;
 /// - optionally captures the raw bytes (internal commands).
 final class RunCollector: @unchecked Sendable {
@@ -72,7 +72,8 @@ final class RunCollector: @unchecked Sendable {
         pattern: #"(?i)password[^\n]*:\s*$|\[y/n\]|\(yes/no(/\[fingerprint\])?\)\?\s*$"#)
     static let partialSecretName = "partial_secret"
 
-    private let cap: Int
+    private let modelCaptureCap: Int
+    private let wireCap: Int?
     private let forward: (@Sendable (String) -> Void)?
     private let capture: Bool
     private let detectPrompts: Bool
@@ -92,6 +93,8 @@ final class RunCollector: @unchecked Sendable {
     private(set) var captured: [UInt8] = []
     private(set) var modelOutput = ""
     private(set) var modelOutputTruncatedBytes = 0
+    private(set) var modelOutputHasGaps = false
+    private(set) var modelOutputOmittedBytes = 0
     private(set) var displayTail = ""
 
     // Drawer pipeline (UTF-16 units, already stripped, not yet shown).
@@ -108,7 +111,6 @@ final class RunCollector: @unchecked Sendable {
     private var pendingSince: TimeInterval?
     private var unflushed = 0
     private var timers: [TimeInterval] = []
-    private var capReached = false
     // Ruling 62i in the drawer: raw lines checked for controls overlapping a secret.
     private var rawLine: [UInt8] = []
     private var rawLineHasControl = false
@@ -136,13 +138,14 @@ final class RunCollector: @unchecked Sendable {
         var scanned: Int                           // checked up to here (absolute)
     }
 
-    init(cap: Int, forward: (@Sendable (String) -> Void)?, capture: Bool = false, detectPrompts: Bool,
+    init(cap: Int, modelCaptureCap: Int? = nil, wireCap: Int? = nil,
+         forward: (@Sendable (String) -> Void)?, capture: Bool = false, detectPrompts: Bool,
          queue: DispatchQueue, redactor: ShellRedactor = .shared, clock: ShellStreamClock = DispatchStreamClock(),
          completion: @escaping (End) -> Void) {
-        self.cap = cap
-        // Ruling 82c: production (cap 256 KiB) keeps 64 KiB of head and 192 KiB of tail.
-        headLimit = min(65_536, max(cap, 0) / 4)
-        tailLimit = max(cap, 0) - headLimit
+        self.modelCaptureCap = max(0, modelCaptureCap ?? cap)
+        self.wireCap = wireCap
+        headLimit = min(65_536, self.modelCaptureCap / 4)
+        tailLimit = self.modelCaptureCap - headLimit
         self.forward = forward
         self.capture = capture
         self.detectPrompts = detectPrompts
@@ -163,6 +166,9 @@ final class RunCollector: @unchecked Sendable {
                 if lastLine.count > 1024 { lastLine.removeFirst(lastLine.count - 1024) }
             }
         }
+        // Prompt refusal is a process-lifecycle decision, independent of output
+        // retention. Check even the read that crosses the cap and every later read.
+        if detectPrompts { schedulePromptCheck() }
         if capture, captured.count < Self.captureLimit {
             captured.append(contentsOf: bytes.prefix(Self.captureLimit - captured.count))
         }
@@ -171,7 +177,6 @@ final class RunCollector: @unchecked Sendable {
         // read on this queue, so a flood is paced by how fast it is shown.
         if forward != nil { feedDisplay(bytes) }
         if unflushed >= Self.flushBatchUnits { flush(.partial) } else { armTimer() }
-        if detectPrompts { schedulePromptCheck() }
     }
 
     func finish(_ end: End) {
@@ -184,6 +189,13 @@ final class RunCollector: @unchecked Sendable {
         }
         (modelOutput, modelOutputTruncatedBytes) = redactor.modelText(head: headRaw, tail: tailRaw,
                                                                       omittedBytes: truncated)
+        modelOutputHasGaps = truncated > 0
+        if let wireCap {
+            let selected = ShellOutputSelector.select(modelOutput, byteCap: wireCap)
+            modelOutput = selected.text
+            modelOutputHasGaps = modelOutputHasGaps || selected.hasGaps
+            modelOutputOmittedBytes = selected.omittedBytes
+        }
         completion(end)
     }
 
@@ -297,7 +309,6 @@ final class RunCollector: @unchecked Sendable {
 
     private func flush(_ reason: FlushReason) {
         guard forward != nil else { return }
-        if capReached, reason != .cap { return }                // nothing is shown after the cap
         if reason == .end {
             if !pendingUTF8.isEmpty {                            // F8: an incomplete trailing char → U+FFFD
                 appendStripped(Array(String(decoding: pendingUTF8, as: UTF8.self).utf16))
@@ -459,7 +470,7 @@ final class RunCollector: @unchecked Sendable {
     // Secret anchors (the start of every whole-match secret pattern); `boundary`
     // = the pattern requires a word boundary before it.
     private static let anchors: [(units: [UInt16], boundary: Bool, minPartial: Int)] = {
-        var a: [(String, Bool, Int)] = [("sk-", true, 1), ("sk_live_", true, 1), ("sk_test_", true, 1),
+        var a: [(String, Bool, Int)] = [("aia-proxy-", true, 1), ("sk-", true, 1), ("sk_live_", true, 1), ("sk_test_", true, 1),
                                         ("rk_live_", true, 1), ("rk_test_", true, 1),
                                         ("ghp_", true, 1), ("gho_", true, 1), ("ghu_", true, 1), ("ghs_", true, 1),
                                         ("ghr_", true, 1), ("github_pat_", true, 1), ("AIza", true, 1),
@@ -480,7 +491,7 @@ final class RunCollector: @unchecked Sendable {
     }()
 
     /// The rule names whose pattern starts at one of `anchors` (kept in sync by a test).
-    static let anchoredRuleNames: Set<String> = ["openssh_key_body", "pem_body_line", "anthropic_api_key",
+    static let anchoredRuleNames: Set<String> = ["shell_proxy_token", "openssh_key_body", "pem_body_line", "anthropic_api_key",
         "openai_api_key", "stripe_key", "aws_access_key_id", "github_token", "google_api_key",
         "google_oauth_token", "slack_token", "slack_webhook", "jwt"]
 

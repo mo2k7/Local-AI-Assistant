@@ -18,6 +18,9 @@ SKIP_BUILD=0
 # free port, generates the IPC token, passes the Settings API key). Used by
 # start_latest_app.sh by default.
 APP_MANAGED=0
+# Build and assemble + sign + verify the .app, then exit without launching it
+# (used to check packaging without opening the app).
+ASSEMBLE_ONLY=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --run-id)
@@ -38,6 +41,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --app-managed)
       APP_MANAGED=1
+      shift
+      ;;
+    --assemble-only)
+      ASSEMBLE_ONLY=1
       shift
       ;;
     *)
@@ -81,8 +88,16 @@ if [[ "${SKIP_BUILD}" -eq 0 ]]; then
   echo "[frontend] Build succeeded"
 fi
 
+# Build products directory, asked from SwiftPM itself: toolchains lay it out
+# differently (.build/debug vs .build/out/Products/Debug), so never hard-code it.
+PRODUCTS_DIR="$(cd "${PROJECT_ROOT}" && swift build --package-path ui -c debug \
+  --scratch-path "${AI_AGENT_SWIFT_BUILD_DIR}" --show-bin-path 2>/dev/null || true)"
+if [[ -z "${PRODUCTS_DIR}" ]] || [[ ! -d "${PRODUCTS_DIR}" ]]; then
+  PRODUCTS_DIR="${AI_AGENT_SWIFT_BUILD_DIR}/debug"
+fi
+
 # Verify the binary actually exists before trying to run
-BINARY_PATH="${AI_AGENT_SWIFT_BUILD_DIR}/debug/AIAgentApp"
+BINARY_PATH="${PRODUCTS_DIR}/AIAgentApp"
 if [[ ! -x "${BINARY_PATH}" ]]; then
   echo "[frontend] FATAL: built binary not found at ${BINARY_PATH}" >&2
   exit 1
@@ -103,12 +118,14 @@ fi
 # forwarded explicitly with `--env`.
 # ──────────────────────────────────────────────────────────────────────────
 SIGN_BUNDLE_ID="${AI_AGENT_SIGN_BUNDLE_ID:-com.aiagent.AIAgentApp}"
-# IMPORTANT: assemble the bundle OUTSIDE the iCloud project tree. iCloud attaches
-# extended attributes / resource forks to files under ~/Library/Mobile Documents,
-# which makes `codesign` fail ("resource fork, Finder information … not allowed")
-# and leaves the bundle unsigned → TCC grant can't attach. A local cache dir is
-# clean and keeps the bundle id (what the grant keys on) identical regardless.
-APP_BUNDLE="${HOME}/Library/Caches/com.aiagent.AIAgentApp/AIAgent.app"
+# The bundle is assembled in a local cache dir (never in a synced folder, whose
+# extended attributes make codesign fail). The bundle id — what TCC grants key on —
+# stays identical across rebuilds.
+# AI_AGENT_APP_BUNDLE overrides the location (e.g. to assemble a test copy without
+# touching the app that is running).
+# Each checkout owns its bundle; rebuilding one must not replace a running
+# app's executable or resources from another checkout.
+APP_BUNDLE="${AI_AGENT_APP_BUNDLE:-${AI_AGENT_CHECKOUT_CACHE_ROOT}/AIAgent.app}"
 
 _resolve_sign_identity() {
   if [[ -n "${AI_AGENT_SIGN_IDENTITY:-}" ]]; then printf '%s' "${AI_AGENT_SIGN_IDENTITY}"; return 0; fi
@@ -124,43 +141,49 @@ _resolve_sign_identity() {
 
 # Assemble the bundle fresh from the just-built binary.
 rm -rf "${APP_BUNDLE}"
-mkdir -p "${APP_BUNDLE}/Contents/MacOS"
+mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
 cp "${BINARY_PATH}" "${APP_BUNDLE}/Contents/MacOS/AIAgentApp"
-# SwiftPM resource bundles are looked up next to the executable — carry them over.
-for _res in "${AI_AGENT_SWIFT_BUILD_DIR}"/debug/*.bundle; do
-  [[ -e "${_res}" ]] && cp -R "${_res}" "${APP_BUNDLE}/Contents/MacOS/" 2>/dev/null || true
+# SwiftPM resource bundles (e.g. AIAgentUI_AIAgentApp.bundle with the shell's
+# secrets.json and the asset catalog) belong in Contents/Resources: that is the
+# first place the generated `Bundle.module` accessor looks for an app. Current
+# toolchains generate an accessor with NO fallback to the build directory, so a
+# bundle anywhere else makes the app trap on first use (the shell's redactor).
+for _res in "${PRODUCTS_DIR}"/*.bundle; do
+  [[ -e "${_res}" ]] && cp -R "${_res}" "${APP_BUNDLE}/Contents/Resources/"
 done
-cat > "${APP_BUNDLE}/Contents/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>AIAgentApp</string>
-<key>CFBundleIdentifier</key><string>${SIGN_BUNDLE_ID}</string>
-<key>CFBundleName</key><string>AI Agent</string>
-<key>CFBundleDisplayName</key><string>AI Agent</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.0</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>LSMinimumSystemVersion</key><string>13.0</string>
-<key>LSUIElement</key><true/>
-<key>NSPrincipalClass</key><string>NSApplication</string>
-<key>NSHighResolutionCapable</key><true/>
-<key>NSAppleEventsUsageDescription</key><string>AI Agent needs Apple Events access to interact with other applications.</string>
-</dict></plist>
-PLIST
-# Privacy usage strings come from the app's real Info.plist so the two can't
-# drift. A missing one is fatal at runtime: macOS SIGABRTs the app
-# (__TCC_CRASHING_DUE_TO_PRIVACY_VIOLATION__) the first time it touches that
-# resource — e.g. the microphone when a computer-use session starts voice.
+
+# Info.plist comes from the app's real Info.plist (ui/AIAgentUI/App/Info.plist),
+# the same file the Xcode build uses, so the two can't drift. Only the Xcode
+# build variables are filled in here.
 SRC_PLIST="${PROJECT_ROOT}/ui/AIAgentUI/App/Info.plist"
-_usage_keys="$(plutil -convert json -o - "${SRC_PLIST}" 2>/dev/null \
-  | grep -oE '"NS[A-Za-z]+UsageDescription"' | tr -d '"' | sort -u)"
-for _key in ${_usage_keys}; do
-  _val="$(plutil -extract "${_key}" raw -o - "${SRC_PLIST}" 2>/dev/null)" || continue
-  plutil -replace "${_key}" -string "${_val}" "${APP_BUNDLE}/Contents/Info.plist"
+APP_PLIST="${APP_BUNDLE}/Contents/Info.plist"
+MIN_MACOS="$(sed -n 's/.*\.macOS(\.v\([0-9][0-9]*\)).*/\1/p' "${PROJECT_ROOT}/ui/Package.swift" | head -1)"
+MIN_MACOS="${MIN_MACOS:-14}.0"
+cp "${SRC_PLIST}" "${APP_PLIST}"
+plutil -convert xml1 "${APP_PLIST}"
+plutil -replace CFBundleExecutable -string "AIAgentApp" "${APP_PLIST}"
+plutil -replace CFBundleIdentifier -string "${SIGN_BUNDLE_ID}" "${APP_PLIST}"
+plutil -replace CFBundleName -string "AI Agent" "${APP_PLIST}"
+plutil -replace CFBundlePackageType -string "APPL" "${APP_PLIST}"
+plutil -replace CFBundleDevelopmentRegion -string "en" "${APP_PLIST}"
+plutil -replace LSMinimumSystemVersion -string "${MIN_MACOS}" "${APP_PLIST}"
+# Keys left empty in the source (no storyboard, icon via asset name) are dropped.
+for _key in NSMainStoryboardFile CFBundleIconFile; do
+  if [[ "$(plutil -extract "${_key}" raw -o - "${APP_PLIST}" 2>/dev/null)" == "" ]]; then
+    plutil -remove "${_key}" "${APP_PLIST}" 2>/dev/null || true
+  fi
 done
-for _key in ${_usage_keys}; do
-  if ! plutil -extract "${_key}" raw -o - "${APP_BUNDLE}/Contents/Info.plist" >/dev/null 2>&1; then
+if plutil -convert json -o - "${APP_PLIST}" | grep -q '\$('; then
+  echo "[frontend] ✗ Info.plist still has an unfilled \$(…) build variable:" >&2
+  plutil -convert json -o - "${APP_PLIST}" >&2
+  exit 1
+fi
+# A missing privacy usage string is fatal at runtime: macOS SIGABRTs the app
+# (__TCC_CRASHING_DUE_TO_PRIVACY_VIOLATION__) the first time it touches that
+# resource — e.g. the microphone when push-to-talk starts. They come straight from
+# the source plist now; this guards against it ever losing one.
+for _key in NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription NSAppleEventsUsageDescription; do
+  if ! plutil -extract "${_key}" raw -o - "${APP_PLIST}" >/dev/null 2>&1; then
     echo "[frontend] ✗ ${_key} missing from the app bundle — the app would crash when it uses that resource." >&2
     exit 1
   fi
@@ -171,7 +194,7 @@ done
 # it becomes a signable bundle. Newer SwiftPM already emits Contents/Info.plist;
 # a root Info.plist there is "unsealed contents in the bundle root" and breaks
 # the signature, so leave those alone.
-for _nb in "${APP_BUNDLE}"/Contents/MacOS/*.bundle; do
+for _nb in "${APP_BUNDLE}"/Contents/Resources/*.bundle; do
   [[ -d "${_nb}" ]] || continue
   if [[ ! -f "${_nb}/Info.plist" ]] && [[ ! -f "${_nb}/Contents/Info.plist" ]]; then
     _bn="$(basename "${_nb}" .bundle)"
@@ -186,8 +209,8 @@ NBPLIST
   fi
 done
 
-# Strip extended attributes / resource forks (carried over from the iCloud source
-# binary) — codesign refuses to sign anything that has them.
+# Strip extended attributes / resource forks — codesign refuses to sign anything
+# that has them.
 xattr -cr "${APP_BUNDLE}" 2>/dev/null || true
 
 # Sign with a stable identity so the TCC grant attaches and persists. Nested
@@ -195,7 +218,7 @@ xattr -cr "${APP_BUNDLE}" 2>/dev/null || true
 # into them without --deep, and --deep can't handle these flat bundles).
 if SIGN_IDENTITY="$(_resolve_sign_identity)"; then
   _sign_ok=1
-  for _nb in "${APP_BUNDLE}"/Contents/MacOS/*.bundle; do
+  for _nb in "${APP_BUNDLE}"/Contents/Resources/*.bundle; do
     [[ -d "${_nb}" ]] || continue
     codesign --force --sign "${SIGN_IDENTITY}" "${_nb}" >>"${LOG_FILE}" 2>&1 || _sign_ok=0
   done
@@ -214,7 +237,7 @@ if SIGN_IDENTITY="$(_resolve_sign_identity)"; then
     echo "[frontend]   Re-signing ad-hoc so it launches (Screen Recording / Accessibility grants will NOT persist)." >&2
     echo "[frontend]   Fix: create a new Apple Development cert (Xcode → Settings → Accounts → Manage" >&2
     echo "[frontend]   Certificates → +), delete the revoked one from Keychain Access, or set AI_AGENT_SIGN_IDENTITY." >&2
-    for _nb in "${APP_BUNDLE}"/Contents/MacOS/*.bundle; do
+    for _nb in "${APP_BUNDLE}"/Contents/Resources/*.bundle; do
       [[ -d "${_nb}" ]] || continue
       codesign --force --sign - "${_nb}" >>"${LOG_FILE}" 2>&1 || true
     done
@@ -222,6 +245,27 @@ if SIGN_IDENTITY="$(_resolve_sign_identity)"; then
   fi
 else
   echo "[frontend] WARN: no code-signing identity found; TCC grants will not persist across rebuilds" >&2
+fi
+
+# Verify the assembled app before launching it, so a packaging mistake fails here
+# with a clear message instead of crashing the app on first use.
+RES_BUNDLE="${APP_BUNDLE}/Contents/Resources/AIAgentUI_AIAgentApp.bundle"
+if [[ ! -d "${RES_BUNDLE}" ]]; then
+  echo "[frontend] ✗ ${RES_BUNDLE} is missing — the app would trap the first time it loads a resource." >&2
+  echo "[frontend]   Products dir was: ${PRODUCTS_DIR}" >&2
+  exit 1
+fi
+if [[ -z "$(find "${RES_BUNDLE}" -name secrets.json -type f 2>/dev/null | head -1)" ]]; then
+  echo "[frontend] ✗ secrets.json is missing from ${RES_BUNDLE} — the shell's redactor can't load its patterns." >&2
+  exit 1
+fi
+if ! codesign --verify --strict "${APP_BUNDLE}" >>"${LOG_FILE}" 2>&1; then
+  echo "[frontend] WARN: codesign --verify failed for ${APP_BUNDLE} (see ${LOG_FILE}); TCC grants may not apply" >&2
+fi
+echo "[frontend] App bundle verified (resources in Contents/Resources, Info.plist from the app's source plist)"
+if [[ "${ASSEMBLE_ONLY}" -eq 1 ]]; then
+  echo "app_bundle=${APP_BUNDLE}"
+  exit 0
 fi
 
 # Forward the env the app needs (open does not inherit the shell environment).
@@ -250,13 +294,26 @@ while IFS='=' read -r _k _v; do
   esac
 done < <(env | grep '^AI_AGENT_' || true)
 
+_find_frontend_pid() {
+  local pid cmd
+  while read -r pid cmd; do
+    [[ "${pid}" =~ ^[1-9][0-9]*$ ]] || continue
+    if [[ "${cmd}" == "${APP_BUNDLE}/Contents/MacOS/AIAgentApp" \
+      || "${cmd}" == "${APP_BUNDLE}/Contents/MacOS/AIAgentApp "* ]]; then
+      printf '%s' "${pid}"
+      return 0
+    fi
+  done < <(ps -axo pid=,command= 2>/dev/null || true)
+  return 1
+}
+
 echo "[frontend] Launching ${APP_BUNDLE} via LaunchServices (open)…"
 if [[ "${BACKGROUND}" -eq 1 ]]; then
   open -n "${open_env[@]}" "${APP_BUNDLE}" >>"${LOG_FILE}" 2>&1
   # `open` returns immediately; resolve the launched PID for the caller.
   FRONTEND_PID=""
   for _ in $(seq 1 40); do
-    FRONTEND_PID="$(pgrep -n -f "AIAgent.app/Contents/MacOS/AIAgentApp" 2>/dev/null || true)"
+    FRONTEND_PID="$(_find_frontend_pid || true)"
     [[ -n "${FRONTEND_PID}" ]] && break
     sleep 0.25
   done

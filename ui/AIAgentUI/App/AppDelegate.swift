@@ -147,9 +147,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppNotificationRouter.shared.install()
 
         notesShortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard Self.isNotesShortcut(keyCode: event.keyCode, modifiers: event.modifierFlags) else { return event }
-            self?.toggleNotes()
-            return nil
+            if Self.isNotesShortcut(keyCode: event.keyCode, modifiers: event.modifierFlags) {
+                self?.toggleNotes()
+                return nil
+            }
+            if Self.isTerminalShortcut(keyCode: event.keyCode, modifiers: event.modifierFlags) {
+                self?.openTerminalPanel()
+                return nil
+            }
+            return event
         }
     }
 
@@ -157,6 +163,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     nonisolated static func isNotesShortcut(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
         modifiers.intersection(.deviceIndependentFlagsMask) == [.command, .option]
             && UInt32(keyCode) == KeyCode.n.rawValue
+    }
+
+    /// ⌘J exactly (no other modifier): Open Terminal Panel, as the composer and palette show.
+    nonisolated static func isTerminalShortcut(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
+        modifiers.intersection(.deviceIndependentFlagsMask) == [.command]
+            && UInt32(keyCode) == KeyCode.j.rawValue
+    }
+
+    /// Opens the full window on its Terminal tab (live commands and history).
+    @objc func openTerminalPanel() {
+        AppNavigation.shared.openFullWindow(tab: .terminal)
     }
 
     private func relaunchViaLatestBuildBootstrapIfNeeded() -> Bool {
@@ -500,6 +517,15 @@ extension AppDelegate {
         )
         notesItem.keyEquivalentModifierMask = [.command, .option]
         menu.addItem(notesItem)
+
+        // Terminal panel (full window, Terminal tab)
+        let terminalItem = NSMenuItem(
+            title: "Open Terminal Panel",
+            action: #selector(openTerminalPanel),
+            keyEquivalent: "j"
+        )
+        terminalItem.keyEquivalentModifierMask = [.command]
+        menu.addItem(terminalItem)
 
         // Clear messages
         let clearItem = NSMenuItem(

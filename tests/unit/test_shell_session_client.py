@@ -270,8 +270,10 @@ async def test_background_run_becomes_a_job_and_jobs_snapshot_updates_it():
     assert client.handle_jobs(ADDR, {"session_id": "chat-1",
                                      "jobs": [{"run_id": run_id, "running": False,
                                                "exit_code": 0}]})
-    assert client.jobs(session)[0]["running"] is False
-    assert client.jobs(session)[0]["exit_code"] == 0
+    ended = client.jobs(session)
+    assert ended[0]["running"] is False
+    assert ended[0]["exit_code"] == 0
+    assert client.jobs(session) == []
     assert not client.handle_jobs("someone-else", {"session_id": "chat-1", "jobs": []})
 
 
@@ -344,10 +346,18 @@ def _table_fields(heading: str) -> list[str]:
 async def test_protocol_doc_lists_exactly_the_shell_run_fields():
     client, app = make_client(), FakeApp()
     session = client.session("chat-1", ADDR)
-    task, run_id = await start_run(client, app, session)
+    # Union of legal envelopes: log reads and scoped egress are intentionally disjoint.
+    task, run_id = await start_run(client, app, session, log_read_job_id="retained-job")
     client.handle_done(ADDR, done(run_id))
     await task
-    assert sorted(_table_fields("### 2.1 `shell.run`")) == sorted(app.events[0][1])
+    from agent_host.adapters.tools.shell.egress_proxy import EgressProxy
+    proxy = await EgressProxy().start(frozenset({"example.com"}), run_id="contract")
+    task2, id2 = await start_run(client, app, session, allow_network=True, egress=proxy)
+    client.handle_done(ADDR, done(id2))
+    await task2
+    assert set(_table_fields("### 2.1 `shell.run`")) == set(app.events[0][1]) | set(app.events[1][1])
+    assert "network_proxy_port" not in app.events[0][1]
+    assert "log_read_job_id" not in app.events[1][1]
 
 
 def test_protocol_doc_lists_every_shell_done_field_the_backend_reads():
@@ -401,6 +411,10 @@ _EXAMPLE_FIXTURES = {
     "shell.done": "shell_done.json",
     "shell.done.truncated": "shell_done_truncated.json",
     "shell.done.background": "shell_done_background.json",
+    "shell.done.selected": "shell_done_selected.json",
+    "shell.structured": "shell_structured.json",
+    "shell.output.result": "shell_output_result.json",
+    "shell.jobs": "shell_jobs.json",
 }
 
 
@@ -424,7 +438,7 @@ def test_protocol_doc_examples_are_the_fixtures() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fixture", ["shell_done.json", "shell_done_truncated.json",
-                                     "shell_done_background.json"])
+                                     "shell_done_background.json", "shell_done_selected.json"])
 async def test_fixture_done_messages_are_read_as_documented(fixture: str) -> None:
     client, app = make_client(), FakeApp()
     session = client.session("chat-1", ADDR)
@@ -436,6 +450,8 @@ async def test_fixture_done_messages_are_read_as_documented(fixture: str) -> Non
     outcome = await task
     assert outcome.output is not None and outcome.output.text() == params["output"]
     assert outcome.output_truncated_bytes == params["output_truncated_bytes"]
+    assert outcome.output_has_gaps is params.get("output_has_gaps", False)
+    assert outcome.output_omitted_bytes == params.get("output_omitted_bytes", 0)
     assert outcome.truncated_bytes == params["truncated_bytes"]
     assert outcome.streamed_chars == len(stream["text"])
     assert outcome.exit_code == params["exit_code"] and outcome.cwd == params["cwd"]

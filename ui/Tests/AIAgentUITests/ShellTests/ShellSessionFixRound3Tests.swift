@@ -139,7 +139,7 @@ struct ShellSessionFixRound3Tests {
         let fx = try ShellFixture(); defer { fx.cleanup() }
         let s = fx.session(graceSeconds: 0.5)
         let (r, _) = await s.exec("sleep 30", background: true, runId: "bg-r3")
-        #expect(r.exitCode == 0)
+        #expect(r.exitCode == nil) // The owned background child is still running.
         let job = try #require(s.backgroundJobs.list().first)
         #expect(kill(job.pid, 0) == 0)
         await s.stop(runId: "bg-r3")

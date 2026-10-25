@@ -97,7 +97,12 @@ struct ShellSessionFixRound4Tests {
         let probe = names.map { "\($0)=${\($0):-unset}" }.joined(separator: " ")
         let (r, out) = await s.exec("echo \"\(probe)\"; echo \"foo=$FOO my=$MY_SETTING\"; shasum /dev/null >/dev/null")
         #expect(r.exitCode == 0)
-        for name in names { #expect(out.contains("\(name)=unset"), "\(name) carried: \(out)") }
+        for name in names {
+            let expected = name == "CARGO_HOME"
+                ? fx.home.appendingPathComponent("Library/Caches/com.aiagent.shell/cargo").path : "unset"
+            #expect(out.contains("\(name)=\(expected)"), "\(name) carried: \(out)")
+        }
+        #expect(!out.contains(lib.path), "a hostile directory escaped the carried-environment filter")
         #expect(out.contains("foo=1 my=ok"))
         #expect(!FileManager.default.fileExists(atPath: marker.path), "PERL5LIB module ran in the next command")
         await s.terminate()

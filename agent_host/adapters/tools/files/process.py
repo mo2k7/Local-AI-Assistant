@@ -16,7 +16,10 @@ from agent_host.contracts.types.errors import AdapterError
 _SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 # Parsers need files and on-device frameworks (Vision OCR), never the network.
 _NO_NETWORK_PROFILE = "(version 1)(allow default)(deny network*)"
-_WORKER_ENVIRONMENT = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "USER")
+_WORKER_ENVIRONMENT = (
+    "PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "USER",
+    "CFFIXED_USER_HOME", "__CFPREFERENCES_AVOID_DAEMON",
+)
 
 
 def isolated(command: Sequence[str]) -> tuple[list[str], dict[str, str]]:

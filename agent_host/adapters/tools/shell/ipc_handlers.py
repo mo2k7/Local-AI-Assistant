@@ -52,6 +52,7 @@ class ShellIPCHandlers:
         await self._ack(request, client)
 
     async def handle_jobs(self, request: Any, client: Any) -> None:
+        """Preserve connection-scoped running/exit/signal metadata; never log job text."""
         self._client.handle_jobs(str(getattr(client, "address", "")), _params(request))
         await self._ack(request, client)
 

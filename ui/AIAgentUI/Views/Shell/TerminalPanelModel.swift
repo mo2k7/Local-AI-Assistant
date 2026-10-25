@@ -79,6 +79,7 @@ struct TerminalCommandItem: Identifiable, Equatable, Sendable {
     let displayCommand: String
     let status: TerminalCommandStatus
     let exitCode: Int32?
+    let signal: Int32?
     let startedAt: Date
     /// Finished runs only.
     let duration: TimeInterval?
@@ -97,7 +98,7 @@ struct TerminalCommandItem: Identifiable, Equatable, Sendable {
 
     init(
         id: String, source: Source, displayCommand: String, status: TerminalCommandStatus,
-        exitCode: Int32? = nil, startedAt: Date, duration: TimeInterval? = nil, cwd: String = "",
+        exitCode: Int32? = nil, signal: Int32? = nil, startedAt: Date, duration: TimeInterval? = nil, cwd: String = "",
         background: Bool = false, timedOut: Bool = false, refusal: String? = nil,
         output: String = "", outputBytes: Int = 0
     ) {
@@ -106,6 +107,7 @@ struct TerminalCommandItem: Identifiable, Equatable, Sendable {
         self.displayCommand = displayCommand
         self.status = status
         self.exitCode = exitCode
+        self.signal = signal
         self.startedAt = startedAt
         self.duration = duration
         self.cwd = cwd
@@ -120,6 +122,7 @@ struct TerminalCommandItem: Identifiable, Equatable, Sendable {
     init(run: ShellRun) {
         var status: TerminalCommandStatus = .running
         var exitCode: Int32?
+        var signal: Int32?
         var duration: TimeInterval?
         // While it runs, the folder `shell.run` named (display only); once it ends, the
         // folder `shell.done` reported (also what Open in Terminal uses, C23).
@@ -128,6 +131,7 @@ struct TerminalCommandItem: Identifiable, Equatable, Sendable {
         var refusal: String?
         if case .finished(let outcome) = run.phase {
             exitCode = outcome.exitCode
+            signal = outcome.signal
             duration = Double(max(outcome.durationMs, 0)) / 1_000
             cwd = outcome.cwd.hasPrefix("/") ? outcome.cwd : ""
             timedOut = outcome.timedOut
@@ -136,7 +140,7 @@ struct TerminalCommandItem: Identifiable, Equatable, Sendable {
                 refusal = run.statusSummary
             } else if outcome.stopped {
                 status = .stopped
-            } else if outcome.timedOut {
+            } else if outcome.timedOut || outcome.signal != nil {
                 status = .failed
             } else if let code = outcome.exitCode {
                 status = code == 0 ? .succeeded : .failed
@@ -146,7 +150,7 @@ struct TerminalCommandItem: Identifiable, Equatable, Sendable {
         }
         self.init(
             id: run.id, source: .run, displayCommand: run.displayCommand, status: status,
-            exitCode: exitCode, startedAt: run.startedAt, duration: duration, cwd: cwd,
+            exitCode: exitCode, signal: signal, startedAt: run.startedAt, duration: duration, cwd: cwd,
             background: run.background, timedOut: timedOut, refusal: refusal,
             output: run.displayOutput, outputBytes: run.outputBytes + run.notShownBytes)
     }
@@ -319,6 +323,8 @@ struct TerminalStatusText: Equatable, Sendable {
         case .failed:
             if item.timedOut {
                 pill = "Timed out"
+            } else if let signal = item.signal {
+                pill = "signal \(signal)"
             } else {
                 pill = "exit " + (item.exitCode.map(String.init) ?? "?")
             }
@@ -327,7 +333,8 @@ struct TerminalStatusText: Equatable, Sendable {
             pill = item.refusal == nil ? TerminalPanelCopy.deniedPill : TerminalPanelCopy.notRun
             duration = "—"
         case .stopped:
-            pill = item.exitCode.map { "exit \($0) · stopped" } ?? "Stopped"
+            pill = item.exitCode.map { "exit \($0) · stopped" }
+                ?? item.signal.map { "signal \($0) · stopped" } ?? "Stopped"
             duration = TerminalFormat.duration(item.duration ?? 0)
         case .ended:
             pill = "Finished"

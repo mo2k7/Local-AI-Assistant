@@ -44,7 +44,7 @@ enum ShellWire {
     static let runFields: Set<String> = [
         "run_id", "session_id", "command", "timeout_s", "background", "extra_write_paths", "allow_network",
         "allow_open", "privileged", "privileged_argv", "env_overrides", "base_path", "allowed_roots", "home",
-        "cwd", "git_argv", "hard_denied_writes",
+        "cwd", "git_argv", "hard_denied_writes", "log_read_job_id", "network_proxy_port",
     ]
 
     /// Host-owned A-17 policy. A missing policy must never enable an older sandbox.
@@ -86,8 +86,12 @@ enum ShellWire {
             "output_truncated_bytes": max(result.modelOutputTruncatedBytes, 0),
         ]
         if let path, !path.isEmpty { params["path"] = path }
+        if result.modelOutputHasGaps { params["output_has_gaps"] = true }
+        if result.modelOutputOmittedBytes > 0 { params["output_omitted_bytes"] = result.modelOutputOmittedBytes }
         // Ruling 76g: the signal that ended a timed-out or stopped run (e.g. 15 or 9).
-        if let signal = result.signal, result.timedOut || result.stopped { params["signal"] = Int(signal) }
+        if let signal = result.signal, result.timedOut || result.stopped || result.backgroundExited {
+            params["signal"] = Int(signal)
+        }
         let hint = [result.hint, result.notice].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
         if !hint.isEmpty { params["hint"] = hint }
         if result.gitQuarantined > 0 { params["git_quarantined"] = result.gitQuarantined }   // Ruling 77e
@@ -96,6 +100,11 @@ enum ShellWire {
             if result.backgroundExited { params["background_exited"] = true }
             // Ruling 82f: always, so the model can read a failed job's log.
             if let path = logPath ?? result.logPath { params["log_path"] = path }
+            if let rawDevice = result.logDevice, let rawInode = result.logInode,
+               let device = Int(exactly: rawDevice), let inode = Int(exactly: rawInode) {
+                params["log_device"] = device
+                params["log_inode"] = inode
+            }
         }
         return params
     }
@@ -103,44 +112,13 @@ enum ShellWire {
     /// `shell.stop {run_id}`: the owner pressed Stop (informational).
     static func stopParams(runId: String) -> [String: Any] { ["run_id": runId] }
 
-    /// `shell.jobs {session_id, jobs}`: the session's complete list of live
-    /// background jobs, then (Ruling 82f) each job that ended since the last list, once,
-    /// with `running: false` and its exit code (`ShellJobLedger`).
-    static func jobsParams(sessionId: String, runningRunIds: [String]) -> [String: Any] {
-        let running = runningRunIds.map { ["run_id": $0, "running": true] as [String: Any] }
-        let ended = ShellJobLedger.shared.take(sessionId: sessionId).filter { !runningRunIds.contains($0.runId) }.map {
-            ["run_id": $0.runId, "running": false, "exit_code": $0.exitCode.map { Int($0) as Any } ?? NSNull()]
-                as [String: Any]
-        }
-        return ["session_id": sessionId, "jobs": running + ended]
-    }
-}
-
-/// Ruling 82f: background jobs that ended, with their exit codes, waiting for the next
-/// `shell.jobs` of their session (bounded; the oldest are dropped).
-final class ShellJobLedger: @unchecked Sendable {
-    static let shared = ShellJobLedger()
-    static let limit = 256
-
-    struct Ended: Equatable { let runId: String; let exitCode: Int32? }
-
-    private let lock = NSLock()
-    private var ended: [(sessionId: String, job: Ended)] = []
-
-    func record(sessionId: String, runId: String, exitCode: Int32?) {
-        lock.withLock {
-            ended.removeAll { $0.job.runId == runId }
-            ended.append((sessionId, Ended(runId: runId, exitCode: exitCode)))
-            if ended.count > Self.limit { ended.removeFirst(ended.count - Self.limit) }
-        }
-    }
-
-    func take(sessionId: String) -> [Ended] {
-        lock.withLock {
-            let mine = ended.filter { $0.sessionId == sessionId }.map(\.job)
-            ended.removeAll { $0.sessionId == sessionId }
-            return mine
-        }
+    /// Live jobs and bounded recent completions, including real waitpid status.
+    static func jobsParams(sessionId: String, jobs: [BackgroundJobs.Job]) -> [String: Any] {
+        ["session_id": sessionId, "jobs": jobs.map { job in
+            ["run_id": job.runId, "running": job.running,
+             "exit_code": job.exitCode.map { Int($0) as Any } ?? NSNull(),
+             "signal": job.signal.map { Int($0) as Any } ?? NSNull()] as [String: Any]
+        }]
     }
 }
 #endif

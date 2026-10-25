@@ -2,6 +2,10 @@
 
 from typing import Any
 
+IMAGE_TYPES = frozenset({
+    "png", "jpg", "jpeg", "heic", "tiff", "tif", "bmp", "webp", "gif",
+})
+
 MAX_BYTES = 200 * 1024**2
 MAX_MEMBER = 10 * 1024**2
 MAX_EXPANDED = 50 * 1024**2

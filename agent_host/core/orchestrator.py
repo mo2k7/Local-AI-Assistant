@@ -61,6 +61,7 @@ from agent_host.core.services.prompt_service import (
 )
 
 logger = logging.getLogger(__name__)
+_DEVICE_PROXY_TIMEOUT_SECONDS = 30.0
 
 # Tools that ALWAYS need the user's explicit approval before they run,
 # independent of how the composition root configures ``destructive_tool_names``.
@@ -1492,7 +1493,11 @@ class PromptOrchestrator:
                         "Schema validation error for %s (request %s): %s",
                         tool_call.name,
                         request_id,
-                        e,
+                        # JSON Schema messages interpolate rejected values, including
+                        # shell command lists/search text. Keep repair feedback for the
+                        # model, but do not persist that text in backend logs.
+                        (f"{type(e).__name__}; shell arguments rejected"
+                         if tool_call.name == "shell" else e),
                     )
                     if show_tool_call_card:
                         await self._ipc_bridge.send_request_message(
@@ -2302,33 +2307,38 @@ class PromptOrchestrator:
                         # Proxy tool to iOS device
                         _proxy_key = f"{request_id}:{tool_call.name}:{time.monotonic_ns()}"
                         _proxy_future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
-                        self._pending_tool_proxies[_proxy_key] = (client.address, _proxy_future)
-
-                        await self._ipc_bridge.send_request_message(
-                            client=client,
-                            request_id=request_id,
-                            payload=SystemMessage.lifecycle_event(
-                                request_id,
-                                domain="device",
-                                action="tool_execute_request",
-                                payload={
-                                    "proxy_key": _proxy_key,
-                                    "tool_name": tool_call.name,
-                                    "arguments": dict(tool_call.arguments) if tool_call.arguments else {},
-                                },
-                            ).to_bytes(),
-                            require_in_flight=True,
-                        )
+                        _proxy_registration = (client.address, _proxy_future)
+                        self._pending_tool_proxies[_proxy_key] = _proxy_registration
 
                         try:
-                            execution = await asyncio.wait_for(_proxy_future, timeout=30.0)
-                        except asyncio.TimeoutError:
-                            self._pending_tool_proxies.pop(_proxy_key, None)
+                            async with asyncio.timeout(_DEVICE_PROXY_TIMEOUT_SECONDS):
+                                await self._ipc_bridge.send_request_message(
+                                    client=client,
+                                    request_id=request_id,
+                                    payload=SystemMessage.lifecycle_event(
+                                        request_id,
+                                        domain="device",
+                                        action="tool_execute_request",
+                                        payload={
+                                            "proxy_key": _proxy_key,
+                                            "tool_name": tool_call.name,
+                                            "arguments": dict(tool_call.arguments) if tool_call.arguments else {},
+                                        },
+                                    ).to_bytes(),
+                                    require_in_flight=True,
+                                )
+                                execution = await _proxy_future
+                        except TimeoutError:
                             execution = {
                                 "tool": tool_call.name,
                                 "ok": False,
                                 "output": {"error": "Device tool execution timed out after 30s", "status": "failed"},
                             }
+                        finally:
+                            if not _proxy_future.done():
+                                _proxy_future.cancel()
+                            if self._pending_tool_proxies.get(_proxy_key) is _proxy_registration:
+                                self._pending_tool_proxies.pop(_proxy_key, None)
                     else:
                         # Local execution on Mac backend
                         local_tool_arguments = dict(tool_call.arguments or {})

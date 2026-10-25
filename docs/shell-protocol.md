@@ -55,6 +55,8 @@ cancelled or finished.
 |---|---|---|
 | `run_id` | string | `shell-<uuid4>`, minted by the backend. It correlates every later message. |
 | `session_id` | string | The chat session. One shell session per chat (cwd and exported variables carry over). |
+| `network_proxy_port` | integer, optional | Experimental scoped egress capability. Requires `allow_network=true`, no `privileged` or `allow_open`, a port 1–65535, and the complete bound proxy environment below. The profile denies network except outbound `localhost:<port>`; no DNS service. Absent preserves existing behavior. |
+| `log_read_job_id` | string, optional | Internal log read binding (1–200 UTF-8 bytes). The engine requires a currently held, intact log of this session and pins its descriptor until the read completes. Unknown, expired or replaced logs refuse before execution; no extra privilege is granted. |
 | `command` | string | What to run, exactly: the normalised command, or the classifier's hardened git form. For a privileged run it is `shlex.join(privileged_argv)` and is for display only. |
 | `timeout_s` | int 1–1800 | Stop the foreground command after this many seconds. For a background run it limits only the start, not the job. |
 | `background` | bool | Run as a background job (`command &`) and report `shell.done` as soon as it has started. |
@@ -64,7 +66,7 @@ cancelled or finished.
 | `privileged` | bool | A sudo run. True if and only if `privileged_argv` is non-empty. |
 | `privileged_argv` | [string] | `["sudo", "-k", program, …args]`, or empty (Ruling 47). |
 | `git_argv` | [string] | Ruling 77f: `["git", "init"\|"clone", safe options…, (absolute local source or https URL,) absolute destination]` for the one kind of run that may create a `.git`, or empty. The app runs it WITHOUT a shell, as argv, still under `sandbox-exec`, with git resolved from the base PATH and forced hardening prepended (`-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.allow=never -c protocol.https.allow=always`, `-c protocol.file.allow=user` only for a local source inside `allowed_roots`, `--template=`, and `--no-recurse-submodules` for a clone). It re-validates the argv (only `-q`/`--quiet`, `-b`/`--initial-branch`; for a clone `-q`, `-b`/`--branch`, `--depth`, `--single-branch`, `-o`/`--origin`), refuses a clone whose destination exists or an init whose `.git` exists, and refuses `background`. `extra_write_paths` must name exactly the destination's `.git` (and the destination for a clone or a new folder). Ruling 77g: an existing repository's protected `<gitdir>/config` is likewise written ONLY by one simple git command sent as `git_argv` (`config`, `remote`, `branch`, `checkout`, `switch`, `submodule`, `fetch`, `push`, `pull`; Ruling 77j removed `sparse-checkout`), run with `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.ext.allow=never -c protocol.fd.allow=never`. Ruling 77h: each subcommand has an exact option table (flags, value-taking options as `--opt value` or `--opt=value`, allowed verbs, a positional limit), shared by the backend (`command_parts.GIT_CONFIG_TABLES`) and the app (`ShellSession.gitConfigTables`) and pinned by `grant_rules.json` `git_config_argv` plus a fuzz on both sides; anything outside it (`--upload-pack`, `--receive-pack`, `--exec`, `-u` for fetch/pull, `-c`, `--template`, `--recurse-submodules`, `submodule foreach/update/add`, `--file`/`--global`, `maintenance`, …) gets no grant. A `git config` write must use a key from the shared allowlist (`tests/fixtures/shell/grant_rules.json`: `user.*`, `init.defaultBranch`, `pull.rebase`/`ff`, `push.default`/`autoSetupRemote`, `fetch.prune`, `core.autocrlf`/`eol`, `merge.conflictStyle`, `rerere.enabled`, `rebase.autoStash`, `diff.renames`, `log.date`, `color.*`, `branch.<n>.{remote,merge,rebase,description}`, `remote.<n>.{url,pushurl,fetch,prune,tagOpt}`), and no argument may contain `::` (`ext::`/`fd::`). Rulings 77j (M1) and 78f: a remote it records (`remote add`/`set-url`, `remote.<n>.url`/`pushurl`, `submodule set-url`) must be a network URL: `https://`, `ssh://` or `user@host:path` (local paths and `file://` are refused: a local repository's hooks run on the owner's push); where git takes a repository (`push -u`, `fetch`/`pull --set-upstream`, `branch.<n>.remote`) a remote name is fine only when the repository's `.git/config` already defines it validly: with at least one `url`, every `url` and `pushurl` of it a network URL (78f addendum 2); since 78f addendum 4 every config judged for a security decision is read by GIT'S OWN parser, never a hand parser: its bytes (read without following a symlink, one link, the owner's, bounded) are copied to a private temp file and listed with `/usr/bin/git config --file <copy> --no-includes --null --list` (argv, no shell; env `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, a private `HOME`); any `include.`, `includeif.` or `url.` key (insteadOf can rewrite a safe URL into a local path, 78f addendum 3), a NUL, an oversized file or a git error counts no remote at all (`grant_rules.json` `git_config_remotes`, the same cases on both sides); after a config run the app also refuses and restores a result where a remote the run touched isn't valid, or a `branch.<b>.remote` / `extensions.partialclone` names anything but `.`, a valid remote or a network URL, and any other word gets the URL check (shared rule `git_remote_argv`). A local `git clone` source must be a working copy whose `.git` is a real folder, and is sent as `<dir>/.git`, so git never reads `<dir>` as a bare repository (78f extension). Ruling 78g: `git submodule init`/`sync` get the config run only when every URL in the repository's `.gitmodules` (read bounded, never through a symlink or a hard link) is a network URL (`grant_rules.json` `gitmodules`); that pre-read is only an early, friendly refusal. The boundary is the result (78g addenda): before EVERY granted config run (`git config`, `remote`, `branch`, `checkout`/`switch --track`, every `submodule` verb, `fetch`/`pull --set-upstream`, `push -u`) the app snapshots the exact bytes of each `.git/config` it may write (no symlink, one link, the owner's); after it the app reads the config with git's own parser on a private copy (as above; no shell, no hooks) and every entry the run added (one not present, identically, before) must be an allowed key with a safe value: the 77g safe keys, the submodule keys git writes (`url`, `active`, `branch`, `update` without `!`, …), partial-clone and repository-format keys; remote and submodule `url`/`pushurl` network-only; `branch.<b>.remote` a configured remote, `.` or a network URL. Anything else (`core.fsmonitor`, `core.hooksPath`, `core.sshCommand`, `*.helper`, filter/diff/merge drivers, `alias.*`, …; and any `url.`, `include.` or `includeif.` key at all, 78f addenda 3-4), an unparseable result or one that isn't a plain file gets the snapshot written back atomically (a new file in the same folder, renamed over the config, its inode re-checked), and the run is refused ("the submodule URLs aren't allowed; the git config was restored." or "the run left a git setting or remote URL that isn't allowed; the git config was restored."). Any other command needing that config gets no grant. |
-| `env_overrides` | {string: string} | Environment variables for this run only. Apply every key; they win over the session environment. Sent only with a hardened read-only git command, and only the classifier's git hardening keys (`GIT_NO_LAZY_FETCH`, `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS`) with single-line values of at most 4 KB. The app refuses a run with any other key or value (fail closed). |
+| `env_overrides` | {string: string} | Environment variables for this run only. Apply every key; they win over the session environment. The classifier's git hardening keys (`GIT_NO_LAZY_FETCH`, `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS`) accept single-line values of at most 4 KB. Scoped egress additionally accepts exactly `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `https_proxy`, `http_proxy`, `npm_config_proxy`, `npm_config_https_proxy`, `PIP_PROXY`; all eight must equal the canonical authenticated IPv4 loopback URL bound to `network_proxy_port`. Partial, arbitrary, privileged or unbound proxy overrides refuse before execution. Other keys remain forbidden. |
 | `base_path` | string | The session's base PATH (Ruling 46). See below. |
 | `allowed_roots` | [string] | The folders the sandbox lets commands write. These are the same roots the backend classified against. |
 | `hard_denied_writes` | [string] | Required immutable install protection (A-17): the backend install root and lexical and real virtualenv paths. Nonempty, at most 32 absolute non-root paths, each at most 4096 UTF-8 bytes, without NUL. Denied after every write grant in sandboxed runs; missing or malformed values refuse the run. Changing this list resets the native session. |
@@ -207,12 +209,95 @@ shell can't write (not inside `allowed_roots` or a shared temp folder, except sa
   discloses that it can change the agent's code, environment and stored data. Subsequent
   sandboxed commands retain all mandatory denies;
 - apply every `env_overrides` key to that run (and refuse a run whose keys aren't the git
-  hardening set above);
+  hardening set or the complete bound proxy set above);
 - after recreating a chat's shell (its `allowed_roots`, `home` or `base_path` changed), run
   the command in `cwd` when that is `home` or an existing directory inside the new
   `allowed_roots`, and otherwise refuse it ("run it again"), never run it elsewhere;
 - send `shell.output` chunks (the drawer's live view) and then exactly one `shell.done`
   for this `run_id`, carrying `output`: the model's text (§3.2, Ruling 62h).
+
+### 2.1.1 Native tool paths and Swift builds
+
+The fixed child environment binds `CFFIXED_USER_HOME` to the session's `HOME`, sets
+`__CFPREFERENCES_AVOID_DAEMON=1`, and binds Foundation's native temporary directory to
+that same session's `TMPDIR` with `DIRHELPER_USER_DIR_SUFFIX`. The native suffix is
+derived from the canonical Darwin temp root and the app-created session directory;
+a temp directory outside that root is refused before execution. These values cannot
+be replaced by carried exports. No additional paths or Mach services are allowed.
+
+When the selected Xcode has a default toolchain, its `usr/bin` precedes Xcode's
+utilities and the system shims in the base PATH. It passes the same non-writable
+PATH check as every other entry. `SDKROOT` is fixed to that Xcode's installed macOS
+SDK, so direct `swiftc`/`clang` invocations retain the SDK that xcrun normally supplies.
+This avoids xcrun's attempt to write its shared cache; it does not allow that cache.
+
+### 2.1.2 Persistent tool caches
+
+The app creates `~/Library/Caches/com.aiagent.shell` with mode `0700`. Before every run,
+it walks `HOME/Library/Caches/com.aiagent.shell` using directory descriptors and
+`O_NOFOLLOW`, checking ownership, directory type, entry identity, and permissions.
+Existing directories are never chmodded: a symlink, an unowned or group/other-writable
+parent, or a cache root with permissions other than `0700` refuses the run explicitly.
+The fixed tool subdirectories are also created and validated without following links,
+so tools such as pip can probe their writable cache on the very first run.
+The sandbox permits cache contents after its Library deny, while retaining the git,
+direnv and HEAD rules. The cache root itself cannot be chmodded, renamed or replaced
+by a command. Preferences, LaunchAgents, other caches, Keychain and app data receive
+no additional access. Existing iCloud/file-provider document exceptions are unchanged.
+
+Each run starts with these fixed variables, pointing under that root:
+
+| Variable | Subdirectory |
+| --- | --- |
+| `PIP_CACHE_DIR` | `pip` |
+| `UV_CACHE_DIR` | `uv` |
+| `POETRY_CACHE_DIR` | `poetry` |
+| `npm_config_cache` | `npm` |
+| `YARN_CACHE_FOLDER` | `yarn` |
+| `PNPM_STORE_DIR` | `pnpm` |
+| `CARGO_HOME` | `cargo` |
+| `GOMODCACHE` | `go-mod` |
+| `GOCACHE` | `go-build` |
+| `HOMEBREW_CACHE` | `homebrew` |
+| `XDG_CACHE_HOME` | `xdg` |
+| `SWIFTPM_MODULECACHE_OVERRIDE` | `swift-modules` |
+| `CLANG_MODULE_CACHE_PATH` | `clang-modules` |
+
+There is no `SWIFTPM_CACHE` variable. SwiftPM's package, configuration and security
+locations still require its explicit CLI flags below. Cache-related exports and
+Poetry/Homebrew environment families cannot carry into the next command; the fixed
+base wins every name conflict. An approved command can still set its own environment
+for that command, subject to the same sandbox.
+
+Caches survive chat/session termination and are shared between chats. Their contents
+remain untrusted: cache directories are excluded from the base PATH, and programs
+resolved there through a carried PATH require approval even if HOME is not an allowed
+write root. Package installs/builds still require their ordinary command approval.
+No credentials are installed in these caches by the app.
+
+### 2.1.3 Explicit Swift package configuration
+
+For an offline, dependency-free Swift package, the verified explicit configuration is:
+
+```sh
+SWIFTPM_MODULECACHE_OVERRIDE="$PWD/shell-cache/modules" \
+CLANG_MODULE_CACHE_PATH="$PWD/shell-cache/modules" \
+swift build --build-system native --disable-sandbox --disable-automatic-resolution \
+  --scratch-path build --cache-path shell-cache/packages \
+  --config-path shell-cache/config --security-path shell-cache/security
+```
+
+`--disable-sandbox` disables only SwiftPM's nested manifest sandbox; the terminal's
+outer sandbox remains enabled. The engine never adds flags, retries a failed build,
+or switches build systems. On the audited Xcode beta (Swift6.4), default Swift Build
+replaces compiler subprocess environments and omits `HOME`, `CFFIXED_USER_HOME`,
+`TMPDIR` and `DIRHELPER_USER_DIR_SUFFIX`. Its linker then fails with `permissionDenied`;
+the identical linker command succeeds in the session's normal environment. A targeted
+hint explains this limitation without changing the exit status. The explicit native
+engine above builds and runs the Foundation atomic-write fixture, but SwiftPM marks
+that engine deprecated. Default Swift Build compatibility is not claimed. Persistent
+tool caches are described separately when implemented; project-local paths above are
+required for this configuration.
 
 ### 2.2 `shell.stop`
 
@@ -276,7 +361,7 @@ starves them. The Settings RPCs (§3.5) and every other RPC stay at 30 per 10 s.
 
 ### 3.2 `shell.done`
 
-`{run_id, exit_code, duration_ms, cwd, timed_out, stopped, refused, truncated_bytes, output, output_truncated_bytes, path?, hint?, background_pid?, log_path?}`
+`{run_id, exit_code, duration_ms, cwd, timed_out, stopped, refused, truncated_bytes, output, output_truncated_bytes, output_has_gaps?, output_omitted_bytes?, path?, hint?, background_pid?, log_path?, log_device?, log_inode?}`
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -287,35 +372,42 @@ starves them. The Settings RPCs (§3.5) and every other RPC stay at 30 per 10 s.
 | `carried` | [string], optional | Ruling 82e: the NAMES (never values) of the exported variables the session carries into its next default run (at most 128, identifier names only). An elevated run (network, outside writes, `open`) starts from a clean environment (Ruling 28): its card says when the command uses one of these names or an activated virtualenv (`VIRTUAL_ENV`), and its result's `hint` says that exports and the virtualenv don't apply, with the inline fix (`source .venv/bin/activate && …`, `FOO=1 cmd`). |
 | `signal` | int, optional | Ruling 76g: the signal that ended a timed-out or stopped run (15 SIGTERM, or 9 SIGKILL after the grace). The model's result carries it by name (`"signal": "SIGTERM"`) and the card summary shows it. |
 | `refused` | string or null | The app refused or ended the run, e.g. `"Interactive prompt detected"`. |
-| `truncated_bytes` | int ≥ 0 | Bytes the engine dropped past its own output cap. |
+| `truncated_bytes` | int ≥ 0 | Raw bytes outside the bounded model head/tail capture. The drawer streams continuously and keeps its own rolling 1 MiB window. |
 | `output` | string | **Required (Ruling 62h).** The model's text: the app's one redaction pass over the run's **raw** captured output, made at the end of the run (below). Never built from the drawer stream. `""` when the command printed nothing. |
-| `output_truncated_bytes` | int ≥ 0 | Raw bytes the app left out of `output` (past the output cap). |
+| `output_truncated_bytes` | int ≥ 0 | Raw bytes past the model's 32 MiB capture cap, plus any incomplete cut line discarded before redaction. |
+| `output_has_gaps` | bool, optional | True when selection omitted any source text, including partial lines. Absent means legacy contiguous capture; a present value other than literal false fails closed for section filtering. |
+| `output_omitted_bytes` | int ≥ 0, optional | Already-redacted UTF-8 bytes omitted by wire selection, excluding added markers. Distinct from the raw-byte counters. |
 | `path` | string | **Required from S4b.** Every entry the session's next command's PATH is built from: the carried entries, in order, including ones that don't exist yet (the launch skips those, but one may appear later), then the base PATH. Never empty: the app leaves it out only when it knows no PATH at all (a refused run with no shell session and no usable `base_path`). If it is missing after a command that could change the environment, the backend treats the PATH as unknown, and every read-only command then needs a card (Ruling 58). |
 | `hint` | string | E.g. the TCC hint for `Operation not permitted` under Desktop, Documents or Downloads. Ruling 78h: when the run ends with rebase or cherry-pick state in its repository whose todo or opts carry exec lines (`exec`/`x`, or `exec` in opts), it carries the fixed warning "A rebase or cherry-pick is in progress with commands that will run when you continue."; the exec lines themselves go only to the drawer stream (redacted), never into `output` or `hint`. A todo that can't be read safely (a symlink or hard link) warns too. |
 | `git_quarantined` | int, optional | Ruling 77e: new `.git` folders the run created that failed the post-run check (not a real directory inside its repository, a hook other than git's `*.sample` files, or a config key that runs a program) and that the app moved aside to `.git.quarantined-<timestamp>`; the notice is in `hint`. Audited as a count. |
 | `background_pid` | int | Background runs: the job's pid. Absent when no job was found (below). |
 | `log_path` | string | Background runs: where the job's output goes. Ruling 82f: sent for EVERY background run, also when the job is already gone. The app creates the log itself (`O_CREAT|O_EXCL|O_NOFOLLOW`, mode 0600) and hands it to the job as fd 4; it reads the log only through the descriptor it kept, and only while the path still names that file (same dev/inode, one link, the owner's uid, a regular file). Otherwise the model gets `[the job's log was replaced; not shown]` and nothing is read (82f addendum). M4: on each jobs poll (about once a second) a log past 8 MiB moves its last 8 MiB to `<log_path>.1` (a new file the app creates) and is truncated through the app's descriptor, so a job's logs stay near 16 MiB. |
-| `background_exited` | bool, optional | Ruling 82f: the background job had already exited when the app looked for it. `exit_code` is then the job's own (from its status file; null if it left none) and `output` ends with the redacted tail of its log. The backend reports `ok: false`, "The background command exited immediately with code N", and records no job (S4b: a background run without `background_pid` is never listed as running). |
+| `log_device`, `log_inode` | int, optional | Original pinned log identity for sandboxed `logs` reads. Absent identity refuses the read; no path-only compatibility fallback. |
+| `background_exited` | bool, optional | Ruling 82f: the background job had already exited when the app looked for it. `exit_code` is then the job's own (from the owned child's waitpid status; null for a signal) and `output` ends with the redacted tail of its log. The backend reports `ok: false`, "The background command exited immediately with code N", and records no job (S4b: a background run without `background_pid` is never listed as running). |
 
 Only the first `shell.done` for a waiting run counts. Malformed fields are coerced
-safely: a wrong type becomes null, `0` or `false`.
+safely: a wrong type becomes null, `0` or `false`, except the fail-closed gap flag above.
 
-**How the app makes `output`** (Rulings 62h, 82c). It keeps the run's raw output: the
-first 64 KiB (head) and a rolling tail of the last 192 KiB across the whole stream, so the
-end of a long build or test run (its failure summary) always reaches the model. Past that
-budget the head's incomplete last line and the tail's incomplete first line are dropped,
-each part is redacted on its own, and `[… N bytes omitted …]` (N counts every raw byte
-left out) goes between them; `output_truncated_bytes` and `truncated_bytes` carry N. The
-drawer stream keeps rolling; it no longer freezes at a cap. At the end of the run:
+**How the app makes `output`** (Rulings 62h, 82c; Task 6). It retains up to
+32 MiB of raw output: the first 64 KiB and a rolling tail. Within that budget the
+capture is contiguous. Beyond it, incomplete cut lines are discarded and each
+fragment is independently redacted; `output_has_gaps` prevents unsafe section
+filtering. The drawer continues streaming into its own bounded UI window. At the
+end of the run:
 1. decodes it once as UTF-8 (invalid bytes become U+FFFD);
 2. strips terminal control sequences and runs the full redactor once over the whole
-   text (`secrets.json`, no streaming state), in the order of §3.2.1: a lone `\r`
+   contiguous text, or independently on each complete-line fragment after overflow
+   (`secrets.json`, no streaming state), in the order of §3.2.1: a lone `\r`
    overwrite is collapsed only after masking (Ruling 62i);
-3. adds its truncation markers after redaction.
+3. adds raw-capture truncation markers after redaction;
+4. if necessary, selects error-bearing lines and head/tail into at most 4,000,000
+   UTF-8 bytes, marking omissions. Selection never runs on raw secret-bearing fragments.
+   The payload stays below the 16 MiB incoming JSON frame bound even when Unicode is escaped.
 
 **What the backend does with it.** It accepts `output` only when it is a JSON string.
-It keeps the first and the last 200,000 characters of it, plus a total count (the middle
-is dropped). It then strips control sequences and redacts again and caps it (§6). If
+Its two 2,000,000-character buffers keep a compliant wire payload whole. Oversized legacy
+payloads retain their two ends and a count; section filtering then uses only the true prefix.
+It applies the section filter, strips control sequences, redacts again, and selects model text (§6). If
 `shell.done` has no `output`, or `output` is not a string, the model gets exactly
 `The app didn't return this command's output. Exit status: <n|none>.` and no output.
 The backend never falls back to the stream.
@@ -356,7 +448,7 @@ After an output cap (the marker text is the app's own):
 }
 ```
 
-A background run (`output` is what was printed before the job started, often empty):
+A live background run (`output` is empty; `logs` reads its output):
 
 <!-- example: shell.done.background -->
 ```json
@@ -373,7 +465,30 @@ A background run (`output` is what was printed before the job started, often emp
   "output_truncated_bytes": 0,
   "path": "/usr/bin:/bin:/usr/sbin:/sbin",
   "background_pid": 48211,
-  "log_path": "/Users/me/Library/Caches/com.aiagent.AIAgentApp/shell/jobs/shell-9a1b2c3d.log"
+  "log_path": "/Users/me/Library/Caches/com.aiagent.AIAgentApp/shell/jobs/shell-9a1b2c3d.log",
+  "log_device": 17,
+  "log_inode": 23
+}
+```
+
+Selection after redaction (excerpted text; byte counts describe the full run):
+
+<!-- example: shell.done.selected -->
+```json
+{
+  "run_id": "shell-selected",
+  "exit_code": 1,
+  "duration_ms": 900,
+  "cwd": "/Users/me/proj",
+  "timed_out": false,
+  "stopped": false,
+  "refused": null,
+  "truncated_bytes": 5000000,
+  "output": "start\n… [lines 41–900 omitted] …\nsrc/main.c:7: error: missing declaration\n",
+  "output_truncated_bytes": 0,
+  "output_has_gaps": true,
+  "output_omitted_bytes": 2500000,
+  "path": "/usr/bin:/bin:/usr/sbin:/sbin"
 }
 ```
 
@@ -465,11 +580,34 @@ reported as stopped. The app stops the engine itself.
 
 ### 3.4 `shell.jobs`
 
-`{session_id, jobs: [{run_id, running, exit_code?}]}`. The app's complete list of that
-session's background jobs, sent whenever it changes. Ruling 82f: a job that ended since
-the last list is sent once more with `running: false` and its `exit_code` (from the job's
-status file; null when it was killed or left none). Jobs the backend started that are no
-longer listed are recorded as ended. This is what `action: "jobs"` reports to the model.
+`{session_id, jobs: [{run_id, running, exit_code, signal}]}`. The app sends live
+jobs and up to 50 recent completions whenever the snapshot changes. Each background
+command remains an owned child; exit_code/signal come from waitpid, never log text.
+Exactly one is non-null after an ordinary exit or signal; both remain null if the
+connection was lost before a status was observed. An ended job cannot be resurrected
+by a stale snapshot. `action: "jobs"` reports each completion once, then omits it on
+later calls. Its log remains readable while its bounded metadata is retained.
+
+<!-- example: shell.jobs -->
+```json
+{
+  "session_id": "chat-1",
+  "jobs": [
+    {
+      "run_id": "a",
+      "running": true,
+      "exit_code": null,
+      "signal": null
+    },
+    {
+      "run_id": "b",
+      "running": false,
+      "exit_code": 3,
+      "signal": null
+    }
+  ]
+}
+```
 
 ### 3.5 Settings: `shell.allow_list`, `shell.allow_remove` (Rulings 3/13)
 
@@ -544,17 +682,25 @@ setup sheet.
 The model's call is:
 
 ```json
-{"action": "run" | "jobs" | "stop", "command"?: string(1..8000), "timeout_s"?: int 1..1800 (default 120), "background"?: bool, "job_id"?: string}
+{"action": "run" | "run_many" | "output" | "jobs" | "stop" | "logs", "command"?: string(1..8000),
+ "timeout_s"?: int 1..1800 (default 120), "background"?: bool, "job_id"?: string(1..200),
+ "commands"?: [string(1..8000)](1..8), "run_id"?: string(1..200), "offset_line"?: int >= 0,
+ "max_lines"?: int 1..2000, "grep"?: string(0..2000), "ready_pattern"?: string(1..200),
+ "ready_timeout_s"?: int 1..120 (default 30), "tail_lines"?: int 1..500 (default 100),
+ "since_offset"?: int >= 0}
 ```
 
 `run` returns:
 
 ```json
-{"ok": bool, "exit_code": int|null, "duration_ms": int, "cwd": string, "output": string,
+{"ok": bool, "run_id": string, "exit_code": int|null, "duration_ms": int, "cwd": string, "output": string,
  "timed_out": bool, "stopped": bool,
  "refused"?: string, "error"?: string, "truncated_bytes"?: int,
- "output_truncated_bytes"?: int, "hint"?: string,
- "sensitive_sections_omitted"?: int, "background"?: true, "job_id"?: string, "log_path"?: string}
+ "output_truncated_bytes"?: int, "output_omitted_bytes"?: int, "hint"?: string,
+ "sensitive_sections_omitted"?: int, "background"?: true, "job_id"?: string, "log_path"?: string,
+ "structured"?: {"kind": string, "passed": int|null, "failed": int|null,
+   "errors": [{"file": string, "line": int, "column": int|null, "message": string}],
+   "summary": string}}
 ```
 
 How `output` is built (Ruling 62h):
@@ -563,16 +709,51 @@ How `output` is built (Ruling 62h):
    `The app didn't return this command's output. Exit status: <n|none>.`
 2. If the assessment has `output_filter == "git_sensitive"` (Ruling 59),
    `filter_git_output` runs (it reads past colour codes itself), and its omitted count
-   is reported. If the filter is unavailable, the output is withheld.
+   is reported. If the filter is unavailable, the output is withheld. If the wire
+   gap flag is set or malformed, output is withheld: a missing section header could
+   otherwise expose a sensitive file's body. The result requests a narrower diff/log.
 3. Then `redact()`: control sequences stripped and every secret masked (§3.2.1).
-4. Then `cap_output(30_000)`: head plus tail around an omitted-characters marker. If the
-   200,000-character bound cut the middle, the two kept ends are redacted on their own.
+   This complete filtered/redacted text is also retained in the per-chat cache (§6.1).
+   Missing or withheld output is never cached. For legacy overflow, only the safe
+   displayed portions below are retained, not the cut buffer edges.
+4. Then `select_for_model(30_000)`: keep the first 40 and last 120 LF-delimited lines,
+   then errors/file:line diagnostics with two context lines, then warnings if budget
+   remains, all in source order. Gaps read `… [lines A–B omitted] …`; line numbers
+   refer to this already-redacted selection input. Oversized mandatory lines keep
+   their two ends around character-count markers. Tiny budgets which cannot fit the
+   mandatory lines and markers retain only a bounded prefix. The model text never
+   exceeds 30,000 characters. Oversized legacy payloads retain the previous safe
+   prefix-only section filter or independently redacted head/tail behavior.
+5. For foreground runs with valid, non-withheld output, `parse_tool_output(command,
+   output, exit_code)` optionally adds `structured`. Its only input text is the exact
+   final `output` from step 4. It never reads the drawer, raw capture, files, or audit.
+   It recognises pytest (quiet and xdist), unittest, Jest/Vitest, Go tests, Cargo
+   tests/builds, Swift builds and both test runners, TypeScript, ESLint, mypy, Ruff,
+   GCC/Clang and make. Executable names take precedence; distinct output signatures
+   also recognise wrappers. Large signature probes use the head/footer; diagnostic
+   extraction scans the available text. At most 50 unique diagnostics are returned,
+   each with a message of at most 2,000 characters. A missing location is `line: 0`,
+   `column: null` (and `file: ""` if unavailable). Counts stay `null` when absent or
+   incomplete; compiler/linter counts are always `null`. Pytest `failed` includes
+   reported setup/collection errors; Swift counts tests, not assertion/issue totals.
+   Selection can remove summaries or details, so this is a best-effort explanation,
+   never authority for permissions or a replacement for the actual exit status.
+
+Example `structured` value from a failing pytest run:
+
+<!-- example: shell.structured -->
+```json
+{"kind":"pytest","passed":1,"failed":1,"errors":[{"file":"test_example.py","line":5,"column":null,"message":"test_wrong: assert (1 + 1) == 3"}],"summary":"pytest: 1 passed, 1 failed; 1 diagnostics shown; exit 1"}
+```
 
 App-supplied text (`refused`, `hint`, `error`) is redacted and capped at 2,000 characters
 before it reaches the model or the card summary.
 
 Refusals, Plan Mode blocks, owner denials, missing capabilities and audit failures return
-`{"ok": false, "output": <message>}` and send nothing to the app. Before any card the
+`{"ok": false, "run_id": <unique id>, "output": <message>}` and send nothing to the app.
+The run ID matches its audit decision even when nothing executes.
+
+Before any card the
 backend refuses (Ruling 82a) a command with a character outside the shared command-text
 rule (`grant_rules.json` "command_text": CRLF is normalised to LF; C0 but tab/LF, a bare CR,
 DEL, C1, bidi controls and U+2028/2029 are refused; emoji joiners and variation selectors
@@ -602,6 +783,94 @@ failed: 82d addendum) gives "The approval couldn't be shown (the app isn't conne
 command didn't run." A command the owner denied is auto-denied, with no new card, for
 the rest of that prompt (Ruling 76c); a timeout or an undelivered card never is.
 
+### 6.1 Saved output
+
+`{"action":"output","run_id":"shell-…","offset_line":0,"max_lines":200,"grep":"literal"}`
+reads this chat's recent output without executing any command or requesting approval.
+The in-memory cache holds at most 20 runs and 4,000,000 UTF-8 bytes per run, evicting
+the oldest stored run; reads do not extend retention. A larger redacted input retains
+only a valid UTF-8 prefix. Chat end, disconnect and connection takeover discard access
+to the old cache. Unknown, evicted, missing-output and withheld-output runs return a
+clear `ok:false` response. A run ID from another chat cannot retrieve its output.
+
+Offsets are zero-based LF-delimited line indexes. `max_lines` defaults to 200 and
+is limited to 2,000. `grep`, when present, is a case-sensitive literal substring
+of at most 2,000 characters; it is never compiled as a regex. Filtering precedes
+paging, so `total_lines` and `next_offset_line` refer to matching lines. Without
+`grep` they refer to all retained lines. A final unterminated line counts as a line;
+a trailing LF does not add an extra empty line. The page can exceed the initial
+30,000-character run result, but remains bounded by the retained 4 MB. It cannot
+recover raw bytes or line ranges already omitted by the app's wire selection.
+
+<!-- example: shell.output.result -->
+```json
+{"ok":true,"run_id":"shell-example","output":"two\nthree\n","total_lines":4,"offset_line":1,"next_offset_line":3}
+```
+
+### 6.2 Read-only batches
+
+`{"action":"run_many","commands":["pwd","ls"]}` accepts 1–8 commands. Before any
+execution, every command and the prefixes that can change cwd must be confidently
+read-only and need no approval under the normal planner. Otherwise the whole batch
+is refused and names the first unsafe command. An exact always-allow entry never
+makes a risky command eligible for a batch.
+
+The batch holds the session lock through preflight and sequential execution. Each
+command is reclassified against the actual reported cwd/PATH before its own normal
+`shell.run`; prefixes are never executed. Changed conditions cause a refusal, never
+an approval fallback. The result is `{"ok":bool,"results":[<run result>,…],"output":string}`
+in input order, with a unique run ID and the normal decision/done audit pair per
+executed command. Ordinary nonzero exits do not stop later read-only commands.
+Owner Stop, timeout, missing execution state, chat end, disconnect or session
+replacement prevent the remaining commands; their results explicitly say "Not run".
+The session client rejects an old session object before sending any new command.
+
+### 6.3 Background readiness and logs
+
+A background run may include `ready_pattern` (non-empty regex, at most 200
+characters) and `ready_timeout_s` (1–120, default 30). These options are rejected
+before launch unless `background` is true. Readiness checks the redacted log via
+ordinary sandboxed `shell.run` reads, with the original command's sensitive-section
+filter. Regex matching runs off the event loop with an enforced 25 ms engine CPU
+budget. A pattern that exhausts that budget returns a clear error; it never switches
+to an unbounded matcher. Patterns are hashed in audit records.
+
+The result has `ready: true` when matched, or `ready: false` with a truthful summary
+on exit, timeout, unreadable/oversized log or pattern timeout. If the job ended,
+`exit_code`/`signal` and its redacted tail accompany the result. Readiness timeout
+leaves the job tracked and running; prompt cancellation requests Stop for that job.
+The normal background approval remains mandatory. `python[3] -[u] -m http.server`
+is explicitly classified as network use, so the owner must approve its bind.
+
+`{"action":"logs","job_id":"…","tail_lines":100,"since_offset":0}` reads the
+job's log through a card-less, network-denied fixed `/usr/bin/perl` byte reader in
+ the existing sandbox. The app reports the original `log_device`/`log_inode` in
+`shell.done`; these are transport metadata, never model-selected. The reader opens
+with `O_NOFOLLOW|O_NONBLOCK` and checks the descriptor's device, inode, owner,
+regular-file type and single link before reading. Missing identity fails closed.
+The backend includes `log_read_job_id` on this normal `shell.run`. The app
+refuses an unknown/expired/replaced log and retains its original descriptor until
+that read finishes, preventing inode recycling even during retention eviction.
+This field grants no extra filesystem or network access and cannot accompany a
+background, privileged, network, open, extra-write or git-argv run.
+No backend file read, arbitrary model path or new privilege is introduced. Filtering
+and redaction happen on the complete capture before paging. `tail_lines` is 1–500
+(default 100). Without `since_offset`, return the tail; with it, return up to that
+many lines from the zero-based offset in the **redacted snapshot**, plus `offset`,
+`next_offset`, `total_lines` and `log_reset`. Offsets are not raw-file byte offsets. A live job's unfinished final line is
+returned but not advanced past, so a subsequent append is replayed without loss.
+If a snapshot shrank below the requested offset, `log_reset` is true. Capture gaps,
+raw truncation or unavailable filtering fail closed instead of returning misleading
+continuous offsets or partially filtered text. Call `logs` again with offset 0 after
+a reset. Logs must fit the 4 MB contiguous wire capture. Rotation can happen between reads;
+`log_reset` detects an observed shrink, not every rotation or rewrite. Offsets are
+best-effort snapshot cursors, not a lossless stream across rotation.
+
+Each chat is limited to 50 live background jobs; new launches are refused at the
+limit without discarding existing Stop authority. Chat end/disconnect terminates
+owned jobs and removes their temporary logs. No application launch is needed to
+test these paths.
+
 ## 7. Audit
 
 Event `shell`, never the command text and never output:
@@ -610,11 +879,12 @@ Event `shell`, never the command text and never output:
   - `request_id`, `session_id`, `run_id`;
   - `command_sha256`, `command_chars`;
   - `decision`: `auto_read_only`, `allow_store`, `once`, `always`, `deny`,
+    `refused`, `plan_mode_blocked`, `no_engine`, `classifier_error`, `batch_refused`,
+    `batch_revalidation_refused`, `batch_stopped`,
     `timeout` (Ruling 82d: the card went unanswered; never sticky), `undelivered` (82d
     addendum: the card couldn't be shown; never sticky), `sticky_deny`
     (Ruling 76c: the owner denied this exact command earlier in the same prompt, so it was
-    auto-denied with no new card), `refused`, `plan_mode_blocked`, `no_engine` or
-    `classifier_error`;
+    auto-denied with no new card);
   - `read_only`, `confident`, `network`, `sudo`;
   - `outside_writes` and `extra_write_paths` (counts);
   - `background`, `timeout_s`.
@@ -630,4 +900,72 @@ Event `shell`, never the command text and never output:
 
 Outside the tool, the audit logger's `log_tool_call`, `log_validation_fail` and
 `log_error` (the CLI one-shot path) replace a `shell` command argument with
-`command_sha256` and `command_chars`.
+`command_sha256` and `command_chars`. Batch `commands` contain these metadata
+objects, never command text. All free-text arguments, including `grep`, readiness
+patterns and model-supplied run/job IDs, become hashes/lengths. Only recognized
+actions and valid boolean/integer metadata remain in clear. Malformed known fields
+are hashed; unknown field names and values are hashed together as `extra_arguments`.
+The shell tool's own server-generated audit correlation IDs remain unchanged.
+Shell validation/exception messages are hashed because they can echo
+rejected values or output. The backend's schema-warning log records only the error
+class for shell calls; repair feedback still reaches the requesting model. Audit
+history, encryption and chaining are unchanged.
+
+
+### Experimental host-scoped shell networking
+
+`AI_AGENT_SHELL_HOST_SCOPED_NETWORK=1` (also `true` or `yes`) enables this backend
+experiment. It is **off by default**. Existing per-command classification, read-only
+proofs, approval/deny/always rules, and audit-before-act remain in place. For a
+network-approved run, the card lists exact destination hosts. When enabled, an
+unknown/dynamic destination, unsupported network command or unavailable proxy is
+refused with an explanation; there is **no whole-network fallback or retry**.
+This intentionally supersedes Task 11's original unknown-host fallback per the
+owner's later instruction. Leave the flag off to retain today's networking policy.
+
+Inference covers pip/pip3/uv (pypi.org, files.pythonhosted.org), npm/pnpm/yarn
+(registry.npmjs.org), cargo (crates.io, static.crates.io, index.crates.io), go
+(proxy.golang.org, sum.golang.org), brew (formulae.brew.sh, ghcr.io), a plain
+`git clone https://host/...`, and literal HTTP(S) curl/wget URLs. Exact hosts only:
+no wildcard/subdomain grant. Registry mirrors, additional download/redirect hosts,
+SSH, dynamic URLs, servers and unknown wrappers are not automatically granted.
+Programs that ignore proxy variables fail under the sandbox with a proxy hint.
+Only commands already classified as network-using receive the capability. Opaque
+executable paths stay network-disabled. For a virtualenv, an explicit literal
+`PATH=/approved/project/venv/bin:/usr/bin:/bin pip download ...` selects pip while
+retaining the normal environment-change/program approval; no read-only proof is added.
+No environment/cache/batch change extends the read-only fast path.
+
+The per-run proxy binds a random IPv4 loopback port and uses a fresh 192-bit
+credential. Seatbelt accepts `localhost:<port>` rather than numeric loopback;
+the backend reserves the same IPv6 loopback port without listening so an unrelated
+IPv6 service cannot occupy that allowed endpoint. Both reservations must succeed.
+Native parsing **and execution** validate the canonical URL
+`http://shell:aia-proxy-<48 lowercase hex>@127.0.0.1:<port>` and all eight bindings.
+No app opening or unsandboxed privileged run may carry this capability. The
+sandbox denies inbound networking and every other outbound port; DNS Mach access
+is not granted. Environment values never carry to the next run.
+
+The proxy imports browse_web's resolver, public-IP checks and numeric-IP connector.
+Every GET/HEAD/CONNECT checks the approved host before DNS and vets every DNS answer
+against private/reserved/metadata ranges before numeric dialing. A redirect must
+pass another host check. Invalid credentials/requests return 403, never a 407
+password challenge. Plain HTTP forwards no proxy credential and accepts only GET
+and HEAD. CONNECT tunnels opaque TLS: this is a **destination-host restriction**,
+not a destination-port restriction, TLS SNI/HTTP Host inspection, payload filtering or a guarantee against
+multi-tenant services on an approved IP. Tools remain responsible for TLS certificate
+verification. No new trustd or system credential services are exposed.
+
+Limits are 32 approved hosts, 512 authenticated requests, 128 MiB per connection,
+512 MiB total and 120 seconds per connection. Backpressure bounds accepted clients
+to 131; listen backlog is 100. Exceeding limits fails closed. These are shell-specific
+budgets; browser-proxy defaults are unchanged. A background job retains its proxy
+until exit/Stop/chat end/disconnect/replacement; native job snapshots normally
+report exit within one second. Foreground return/error/cancellation closes and
+drains it. Session revocation closes the listener synchronously before async drain.
+
+Credentials are confined to this capability's lifetime and injected environment.
+They are absent from command/audit metadata. Shared Python/Swift output rules mask
+canonical URLs, authorization headers and bare `aia-proxy-…` tokens, including
+stream boundaries. Arbitrary transformations of an environment secret are not a
+DLP boundary; a process can read its own capability. Approval is still required.

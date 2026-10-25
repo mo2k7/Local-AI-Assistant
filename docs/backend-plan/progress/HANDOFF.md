@@ -1,26 +1,83 @@
-# Backend plan handoff — first security pair complete
+# Backend plan handoff — WP0.2 complete; main synchronization verified
 
-The P0–P8 goal is **not complete** and remains active. **WP0.1 and WP0.1b are
-Done and integrated into `codex/backend-plan`.** The owner resolved the sudo
-policy as A-24. Both packages passed their full checks, and the integration
-tree exactly matches the verified combined tree. No later WP is complete.
+The P0–P8 goal is **not complete** and remains active. **WP0.1, WP0.1b and WP0.2
+are Done and integrated into `codex/backend-plan`.** The owner resolved the sudo
+policy as A-24. The owner has now merged infra-audit into main (`5008be3`), and
+that merge is being integrated here. **The main merge is fully verified, with
+all overlap fixes, full Python/native tests, lint, typing and builds passing.**
+Finalize the merge before beginning WP0.3.
 
 ## Workspace and commits
 
 - Worktree: `/Users/muhammadabdullah/Developer/ai-agent-backend`.
 - Current branch: `codex/backend-plan`.
-- Integration: `708782a` (WP0.1), then **`5f7e2f2`** (WP0.1b).
+- Integration: `708782a` (WP0.1), `5f7e2f2` (WP0.1b), then **`d17be12`** (WP0.2).
+- WP0.2 branch `codex/backend-p0-wp0.2-sealed-documents`: **`ebafe04`**.
+- `MERGE_HEAD` is main **`5008be3`**, which includes infra-audit `4f59477`.
 - Final verified WP0.1b checkpoint: `401078d`; no merge conflict or code change occurred.
 - WP0.1 branch `codex/backend-p0-wp0.1-blocked-paths`: **`3cc2125`**, including
   accepted A-24; the earlier blocked-path checkpoint was `1375cf0`.
 - WP0.1b implementation checkpoint: `4356a9e`. It took WP0.1 initially through
   `eeec674` and its verified A-24 resolution through **`38ea01b`**.
-- Last observed main: `b2a8e34`. The changes since the original `7f15ef0` base are
-  Terminal-panel/⌘J wiring (`b7d82d5`), launch packaging/resources (`2b76471`), tool
-  continuity (`12c4d61`) and Finder exact-path opening (`b2a8e34`). They have not
-  been merged here. The infra-audit merge has not been observed.
+- The incoming main also includes Terminal-panel/⌘J wiring (`b7d82d5`), launch
+  packaging/resources (`2b76471`), tool continuity (`12c4d61`) and Finder exact-path
+  opening (`b2a8e34`). Its terminal/infra changes and merge adaptations are recorded
+  in [MAIN-SYNC-2026-10-25.md](MAIN-SYNC-2026-10-25.md).
 - No push, merge into main, product-app launch or access to the infra-audit
   worktree was performed. All code changes are on this worktree's WP branches.
+
+## Latest verified package and main synchronization
+
+WP0.2 adds shared, bounded AES-GCM documents and nine purpose keys; the existing
+shell allow-store format and checkpoint key remain byte-identical. It reuses
+P0's parent-descriptor walk and shared-parent check through `memory/private_files.py`,
+enforces M7's dedicated settings folders, and documents them in `90-interfaces.md`
+section 10. Future store composition must pass configured roots as `shared_roots`.
+All original flat store names remain denied. Its original three shell test files
+were unchanged. See [WP0.2.md](WP0.2.md) for every failed-first run and adaptation.
+
+Final WP0.2 verification, all exit 0 (raw `wp0.2-*` logs under `.build/backend-evidence/`):
+
+```text
+TOTAL                                                      27269   4727    83%
+=========== 5724 passed, 8 skipped, 11 warnings in 471.89s (0:07:51) ===========
+All checks passed!
+Success: no issues found in 195 source files
+Build complete! (11.37 secs.)
+✔ Test run with 1658 tests passed after 287.012 seconds.
+Build complete! (99.20 secs.)
+** BUILD SUCCEEDED **
+```
+
+The native builds above are debug, test, release and Xcode, respectively; mypy's
+existing `streaming.py:197` untyped-body note remains. Integration `d17be12` exactly
+matched the verified WP tree before starting the main merge.
+
+Main-sync status: all 11 textual conflicts have manual resolutions. Five new
+overlap regressions first failed, then passed after configured blocked paths
+were wired into batch preflight and the install-protection gate was shared with
+internal job-log reads. The focused Python run passed **300 tests in 12.11s**;
+Ruff is clean and mypy passes **199 source files**. Native focused verification
+passed **31 tests** after supplying the mandatory install-protection field in
+main's new scoped-network fixture; its assertions remain unchanged. The combined
+full Python suite passed with resource/unraisable warnings as errors:
+
+```text
+TOTAL                                                      28454   4529    84%
+================= 6287 passed, 8 skipped in 644.28s (0:10:44) ==================
+```
+
+All 74 real-shell workloads passed; the eight skipped Python node ids are
+unchanged. Full native verification and all builds exited 0:
+
+```text
+Build complete! (3.26 secs.)
+✔ Test run with 1711 tests passed after 281.812 seconds.
+Build complete! (108.87 secs.)
+** BUILD SUCCEEDED **
+```
+No test skip, relaxed security assertion or feature-flag enabling was introduced.
+The **62 UI stub markers remain**.
 
 ## Accepted administrator policy (A-24)
 
@@ -111,7 +168,7 @@ WP0.1b (`4356a9e`):
   actual card behavior, C1's earlier phase ownership, canonical signatures and
   first-pair order. No Swift source or wire shape changes in WP0.1b.
 
-## Final full verification
+## First security pair verification
 
 The full combined matrix ran after A-24 dependency merge `38ea01b`; all commands
 exited 0. Raw logs are in `.build/backend-evidence/`. The notes preserve every
@@ -171,11 +228,12 @@ the complete native suite.
 
 ## Resume order and remaining scope
 
-1. Continue with P0 WP0.2 (`SealedDocument` and purpose keys), on its own branch
-   from `codex/backend-plan`, tests first. A-24 is accepted, implemented and
-   verified; no owner choice is pending. Preserve administrator escalation.
-2. Recheck main from this worktree. When the owner merges `codex/infra-audit`,
-   merge main into `codex/backend-plan` and rerun the full matrix before continuing.
+1. Finalize the verified main synchronization; the complete matrix passed and
+   its real output is recorded. A-24 is accepted, implemented
+   and verified; no owner choice is pending. Preserve administrator escalation.
+2. Continue with WP0.3, then WP0.6 → WP0.4 → WP0.5 per the dependency order, and
+   finish P0 WP0.7/A-15 and WP0.8/A-16 before P1. Use a separate branch for each WP.
+   Recheck main from this worktree before continuing.
    Never enter or change `/Users/muhammadabdullah/Developer/ai-agent-codex-audit`.
 3. Complete remaining P0 WPs in dependency order, including WP0.7/A-15 and
    WP0.8/A-16, then P1–P8. Read each phase before implementation and recheck its
