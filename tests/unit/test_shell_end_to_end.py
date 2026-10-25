@@ -132,7 +132,7 @@ def harness(monkeypatch, tmp_path: Path):
     return SimpleNamespace(config=config, home=home, tmp=tmp_path)
 
 
-async def _start(h, *, capabilities=("shell",)):
+async def _start(h, *, capabilities=("shell", "shell.install_protection.v1")):
     run_task = asyncio.create_task(
         main_module.run_server(config=h.config, host="127.0.0.1", port=8765, verbose=False)
     )
@@ -279,6 +279,77 @@ async def test_risky_command_shows_card_then_runs_and_always_lands_in_settings(
             id="ar", method="shell.allow_remove", params={"command": "rm notes.txt"}), client)
         assert json.loads(client.sent[-1]["result"]["content"])["commands"] == []
         assert (harness.tmp / "state" / "shell" / "allow.bin").exists()
+    finally:
+        app.close()
+        await _stop(run_task)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("approved", "decision", "claim", "runs"),
+    [
+        (True, "once", {"owner_authenticated": True}, True),
+        (True, "once", {}, False),
+        (True, "once", {"owner_authenticated": False}, False),
+        (True, "once", {"owner_authenticated": "true"}, False),
+        (True, "once", {"owner_authenticated": 1}, False),
+        (True, "always", {"owner_authenticated": True}, False),
+        (False, "deny", {"owner_authenticated": True}, False),
+    ],
+)
+async def test_admin_command_waits_for_exact_owner_authenticated_approval(
+    harness, approved, decision, claim, runs,
+) -> None:
+    """Real plugin → T0 port → confirmation handler; the app executes no real command."""
+    _ScriptedModel.script = [_call({
+        "action": "run", "command": "sudo /usr/bin/printf 'admin marker'",
+    })]
+    run_task, server, client, session_id = await _start(
+        harness, capabilities=("shell", "shell.install_protection.v1", "shell.sudo_touch_id"),
+    )
+    app = _App(server, client)
+    try:
+        prompt_task = asyncio.create_task(_prompt(server, client, session_id, "req-admin"))
+
+        def approval():
+            return next((
+                m["tool"]["arguments"] for m in client.sent
+                if str(((m.get("tool") or {}).get("arguments") or {}).get(
+                    "approval_id", "")).startswith("approval-")
+            ), None)
+
+        await _wait_until(lambda: approval() is not None, what="administrator approval card")
+        card = approval()
+        assert card["detail"] == "sudo -k /usr/bin/printf 'admin marker'"
+        assert card["requires_owner_auth"] is True
+        assert card["offers_always"] is False
+        assert card["risk"] == "high"
+        assert _shell_events(client, "run") == []
+
+        await server.handlers["tool.confirm"](IncomingRequest(
+            id="admin-answer", method="tool.confirm",
+            params={"request_id": card["approval_id"], "approved": approved,
+                    "decision": decision, **claim},
+        ), client)
+        await prompt_task
+        await _wait_until(lambda: _complete(client, "req-admin"), what="admin request complete")
+        sent = _shell_events(client, "run")
+        assert len(sent) == int(runs)
+        if runs:
+            assert sent[0]["privileged"] is True
+            assert sent[0]["privileged_argv"] == [
+                "sudo", "-k", "/usr/bin/printf", "admin marker",
+            ]
+
+        # A completed card cannot authorize another run, even with the original true claim.
+        await server.handlers["tool.confirm"](IncomingRequest(
+            id="admin-replay", method="tool.confirm",
+            params={"request_id": card["approval_id"], "approved": True,
+                    "decision": "once", "owner_authenticated": True},
+        ), client)
+        assert any(m.get("id") == "admin-replay" and m.get("type") == "error"
+                   for m in client.sent)
+        assert len(_shell_events(client, "run")) == int(runs)
     finally:
         app.close()
         await _stop(run_task)
@@ -497,7 +568,10 @@ async def test_computer_use_run_shell_gets_the_chat_shells_sandbox_and_redactor(
         assert context.sandbox_payload() == {
             "allowed_roots": shell_client.allowed_roots, "home": shell_client.home,
             "base_path": shell_client.base_path,
+            "hard_denied_writes": list(shell_client.hard_denied_writes),
         }
+        assert shell_client.hard_denied_writes
+        assert context.hard_denied_writes == shell_client.hard_denied_writes
         key = "sk-proj-FaKe0123456789abcdefXYZFaKe0123456789abcdefXYZFa"
         assert context.redact(f"\x1b[1mok\x1b[0m\nKEY={key}\n") == (
             "ok\nKEY=[REDACTED:openai_api_key]\n")

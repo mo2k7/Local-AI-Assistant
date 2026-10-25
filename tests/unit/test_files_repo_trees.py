@@ -501,7 +501,12 @@ def test_a_refused_move_that_cannot_be_undone_is_quarantined(files, home: Path, 
 
 
 def _cross_volume(monkeypatch):
-    """Simulate another volume: renaming between two different folders fails EXDEV."""
+    """Data moves cross volumes; the validated Trash is on the source's volume.
+
+    P0 uses fd-relative rename for Trash too. The old blanket EXDEV injection
+    also made every local Trash a different device, an impossible fixture for
+    these successful-move cases. Keep all copy/staging/rollback assertions.
+    """
     import errno
 
     from agent_host.adapters.tools.files import operation_engine
@@ -509,6 +514,8 @@ def _cross_volume(monkeypatch):
     rename = operation_engine._rename_excl
 
     def exdev(src_fd, src_name, dst_fd, dst_name):
+        if operation_engine._fd_path(dst_fd).name in {"Trash", ".Trash", ".ai-agent-trash"}:
+            return rename(src_fd, src_name, dst_fd, dst_name)
         if os.path.samestat(os.fstat(src_fd), os.fstat(dst_fd)):
             return rename(src_fd, src_name, dst_fd, dst_name)
         raise OSError(errno.EXDEV, "Cross-device link")

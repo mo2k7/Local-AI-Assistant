@@ -80,6 +80,9 @@ from agent_host.adapters.tools.shell.session_client import (
     new_run_id,
 )
 from agent_host.contracts.types.approval import ApprovalRequest, PermissionClass
+from agent_host.contracts.types.computer_shell import (
+    INSTALL_PROTECTION_UNAVAILABLE, SHELL_INSTALL_PROTECTION,
+)
 from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.errors import AgentError, ErrorCode
 from agent_host.contracts.types.result import Failure, Result, Success
@@ -105,6 +108,10 @@ SUDO_SETUP_TEXT = (
     "once by adding the line `auth       sufficient     pam_tid.so` to "
     "/etc/pam.d/sudo_local (the app shows how; it never edits /etc itself). Do not retry "
     "sudo until then; tell the owner what you need root for."
+)
+ADMIN_COMMAND_REASON = (
+    "Runs as administrator outside the shell sandbox. Can change the agent's code, "
+    "environment and stored data."
 )
 PLAN_MODE_TEXT = (
     "Plan Mode runs only read-only shell commands that need no approval. This command "
@@ -386,6 +393,10 @@ class ShellPlugin:
         if CAP_SHELL not in ctx.client_capabilities:
             self._audit_decision(ctx, command, None, "no_engine", None)
             return _failure(NO_ENGINE_TEXT)
+        if (SHELL_INSTALL_PROTECTION not in ctx.client_capabilities
+                or not self._client.hard_denied_writes):
+            self._audit_decision(ctx, command, None, "no_engine", None)
+            return _failure(INSTALL_PROTECTION_UNAVAILABLE)
         if text_problem is None and not background and leaves_background_processes(command):
             text_problem = BACKGROUND_IDIOM_TEXT
         if text_problem is not None:
@@ -514,6 +525,7 @@ class ShellPlugin:
                 return refusal or "This sudo command can't run."
             plan.privileged_argv = argv
             plan.executed = shlex.join(argv)
+            plan.reasons.insert(0, ADMIN_COMMAND_REASON)
         elif assessment.hardened_command:
             plan.executed = assessment.hardened_command
 
@@ -621,7 +633,7 @@ class ShellPlugin:
         low = assessment.read_only and assessment.confident and not plan.never_always
         request = ApprovalRequest(
             tool=TOOL_NAME,
-            title="Run command",
+            title="Run administrator command" if assessment.sudo else "Run command",
             detail=plan.executed,
             reasons=tuple(dict.fromkeys(plan.reasons)),
             risk="high" if high else "low" if low else "medium",

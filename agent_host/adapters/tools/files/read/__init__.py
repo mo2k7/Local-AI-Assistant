@@ -10,7 +10,7 @@ from typing import Any
 from agent_host.adapters.tools.files.info import file_info
 from agent_host.adapters.tools.files.process import run_bounded
 from agent_host.contracts.types.errors import AdapterError
-from agent_host.adapters.tools.files.io import open_regular
+from agent_host.adapters.tools.files.io import open_regular, stat_nofollow
 from agent_host.adapters.tools.files.read.common import MAX_BYTES, unavailable
 from agent_host.adapters.tools.files.read.text import read_text
 
@@ -27,7 +27,9 @@ PARSER_TYPES = frozenset({
 
 
 def read_file(path: Path, arguments: dict[str, Any]) -> dict[str, Any]:
-    status = path.stat()
+    status = stat_nofollow(path)
+    if stat.S_ISLNK(status.st_mode):
+        raise ValueError("Path changed to a symbolic link before it could be read")
     kind = path.suffix.lower().lstrip(".")
     if not stat.S_ISREG(status.st_mode):
         result = unavailable(kind, "Can't read this path: it is not a regular file.")

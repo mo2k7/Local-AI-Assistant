@@ -26,6 +26,7 @@ final class FixtureShells: @unchecked Sendable {
             let session = ShellSession(sessionId: id,
                                        allowedRoots: sandbox.allowedRoots.map { URL(fileURLWithPath: $0) },
                                        home: URL(fileURLWithPath: sandbox.home), path: sandbox.basePath,
+                                       hardDeniedWrites: sandbox.hardDeniedWrites.map { URL(fileURLWithPath: $0) },
                                        tempRoot: fx.tempRoot, graceSeconds: graceSeconds, disclaim: disclaim)
             lock.withLock { made.append((id, session)) }
             return session
@@ -34,7 +35,8 @@ final class FixtureShells: @unchecked Sendable {
 
     /// The act's `shell` object for this fixture: the fake home is the only root.
     var sandboxPayload: [String: Any] {
-        ["allowed_roots": [fixture.home.path], "home": fixture.home.path, "base_path": ShellFixture.path]
+        ["allowed_roots": [fixture.home.path], "home": fixture.home.path, "base_path": ShellFixture.path,
+         "hard_denied_writes": [fixture.outside.appendingPathComponent("backend").path]]
     }
 
     var sandbox: ComputerUseShell.Sandbox { ComputerUseShell.Sandbox.parse(sandboxPayload)! }
@@ -87,6 +89,36 @@ private func cuFixture(_ name: String) throws -> [String: Any] {
 
 @Suite(.serialized)
 struct ComputerUseShellTests {
+    @Test func backendInstallProtectionRequiresPolicy() throws {
+        let shells = try FixtureShells()
+        defer { shells.fixture.cleanup() }
+        var payload = shells.sandboxPayload
+        for value: Any in [NSNull(), [], ["relative"], ["/"], ["/tmp/bad\0path"]] {
+            payload["hard_denied_writes"] = value
+            #expect(ComputerUseShell.Sandbox.parse(payload) == nil)
+        }
+        payload.removeValue(forKey: "hard_denied_writes")
+        #expect(ComputerUseShell.Sandbox.parse(payload) == nil)
+    }
+
+    @Test func backendInstallProtectionSurvivesElevatedComputerCommand() async throws {
+        let shells = try FixtureShells()
+        let install = shells.fixture.home.appendingPathComponent("backend", isDirectory: true)
+        try FileManager.default.createDirectory(at: install, withIntermediateDirectories: true)
+        let code = install.appendingPathComponent("code.py")
+        try "original".write(to: code, atomically: true, encoding: .utf8)
+        var payload = shells.sandboxPayload
+        payload["hard_denied_writes"] = [install.path]
+        let sandbox = try #require(ComputerUseShell.Sandbox.parse(payload))
+        let rights = ShellRunRights(network: false, extraWritePaths: [install.path], allowOpen: false)
+        let result = await shells.shell().run(LiveShellRun(command: "printf altered > '\(code.path)'",
+                                                         sandbox: sandbox, rights: rights, timeout: 5),
+                                             isHalted: { false })
+        #expect(result.error != nil)
+        #expect(try String(contentsOf: code, encoding: .utf8) == "original")
+        await shells.cleanup()
+    }
+
     // MARK: The executor's run_shell
 
     @Test @MainActor func runShellReturnsOutput() async throws {
@@ -155,7 +187,11 @@ struct ComputerUseShellTests {
             ["allowed_roots": [shells.fixture.home.path], "home": shells.fixture.home.path, "base_path": ""],
             ["allowed_roots": shells.fixture.home.path, "home": shells.fixture.home.path, "base_path": "/usr/bin"],
         ]
-        for sandbox in invalid {
+        for raw in invalid {
+            var sandbox = raw
+            // Each case still exercises its original malformed field, independently
+            // of the newly mandatory A-17 protection list.
+            sandbox?["hard_denied_writes"] = shells.sandboxPayload["hard_denied_writes"]
             let scene = FakeScene()
             approveThroughOverlay(scene.latch, command, scope: .once)
             let r = await executor(scene, shell).perform(shellAct(command, sandbox: sandbox), registry: scene.registry)

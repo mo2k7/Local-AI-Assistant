@@ -18,9 +18,6 @@ from google import genai
 from google.genai import types
 from google.genai import errors as genai_errors
 
-logger = logging.getLogger(__name__)
-
-
 # Canonical definitions in contracts/types/errors.py; re-exported for backward compat.
 from agent_host.contracts.types.errors import (  # noqa: F401
     GeminiClientError,
@@ -28,6 +25,8 @@ from agent_host.contracts.types.errors import (  # noqa: F401
     GeminiRateLimitError,
     GeminiServerError,
 )
+
+logger = logging.getLogger(__name__)
 
 # Names ``GeminiClient._resolve_thinking_level`` understands (anything else maps to HIGH).
 _THINKING_LEVEL_NAMES = frozenset({"minimal", "low", "medium", "high"})

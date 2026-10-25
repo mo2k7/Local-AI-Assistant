@@ -8,14 +8,13 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 
-logger = logging.getLogger(__name__)
-
-
 # Canonical definitions in contracts/types/errors.py; re-exported for backward compat.
 from agent_host.contracts.types.errors import (  # noqa: F401
     ToolParserError,
     MalformedResponseError,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass

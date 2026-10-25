@@ -524,6 +524,23 @@ enum SandboxProfile {
 
         let hard = hardDeniedWrites.flatMap { denyFilters($0) }
         if !hard.isEmpty { lines.append("(deny file-write* " + hard.joined(separator: " ") + ")") }
+        // A-17: moving an ancestor would relocate protected code outside its deny.
+        // Deny unlink/rename of those exact ancestors; sibling contents stay writable.
+        var hardAncestors = Set<String>()
+        for url in hardDeniedWrites {
+            for spelling in spellings([canonicalPath(url.path), lexical(url.path)]) {
+                var parent = URL(fileURLWithPath: spelling).deletingLastPathComponent()
+                while parent.path != "/" && !parent.path.isEmpty {
+                    hardAncestors.insert(parent.path)
+                    parent.deleteLastPathComponent()
+                }
+            }
+        }
+        if !hardAncestors.isEmpty {
+            lines.append("(deny file-write-unlink " + hardAncestors.sorted().map {
+                "(literal \(quote($0)))"
+            }.joined(separator: " ") + ")")
+        }
 
         // I5: no other terminal is readable or writable (keystroke theft), only
         // the shell's own pty.

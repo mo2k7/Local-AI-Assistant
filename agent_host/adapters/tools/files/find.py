@@ -7,13 +7,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
-from agent_host.adapters.tools._path_security import normalize_user_path
+from agent_host.adapters.tools._path_security import default_blocked_set, normalize_user_path
+from agent_host.adapters.tools.files.io import stat_nofollow
 from agent_host.adapters.tools.files.query import NO_MATCH, NameMatch, QueryMatcher
 from agent_host.adapters.tools.files.rank import rank_key
 from agent_host.adapters.tools.files.scan import FileScanner, ScanHit
 from agent_host.adapters.tools.files.sensitive import sensitive_read
 from agent_host.adapters.tools.files.spotlight import SpotlightAdapter
 from agent_host.contracts.ports.spotlight import SpotlightPort
+from agent_host.contracts.ports.roots import BlockedSet
 from agent_host.contracts.types.result import Success
 
 
@@ -30,13 +32,15 @@ class FileFinder:
         scanner: Scanner | None = None,
         scan_limit: int = 20000,
         home: Path | None = None,
+        blocked: BlockedSet | None = None,
     ):
+        self._blocked = blocked if blocked is not None else default_blocked_set()
         self.roots = tuple(root.expanduser().resolve() for root in roots)
         self.home = (home if home is not None else Path.home()).expanduser().resolve()
         self.spotlight = spotlight if spotlight is not None else SpotlightAdapter()
         self.scanner = (
             scanner if scanner is not None
-            else FileScanner(self.roots, max_entries=scan_limit, home=self.home)
+            else FileScanner(self.roots, max_entries=scan_limit, home=self.home, blocked=self._blocked)
         )
 
     async def find(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -76,7 +80,8 @@ class FileFinder:
         merged: dict[Path, tuple[dict[str, Any], bool]] = {}
         matches: dict[Path, NameMatch] = {}
         for hit in hits:
-            checked = normalize_user_path(str(hit.path), allowed_roots=self.roots, must_exist=True)
+            checked = normalize_user_path(str(hit.path), allowed_roots=self.roots, must_exist=True,
+                                          blocked=self._blocked)
             if not isinstance(checked, Success):
                 continue
             path = checked.value
@@ -88,7 +93,7 @@ class FileFinder:
             if extensions and path.suffix.lower().lstrip(".") not in extensions:
                 continue
             try:
-                metadata = path.stat()
+                metadata = stat_nofollow(path)
             except OSError:
                 continue
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_mtime < minimum:

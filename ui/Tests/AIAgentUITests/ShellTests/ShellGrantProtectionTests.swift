@@ -27,6 +27,109 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
 
 @Suite(.serialized)
 struct ShellGrantProtectionTests {
+    @Test func backendInstallProtectionAlsoCoversGitArgv() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let install = try makeRepo(at: fx.home.appendingPathComponent("backend"))
+        let config = install.appendingPathComponent(".git/config")
+        let before = try Data(contentsOf: config)
+        let session = ShellSession(sessionId: "protected-git", allowedRoots: [fx.home], home: fx.home,
+                                   path: ShellFixture.path, hardDeniedWrites: [install], tempRoot: fx.tempRoot)
+        _ = await session.exec("cd '\(install.path)'")
+        var request = ShellRunRequest(runId: "config", command: "", timeout: 10,
+                                      extraWritePaths: [config], allowNetwork: false, background: false)
+        request.gitArgv = ["git", "config", "user.name", "Changed"]
+        let result = await session.run(request) { _ in }
+        #expect(result.exitCode != 0 || result.refused != nil)
+        #expect(try Data(contentsOf: config) == before)
+        let nested = install.appendingPathComponent("new-repository")
+        request = ShellRunRequest(runId: "init", command: "", timeout: 10,
+                                  extraWritePaths: [nested, nested.appendingPathComponent(".git")],
+                                  allowNetwork: false, background: false)
+        request.gitArgv = ["git", "init", nested.path]
+        let creation = await session.run(request) { _ in }
+        #expect(creation.exitCode != 0 || creation.refused != nil)
+        #expect(!FileManager.default.fileExists(atPath: nested.path))
+        await session.terminate()
+    }
+
+    @Test func backendInstallProtectionCoversNativeConfigRestoreAfterParentSwap() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let repo = try makeRepo(at: fx.home.appendingPathComponent("work"))
+        let install = try makeRepo(at: fx.home.appendingPathComponent("backend"))
+        let config = repo.appendingPathComponent(".git/config")
+        let protectedConfig = install.appendingPathComponent(".git/config")
+        let original = try String(contentsOf: protectedConfig, encoding: .utf8)
+            + "\n[alias]\n\tfixture = !printf fixture\n"
+        try original.write(to: protectedConfig, atomically: true, encoding: .utf8)
+        let session = ShellSession(sessionId: "protected-restore", allowedRoots: [fx.home], home: fx.home,
+                                   path: ShellFixture.path, hardDeniedWrites: [install], tempRoot: fx.tempRoot)
+        _ = await session.exec("cd '\(repo.path)'")
+        await session.setGitArgvPreLaunchHookForTesting { _ in
+            do {
+                try FileManager.default.moveItem(at: repo.appendingPathComponent(".git"),
+                                                to: repo.appendingPathComponent("saved-git"))
+                try FileManager.default.createSymbolicLink(at: repo.appendingPathComponent(".git"),
+                                                          withDestinationURL: install.appendingPathComponent(".git"))
+            } catch { Issue.record("Could not stage the parent-swap fixture: \(error)") }
+        }
+        var request = ShellRunRequest(runId: "restore", command: "", timeout: 10,
+                                      extraWritePaths: [config], allowNetwork: false, background: false)
+        request.gitArgv = ["git", "config", "user.name", "Changed"]
+        _ = await session.run(request) { _ in }
+        #expect(FileManager.default.fileExists(atPath: repo.appendingPathComponent("saved-git").path))
+        #expect(try String(contentsOf: protectedConfig, encoding: .utf8) == original)
+        await session.terminate()
+    }
+
+    @Test func backendInstallProtectionCoversNativeQuarantineAfterParentSwap() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let repo = fx.home.appendingPathComponent("work")
+        let install = fx.home.appendingPathComponent("backend")
+        for folder in [repo, install] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        }
+        let protectedGit = install.appendingPathComponent(".git")
+        try FileManager.default.createSymbolicLink(at: protectedGit, withDestinationURL: fx.outside)
+        let session = ShellSession(sessionId: "protected-quarantine", allowedRoots: [fx.home], home: fx.home,
+                                   path: ShellFixture.path, hardDeniedWrites: [install], tempRoot: fx.tempRoot)
+        await session.setGitArgvPreLaunchHookForTesting { _ in
+            do {
+                try FileManager.default.moveItem(at: repo, to: fx.home.appendingPathComponent("saved-work"))
+                try FileManager.default.createSymbolicLink(at: repo, withDestinationURL: install)
+            } catch { Issue.record("Could not stage the parent-swap fixture: \(error)") }
+        }
+        var request = ShellRunRequest(runId: "quarantine", command: "", timeout: 10,
+                                      extraWritePaths: [repo, repo.appendingPathComponent(".git")],
+                                      allowNetwork: false, background: false)
+        request.gitArgv = ["git", "init", repo.path]
+        _ = await session.run(request) { _ in }
+        #expect(FileManager.default.fileExists(atPath: fx.home.appendingPathComponent("saved-work").path))
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: protectedGit.path)) == fx.outside.path)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: install.path) == [".git"])
+        await session.terminate()
+    }
+
+    @Test func nativeGitHelpersRefuseAnExplicitlyProtectedDestination() throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let install = fx.home.appendingPathComponent("backend")
+        try FileManager.default.createDirectory(at: install, withIntermediateDirectories: false)
+        let config = install.appendingPathComponent("config")
+        try "before".write(to: config, atomically: true, encoding: .utf8)
+        let snapshot = try #require(ConfigSnapshot.take(config.standardizedFileURL.path))
+        try "after".write(to: config, atomically: true, encoding: .utf8)
+        #expect(!snapshot.restore(hardDeniedWrites: [install]))
+        #expect(try String(contentsOf: config, encoding: .utf8) == "after")
+        // The same held-directory operation still restores ordinary destinations.
+        #expect(snapshot.restore())
+        #expect(try String(contentsOf: config, encoding: .utf8) == "before")
+
+        let git = install.appendingPathComponent(".git")
+        try FileManager.default.createSymbolicLink(at: git, withDestinationURL: fx.outside)
+        _ = ShellSession.moveAside(git, because: "fixture link", hardDeniedWrites: [install])
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: git.path) == fx.outside.path)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: install.path).sorted() == [".git", "config"])
+    }
+
     /// A fake home with the protected entries an attacker would want, plus a
     /// root that is the only allowed folder.
     private struct Layout {
@@ -210,11 +313,13 @@ struct ShellGrantProtectionTests {
         try "data\n".write(to: proj.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
         let shell = ComputerUseShell(makeSession: { id, sandbox in
             ShellSession(sessionId: id, allowedRoots: sandbox.allowedRoots.map { URL(fileURLWithPath: $0) },
-                         home: URL(fileURLWithPath: sandbox.home), path: sandbox.basePath, tempRoot: fx.tempRoot,
+                         home: URL(fileURLWithPath: sandbox.home), path: sandbox.basePath,
+                         hardDeniedWrites: sandbox.hardDeniedWrites.map { URL(fileURLWithPath: $0) }, tempRoot: fx.tempRoot,
                          graceSeconds: 0.5)
         })
         let sandbox = ComputerUseShell.Sandbox(allowedRoots: [proj.path], home: fx.home.path,
-                                               basePath: ShellFixture.path)
+                                               basePath: ShellFixture.path,
+                                               hardDeniedWrites: [fx.outside.appendingPathComponent("backend").path])
         let right = ShellRunRights(extraWritePaths: [fx.home.appendingPathComponent("a.txt").path])
         let copied = await shell.run(LiveShellRun(command: "cp proj/a.txt ~/", sandbox: sandbox, rights: right,
                                                   timeout: 20), isHalted: { false })

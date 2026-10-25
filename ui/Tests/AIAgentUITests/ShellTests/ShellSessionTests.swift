@@ -266,25 +266,31 @@ struct ShellSessionTests {
     @Test func defaultsWriteCannotEscapeThroughCfprefsd() async throws {
         let fx = try ShellFixture(); defer { fx.cleanup() }
         let domain = "com.aiagent.shelltests.\(UUID().uuidString.prefix(8))"
-        let realPlist = FileManager.default.homeDirectoryForCurrentUser
+        let preferencesHome = fx.outside
+        let realPlist = preferencesHome
             .appendingPathComponent("Library/Preferences/\(domain).plist")
+        let preferencesEnv = ["PATH": ShellFixture.path, "HOME": preferencesHome.path,
+                              "CFFIXED_USER_HOME": preferencesHome.path]
         defer {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
             p.arguments = ["delete", domain]
+            p.environment = preferencesEnv
             p.standardError = FileHandle.nullDevice
             try? p.run(); p.waitUntilExit()
             try? FileManager.default.removeItem(at: realPlist)
         }
-        // The session's HOME is the fake one, but cfprefsd writes the real user's
-        // preferences: it must not be reachable from the sandbox.
+        // cfprefsd must not escape the sandbox. Both Foundation's home override
+        // and HOME point to a disposable folder outside the write roots; even a
+        // broken sandbox in a RED run must never target the owner's preferences.
         let s = fx.session()
-        let (ran, _) = await s.exec("HOME='\(FileManager.default.homeDirectoryForCurrentUser.path)' defaults write \(domain) k pwned")
+        let (ran, _) = await s.exec("HOME='\(preferencesHome.path)' CFFIXED_USER_HOME='\(preferencesHome.path)' defaults write \(domain) k pwned")
         #expect(ran.refused == nil && ran.exitCode != nil)
         let check = Process()
         let pipe = Pipe()
         check.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
         check.arguments = ["read", domain, "k"]
+        check.environment = preferencesEnv
         check.standardOutput = pipe
         check.standardError = FileHandle.nullDevice
         try check.run(); check.waitUntilExit()

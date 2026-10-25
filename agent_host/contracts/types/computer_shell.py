@@ -11,8 +11,14 @@ the shell adapter.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
+
+SHELL_INSTALL_PROTECTION = "shell.install_protection.v1"
+INSTALL_PROTECTION_UNAVAILABLE = (
+    "Shell commands are unavailable because this app does not support backend install protection. "
+    "Update the app and backend together; nothing was run."
+)
 
 
 @dataclass(frozen=True)
@@ -72,6 +78,13 @@ class ComputerShellContext:
     #: The chat shell's classifier for computer use (Ruling 75). None: no rights are
     #: granted beyond the default sandbox.
     assess: ShellAssessor | None = None
+    hard_denied_writes: tuple[str, ...] = ()
+
+    def for_capabilities(self, capabilities: set[str]) -> ComputerShellContext:
+        """An older native engine must never silently ignore A-17's denies."""
+        if SHELL_INSTALL_PROTECTION in capabilities and self.hard_denied_writes:
+            return self
+        return replace(self, assess=lambda *_: INSTALL_PROTECTION_UNAVAILABLE)
 
     def sandbox_payload(self) -> dict[str, Any]:
         """The ``act.shell`` object (docs/computer-use-live-protocol.md)."""
@@ -79,4 +92,5 @@ class ComputerShellContext:
             "allowed_roots": list(self.allowed_roots),
             "home": self.home,
             "base_path": self.base_path,
+            "hard_denied_writes": list(self.hard_denied_writes),
         }

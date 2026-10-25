@@ -92,6 +92,40 @@ private func makeModel(
 
 // MARK: - Owner authentication
 
+@Test @MainActor func administratorCardShowsScopeAndWaitsForOwnerAuthentication() async throws {
+    let disclosure = "Runs as administrator outside the shell sandbox. Can change the agent's code, "
+        + "environment and stored data."
+    let call = ToolCall(name: "shell", arguments: [
+        "approval_id": .string("approval-admin"),
+        "title": .string("Run administrator command"),
+        "detail": .string("sudo -k /usr/bin/printf 'admin marker'"),
+        "reasons": .array([.string(disclosure), .string("runs as root (sudo)")]),
+        "risk": .string("high"),
+        "requires_owner_auth": .bool(true),
+        "offers_always": .bool(false),
+    ])
+    let request = try #require(ApprovalCardModel.Request(toolCall: call))
+    let auth = FakeAuth()
+    let responder = FakeResponder()
+    let model = ApprovalCardModel(request: request, authenticator: auth, responder: responder)
+    #expect(model.approvalRequest.title == "Run administrator command")
+    #expect(model.approvalRequest.verbatim == "sudo -k /usr/bin/printf 'admin marker'")
+    #expect(model.approvalRequest.permission.contains(disclosure))
+    #expect(!model.showsAlways)
+    model.choose(.always)
+    #expect(responder.sent.isEmpty && auth.attempts == 0)
+    model.choose(.once)
+    #expect(model.phase == .authenticating)
+    #expect(responder.sent.isEmpty && auth.attempts == 1)
+    auth.finish(true)
+    await model.settled()
+    model.choose(.once)
+    await model.settled()
+    #expect(responder.sent == [
+        .init(approvalId: "approval-admin", decision: "once", ownerAuthenticated: true),
+    ])
+}
+
 @Test @MainActor func ownerAuthFailureSendsDeny() async {
     let auth = FakeAuth()
     auth.result = false

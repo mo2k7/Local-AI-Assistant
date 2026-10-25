@@ -4,6 +4,7 @@ import Foundation
 /// (docs/shell-protocol.md §1).
 enum ShellCapabilities {
     static let shell = "shell"
+    static let installProtection = "shell.install_protection.v1"
     static let sudoTouchID = "shell.sudo_touch_id"
     static let sudoLocalPath = "/etc/pam.d/sudo_local"
 
@@ -12,7 +13,7 @@ enum ShellCapabilities {
     /// sudo takes effect on the next connect. `readFile` is a test seam.
     static func current(readFile: (String) -> String? = { try? String(contentsOfFile: $0, encoding: .utf8) })
         -> [String] {
-        var names = [shell]
+        var names = [shell, installProtection]
         if let text = readFile(sudoLocalPath), sudoLocalEnablesTouchID(text) { names.append(sudoTouchID) }
         return names
     }
@@ -43,8 +44,18 @@ enum ShellWire {
     static let runFields: Set<String> = [
         "run_id", "session_id", "command", "timeout_s", "background", "extra_write_paths", "allow_network",
         "allow_open", "privileged", "privileged_argv", "env_overrides", "base_path", "allowed_roots", "home",
-        "cwd", "git_argv",
+        "cwd", "git_argv", "hard_denied_writes",
     ]
+
+    /// Host-owned A-17 policy. A missing policy must never enable an older sandbox.
+    static func hardDeniedWrites(_ raw: Any?) -> [String]? {
+        guard let paths = raw as? [String], !paths.isEmpty, paths.count <= 32,
+              paths.allSatisfy({ path in
+                  path.hasPrefix("/") && !path.contains("\0") && path.utf8.count <= 4096
+                      && URL(fileURLWithPath: path).standardizedFileURL.path != "/"
+              }) else { return nil }
+        return paths
+    }
 
     /// `shell.output {run_id, text, seq}`: one redacted drawer chunk.
     static func outputParams(runId: String, text: String, seq: Int) -> [String: Any] {

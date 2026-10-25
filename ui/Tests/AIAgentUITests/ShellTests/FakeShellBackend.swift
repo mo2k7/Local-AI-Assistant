@@ -25,6 +25,7 @@ final class FakeShellBackend: @unchecked Sendable {
         "memory.delete", "notes.list", "notes.create", "notes.update", "notes.delete", "notes.get_image",
         "notes.list_versions", "system.session_events", "system.notes_events", "system.memory_events",
         "shell.output", "shell.done", "shell.stop", "shell.jobs",
+        "shell.install_protection.v1",
     ]
 
     private let listener: NWListener
@@ -33,9 +34,11 @@ final class FakeShellBackend: @unchecked Sendable {
     private var connections: [NWConnection] = []
     private var requests: [Request] = []
     private var eventCounter = 0
+    private let backendFeatures: [String]
     private(set) var port: UInt16 = 0
 
-    init() throws {
+    init(features: [String] = FakeShellBackend.features) throws {
+        backendFeatures = features
         let parameters = NWParameters.tcp
         let websocket = NWProtocolWebSocket.Options()
         websocket.autoReplyPing = true
@@ -134,7 +137,7 @@ final class FakeShellBackend: @unchecked Sendable {
         switch method {
         case "auth.hello":
             content = Self.json(["authenticated": true, "protocol_version": "2.0.0",
-                                 "features": Self.features, "rotation_token": NSNull()])
+                                 "features": backendFeatures, "rotation_token": NSNull()])
         case "device.register":
             content = Self.json(["device_id": params["device_id"] ?? "", "platform": params["platform"] ?? "",
                                  "device_name": params["device_name"] ?? "", "app_version": params["app_version"] ?? "",

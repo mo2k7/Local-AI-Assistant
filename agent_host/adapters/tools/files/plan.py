@@ -13,7 +13,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from agent_host.adapters.tools._path_security import normalize_user_path
+from agent_host.adapters.tools._path_security import default_blocked_set, normalize_user_path
+from agent_host.contracts.ports.roots import BlockedSet
 from agent_host.contracts.types.errors import AgentError, ErrorCode
 from agent_host.contracts.types.result import Failure, Result, Success
 
@@ -72,7 +73,9 @@ class FilePlanBuilder:
         *,
         plan_store: Any,
         allowed_roots: Sequence[Path],
+        blocked: BlockedSet | None = None,
     ) -> None:
+        self._blocked = blocked if blocked is not None else default_blocked_set()
         self._plan_store = plan_store
         self._allowed_roots: list[Path] = [
             r.expanduser().resolve(strict=False) for r in allowed_roots
@@ -160,6 +163,7 @@ class FilePlanBuilder:
             must_exist=must_exist,
             operate_on_symlink_path=operate_on_symlink_path,
             check_target_root=not operate_on_symlink_path,
+            blocked=self._blocked,
         )
 
     def _execute_inner(self, arguments: Mapping[str, Any]) -> Result[dict[str, Any]]:
@@ -227,6 +231,7 @@ class FilePlanBuilder:
                 must_exist=False,
                 operate_on_symlink_path=(op_kind in ("delete", "move")),
                 check_target_root=op_kind not in ("delete", "move"),
+                blocked=self._blocked,
             )
             if not isinstance(src_path_result, Failure):
                 src_path = src_path_result.unwrap()
@@ -251,6 +256,7 @@ class FilePlanBuilder:
                         dest_raw,
                         allowed_roots=self._allowed_roots,
                         must_exist=False,
+                        blocked=self._blocked,
                     )
                     if not isinstance(dest_path_result, Failure):
                         dest_path = dest_path_result.unwrap()

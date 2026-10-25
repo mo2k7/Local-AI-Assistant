@@ -289,9 +289,14 @@ struct AXElementMapTests {
         let beta = try #require(map.elements.first { $0.label == "Beta" })
         let betaAX = try #require(registry.resolve(beta.id))
         #expect(axString(betaAX, "AXTitle") == "Beta")
-        // The single-element read (for the executor's pre-check and `after`)
-        // describes an element exactly as the map did.
-        #expect(AXElementMapBuilder.describe(betaAX, id: beta.id) == beta)
+        // The single-element read preserves every element field. Only the map
+        // has actual traversal ancestry: a point read must not invent it.
+        let pointRead = try #require(AXElementMapBuilder.describe(betaAX, id: beta.id))
+        #expect(beta.ancestry == ["AXWindow"])
+        #expect(pointRead.ancestry.isEmpty)
+        var expectedPointRead = beta
+        expectedPointRead.ancestry = []
+        #expect(pointRead == expectedPointRead)
         #expect(registry.resolve(0) == nil)
         #expect(registry.resolve(map.elements.count + 1) == nil)
 

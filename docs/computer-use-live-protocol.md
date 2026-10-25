@@ -84,7 +84,7 @@ App → backend: JSON-RPC methods. All carry `op_id` (uuid hex) where a reply is
 |---|---|---|
 | B→A | `perceive` | `{op_id, max_elements: 400, want_image?: false}` (`want_image` is sent only when `false`; missing means `true`, C17) |
 | A→B | `computer.screen_state` | `{op_id, perceive_id, error?, screenshot_png_b64 (image b64, "" allowed), screenshot_mime?: "image/jpeg"\|"image/png" (missing means png, C18), width_pt, height_pt, scale, app_name, bundle_id, window_title, window_fullscreen?, url, elements: [Element], truncated, tier: "ax"\|"canvas"}` |
-| B→A | `act` | `{op_id, action: ActionPayload, expires_at_ms, perceive_id, shell?: {allowed_roots, home, base_path}}` (`shell` only on a `run_shell`, C19) |
+| B→A | `act` | `{op_id, action: ActionPayload, expires_at_ms, perceive_id, shell?: {allowed_roots, hard_denied_writes, home, base_path}}` (`shell` only on a `run_shell`, C19) |
 | A→B | `computer.act_result` | `{op_id, ok, error, used: "ax"\|"events", precheck: {found, frame, enabled}, after: Element\|null, typed_chars?, output?, shell?}` (`output` and `shell` only for a `run_shell` that reached the shell engine, C19) |
 | B→A | `ui` | `{kind, ...}` kinds: `arrow_to{x,y,label}`, `outline{frame,color}`, `step{index,text,status}`, `heard{text,effect}`, `state{state, mode}`, `guard{guard_id, category, action, what, what_truncated, full_what, why, buttons:[...], timeout_s, frame, owner_auth}`, `guard_resolved{guard_id, decision}`, `ask{ask_id, question}`, `ask_resolved{ask_id, reason}`, `done{summary}`, `error{text}` |
 | A→B | `computer.control` | `{action: pause\|resume\|stop\|undo\|take_over\|hand_back\|step_go\|step_skip\|set_mode, mode?: "auto"\|"step"}` |
@@ -411,7 +411,8 @@ A `run_shell` act also carries the chat shell's sandbox in `shell` (C19; identic
   "shell": {
     "allowed_roots": ["/Users/me/proj"],
     "home": "/Users/me",
-    "base_path": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    "base_path": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+    "hard_denied_writes": ["/Users/me/Developer/ai-agent", "/Users/me/Developer/ai-agent/.venv"]
   }
 }
 ```
@@ -1035,7 +1036,7 @@ refuses, on such a state is followed by a fresh capture before the model plans a
 the backend forgets its last decoded screenshot when the session ends.
 
 **C19. `run_shell` in the sandboxed shell, its rights and its output (S7, R75).** A `run_shell` act carries
-`shell: {allowed_roots, home, base_path}`: the chat shell's own sandbox configuration, the values a
+`shell: {allowed_roots, hard_denied_writes, home, base_path}`: the chat shell's own sandbox configuration, the values a
 chat `shell.run` carries (docs/shell-protocol.md §2.1). The app runs the command in the
 computer-use session's own `ShellSession` (the chat shell's engine: a fresh `bash` under the same
 `sandbox-exec` profile, writes only inside `allowed_roots`, no network, the same command checks),

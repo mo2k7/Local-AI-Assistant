@@ -123,6 +123,7 @@ P4 → R2 0, R3 0 · P5 → R4 0, R7 0 · P6 → R8 0, R11 0, R12 0 · P7 → R9
 | A-11 | P4 WP4.7 (restore needs owner auth, connection-bound token); P8 WP8.4 / 8.6 (signed) |
 | A-12 | P0 WP0.5 (`OwnerAuthClaim` with `connection_id`, `mode`); P8 WP8.2 (nonces bound to it) |
 | A-13 | This consistency pass: every spec uses the owning phase's names (`90-interfaces.md`) |
+| A-24 | P0 WP0.1 (administrator scope disclosure; exact-command approval and native exception tests); P8 signs the same high-risk card |
 
 ---
 
