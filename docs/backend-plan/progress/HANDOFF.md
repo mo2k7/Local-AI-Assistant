@@ -4,9 +4,10 @@ The P0–P8 goal is **not complete**. The first two security work packages have
 verified implementation checkpoints, but neither is declared Done or integrated
 while the A-17/sudo policy conflict remains unresolved. No later WP has started.
 
-The continuation recheck found a clean worktree, unchanged main (`b2a8e34`), and
-no owner decision on PA-24. The goal is blocked on that decision. No code changed
-and no verification was repeated during this recheck.
+The continuation recheck after goal resumption found a clean worktree, unchanged
+main (`b2a8e34`), and no owner decision on PA-24. Implementation remains blocked
+on that decision. The two options have been explained and presented in a choice
+prompt. No code changed and no verification was repeated during this recheck.
 
 ## Workspace and commits
 
