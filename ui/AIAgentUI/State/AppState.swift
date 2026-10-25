@@ -2737,6 +2737,10 @@ final class AppState: ObservableObject {
     /// Backing service for the settings list of always-allowed shell commands.
     var shellAllowListService: any ShellAllowListing { ipcClient }
 
+    /// Optional features of the authenticated connection; empty while disconnected.
+    var backendFeatures: Set<String> { ipcClient.backendFeatures }
+    func supportsBackendFeature(_ name: String) -> Bool { ipcClient.supports(name) }
+
     /// Backing service for Settings › Privacy › Saved memories (`memory.list` / `memory.delete`).
     var memoryService: any MemoryListing { ipcClient }
 

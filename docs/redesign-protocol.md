@@ -21,6 +21,9 @@ not claims that those features are available. Only advertised features enable a 
 - Enum values are the Swift raw values from `contracts/models.md` (§4).
 - Feature detection: the app enables a surface only when its method or event family is in
   `auth.hello.features` (§5). Nothing new is added to Swift's `requiredBackendFeatures`.
+  `IPCClient.backendFeatures` is populated only after successful authentication and feature
+  negotiation, and cleared on disconnect or transport failure. `supports(_:)` and the
+  forwarding `AppState.backendFeatures` / `supportsBackendFeature(_:)` expose this set.
 - Mutating redesign methods validate → audit → commit → reply → broadcast. A loosening is
   refused with `store_unavailable` if its audit write fails. A narrowing applies even if its
   audit or store write fails, and its result then carries `"audit": "store_unavailable"`
@@ -43,6 +46,13 @@ not claims that those features are available. Only advertised features enable a 
 `{"type": "error", "error": {"code": <int>, "message": <display text>, "data": {"reason": <reason>, …}}}`.
 The app branches on `data.reason` only; `message` is display text. This table fixes the redesign
 vocabulary; WP0.4 supplies the shared implementation.
+
+The Swift RPC client throws `IPCRequestError.refused(reason:message:data:)` when `data.reason`
+is a string, retaining the original message and every data field. Its `reason` and
+`refusalData` accessors expose them to later feature-specific error mapping. Unknown string
+reasons remain available for forward compatibility. Missing or non-string reasons retain
+the existing `.backend(message:code:)` behavior; transport errors are unchanged. This adds
+no method or backend feature.
 
 | Reason | Code | Meaning |
 |---|---|---|
@@ -135,6 +145,7 @@ that constant. Listing a method family here reserves its boundary; it does not a
 | P0 | WP0.1 | Added install protection and its feature gate. |
 | P0 | WP0.1 / A-24 | Retained exact-command administrator escalation with fresh owner approval. |
 | P0 | WP0.3 | Added the conventions, error vocabulary and UI-only reachability contract. |
+| P0 | WP0.6 | Added app feature accessors and preserved structured RPC refusals in Swift. |
 
 ## 9. Backend install protection (A-17 / H2) and administrator commands (A-24)
 
