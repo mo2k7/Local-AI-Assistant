@@ -851,7 +851,9 @@ ALWAYS_BLOCKED_HOME_ENTRIES: Final[tuple[str, ...]] = (
 # Sealed stores that live beside memory_root (00 §5); blocked one by one when the parent
 # folder is shared (P0-D4). Later phases add a name here when they add a store.
 SEALED_STORE_NAMES: Final[tuple[str, ...]] = (
-    "shell", "permissions.bin", "rules.bin", "folders.bin", "receipts", "privacy.bin",
+    "shell", "permissions", "rules", "folders", "receipts", "privacy", "owner_auth",
+    # Original flat names remain blocked, including quarantined copies.
+    "permissions.bin", "rules.bin", "folders.bin", "privacy.bin",
     "owner_auth.bin", "owner_auth.reset", "folders.fresh",
 )
 # Library entries P3 may lift for an owner-added cloud-drive folder (A-3).
@@ -999,7 +1001,8 @@ class SealedLoad:
 
 class SealedDocument:
     def __init__(self, path: Path, key: bytes, aad: bytes, max_bytes: int, *,
-                 source: str = "sealed_file", description: str = "sealed settings file"
+                 source: str = "sealed_file", description: str = "sealed settings file",
+                 shared_roots: Sequence[Path] = (),
                  ) -> None: ...
     @property
     def path(self) -> Path: ...
@@ -1013,6 +1016,17 @@ Constructor:
 - `max_bytes` must be an `int` > 0, else `ValueError`.
 - The parent directory is dedicated to this document's store and will be tightened to 0700.
   Never point `path` into a shared directory.
+
+**WP0.2 adaptation for binding M7/M9:** `90-interfaces.md` §10 now defines dedicated
+subfolders for every sealed store. Composition passes configured roots as `shared_roots`, so
+the primitive can refuse P0-D4 shared parents (including both HOME and account-home spellings).
+The existing shared-parent predicate and the existing `files/io.py` descriptor walk are
+extracted into `memory/private_files.py`; files keeps its original public import. Both load
+and save walk every parent with `O_NOFOLLOW` and operate relative to the final descriptor.
+Only fixed macOS `/tmp`, `/var`, `/etc` aliases are normalized; user links are never followed.
+Descriptor-close errors are contained by the same typed load/save boundary. Cleanup is
+authorized only after the exclusive temporary-file open succeeds. A save failure after
+replacement may leave a complete new document, so callers must not infer rollback from it.
 
 `load()`:
 1. `fd = os.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)`. `FileNotFoundError` →

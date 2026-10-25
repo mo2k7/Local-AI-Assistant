@@ -7,26 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO
 
-
-def open_directory(path: Path) -> int:
-    """Return a held directory fd, following no component (M9).
-
-    Intermediate folders may belong to root (/private, /Users). Callers that
-    change a directory must separately require ownership of the final inode.
-    """
-    if not path.is_absolute() or ".." in path.parts:
-        raise ValueError("Expected an absolute, normalized directory")
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-    directory = os.open("/", flags)
-    try:
-        for part in path.parts[1:]:
-            child = os.open(part, flags, dir_fd=directory)
-            os.close(directory)
-            directory = child
-        return directory
-    except BaseException:
-        os.close(directory)
-        raise
+from agent_host.memory.private_files import open_directory as open_directory
 
 
 def stat_nofollow(path: Path) -> os.stat_result:
