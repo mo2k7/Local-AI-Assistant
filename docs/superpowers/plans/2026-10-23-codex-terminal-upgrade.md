@@ -443,6 +443,14 @@ recommendation, and the exact tasks (files, interfaces, tests) to implement it o
 6. Anything else from Tasks 1–12 that needs an owner choice.
 End with a single "Questions for the owner" list (one line each, options + recommendation). Commit.
 
+- [x] **Document and review:** `docs/superpowers/specs/2026-10-23-terminal-gated-features.md`
+  covers all five named features plus cache policy, beta Swift compatibility and larger-log
+  retention. Each has options, security analysis, a recommendation and exact implementation/test
+  work; the final list has eight one-line owner questions. This task changes no runtime default.
+  Missing-document check failed first; the completed document's eight sections and consolidated
+  question list passed the recorded check (`task13-document-green`). Reviewed against the live
+  schema, security rules and Task 5/10/11/12 evidence; no implementation of backend-plan work.
+
 ## Phase 7 — Finish
 
 ### Task 14: Final verification and handoff
