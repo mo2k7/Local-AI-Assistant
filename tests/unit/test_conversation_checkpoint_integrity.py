@@ -211,3 +211,60 @@ def test_recovery_markers_do_not_touch_session_or_displace_visible_progress(chec
     assert store.list_progress(sid, limit=1) == [
         {"request_id": "task", "event_id": "tool:1", "content": "Visible action"},
     ]
+
+
+@pytest.mark.parametrize("same_source", [True, False])
+def test_concurrent_automatic_indexing_keeps_one_logical_fact_identity(checkpoint_store, same_source):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from agent_host.memory.types import MemoryKind
+
+    store, sid = checkpoint_store
+    both_embedding = Barrier(2)
+
+    class ConcurrentEmbedding(_EmbeddingStub):
+        def embed(self, *args, **kwargs):
+            both_embedding.wait(timeout=5)
+            return super().embed(*args, **kwargs)
+
+    def index(number):
+        return store.upsert_semantic_memory(
+            sid, kind=MemoryKind.TASK_STATE, fact_key="conversation_fact", content="Saved result",
+            confidence=0.6, source_message_id="source" if same_source else f"source-{number}",
+            trust_flags=(), policy_flags=(), embedding_service=ConcurrentEmbedding(),
+            require_cross_session_enabled=True,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        jobs = [executor.submit(index, number) for number in range(2)]
+        results = [job.result(timeout=10) for job in jobs]
+
+    assert results[0].memory_id == results[1].memory_id
+    assert len(store.list_session_memories(sid)) == 1
+    assert len(store.semantic_index_candidates()) == 1
+    assert store.delete_memory(sid, results[0].memory_id)
+    assert store.list_session_memories(sid) == []
+    assert store.semantic_index_candidates() == []
+
+
+def test_automatic_retry_preserves_owner_edit_during_embedding(checkpoint_store):
+    from agent_host.memory.types import MemoryKind
+
+    store, sid = checkpoint_store
+    original = _auto_index(store, sid, _EmbeddingStub())
+
+    class OwnerEditsDuringEmbedding(_EmbeddingStub):
+        def embed(self, *args, **kwargs):
+            store.upsert_semantic_memory(
+                sid, kind=MemoryKind.TASK_STATE, fact_key="conversation_fact",
+                content="Owner corrected this result", confidence=0.9, source_message_id="source",
+                trust_flags=("owner_corrected",), policy_flags=(),
+                embedding_service=_EmbeddingStub(),
+            )
+            return super().embed(*args, **kwargs)
+
+    result = _auto_index(store, sid, OwnerEditsDuringEmbedding())
+    assert result.memory_id == original.memory_id
+    assert result.content == "Owner corrected this result"
+    assert result.trust_flags == ("owner_corrected",)
+    assert store.load_records_by_ids([result.memory_id]) == [result]

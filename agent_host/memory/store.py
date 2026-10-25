@@ -1869,76 +1869,113 @@ class MemoryStore:
                 )
         encoded = encode_text_semantic(content, service, task_type="RETRIEVAL_DOCUMENT")
 
+        preserved_memory_id: str | None = None
         with self._db_connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             if require_cross_session_enabled:
                 self._require_cross_session_indexing(
                     conn, session_id=session_id, fact_key=fact_key, kind=kind,
                 )
-            conn.execute(
-                """
-                INSERT INTO semantic_memories (
-                    memory_id, session_id, kind, fact_key, content_enc, confidence,
-                    source_message_id, trust_flags_json, policy_flags_json,
-                    created_at, updated_at, is_deleted, hmac
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
-                ON CONFLICT(memory_id) DO UPDATE SET
-                    session_id=excluded.session_id,
-                    kind=excluded.kind,
-                    fact_key=excluded.fact_key,
-                    content_enc=excluded.content_enc,
-                    confidence=excluded.confidence,
-                    source_message_id=excluded.source_message_id,
-                    trust_flags_json=excluded.trust_flags_json,
-                    policy_flags_json=excluded.policy_flags_json,
-                    updated_at=excluded.updated_at,
-                    hmac=excluded.hmac,
-                    is_deleted=0
-                """,
-                (
-                    memory_id,
-                    session_id,
-                    kind.value,
-                    fact_key,
-                    encrypted,
-                    confidence,
-                    source_message_id,
-                    trust_flags_json,
-                    policy_flags_json,
-                    created_at,
-                    now,
-                    digest,
-                ),
-            )
+                # Two automatic writers may both finish embedding after observing
+                # no fact. Resolve the logical identity again under the write lock.
+                current = conn.execute(
+                    "SELECT memory_id, source_message_id, confidence, created_at "
+                    "FROM semantic_memories WHERE session_id = ? AND fact_key = ? "
+                    "AND kind = ? AND is_deleted = 0 ORDER BY updated_at DESC LIMIT 1",
+                    (session_id, fact_key, kind.value),
+                ).fetchone()
+                if current is not None:
+                    if current["source_message_id"] == source_message_id:
+                        # Never let delayed extraction overwrite an owner's edit
+                        # to the fact originating from this same transcript turn.
+                        preserved_memory_id = str(current["memory_id"])
+                    else:
+                        memory_id = str(current["memory_id"])
+                        created_at = float(current["created_at"])
+                        old_confidence = float(current["confidence"])
+                        if confidence < old_confidence and old_confidence - confidence > 0.2:
+                            confidence = old_confidence
+                        encrypted = box.encrypt_text(content, aad=memory_id.encode("utf-8"))
+                        digest = self._semantic_hmac_v2(
+                            memory_id=memory_id, kind=kind.value, fact_key=fact_key,
+                            content_enc=encrypted, confidence=confidence,
+                            source_message_id=source_message_id, trust_flags_json=trust_flags_json,
+                            policy_flags_json=policy_flags_json, created_at=created_at,
+                            updated_at=now, is_deleted=0,
+                        )
+            if preserved_memory_id is None:
+                conn.execute(
+                    """
+                    INSERT INTO semantic_memories (
+                        memory_id, session_id, kind, fact_key, content_enc, confidence,
+                        source_message_id, trust_flags_json, policy_flags_json,
+                        created_at, updated_at, is_deleted, hmac
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                    ON CONFLICT(memory_id) DO UPDATE SET
+                        session_id=excluded.session_id,
+                        kind=excluded.kind,
+                        fact_key=excluded.fact_key,
+                        content_enc=excluded.content_enc,
+                        confidence=excluded.confidence,
+                        source_message_id=excluded.source_message_id,
+                        trust_flags_json=excluded.trust_flags_json,
+                        policy_flags_json=excluded.policy_flags_json,
+                        updated_at=excluded.updated_at,
+                        hmac=excluded.hmac,
+                        is_deleted=0
+                    """,
+                    (
+                        memory_id,
+                        session_id,
+                        kind.value,
+                        fact_key,
+                        encrypted,
+                        confidence,
+                        source_message_id,
+                        trust_flags_json,
+                        policy_flags_json,
+                        created_at,
+                        now,
+                        digest,
+                    ),
+                )
 
-            conn.execute(
-                """
-                INSERT INTO semantic_index (
-                    memory_id, session_id, kind, fact_key,
-                    vector_json, token_set_json, confidence, updated_at, embedding_model
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(memory_id) DO UPDATE SET
-                    session_id=excluded.session_id,
-                    kind=excluded.kind,
-                    fact_key=excluded.fact_key,
-                    vector_json=excluded.vector_json,
-                    embedding_model=excluded.embedding_model,
-                    token_set_json=excluded.token_set_json,
-                    confidence=excluded.confidence,
-                    updated_at=excluded.updated_at
-                """,
-                (
-                    memory_id,
-                    session_id,
-                    kind.value,
-                    fact_key,
-                    json.dumps(encoded.vector, separators=(",", ":")),
-                    json.dumps(list(dict.fromkeys(encoded.tokens)), separators=(",", ":")),
-                    confidence,
-                    now,
-                    str(getattr(embedding_service, "model_name", "custom")),
-                ),
-            )
+                conn.execute(
+                    """
+                    INSERT INTO semantic_index (
+                        memory_id, session_id, kind, fact_key,
+                        vector_json, token_set_json, confidence, updated_at, embedding_model
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(memory_id) DO UPDATE SET
+                        session_id=excluded.session_id,
+                        kind=excluded.kind,
+                        fact_key=excluded.fact_key,
+                        vector_json=excluded.vector_json,
+                        embedding_model=excluded.embedding_model,
+                        token_set_json=excluded.token_set_json,
+                        confidence=excluded.confidence,
+                        updated_at=excluded.updated_at
+                    """,
+                    (
+                        memory_id,
+                        session_id,
+                        kind.value,
+                        fact_key,
+                        json.dumps(encoded.vector, separators=(",", ":")),
+                        json.dumps(list(dict.fromkeys(encoded.tokens)), separators=(",", ":")),
+                        confidence,
+                        now,
+                        str(getattr(embedding_service, "model_name", "custom")),
+                    ),
+                )
+
+        if preserved_memory_id is not None:
+            # Decrypt/authenticate only after releasing the write transaction.
+            # Concurrent Forget may legitimately remove the winner before this read.
+            preserved = self.load_records_by_ids([preserved_memory_id])
+            if len(preserved) != 1:
+                raise MemoryStoreError("Automatic memory changed before it could be returned")
+            return preserved[0]
 
         self._touch_session(session_id)
 

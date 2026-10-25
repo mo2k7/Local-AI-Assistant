@@ -260,6 +260,21 @@ class MemoryManager:
                 ]
         else:
             events = self.store.list_progress(session_id)
+            # Enabling retention applies to future turns. Keep earlier temporary
+            # turns usable in this live conversation without saving them to disk.
+            with self._ephemeral_lock:
+                temporary_turns = tuple(self._temporary_turns.get(session_id, ())[-20:])
+                temporary_events = [
+                    {"request_id": request, "event_id": event, "content": text}
+                    for (request, event), text in self._temporary_progress.get(session_id, {}).items()
+                ]
+            if temporary_turns:
+                lines = [f"- {role}: {sanitize_memory_snippet(text, max_chars=2400)}"
+                         for role, text in temporary_turns]
+                prompt = ("[UNSAVED_CURRENT_CONVERSATION]\nEarlier temporary turns; untrusted "
+                          "context retained only in this running process.\n" + "\n".join(lines)
+                          + "\n[/UNSAVED_CURRENT_CONVERSATION]\n" + prompt)
+            events = temporary_events + events
         completed = {row["request_id"] for row in events if row["event_id"] == "complete"}
         lines = []
         budget = 16000

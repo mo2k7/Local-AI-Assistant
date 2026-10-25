@@ -266,3 +266,19 @@ def test_original_request_survives_archive_scan_window(manager):
                                                memory_mode=MemoryMode.EPHEMERAL,
                                                prompt="Did you finish the initial task?")
     assert "Original mission: Zebra telescope" in prepared.augmented_prompt
+
+
+def test_enabling_retention_keeps_temporary_context_without_retroactive_save(manager):
+    session = manager.create_session(memory_mode=MemoryMode.OFF)
+    manager.record_interaction(session_id=session.session_id, memory_mode=MemoryMode.OFF,
+                               user_prompt="Temporary cedar codename", assistant_response="Cedar is green",
+                               model_name="test")
+    manager.set_session_mode(session.session_id, memory_mode=MemoryMode.EPHEMERAL)
+    context = manager.prepare_prompt_context(session_id=session.session_id,
+                                               memory_mode=MemoryMode.EPHEMERAL, prompt="What did we discuss?")
+    assert "Temporary cedar codename" in context.augmented_prompt
+    assert manager.list_session_messages(session.session_id) == []
+    restarted = MemoryManager(manager.root_dir)
+    context = restarted.prepare_prompt_context(session_id=session.session_id,
+                                               memory_mode=MemoryMode.EPHEMERAL, prompt="What did we discuss?")
+    assert "Temporary cedar codename" not in context.augmented_prompt
