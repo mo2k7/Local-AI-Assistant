@@ -550,6 +550,19 @@ class PromptOrchestrator:
         )
 
         try:
+            async def _save_progress(event_id: str, content: str) -> None:
+                await self._run_blocking(
+                    label="db.record_progress",
+                    timeout_seconds=self._db_timeout_seconds,
+                    func=self._memory_manager.record_progress,
+                    args=(),
+                    kwargs={"session_id": session_id, "memory_mode": memory_mode,
+                            "request_id": str(request_id), "event_id": event_id,
+                            "content": content},
+                    request_id=request_id, method=request.method,
+                )
+
+            await _save_progress("request", prompt)
             plan_mode_auto_execute = False
 
             async def _send_mode_status(detail: str) -> None:
@@ -761,6 +774,7 @@ class PromptOrchestrator:
                                             "user_prompt": prompt,
                                             "assistant_response": clarification_text,
                                             "model_name": model or self._config.model_name,
+                                            "request_id": str(request_id),
                                         },
                                         request_id=request_id,
                                         method=request.method,
@@ -858,6 +872,7 @@ class PromptOrchestrator:
                                     "user_prompt": prompt,
                                     "assistant_response": clarification_text,
                                     "model_name": model or self._config.model_name,
+                                    "request_id": str(request_id),
                                 },
                                 request_id=request_id,
                                 method=request.method,
@@ -1374,6 +1389,7 @@ class PromptOrchestrator:
                                         "user_prompt": prompt,
                                         "assistant_response": failure_text,
                                         "model_name": model or self._config.model_name,
+                                        "request_id": str(request_id),
                                     },
                                     request_id=request_id,
                                     method=request.method,
@@ -1443,6 +1459,7 @@ class PromptOrchestrator:
                                 "user_prompt": prompt,
                                 "assistant_response": rejection,
                                 "model_name": model or self._config.model_name,
+                                "request_id": str(request_id),
                             },
                             request_id=request_id,
                             method=request.method,
@@ -1818,6 +1835,7 @@ class PromptOrchestrator:
                                     "user_prompt": prompt,
                                     "assistant_response": timeout_text,
                                     "model_name": model or self._config.model_name,
+                                    "request_id": str(request_id),
                                 },
                                 request_id=request_id,
                                 method=request.method,
@@ -1857,6 +1875,7 @@ class PromptOrchestrator:
                                     "user_prompt": prompt,
                                     "assistant_response": denied_text,
                                     "model_name": model or self._config.model_name,
+                                    "request_id": str(request_id),
                                 },
                                 request_id=request_id,
                                 method=request.method,
@@ -1914,6 +1933,10 @@ class PromptOrchestrator:
                     else:
                         execution = _screen_result.value
 
+                    await _save_progress(
+                        f"tool:{chain_depth}",
+                        f"read_screen: ok={bool(execution.get('ok'))}; image not retained in memory",
+                    )
                     # Build function response + optional image part
                     conversation_history.append(model_content)
                     _fn_response = types.Part.from_function_response(
@@ -2001,6 +2024,11 @@ class PromptOrchestrator:
                     except Exception as exc:
                         logger.error("shell failed (request %s): %s", request_id, exc)
                         _shell_execution = {"ok": False, "output": f"shell failed: {exc}"}
+                    await _save_progress(
+                        f"tool:{chain_depth}",
+                        f"shell: ok={bool(_shell_execution.get('ok'))}; "
+                        f"{_shell_execution.get('output', '')}",
+                    )
                     # The card preview is the backend's summary, never the command output.
                     _shell_summary = str(
                         _shell_execution.pop("summary", "") or _shell_execution.get("output", "")
@@ -2128,6 +2156,11 @@ class PromptOrchestrator:
                                     "again for this request; tell the user what went wrong."
                                 )
 
+                    await _save_progress(
+                        f"tool:{chain_depth}",
+                        f"computer_use: ok={bool(_cu_execution.get('ok'))}; "
+                        f"{_cu_execution.get('output', '')}",
+                    )
                     conversation_history.append(model_content)
                     conversation_history.append(
                         types.Content(
@@ -2227,6 +2260,11 @@ class PromptOrchestrator:
                         except Exception as e:
                             logger.error(f"Failed to record manual teacher note completion: {e}")
 
+                    await _save_progress(
+                        f"tool:{chain_depth}",
+                        f"{tool_call.name}: ok={bool(note_execution.get('ok'))}; "
+                        f"{note_execution.get('output', '')}",
+                    )
                     # Feed result back into conversation
                     conversation_history.append(model_content)
                     conversation_history.append(
@@ -2481,6 +2519,10 @@ class PromptOrchestrator:
                                 require_in_flight=True,
                             )
 
+                await _save_progress(
+                    f"tool:{chain_depth}",
+                    f"{tool_call.name}: ok={bool(execution.get('ok'))}; {execution_content}",
+                )
                 tool_call_payload: dict[str, object] = (
                     {
                         "name": tool_call.name,
@@ -2595,6 +2637,7 @@ class PromptOrchestrator:
                         "user_prompt": prompt,
                         "assistant_response": final_assistant_response,
                         "model_name": model or self._config.model_name,
+                        "request_id": str(request_id),
                     },
                     request_id=request_id,
                     method=request.method,

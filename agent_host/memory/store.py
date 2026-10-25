@@ -243,6 +243,7 @@ class MemoryStore:
             kind TEXT NOT NULL,
             fact_key TEXT NOT NULL,
             vector_json TEXT NOT NULL,
+            embedding_model TEXT NOT NULL DEFAULT 'text-embedding-004',
             token_set_json TEXT NOT NULL,
             confidence REAL NOT NULL,
             updated_at REAL NOT NULL,
@@ -254,6 +255,18 @@ class MemoryStore:
 
         CREATE INDEX IF NOT EXISTS idx_semantic_fact_key
         ON semantic_index(fact_key);
+
+        CREATE TABLE IF NOT EXISTS conversation_progress (
+            event_key TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            event_id TEXT NOT NULL,
+            content_enc TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_progress_session_time
+        ON conversation_progress(session_id, created_at);
 
         CREATE TABLE IF NOT EXISTS messages (
             message_id TEXT PRIMARY KEY,
@@ -374,6 +387,7 @@ class MemoryStore:
             "kind": "TEXT NOT NULL DEFAULT 'profile_fact'",
             "fact_key": "TEXT NOT NULL DEFAULT ''",
             "vector_json": "TEXT NOT NULL DEFAULT '[]'",
+            "embedding_model": "TEXT NOT NULL DEFAULT 'text-embedding-004'",
             "token_set_json": "TEXT NOT NULL DEFAULT '[]'",
             "confidence": "REAL NOT NULL DEFAULT 0",
             "updated_at": "REAL NOT NULL DEFAULT 0",
@@ -637,7 +651,7 @@ class MemoryStore:
             "SELECT name FROM sqlite_master WHERE type='table'"
         ).fetchall()
         existing = {str(row["name"]) for row in rows}
-        required = {"sessions", "semantic_index", "messages", "notes"}
+        required = {"sessions", "semantic_index", "messages", "notes", "conversation_progress"}
         if not required.issubset(existing):
             conn.executescript(self._SCHEMA_SQL)
 
@@ -1209,6 +1223,87 @@ class MemoryStore:
     # ------------------------------------------------------------------
     # messages and summaries
     # ------------------------------------------------------------------
+    @staticmethod
+    def _progress_event_key(session_id: str, request_id: str, event_id: str) -> str:
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(
+            [session_id, request_id, event_id], separators=(",", ":"),
+        )))
+
+    def _decode_progress(
+        self, row: sqlite3.Row, *, session_id: str, box: CryptoBox,
+    ) -> dict[str, str]:
+        """Bind plaintext identity fields to the encrypted checkpoint's AAD."""
+        expected_key = self._progress_event_key(session_id, row["request_id"], row["event_id"])
+        if row["session_id"] != session_id or row["event_key"] != expected_key:
+            raise MemoryStoreError("Conversation checkpoint identity authentication failed")
+        try:
+            content = box.decrypt_text(row["content_enc"], aad=expected_key.encode())
+        except Exception as exc:
+            raise MemoryStoreError("Conversation checkpoint authentication failed") from exc
+        return {"request_id": row["request_id"], "event_id": row["event_id"], "content": content}
+
+    def append_progress(
+        self, session_id: str, *, request_id: str, event_id: str, content: str,
+        touch_session: bool = True,
+    ) -> None:
+        """Idempotent encrypted checkpoint, independent of the final reply."""
+        session_id = self._canonical_session_id(session_id)
+        event_key = self._progress_event_key(session_id, request_id, event_id)
+        box = self._session_box(session_id)
+        with self._db_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT * FROM conversation_progress WHERE event_key = ?", (event_key,),
+            ).fetchone()
+            if existing is not None:
+                original = self._decode_progress(existing, session_id=session_id, box=box)
+                if original["content"] != content:
+                    raise MemoryStoreError("A conversation event ID was reused with different content")
+                return
+            encrypted = box.encrypt_text(content, aad=event_key.encode())
+            conn.execute(
+                "INSERT INTO conversation_progress "
+                "(event_key, session_id, request_id, event_id, content_enc, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (event_key, session_id, request_id, event_id, encrypted, time.time()),
+            )
+        if touch_session:
+            self._touch_session(session_id)
+
+    def record_recovery_processed(self, session_id: str, user_message_id: str) -> None:
+        """Advance recovery without making historical sessions look newly active."""
+        self.append_progress(
+            session_id, request_id=user_message_id, event_id="memory_recovery",
+            content="Conversation pair processed for memory recovery.", touch_session=False,
+        )
+
+    def list_progress(self, session_id: str, *, limit: int = 80) -> list[dict[str, str]]:
+        session_id = self._canonical_session_id(session_id)
+        with self._db_connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM conversation_progress WHERE session_id = ? "
+                "AND event_id != 'memory_recovery' "
+                "ORDER BY created_at DESC, rowid DESC LIMIT ?", (session_id, min(500, max(1, limit))),
+            ).fetchall()
+        box = self._session_box(session_id)
+        return [
+            self._decode_progress(row, session_id=session_id, box=box)
+            for row in reversed(rows)
+        ]
+
+    def has_completed_request(self, session_id: str, request_id: str) -> bool:
+        session_id = self._canonical_session_id(session_id)
+        with self._db_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM conversation_progress "
+                "WHERE session_id = ? AND request_id = ? AND event_id = 'complete' LIMIT 1",
+                (session_id, request_id),
+            ).fetchone()
+        if row is None:
+            return False
+        self._decode_progress(row, session_id=session_id, box=self._session_box(session_id))
+        return True
+
     def append_message(
         self,
         session_id: str,
@@ -1216,20 +1311,41 @@ class MemoryStore:
         role: str,
         content: str,
         meta: dict[str, Any] | None = None,
+        message_key: str | None = None,
     ) -> SessionMessage:
         session_id = self._canonical_session_id(session_id)
         now = time.time()
-        message_id = str(uuid.uuid4())
+        message_id = str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(
+            [session_id, role, message_key], separators=(",", ":"),
+        ))) if message_key is not None else str(uuid.uuid4())
         metadata = meta or {}
+        # Resolve the key before taking a write lock: a cache miss opens a second
+        # connection for session-key/schema reads.
+        box = self._session_box(session_id)
 
         with self._db_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT * FROM messages WHERE message_id = ?", (message_id,),
+            ).fetchone()
+            if existing is not None:
+                original = box.decrypt_text(
+                    existing["content_enc"], aad=message_id.encode(),
+                )
+                if original != content:
+                    raise MemoryStoreError("A conversation event ID was reused with different content")
+                return SessionMessage(
+                    message_id=message_id, role=role, content=original,
+                    created_at=float(existing["created_at"]), turn_index=int(existing["turn_index"]),
+                    meta=self._safe_json_object(existing["meta_json"]),
+                )
             row = conn.execute(
                 "SELECT COALESCE(MAX(turn_index), -1) AS max_turn FROM messages WHERE session_id = ?",
                 (session_id,)
             ).fetchone()
             turn_index = int(row["max_turn"]) + 1
 
-            encrypted = self._session_box(session_id).encrypt_text(content, aad=message_id.encode("utf-8"))
+            encrypted = box.encrypt_text(content, aad=message_id.encode("utf-8"))
             conn.execute(
                 """
                 INSERT INTO messages (
@@ -1340,6 +1456,101 @@ class MemoryStore:
                 ) from exc
         parsed.sort(key=lambda item: item.turn_index)
         return parsed
+
+    def list_conversation_recovery_pairs(
+        self, *, limit: int = 8,
+    ) -> list[tuple[str, SessionMessage, SessionMessage]]:
+        """Return a bounded oldest-first queue across all eligible conversations.
+
+        Request identities pair modern concurrent turns. Legacy turns qualify
+        only when adjacent and surrounded by unambiguous conversation boundaries.
+        The query reads metadata globally, but decrypts only the bounded result.
+        """
+        bounded_limit = max(1, min(int(limit), 100))
+        with self._db_connection() as conn:
+            pairs = conn.execute(
+                """
+                WITH normalized AS (
+                    SELECT m.*,
+                           CASE WHEN json_valid(m.meta_json) THEN
+                               CASE WHEN json_type(m.meta_json, '$.request_id') = 'text'
+                                    THEN json_extract(m.meta_json, '$.request_id')
+                                    ELSE '' END
+                               ELSE '' END AS request_key
+                    FROM messages m JOIN sessions s ON s.session_id = m.session_id
+                    WHERE s.memory_mode = 'on' AND s.status != 'deleted'
+                ), transcript AS (
+                    SELECT *,
+                           LAG(role) OVER conversation AS preceding_role,
+                           LEAD(role) OVER conversation AS following_role,
+                           LEAD(message_id) OVER conversation AS following_message_id,
+                           COUNT(*) OVER (
+                               PARTITION BY session_id, role, request_key
+                           ) AS request_role_count
+                    FROM normalized
+                    WINDOW conversation AS (PARTITION BY session_id ORDER BY turn_index)
+                )
+                SELECT u.session_id, u.message_id AS user_id, a.message_id AS assistant_id
+                FROM transcript u JOIN transcript a
+                  ON a.session_id = u.session_id AND a.role = 'assistant'
+                 AND a.turn_index > u.turn_index
+                 AND (
+                     (u.request_key != '' AND a.request_key = u.request_key
+                      AND u.request_role_count = 1 AND a.request_role_count = 1)
+                     OR
+                     (u.request_key = '' AND a.request_key = ''
+                      AND u.following_message_id = a.message_id
+                      AND (u.preceding_role IS NULL OR u.preceding_role = 'assistant')
+                      AND (a.following_role IS NULL OR a.following_role = 'user'))
+                 )
+                WHERE u.role = 'user'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM semantic_memories memory
+                      WHERE memory.session_id = u.session_id
+                        AND memory.fact_key = 'conversation_' || u.message_id
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM conversation_progress progress
+                      WHERE progress.session_id = u.session_id
+                        AND progress.request_id = u.message_id
+                        AND progress.event_id = 'memory_recovery'
+                  )
+                ORDER BY u.created_at, u.session_id, u.turn_index
+                LIMIT ?
+                """,
+                (bounded_limit,),
+            ).fetchall()
+            message_ids = [row[key] for row in pairs for key in ("user_id", "assistant_id")]
+            if not message_ids:
+                return []
+            placeholders = ",".join("?" for _ in message_ids)
+            rows = conn.execute(
+                f"SELECT * FROM messages WHERE message_id IN ({placeholders})", tuple(message_ids),
+            ).fetchall()
+
+        messages = {row["message_id"]: row for row in rows}
+        result: list[tuple[str, SessionMessage, SessionMessage]] = []
+        for pair in pairs:
+            session_id = pair["session_id"]
+            session = self.get_session(session_id)
+            if session is None or session.memory_mode != MemoryMode.ON:
+                continue
+            box = self._session_box(session_id)
+            decoded = []
+            for key in ("user_id", "assistant_id"):
+                row = messages[pair[key]]
+                message_id = row["message_id"]
+                try:
+                    decoded.append(SessionMessage(
+                        message_id=message_id, role=row["role"],
+                        content=box.decrypt_text(row["content_enc"], aad=message_id.encode()),
+                        created_at=float(row["created_at"]), turn_index=int(row["turn_index"]),
+                        meta=self._safe_json_object(row["meta_json"]),
+                    ))
+                except Exception as exc:
+                    raise MemoryStoreError("Cannot decode conversation recovery message") from exc
+            result.append((session_id, decoded[0], decoded[1]))
+        return result
 
     def list_messages_page(
         self,
@@ -1568,6 +1779,27 @@ class MemoryStore:
     # ------------------------------------------------------------------
     # semantic memory
     # ------------------------------------------------------------------
+    def _require_cross_session_indexing(
+        self, conn: sqlite3.Connection, *, session_id: str, fact_key: str, kind: MemoryKind,
+    ) -> None:
+        """Recheck current owner intent without opening a nested connection."""
+        session = conn.execute(
+            "SELECT * FROM sessions WHERE session_id = ?", (session_id,),
+        ).fetchone()
+        if session is None:
+            raise MemoryStoreError(f"Unknown session: {session_id}")
+        if not self._verify_session_hmac(session):
+            raise MemoryStoreError("Session authentication failed before automatic indexing")
+        if session["memory_mode"] != MemoryMode.ON.value or session["status"] == "deleted":
+            raise MemoryStoreError("Cross-conversation memory is no longer enabled")
+        forgotten = conn.execute(
+            "SELECT 1 FROM semantic_memories WHERE session_id = ? AND fact_key = ? "
+            "AND kind = ? AND is_deleted = 1 LIMIT 1",
+            (session_id, fact_key, kind.value),
+        ).fetchone()
+        if forgotten is not None:
+            raise MemoryStoreError("Forgotten memory cannot be restored by automatic indexing")
+
     def upsert_semantic_memory(
         self,
         session_id: str,
@@ -1580,6 +1812,7 @@ class MemoryStore:
         trust_flags: tuple[str, ...],
         policy_flags: tuple[str, ...],
         embedding_service: object | None = None,
+        require_cross_session_enabled: bool = False,
     ) -> MemoryRecord:
         session_id = self._canonical_session_id(session_id)
         now = time.time()
@@ -1629,9 +1862,19 @@ class MemoryStore:
             raise MemoryStoreError(
                 "Embedding service is required for semantic memory indexing."
             )
+        if require_cross_session_enabled:
+            with self._db_connection() as conn:
+                self._require_cross_session_indexing(
+                    conn, session_id=session_id, fact_key=fact_key, kind=kind,
+                )
         encoded = encode_text_semantic(content, service, task_type="RETRIEVAL_DOCUMENT")
 
         with self._db_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if require_cross_session_enabled:
+                self._require_cross_session_indexing(
+                    conn, session_id=session_id, fact_key=fact_key, kind=kind,
+                )
             conn.execute(
                 """
                 INSERT INTO semantic_memories (
@@ -1672,13 +1915,14 @@ class MemoryStore:
                 """
                 INSERT INTO semantic_index (
                     memory_id, session_id, kind, fact_key,
-                    vector_json, token_set_json, confidence, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    vector_json, token_set_json, confidence, updated_at, embedding_model
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(memory_id) DO UPDATE SET
                     session_id=excluded.session_id,
                     kind=excluded.kind,
                     fact_key=excluded.fact_key,
                     vector_json=excluded.vector_json,
+                    embedding_model=excluded.embedding_model,
                     token_set_json=excluded.token_set_json,
                     confidence=excluded.confidence,
                     updated_at=excluded.updated_at
@@ -1692,6 +1936,7 @@ class MemoryStore:
                     json.dumps(list(dict.fromkeys(encoded.tokens)), separators=(",", ":")),
                     confidence,
                     now,
+                    str(getattr(embedding_service, "model_name", "custom")),
                 ),
             )
 
@@ -1789,18 +2034,47 @@ class MemoryStore:
         records.sort(key=lambda item: id_order.get(item.memory_id, 10**9))
         return records
 
-    def semantic_index_candidates(self, *, limit: int = 500) -> list[dict[str, Any]]:
+    def replace_semantic_vector(
+        self, memory_id: str, *, vector: tuple[float, ...], model: str,
+    ) -> None:
+        """Refresh only the derived index; never resurrect a deleted memory."""
+        with self._db_connection() as conn:
+            conn.execute(
+                "UPDATE semantic_index SET vector_json = ?, embedding_model = ? "
+                "WHERE memory_id = ? AND EXISTS (SELECT 1 FROM semantic_memories "
+                "WHERE semantic_memories.memory_id = semantic_index.memory_id AND is_deleted = 0)",
+                (json.dumps(vector, separators=(",", ":")), model, memory_id),
+            )
+
+    def has_semantic_fact(self, session_id: str, fact_key: str) -> bool:
+        """Include tombstones so automatic backfill cannot undo Forget."""
+        with self._db_connection() as conn:
+            return conn.execute(
+                "SELECT 1 FROM semantic_memories WHERE session_id = ? AND fact_key = ? LIMIT 1",
+                (self._canonical_session_id(session_id), fact_key),
+            ).fetchone() is not None
+
+    def semantic_index_candidates(
+        self, *, limit: int = 500, query_tokens: tuple[str, ...] = (),
+    ) -> list[dict[str, Any]]:
+        # Keep decryption/model context bounded while allowing an old exact topic
+        # to compete with recent records across the complete derived index.
+        tokens = tuple(dict.fromkeys(query_tokens))[:32]
+        order = "si.updated_at DESC"
+        params: tuple[Any, ...] = (limit,)
+        if tokens:
+            marks = ",".join("?" for _ in tokens)
+            order = ("(SELECT COUNT(DISTINCT value) FROM json_each(si.token_set_json) "
+                     f"WHERE value IN ({marks})) DESC, si.updated_at DESC")
+            params = (*tokens, limit)
         with self._db_connection() as conn:
             rows = conn.execute(
-                """
-                SELECT memory_id, session_id, kind, fact_key, vector_json, token_set_json, confidence
-                FROM semantic_index
-                ORDER BY updated_at DESC
-                LIMIT ?
-                """,
-                (limit,),
+                "SELECT si.memory_id, si.session_id, si.kind, si.fact_key, si.vector_json, "
+                "si.token_set_json, si.confidence, si.embedding_model FROM semantic_index si "
+                "JOIN sessions s ON s.session_id = si.session_id "
+                "WHERE s.memory_mode = 'on' AND s.status != 'deleted' "
+                f"ORDER BY {order} LIMIT ?", params,
             ).fetchall()
-
         return [dict(row) for row in rows]
 
     def list_session_memories(self, session_id: str, *, limit: int = 200) -> list[MemoryRecord]:

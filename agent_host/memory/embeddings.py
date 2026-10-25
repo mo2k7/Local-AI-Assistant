@@ -1,4 +1,4 @@
-"""Semantic embedding service backed by Gemini text-embedding-004.
+"""Semantic embedding service backed by Gemini gemini-embedding-001.
 
 Provides real 768-dimensional dense embeddings that capture semantic meaning.
 Thread-safe LRU cache prevents redundant API calls within a session.
@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 # Constants
 # ---------------------------------------------------------------------------
 
-MODEL = "text-embedding-004"
+MODEL = "gemini-embedding-001"
 DIMENSION = 768
 MAX_CACHE_SIZE = 512
 
@@ -43,7 +43,7 @@ TASK_QUERY = "RETRIEVAL_QUERY"
 
 
 class EmbeddingService:
-    """Generates semantic embeddings via the Gemini ``text-embedding-004`` model.
+    """Generates semantic embeddings via the Gemini ``gemini-embedding-001`` model.
 
     * **Thread-safe** — an internal ``OrderedDict`` LRU cache is guarded by a
       lock so concurrent callers (e.g. ``run_in_executor`` threads) never
@@ -51,6 +51,8 @@ class EmbeddingService:
     * **Strict runtime** — embedding failures raise exceptions so callers can
       fail fast instead of silently degrading retrieval quality.
     """
+
+    model_name = MODEL
 
     def __init__(self, genai_client: GenaiClient) -> None:
         self._client = genai_client
@@ -85,7 +87,7 @@ class EmbeddingService:
             response = self._client.models.embed_content(
                 model=MODEL,
                 contents=[text],
-                config={"task_type": task_type},
+                config={"task_type": task_type, "output_dimensionality": DIMENSION},
             )
 
             if (
@@ -154,7 +156,7 @@ class EmbeddingService:
             response = self._client.models.embed_content(
                 model=MODEL,
                 contents=uncached_texts,
-                config={"task_type": task_type},
+                config={"task_type": task_type, "output_dimensionality": DIMENSION},
             )
 
             if response is None or response.embeddings is None:

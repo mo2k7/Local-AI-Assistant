@@ -49,6 +49,13 @@ class MemoryPort(Protocol):
         """Prepare augmented prompt with memory context."""
         ...
 
+    def record_progress(
+        self, *, session_id: str, memory_mode: Any, request_id: str,
+        event_id: str, content: str,
+    ) -> None:
+        """Save accepted input or an action outcome before a final reply exists."""
+        ...
+
     def record_interaction(
         self,
         *,
@@ -57,6 +64,7 @@ class MemoryPort(Protocol):
         user_prompt: str,
         assistant_response: str,
         model_name: str,
+        request_id: str | None = None,
     ) -> None:
         """Record a completed interaction turn."""
         ...
