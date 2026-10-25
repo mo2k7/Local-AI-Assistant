@@ -91,7 +91,7 @@ READ_ONLY = [
     "grep -rn foo src",
     "grep -i hello README.md",
     "rg TODO src",
-    "find . -name '*.py'",
+    "find src -name '*.py'",
     "find src -type f -mtime -1",
     "stat a.txt",
     "file a.txt",
@@ -99,7 +99,7 @@ READ_ONLY = [
     "pwd",
     "echo hello",
     "echo 'a;b|c > d'",
-    "du -sh .",
+    "du -sh src",
     "df -h",
     "ps aux",
     "ps -p 1 -o pid,etime,command",
@@ -630,7 +630,9 @@ def test_fix1_curl_config_file_is_unverifiable(env: Env) -> None:
 
 def test_fix1_write_reason_for_protected_paths(env: Env) -> None:
     result = env.run("touch ~/.ssh/authorized_keys")
-    assert "reads sensitive file" not in result.reasons
+    # C1 checks blocked arguments even when they also name write targets.
+    assert "reads sensitive file" in result.reasons
+    assert result.offers_always is False
     assert any("writes a protected file" in r for r in result.reasons)
 
 
@@ -709,7 +711,7 @@ def test_fix1_git_textconv_commands_only_as_single_command(env: Env, command: st
     "grep -rie foo src",
     "grep --include=*.py -r foo src",
     "rg -i --glob '*.py' foo src",
-    "find . -name '*.py'",
+    "find src -name '*.py'",
     "git branch --list 'feat/*'",
     "ls src 2>&1 | head",
     "echo hi 1>&2",

@@ -49,7 +49,11 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   CloudStorage provider-folder exceptions (A-21); P3 replaces these with the explicit
   owner-managed list (A-3). Other store/install denies still win inside a cloud folder.
   No approval lifts this files boundary. Shared store parents deny only their state entries.
-  The shell has its own sandbox (`SandboxProfile.swift`).
+  The shell has its own sandbox (`SandboxProfile.swift`). Shell reads of blocked paths require
+  a fresh card (WP0.1b/C1), including arguments, globs, directory changes and recursive entries;
+  saved Always entries never approve them. Incomplete scans and unverifiable commands also
+  require a fresh card.
+  Shell read access is carded, not denied by the OS sandbox.
 - Security flags come only from the launch process environment (A-17). Dotenv is pinned to
   the install folder and may set only explicitly allowlisted non-security keys; never search
   parent folders for `.env`, interpolate its values, or add writable directories to `sys.path`.

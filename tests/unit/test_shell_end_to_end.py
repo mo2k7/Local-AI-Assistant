@@ -508,3 +508,61 @@ async def test_computer_use_run_shell_gets_the_chat_shells_sandbox_and_redactor(
         assert context.redact(f"\x1b[1mKEY={key}\x1b[0m\n") == "[REDACTED:openai_api_key]\n"
     finally:
         await _stop(run_task)
+
+
+@pytest.mark.anyio
+async def test_custom_app_state_read_requires_a_card_on_both_real_shell_wirings(harness, monkeypatch):
+    from agent_host.adapters.tools.shell import computer_use
+    from agent_host.contracts.types.computer_shell import ComputerShellRights
+
+    observed = []
+    real_classify = computer_use.classify
+
+    def classify_and_record(*args, **kwargs):
+        result = real_classify(*args, **kwargs)
+        observed.append(result)
+        return result
+
+    monkeypatch.setattr(computer_use, "classify", classify_and_record)
+    target = harness.config.memory_root / "fixture-note.txt"
+    target.parent.mkdir(parents=True)
+    target.write_text("LOCAL_FIXTURE_SECRET")
+    command = f"cat '{target}'"
+    _ScriptedModel.script = [_call({"action": "run", "command": command})]
+    run_task, server, client, session_id = await _start(harness)
+    app = _App(server, client)
+    prompt_task = None
+    try:
+        context = server.handlers["computer.act_result"].__self__._computer_shell
+        assessment = context.assess(command, str(harness.home))
+        assert isinstance(assessment, ComputerShellRights)
+        assert "reads sensitive file" in observed[-1].reasons
+        assert observed[-1].offers_always is False
+
+        prompt_task = asyncio.create_task(_prompt(server, client, session_id, "req-private"))
+
+        def approval():
+            return next((m["tool"] for m in client.sent if
+                str(((m.get("tool") or {}).get("arguments") or {}).get("approval_id", ""))
+                .startswith("approval-")), None)
+
+        await _wait_until(lambda: approval() is not None or bool(_shell_events(client, "run")),
+                          what="read gate or unsafe dispatch")
+        card = approval()
+        assert card is not None, "The model read custom app state without an owner card"
+        assert _shell_events(client, "run") == []
+        assert card["arguments"]["offers_always"] is False
+        await server.handlers["tool.confirm"](IncomingRequest(
+            id="deny-private", method="tool.confirm",
+            params={"request_id": card["arguments"]["approval_id"], "approved": False,
+                    "decision": "deny"}), client)
+        await prompt_task
+        await _wait_until(lambda: _complete(client, "req-private"), what="request complete")
+        assert _shell_events(client, "run") == []
+        assert "LOCAL_FIXTURE_SECRET" not in json.dumps(_shell_responses())
+    finally:
+        if prompt_task is not None and not prompt_task.done():
+            prompt_task.cancel()
+            await asyncio.gather(prompt_task, return_exceptions=True)
+        app.close()
+        await _stop(run_task)

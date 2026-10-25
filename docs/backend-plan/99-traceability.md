@@ -113,7 +113,7 @@ P4 → R2 0, R3 0 · P5 → R4 0, R7 0 · P6 → R8 0, R11 0, R12 0 · P7 → R9
 | A-1 | P1 WP1.1 (one window for `request_permission` and the CU task approval, no wire change) |
 | A-2 | P0 WP0.1 (install root and `.env` in the set, P0-D15) |
 | A-3 | P0 WP0.1 (`liftable` / `lifted` mechanism; cloud drives stay blocked); P3 WP3.1 (`cloud_drive_root`, snapshot lift), WP3.2 (store builds `lifted`), WP3.6 (`folders.add` recognises the two shapes), WP3.8 (picker) |
-| A-4 | P4 WP4.3 (blocked-path arguments are sensitive reads, P4-D22) |
+| A-4 | P0 WP0.1b (review C1: blocked arguments, globs, directory changes and recursive entries are one-time sensitive reads); P4 WP4.3 swaps in P3's snapshot (P4-D22) |
 | A-5 | P3 WP3.1 / 3.2 (`withheld`, five-field `RootsSnapshot`) |
 | A-6 | P3 WP3.2 (store commit for narrowing), WP3.6 (P3-D25); P4 WP4.5 (levels), WP4.6 (rule store), WP4.7 (rules IPC) (P4-D21) |
 | A-7 | P2 WP2.4 (folder fingerprint, `interrupted`, `cap`) |
@@ -231,7 +231,7 @@ P0 ─┬─ P1 ─┬─ P2 ─┬─ P3 ─┬─ P4 ─┬─ P6 (terminal tr
 
 One reviewable WP at a time, in this order (items on one line may run in parallel):
 
-1. **P0 WP0.1** (hotfix, alone, first).
+1. **P0 WP0.1 + WP0.1b** (the first security pair, per review C1; both verified before other WPs).
 2. P0 WP0.2 · WP0.3 · WP0.6 → WP0.4 → WP0.5.
 3. P1 WP1.1 → WP1.2 → WP1.3; WP1.4 → WP1.5. P8 WP8.1 may land here.
 4. P2 WP2.1 → WP2.2 → WP2.3 ∥ WP2.4 → WP2.5.

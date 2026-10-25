@@ -372,6 +372,58 @@ async def test_offers_always_false_is_honoured(h: Harness):
 
 
 @pytest.mark.asyncio
+async def test_blocked_read_never_reuses_a_saved_exact_allow(h: Harness):
+    command = f"cat '{h.home}/Library/Application Support/AIAgent/pairing-auth-token'"
+    h.store.add(command)
+    for _ in range(2):
+        assert (await h.run(command))["ok"] is True
+    assert len(h.approver.requests) == 2
+    assert all(not card.offers_always for card in h.approver.requests)
+    assert all("reads sensitive file" in card.reasons for card in h.approver.requests)
+
+
+@pytest.mark.asyncio
+async def test_unresolved_sensitive_read_never_reuses_saved_allow(h: Harness):
+    command = 'cat "$HOME/Library/Application Support/AIAgent/pairing-auth-token"'
+    h.store.add(command)
+    h.approver.decisions = ["deny"]
+    result = await h.run(command)
+    assert result["ok"] is False
+    assert len(h.approver.requests) == 1
+    assert h.approver.requests[0].offers_always is False
+    assert h.app.runs == []
+
+
+@pytest.mark.asyncio
+async def test_blocked_read_always_answer_is_only_one_run(h: Harness):
+    command = f"cat '{h.home}/Library/Application Support/AIAgent/memory/reliability/ipc_outbox.jsonl'"
+    h.approver.decisions = ["always"]
+    await h.run(command)
+    await h.run(command)
+    assert len(h.approver.requests) == len(h.app.runs) == 2
+    assert all(not card.offers_always for card in h.approver.requests)
+    assert h.store.list() == []
+
+
+@pytest.mark.asyncio
+async def test_blocked_read_denial_never_dispatches_to_the_app(h: Harness):
+    h.approver.decisions = ["deny"]
+    result = await h.run(f"cat '{h.home}/Library/Application Support/AIAgent/memory/operation_journal.jsonl'")
+    assert result["ok"] is False
+    assert len(h.approver.requests) == 1
+    assert h.app.runs == []
+
+
+def test_permission_class_marks_blocked_read_as_deferred_risky(h: Harness):
+    permission = h.plugin.permission_class({
+        "resource": {"value": f"cat '{h.home}/Library/Application Support/AIAgent/pairing-auth-token'"},
+        "session_id": "chat-1",
+    })
+    assert permission.required and permission.deferred
+    assert permission.action_class == "risky"
+
+
+@pytest.mark.asyncio
 async def test_read_only_git_log_runs_hardened_with_overrides(h: Harness):
     """Rulings 37/53: the hardened form is executed with EVERY env override."""
     result = await h.run("git log -p")

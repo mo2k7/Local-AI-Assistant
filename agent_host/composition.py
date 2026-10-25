@@ -160,6 +160,7 @@ def register_shell(
     developer_bin: Callable[[], str | None] | None = None,
     owner_path: str | None = None,
     computer_shell: Callable[[Any], None] | None = None,
+    blocked: BlockedSet | None = None,
 ) -> Any:
     """Wire the ``shell`` tool (S4a, docs/shell-protocol.md) and return its IPC handlers.
 
@@ -189,6 +190,7 @@ def register_shell(
     if plugin is None:
         raise RuntimeError("Required async plugin 'shell' is not registered")
     home = Path.home().resolve(strict=False)
+    blocked = blocked if blocked is not None else build_blocked_paths(config)
     roots = list(dict.fromkeys(
         root.expanduser().resolve(strict=False) for root in config.allowed_roots
     ))
@@ -213,6 +215,7 @@ def register_shell(
         audit_logger.log_event(event, data)
 
     plugin.configure(client=client, allow_store=allow_store, allowed_roots=roots, home=home,
+                     blocked=blocked,
                      audit=audit)
     permission_classifier.register("shell", plugin.permission_class)
     plan_mode_allowed_tools.add("shell")
@@ -229,7 +232,7 @@ def register_shell(
     if computer_shell is not None:
         def assess(command: str, cwd: str) -> Any:
             return assess_for_computer_use(command, cwd=cwd, allowed_roots=roots, home=home,
-                                           base_path=base_path)
+                                           base_path=base_path, blocked=blocked)
 
         computer_shell(ComputerShellContext(
             allowed_roots=tuple(client.allowed_roots), home=client.home,

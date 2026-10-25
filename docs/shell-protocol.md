@@ -477,6 +477,14 @@ longer listed are recorded as ended. This is what `action: "jobs"` reports to th
   characters, or if the list can't be saved.
 - Nothing over IPC can add to the list. Only an owner's "Always allow" answer on a card
   can.
+- P0 WP0.1b (review C1): sensitive reads always require a fresh card. The classifier checks the
+  same composed `BlockedSet` used by files/input paths, including custom stores, lexical/resolved
+  paths, directory changes, glob matches and recursive entries. Sensitive-name matches are also
+  one-time: an early name match must not hide a later blocked path. These runs neither use nor
+  save Always entries; even a stale client replying `always` grants only that run. Incomplete
+  recursive/glob scans, dynamic source lists and unverifiable commands (including expansions
+  and arbitrary code) likewise cannot use Always. Ordinary reads
+  retain automatic approval. This cards reads; it does not change the OS sandbox's read access.
 
 ## 4. Timeouts, cancellation, disconnects (backend behaviour)
 

@@ -79,6 +79,7 @@ from agent_host.adapters.tools.shell.session_client import (
     ShellSessionClient,
     new_run_id,
 )
+from agent_host.contracts.ports.roots import BlockedSet
 from agent_host.contracts.types.approval import ApprovalRequest, PermissionClass
 from agent_host.contracts.types.computer_shell import (
     INSTALL_PROTECTION_UNAVAILABLE, SHELL_INSTALL_PROTECTION,
@@ -235,6 +236,7 @@ class ShellPlugin:
         self._allow_store: Any = None
         self._roots: list[Path] = []
         self._home: Path | None = None
+        self._blocked: BlockedSet | None = None
         self._audit: Callable[[str, dict[str, Any]], None] | None = None
         self._classify: Callable[..., CommandAssessment] = classify
         self._output_filters: Mapping[str, Callable[[str], tuple[str, int]]] | None = None
@@ -272,6 +274,7 @@ class ShellPlugin:
         allow_store: Any = _UNSET,
         allowed_roots: Any = _UNSET,
         home: Any = _UNSET,
+        blocked: Any = _UNSET,
         audit: Any = _UNSET,
         classify_fn: Any = _UNSET,
         output_filters: Any = _UNSET,
@@ -285,6 +288,8 @@ class ShellPlugin:
             self._roots = [Path(r) for r in allowed_roots]
         if home is not self._UNSET:
             self._home = Path(home)
+        if blocked is not self._UNSET:
+            self._blocked = blocked
         if audit is not self._UNSET:
             self._audit = audit
         if classify_fn is not self._UNSET:
@@ -340,7 +345,7 @@ class ShellPlugin:
                 if known is not None:
                     cwd = Path(known.cwd)
             assessment = self._classify(command, cwd=cwd, allowed_roots=self._roots,
-                                        home=self._home)
+                                        home=self._home, blocked=self._blocked)
             if (assessment.read_only and assessment.confident and not assessment.sudo
                     and assessment.refusal is None):
                 return PermissionClass(action_class="read_only", required=False)
@@ -404,7 +409,7 @@ class ShellPlugin:
             try:
                 assessment = await asyncio.to_thread(
                     self._classify, command, cwd=Path(session.cwd),
-                    allowed_roots=self._roots, home=self._home,
+                    allowed_roots=self._roots, home=self._home, blocked=self._blocked,
                 )
             except Exception as exc:
                 logger.warning("shell classifier failed: %s", exc)

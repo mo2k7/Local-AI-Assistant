@@ -228,7 +228,8 @@ find . -size +10M
 find . -name '*.tmp' -exec rm {} +
 find ~ -name '*.pem'
 find . -newer pyproject.toml -type f
-find /tmp -name 'shell-*'
+# C1 recursively inspects find roots; keep this outside-root case in our fixture.
+find <BASE>/outside -name 'shell-*'
 tree -L 2
 realpath src/app/main.py
 basename src/app/main.py
