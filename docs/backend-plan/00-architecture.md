@@ -346,7 +346,11 @@ Each decision is final for this plan. "Owner" marks a decision the owner chose i
 ## 5. Storage map
 
 All sealed files live under `config.memory_root.parent` (`~/Library/Application Support/AIAgent/`),
-mode 0600 in 0700 directories. That directory is blocked to the agent (D-07) and denied to the shell.
+mode 0600 in 0700 directories. The files tool and prompt input paths cannot access these stores
+(D-07). Shell reads are not denied by the OS sandbox: WP0.1b (review C1) requires a fresh owner
+card for a blocked argument, glob match, directory change or recursive entry. A saved rule cannot
+approve these reads. The sandbox separately restricts writes; A-17 makes the install folder and
+real environment mandatory write denies for sandboxed runs (the approved administrator exception is A-24).
 
 | File | Purpose key | AAD | Schema | Retention |
 |---|---|---|---|---|
@@ -439,8 +443,9 @@ this list wins.
     these two shapes).
 - **A-4 (D-07, from P0).** The shell classifier treats any command argument that resolves into a
   blocked path as a sensitive read: it gets a card and is never auto-approved by a rule. The
-  sandbox can't deny those reads without breaking ordinary commands. Implemented in **P4 WP4.3**
-  using P3's snapshot.
+  sandbox can't deny those reads without breaking ordinary commands. Review C1 brings this forward
+  to **P0 WP0.1b**, including glob expansions and recursive entries. **P4 WP4.3** replaces the
+  composed P0 blocked set with P3's current snapshot.
 - **A-5 (D-07, from P3).**
   - `RootsSnapshot` has a fifth field, `withheld`: folders that are stored but grant nothing right
     now (`moved`, `unmounted`, `outside_ceiling`, `damaged`).
@@ -566,6 +571,8 @@ Touch ID for each run.** The owner clarified: "agent can run it but it requires 
   received the card. Missing/failed authentication, denial, timeout, disconnect or replay never
   authorizes a run. A saved rule or "Always Allow" never authorizes sudo. P8 adds the required
   signature to the same high-risk approval; it does not remove this administrator capability.
+  Until P8, D-01's authenticated-connection asserted claim remains the backend trust model;
+  the app performs owner authentication before sending that claim.
 - The app executes `/usr/bin/sudo -k -- <exact argv>` without a shell, using the fixed base
   environment, timeout and output limits. macOS sudo Touch ID must be configured; password
   prompts cannot be answered by the agent. No inherited sudo timestamp skips fresh escalation.

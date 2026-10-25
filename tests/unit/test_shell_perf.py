@@ -191,7 +191,7 @@ def test_fast_sensitive_text_matches_the_canonical_regex(workload: Workload) -> 
     assert 0.2 < positives / len(cases) < 0.8  # both outcomes well covered
 
 
-def _walk_edge_tree(root: Path) -> Path:
+def _walk_edge_tree(root: Path, *, inspectable: bool = False) -> Path:
     (root / "a" / "b" / "c").mkdir(parents=True)
     (root / "a" / "b" / "c" / "f.txt").write_text("x")
     (root / "a" / ".git" / "objects" / "ab").mkdir(parents=True)
@@ -203,16 +203,20 @@ def _walk_edge_tree(root: Path) -> Path:
     os.symlink(root / "a", root / "link_to_dir")
     os.symlink(root / "files" / "f1", root / "link_to_file")
     os.symlink(root / "missing", root / "dangling")
-    os.symlink("loop", root / "loop")
+    if not inspectable:
+        os.symlink("loop", root / "loop")
     os.symlink("..", root / "a" / "b" / "up")
     (root / "locked").mkdir()
     (root / "locked" / "hidden").write_text("x")
-    (root / "locked").chmod(0)
+    if not inspectable:
+        (root / "locked").chmod(0)
     return root
 
 
 def test_walk_matches_os_walk(tmp_path: Path) -> None:
-    root = _walk_edge_tree(tmp_path / "tree")
+    # C1 deliberately rejects incomplete walks; equivalence applies only to
+    # inspectable trees. The error cases below must fail closed, not be skipped.
+    root = _walk_edge_tree(tmp_path / "tree", inspectable=True)
     try:
         for prune in (False, True):
             ours, theirs = [], []
@@ -228,6 +232,24 @@ def test_walk_matches_os_walk(tmp_path: Path) -> None:
                 theirs.append((top, list(dirs), files))
             assert ours == theirs
             assert len(ours) >= (6 if prune else 8)
+    finally:
+        (root / "locked").chmod(0o755)
+
+
+@pytest.mark.parametrize("failure", ["loop", "locked"])
+def test_walk_rejects_uninspectable_entries(tmp_path: Path, failure: str) -> None:
+    root = _walk_edge_tree(tmp_path / "tree")
+    if failure == "locked":
+        (root / "loop").unlink()
+    else:
+        (root / "locked").chmod(0o755)
+    try:
+        with pytest.raises(OSError):
+            list(classifier._walk(str(root)))
+        result = classifier.classify("grep -r needle .", cwd=root, allowed_roots=[root],
+                                     home=tmp_path / "home")
+        assert not result.read_only and not result.confident, result
+        assert result.offers_always is False, result
     finally:
         (root / "locked").chmod(0o755)
 

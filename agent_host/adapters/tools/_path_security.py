@@ -163,8 +163,9 @@ def _default_blocked_set(home: Path, homes: tuple[Path, ...], root: Path) -> Blo
                              env_files=(root / ".env",))
 
 
-def default_blocked_set() -> BlockedSet:
-    return _default_blocked_set(Path.home(), account_homes(), install_root())
+def default_blocked_set(*, home: Path | None = None) -> BlockedSet:
+    return _default_blocked_set(home if home is not None else Path.home(), account_homes(),
+                                install_root())
 
 
 def blocked_failure(display: Path, entry: BlockedEntry) -> Failure:
