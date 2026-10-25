@@ -1,11 +1,11 @@
 # WP0.1b — Shell reads of always-blocked paths (review C1)
 
-Status: **verified implementation checkpoint; not Done or integrated while the
-first pair's PA-24 policy conflict is unresolved**. This WP depends on the WP0.1
-checkpoint `1375cf0`; PA-24 remains unresolved, so the first security pair is not
-Done or integrated. The branch `codex/backend-p0-wp0.1b-sensitive-reads` was
-created from `codex/backend-plan` (`7f15ef0`), then took the prerequisite through
-dependency merge `eeec674`. Integration still contains neither unfinished WP.
+Status: **verified including accepted A-24; ready for first-pair integration**. Branch `codex/backend-p0-wp0.1b-sensitive-reads` was created from
+`codex/backend-plan` (`7f15ef0`), took WP0.1 checkpoint `1375cf0` through dependency
+merge `eeec674`, then its verified A-24 resolution `3cc2125` through merge
+`38ea01b`. The owner explicitly retained administrator commands with fresh
+exact-command approval and Touch ID escalation. No policy question remains.
+The final combined checks below pass; integration follows this verified checkpoint.
 
 ## Implementation and adaptations
 
@@ -245,9 +245,13 @@ env HOME="$PWD/.build/test-home" CFFIXED_USER_HOME="$PWD/.build/test-home" \
 
 ## Residuals and dependencies
 
-- PA-24 still requires the owner to choose how mandatory install protection
-  interacts with existing unsandboxed Touch ID sudo. No sudo policy is silently
-  changed here. The first pair cannot be called Done or integrated while pending.
+- PA-24 is resolved as accepted A-24: administrator commands require a fresh
+  exact-command high-risk card and Touch ID escalation. Their unsandboxed scope
+  is disclosed. Ordinary sandboxed install protection and C1 read cards remain.
+  No code conflict occurred when the verified WP0.1 resolution was merged.
+  Phases 0–7 retain D-01's asserted owner-auth claim from the authenticated app;
+  P8 still has to replace that trust with verified signatures. Fixture checks
+  of the boolean/connection gate are not hardware-authentication proof.
 - Shell read approval remains a classifier/consent boundary. It is not a kernel
   read prohibition, and does not discover hard-link aliases or freeze filesystem
   contents between classification and execution. Existing output redaction and
@@ -273,3 +277,70 @@ and no infra-audit merge. This WP touches no Swift source or other worktree.
 When the owner merges infra-audit, merge main into `codex/backend-plan` and run
 the complete verification matrix again before continuing. No push, main merge,
 product app launch or production Keychain use was performed.
+
+
+## Final verification after accepted A-24 (2026-10-25)
+
+WP0.1's A-24 resolution (`3cc2125`) was taken through dependency merge `38ea01b`.
+The merge was conflict-free. Self-review confirmed that C1's composed blocked set,
+per-argument/entry checks, uncertainty fallback, no-Always rule, scan budgets,
+redaction and narrow git-blame behavior remain intact. The existing administrator
+route still requires a fresh exact-command card and owner authentication. Its new
+scope disclosure appears first in the card; the native table wraps the complete
+Permission row without a line limit. No Swift production code changed in WP0.1b.
+
+All checks below ran on the combined tree, using the fake HOME/CFFIXED_USER_HOME,
+isolated Poetry environment, local WebKit fixtures and native scratch/cache paths
+documented above. No app was launched; no real sudo or owner Keychain was used.
+The new result is 116 Python tests above the separately verified WP0.1+A-24 tree,
+and 9 above the earlier C1 checkpoint. The 8 Python skips remain unchanged.
+Native verification adds A-24's 2 tests; existing opt-in exclusions remain.
+
+`wp0.1b-a24-full-pytest.log` (exit 0):
+
+```text
+TOTAL                                                      27172   4725    83%
+=========== 5669 passed, 8 skipped, 11 warnings in 462.75s (0:07:42) ===========
+```
+
+`wp0.1b-a24-ruff.log` (exit 0):
+
+```text
+All checks passed!
+```
+
+`wp0.1b-a24-mypy.log` (exit 0):
+
+```text
+agent_host/ipc/streaming.py:197: note: By default the bodies of untyped functions are not checked, consider using --check-untyped-defs  [annotation-unchecked]
+Success: no issues found in 192 source files
+```
+
+`wp0.1b-a24-swift-build.log` (exit 0):
+
+```text
+Build complete! (2.64 secs.)
+```
+
+`wp0.1b-a24-swift-test.log` (exit 0):
+
+```text
+✔ Test run with 1658 tests passed after 264.108 seconds.
+```
+
+`wp0.1b-a24-swift-release.log` (exit 0):
+
+```text
+Build complete! (10.45 secs.)
+```
+
+`wp0.1b-a24-xcode-build.log` (exit 0):
+
+```text
+** BUILD SUCCEEDED **
+```
+
+`git diff --check` passes. Main remains `b2a8e34` and no infra-audit merge was
+observed. The owner decision is fully recorded as A-24, with no pending amendment.
+The first pair now meets its implementation, security-test, compatibility,
+self-review and full-verification requirements. Later WPs remain unfinished.

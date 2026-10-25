@@ -1,22 +1,19 @@
-# Backend plan handoff — blocked on PA-24
+# Backend plan handoff — A-24 resolved; first pair verified
 
-The P0–P8 goal is **not complete**. The first two security work packages have
-verified implementation checkpoints, but neither is declared Done or integrated
-while the A-17/sudo policy conflict remains unresolved. No later WP has started.
-
-The continuation recheck after goal resumption found a clean worktree, unchanged
-main (`b2a8e34`), and no owner decision on PA-24. Implementation remains blocked
-on that decision. The two options have been explained and presented in a choice
-prompt. No code changed and no verification was repeated during this recheck.
+The P0–P8 goal is **not complete** and remains active. The owner resolved the
+sudo policy; no policy question remains. WP0.1 including A-24 passed its full
+matrix. WP0.1b has taken that dependency and passed the full combined
+verification. Both packages are ready to integrate. No later WP has been implemented.
 
 ## Workspace and commits
 
 - Worktree: `/Users/muhammadabdullah/Developer/ai-agent-backend`.
 - Current branch: `codex/backend-p0-wp0.1b-sensitive-reads`.
 - Integration branch `codex/backend-plan`: still `7f15ef0`.
-- WP0.1 branch `codex/backend-p0-wp0.1-blocked-paths`: `1375cf0`, verified checkpoint.
-- WP0.1b branch was created from integration and took WP0.1 through dependency
-  merge `eeec674`; its implementation checkpoint is **`4356a9e`**.
+- WP0.1 branch `codex/backend-p0-wp0.1-blocked-paths`: **`3cc2125`**, including
+  accepted A-24; the earlier blocked-path checkpoint was `1375cf0`.
+- WP0.1b implementation checkpoint: `4356a9e`. It took WP0.1 initially through
+  `eeec674` and its verified A-24 resolution through **`38ea01b`**.
 - Last observed main: `b2a8e34`. The changes since the original `7f15ef0` base are
   Terminal-panel/⌘J wiring (`b7d82d5`), launch packaging/resources (`2b76471`), tool
   continuity (`12c4d61`) and Finder exact-path opening (`b2a8e34`). They have not
@@ -24,32 +21,25 @@ prompt. No code changed and no verification was repeated during this recheck.
 - No push, merge into main, product-app launch or access to the infra-audit
   worktree was performed. All code changes are on this worktree's WP branches.
 
-## Required owner decision
+## Accepted administrator policy (A-24)
 
-**PA-24 is the only pending owner question/proposed amendment.** See
-[00-architecture.md, Proposed amendments](../00-architecture.md).
+The owner explicitly chose to keep administrator commands after approval and
+clarified: "agent can run it but it requires escalation". Do not ask again or
+remove that capability. See [00-architecture.md](../00-architecture.md).
 
-A-17/H2 requires mandatory install/real-venv write protection. Existing Touch
-ID sudo intentionally uses `ShellProcess.launchRaw` outside `sandbox-exec`, so
-those denies cannot constrain it. Computer use already refuses sudo. Keeping
-this route while claiming unconditional install protection would be false.
+Chat sudo requires a fresh high-risk card for the exact command, owner
+authentication and `sudo -k` macOS Touch ID escalation. It never uses Always
+Allow. The card now says "Run administrator command" and discloses that the
+unsandboxed run can change the agent's code, environment and stored data.
+This is the explicit A-17/H2 exception. Sandboxed commands retain mandatory
+install/real-environment write denies; computer use still refuses sudo.
+The files/prompt always-blocked boundary remains unchanged.
 
-Choose one:
-
-1. **Recommended: disable model-driven sudo while mandatory install protection
-   is required.** Give an honest refusal and let the owner perform privileged
-   operations in their own Terminal. Ordinary approved elevated shell runs stay.
-2. Retain Touch ID sudo as an explicit exception, with a clear disclosure that
-   it can modify agent code, the environment and stores. This changes the
-   unconditional A-17 requirement and requires an explicit owner decision.
-
-No choice has been received. Existing sudo behavior is unchanged; investigation
-used harmless stand-ins, never real sudo authentication or the login Keychain.
-The question is pending in the session as well as in PA-24. Work stops here
-because [CODEX-PROMPT](../CODEX-PROMPT.md) says to stop and record unsettled
-code/plan contradictions, and requires the verified WP0.1/WP0.1b pair to be
-integrated before the remaining work packages. Independent work on both members
-of that pair and their complete verification is finished.
+WP0.1's A-24 tests and full matrix passed: 5,553 Python tests (8 existing skips),
+1,658 native tests, lint, typing, debug/release and Xcode builds. Exact output is
+in [WP0.1.md](WP0.1.md), with raw `wp0.1-a24-*` logs in `.build/backend-evidence/`.
+All authentication uses test doubles, and privileged-path probes use harmless
+stand-ins in temporary directories. No real sudo or login Keychain was used.
 
 ## Completed implementation and adaptations to the base
 
@@ -122,52 +112,68 @@ WP0.1b (`4356a9e`):
 
 ## Final full verification
 
-Latest checkpoint (`4356a9e`) — all commands exited 0. Raw logs are retained in
-`.build/backend-evidence/`; exact isolated commands and failure histories are
-in the WP notes.
+The full combined matrix ran after A-24 dependency merge `38ea01b`; all commands
+exited 0. Raw logs are in `.build/backend-evidence/`. The notes preserve every
+earlier failing run and its remediation, including C1 snapshot/blame fixes and
+timing failures. No new skips or weakened assertions were used for these passes.
+
+`wp0.1b-a24-full-pytest.log` (exit 0):
 
 ```text
-# wp0.1b-full-pytest-third.log
-TOTAL                                                      27170   4725    83%
-=========== 5660 passed, 8 skipped, 11 warnings in 595.13s (0:09:55) ===========
-# wp0.1b-ruff-final.log
+TOTAL                                                      27172   4725    83%
+=========== 5669 passed, 8 skipped, 11 warnings in 462.75s (0:07:42) ===========
+```
+
+`wp0.1b-a24-ruff.log` (exit 0):
+
+```text
 All checks passed!
-# wp0.1b-mypy-final.log
+```
+
+`wp0.1b-a24-mypy.log` (exit 0):
+
+```text
 agent_host/ipc/streaming.py:197: note: By default the bodies of untyped functions are not checked, consider using --check-untyped-defs  [annotation-unchecked]
 Success: no issues found in 192 source files
-# wp0.1b-swift-build.log
-Build complete! (14.83 secs.)
-# wp0.1b-full-swift-serial.log
-✔ Test run with 1656 tests passed after 298.367 seconds.
-# wp0.1b-swift-release.log
-Build complete! (138.74 secs.)
-# wp0.1b-xcode-build.log
+```
+
+`wp0.1b-a24-swift-build.log` (exit 0):
+
+```text
+Build complete! (2.64 secs.)
+```
+
+`wp0.1b-a24-swift-test.log` (exit 0):
+
+```text
+✔ Test run with 1658 tests passed after 264.108 seconds.
+```
+
+`wp0.1b-a24-swift-release.log` (exit 0):
+
+```text
+Build complete! (10.45 secs.)
+```
+
+`wp0.1b-a24-xcode-build.log` (exit 0):
+
+```text
 ** BUILD SUCCEEDED **
 ```
 
-The eight Python skips are unchanged from baseline. No AX/Keychain opt-ins were
-enabled. Earlier WP0.1b runs exposed obsolete snapshot/walk expectations and an
-over-broad blame check; all were fixed. One Python benchmark timing overrun
-(101.92 versus 80 ms/turn) passed both its unchanged focused rerun and the final
-full suite. Swift's first two default runs had one AX lookup issue and then 11
-timing/cancellation issues under high load; the isolated AX suite passed 15
-tests, and the complete explicit `--no-parallel` run passed all 1,656. No native
-source, assertion or timing bound was changed to obtain that result.
-
-WP0.1 had independently passed 5,544 Python tests (8 existing skips), 1,656
-Swift tests, Ruff, mypy, debug/release builds and Xcode build before its commit.
-Its earlier failed runs and fixes are preserved in its note.
-
-`git diff --check` passed. CLAUDE.md and AGENTS.md security sections match.
-All **62 listed UI stubs / 62 production Swift marker lines remain**; none was
-removed by either hotfix. `everyRemainingStubIsBackendBlocked` passed in the
-complete Swift run.
+WP0.1 independently passed 5,553 Python tests (8 existing skips), the native run
+with 1,658 tests, lint, typing and all builds before its A-24 commit `3cc2125`.
+Native tests used `--no-parallel`; real Keychain/AX opt-ins stayed disabled.
+`git diff --check` passed. CLAUDE/AGENTS Security Invariants match. All **62 UI
+stubs remain**; neither hotfix removes a stub. The stub invariant passed with
+the complete native suite.
 
 ## Resume order and remaining scope
 
-1. Read this handoff and the two WP notes; get the owner's PA-24 choice. Implement
-   it tests-first on the appropriate WP branch. Do not silently choose a sudo
-   exception, declare either WP Done, or integrate the unresolved pair.
+1. Integrate the verified first pair: WP0.1 then WP0.1b into `codex/backend-plan`.
+   A-24 is accepted, implemented and verified; preserve the administrator
+   capability and its fresh approval/authentication gates. No owner choice is
+   pending. The final evidence is recorded in both WP notes.
 2. Recheck main from this worktree. When the owner merges `codex/infra-audit`,
    merge main into `codex/backend-plan` and rerun the full matrix before continuing.
    Never enter or change `/Users/muhammadabdullah/Developer/ai-agent-codex-audit`.

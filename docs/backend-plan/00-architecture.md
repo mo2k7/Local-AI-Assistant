@@ -350,7 +350,7 @@ mode 0600 in 0700 directories. The files tool and prompt input paths cannot acce
 (D-07). Shell reads are not denied by the OS sandbox: WP0.1b (review C1) requires a fresh owner
 card for a blocked argument, glob match, directory change or recursive entry. A saved rule cannot
 approve these reads. The sandbox separately restricts writes; A-17 makes the install folder and
-real environment mandatory write denies for sandboxed runs (the privileged exception is PA-24).
+real environment mandatory write denies for sandboxed runs (the approved administrator exception is A-24).
 
 | File | Purpose key | AAD | Schema | Retention |
 |---|---|---|---|---|
@@ -571,6 +571,8 @@ Touch ID for each run.** The owner clarified: "agent can run it but it requires 
   received the card. Missing/failed authentication, denial, timeout, disconnect or replay never
   authorizes a run. A saved rule or "Always Allow" never authorizes sudo. P8 adds the required
   signature to the same high-risk approval; it does not remove this administrator capability.
+  Until P8, D-01's authenticated-connection asserted claim remains the backend trust model;
+  the app performs owner authentication before sending that claim.
 - The app executes `/usr/bin/sudo -k -- <exact argv>` without a shell, using the fixed base
   environment, timeout and output limits. macOS sudo Touch ID must be configured; password
   prompts cannot be answered by the agent. No inherited sudo timestamp skips fresh escalation.
