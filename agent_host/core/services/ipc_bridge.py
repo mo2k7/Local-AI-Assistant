@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import json
 import logging
 import uuid
+import weakref
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -41,6 +43,12 @@ class IPCBridge:
         self._lifecycle_seq = itertools.count(1)
         self._outbox = outbox
         self._lifecycle = lifecycle
+        self._ephemeral_requests: weakref.WeakKeyDictionary[asyncio.Task, set[str]] = (
+            weakref.WeakKeyDictionary()
+        )
+        self._request_sessions: weakref.WeakKeyDictionary[asyncio.Task, dict[str, str]] = (
+            weakref.WeakKeyDictionary()
+        )
 
     # ------------------------------------------------------------------
     # Connection & request tracking
@@ -72,6 +80,45 @@ class IPCBridge:
             and request_id not in self._cancelled
         )
 
+    def mark_request_ephemeral(self, request_id: str) -> bool:
+        """Tighten delivery retention for this exact registered request task.
+
+        A reused request id does not inherit this choice, and unrelated tasks
+        cannot disable persistence for another owner's delivery. Bound senders
+        consult the choice at delivery time, so later privacy tightening applies.
+        """
+        owner = asyncio.current_task()
+        if owner is None or not self._request_owned_by(request_id, owner):
+            return False
+        self._ephemeral_requests.setdefault(owner, set()).add(request_id)
+        return True
+
+    def bind_request_session(self, request_id: str, session_id: str) -> bool:
+        """Bind a registered owner to its immutable session before any awaits."""
+        owner = asyncio.current_task()
+        if owner is None or not session_id or not self._request_owned_by(request_id, owner):
+            return False
+        sessions = self._request_sessions.setdefault(owner, {})
+        if request_id in sessions and sessions[request_id] != session_id:
+            return False
+        sessions[request_id] = session_id
+        return True
+
+    def tighten_session_retention(self, session_id: str) -> int:
+        """Latch active turns private after the owner's validated OFF request.
+
+        Session RPCs call this on the event loop. Existing bound senders consult
+        the latch dynamically; ON never clears it, and a new task with a reused
+        request id receives no retention policy from the old owner.
+        """
+        tightened = 0
+        for owner, sessions in list(self._request_sessions.items()):
+            for request_id, bound_session in sessions.items():
+                if bound_session == session_id and self._request_owned_by(request_id, owner):
+                    self._ephemeral_requests.setdefault(owner, set()).add(request_id)
+                    tightened += 1
+        return tightened
+
     # ------------------------------------------------------------------
     # Sending messages to a single client
     # ------------------------------------------------------------------
@@ -99,7 +146,7 @@ class IPCBridge:
             if require_in_flight and not self._request_owned_by(request_id, owner):
                 return False
             return await self._deliver_request_message(
-                client=client, request_id=request_id, payload=payload,
+                client=client, request_id=request_id, payload=payload, owner=owner,
             )
 
         return send
@@ -115,24 +162,34 @@ class IPCBridge:
         if require_in_flight and not self.is_request_in_flight(request_id):
             return False
         return await self._deliver_request_message(
-            client=client, request_id=request_id, payload=payload,
+            client=client, request_id=request_id, payload=payload, owner=asyncio.current_task(),
         )
 
     async def _deliver_request_message(
-        self, *, client: Any, request_id: str, payload: bytes,
+        self, *, client: Any, request_id: str, payload: bytes, owner: asyncio.Task | None = None,
     ) -> bool:
         if not self.client_is_connected(client):
             return False
         prepared_payload = payload
         message_id = ""
+        ephemeral = owner is not None and request_id in self._ephemeral_requests.get(owner, ())
         if self._outbox is not None:
             prepared_payload, record = self._outbox.prepare_payload(
                 request_id=request_id,
                 client_address=str(getattr(client, "address", "")),
                 payload_bytes=payload,
+                durable=not ephemeral,
             )
             message_id = record.message_id
             self._transition_from_payload(request_id, record.payload)
+        elif ephemeral:
+            # Alternate transports can still have a protocol trace hook even
+            # without a durable queue. Carry retention through to that boundary.
+            envelope = json.loads(payload.decode("utf-8"))
+            metadata = dict(envelope.get("meta") or {})
+            metadata["ephemeral"] = True
+            envelope["meta"] = metadata
+            prepared_payload = json.dumps(envelope).encode("utf-8") + b"\n"
         try:
             await client.send(prepared_payload)
             if self._outbox is not None and message_id:

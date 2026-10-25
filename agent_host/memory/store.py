@@ -1291,6 +1291,32 @@ class MemoryStore:
             for row in reversed(rows)
         ]
 
+    def list_progress_request_anchors(
+        self, session_id: str, *, request_ids: list[str],
+    ) -> list[dict[str, str]]:
+        """Load up to four unfinished instructions independently of the action window.
+
+        Primary-key lookup bounds the read even for large histories. Both request
+        and completion identities/ciphertexts are authenticated before use.
+        """
+        session_id = self._canonical_session_id(session_id)
+        bounded_ids = list(dict.fromkeys(request_ids))[:4]
+        if not bounded_ids:
+            return []
+        keys = [self._progress_event_key(session_id, request_id, event_id)
+                for request_id in bounded_ids for event_id in ("request", "complete")]
+        placeholders = ",".join("?" for _ in keys)
+        with self._db_connection() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM conversation_progress WHERE event_key IN ({placeholders}) "
+                "ORDER BY created_at, rowid", tuple(keys),
+            ).fetchall()
+        box = self._session_box(session_id)
+        events = [self._decode_progress(row, session_id=session_id, box=box) for row in rows]
+        completed = {row["request_id"] for row in events if row["event_id"] == "complete"}
+        return [row for row in events
+                if row["event_id"] == "request" and row["request_id"] not in completed]
+
     def has_completed_request(self, session_id: str, request_id: str) -> bool:
         session_id = self._canonical_session_id(session_id)
         with self._db_connection() as conn:

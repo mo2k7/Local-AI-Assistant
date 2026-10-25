@@ -476,19 +476,16 @@ class IPCServer:
         if not self._trace_enabled or self._trace_path is None:
             return
 
-        decoded = payload.decode("utf-8", errors="replace")
-        encoded = decoded.encode("utf-8", errors="replace")
+        # Classify the complete frame before truncating. Otherwise a long prompt
+        # or thought can lose its type metadata and become raw text in the trace.
         truncated = False
-        if len(encoded) > self._trace_max_bytes:
-            decoded = encoded[: self._trace_max_bytes].decode("utf-8", errors="replace")
-            truncated = True
-
         request_id = None
         method = None
         correlation_id = None
-        parsed: dict[str, Any] | None = None
+        trace_payload: Any = {"content_omitted": True, "invalid_frame": True,
+                              "byte_count": len(payload)}
         try:
-            parsed_candidate = json.loads(decoded)
+            parsed_candidate = json.loads(payload.decode("utf-8"))
             if isinstance(parsed_candidate, dict):
                 parsed = parsed_candidate
                 request_id_value = parsed.get("id")
@@ -502,8 +499,28 @@ class IPCServer:
                     corr = params.get("correlation_id")
                     if isinstance(corr, str) and corr.strip():
                         correlation_id = corr.strip()
-        except Exception:
-            parsed = None
+                metadata = parsed.get("meta")
+                volatile = isinstance(metadata, dict) and metadata.get("ephemeral") is True
+                message_type = parsed.get("type")
+                if not isinstance(message_type, str):
+                    message_type = None
+                if method == "prompt" or message_type in {"stream", "thought"} or volatile:
+                    trace_payload = {
+                        "id": request_id, "method": method, "type": message_type,
+                        "content_omitted": True, "byte_count": len(payload),
+                    }
+                else:
+                    trace_payload = parsed
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+            # An invalid/truncated frame can itself contain private input.
+            # Keep only size information; never fall back to logging its bytes.
+            pass
+
+        trace_payload = redact_value(trace_payload)
+        encoded = json.dumps(trace_payload, ensure_ascii=False).encode("utf-8")
+        if len(encoded) > self._trace_max_bytes:
+            trace_payload = encoded[:self._trace_max_bytes].decode("utf-8", errors="replace")
+            truncated = True
 
         entry = redact_value(
             {
@@ -514,7 +531,7 @@ class IPCServer:
                 "method": method,
                 "correlation_id": correlation_id,
                 "truncated": truncated,
-                "payload": parsed if parsed is not None else decoded,
+                "payload": trace_payload,
             }
         )
         try:

@@ -142,3 +142,30 @@ def test_editing_source_memory_during_query_embedding_never_returns_superseded_t
     assert len(saved) == 1 and "Friday" in saved[0].content
     assert "Thursday" not in prepared.augmented_prompt
     assert all("Thursday" not in hit.content for hit in prepared.context_bundle.semantic_hits)
+
+
+def test_candidate_retrieval_reads_each_external_source_mode_once(recall_case, monkeypatch):
+    manager, service, source, target, _record = recall_case
+    for session, count in ((source, 7), (target, 3)):
+        for index in range(count):
+            manager.store.upsert_semantic_memory(
+                session.session_id, kind=MemoryKind.TASK_STATE,
+                fact_key=f"cedar_cache_fact_{index}", content=f"Cedar Lantern fact {index}",
+                confidence=0.9, source_message_id="", trust_flags=(), policy_flags=(),
+                embedding_service=service,
+            )
+    original = manager.store.get_session
+    lookups: dict[str, int] = {}
+
+    def counted(session_id):
+        lookups[session_id] = lookups.get(session_id, 0) + 1
+        return original(session_id)
+
+    monkeypatch.setattr(manager.store, "get_session", counted)
+    hits = manager._retrieve_semantic_hits(session_id=target.session_id, query="Cedar Lantern")
+
+    assert hits
+    # This is only the candidate phase; prepare_prompt_context must separately
+    # revalidate source privacy after the embedding call (covered by race tests).
+    assert lookups.get(source.session_id, 0) == 1
+    assert lookups.get(target.session_id, 0) == 0

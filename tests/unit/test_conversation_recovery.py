@@ -83,3 +83,31 @@ def test_recovery_leaves_current_conversation_only_history_unindexed(manager):
     manager._backfill_conversation_memories()
 
     assert not manager.store.has_semantic_fact(session_id, f"conversation_{user.message_id}")
+
+
+def test_recovery_batches_embedding_requests_before_index_writes(manager):
+    class BatchingEmbeddings:
+        model_name = "batch-test"
+        def __init__(self):
+            self.cache = {}
+            self.batches = 0
+            self.single_misses = 0
+        def embed_batch(self, texts, **kwargs):
+            self.batches += 1
+            for text in texts:
+                self.cache[text] = (0.1,) * 8
+            return [self.cache[text] for text in texts]
+        def embed(self, text, **kwargs):
+            if text not in self.cache:
+                self.single_misses += 1
+            return self.cache.get(text, (0.1,) * 8)
+    service = BatchingEmbeddings()
+    manager.set_embedding_service(service)
+    sid = manager.create_session().session_id
+    for index in range(4):
+        _message(manager, sid, "user", f"Discuss cedar topic {index}")
+        _message(manager, sid, "assistant", f"Cedar topic {index} reviewed")
+    manager._backfill_conversation_memories()
+    assert service.batches == 1
+    assert service.single_misses == 0
+    assert len(manager.store.list_session_memories(sid)) == 4

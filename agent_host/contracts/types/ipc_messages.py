@@ -42,6 +42,7 @@ class MessageType(str, Enum):
 
     STATUS = "status"
     STREAM = "stream"
+    THOUGHT = "thought"
     TOOL_CALL = "tool_call"
     RESULT = "result"
     ERROR = "error"
@@ -223,6 +224,18 @@ class StreamChunk(IPCMessage):
     def final(cls, request_id: str, text: str = "") -> "StreamChunk":
         """Creates a final stream chunk."""
         return cls(id=request_id, delta=text, done=True)
+
+
+@dataclass
+class ThoughtSummary(IPCMessage):
+    """Provider-supplied summary, separate from answers and trusted status."""
+
+    type: str = MessageType.THOUGHT.value
+    thought: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def chunk(cls, request_id: str, text: str, *, done: bool = False) -> "ThoughtSummary":
+        return cls(id=request_id, thought={"text": text, "done": done})
 
 
 def _without_approval_id(arguments: Any) -> Any:

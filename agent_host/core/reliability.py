@@ -388,12 +388,14 @@ class OutboundMessageRecord:
     attempts: int = 0
     acked_at: float | None = None
     last_error: str = ""
+    durable: bool = True
 
 
 class OutboundMessageQueue:
     """Durable outbound IPC record queue with ACK tracking."""
 
     _CRITICAL_TYPES = {"result", "error", "tool_call"}
+    _VOLATILE_TYPES = {"stream", "thought"}
 
     def __init__(self, path: Path, *, max_pending: int = 2000) -> None:
         self._path = path
@@ -461,6 +463,7 @@ class OutboundMessageQueue:
         request_id: str,
         client_address: str,
         payload_bytes: bytes,
+        durable: bool = True,
     ) -> tuple[bytes, OutboundMessageRecord]:
         try:
             payload = json.loads(payload_bytes.decode("utf-8"))
@@ -468,6 +471,9 @@ class OutboundMessageQueue:
             raise TransportError(f"Outbound payload is not valid JSON: {exc}") from exc
         if not isinstance(payload, dict):
             raise TransportError("Outbound payload must be a JSON object")
+        # Live text and provider summaries are presentation, not a replay log.
+        # This rule is enforced here even when a caller forgets its transport policy.
+        durable = durable and str(payload.get("type", "")) not in self._VOLATILE_TYPES
         with self._lock:
             sequence = self._next_sequence(request_id)
             message_id = str(uuid.uuid4())
@@ -478,6 +484,7 @@ class OutboundMessageQueue:
                 "sequence": sequence,
                 "ack_required": self._ack_required(payload),
                 "queued_at": time.time(),
+                "ephemeral": not durable,
             })
             payload["meta"] = metadata
             record = OutboundMessageRecord(
@@ -488,13 +495,18 @@ class OutboundMessageQueue:
                 payload=payload,
                 ack_required=bool(metadata["ack_required"]),
                 created_at=float(metadata["queued_at"]),
+                durable=durable,
             )
-            self._pending[message_id] = record
+            if durable or record.ack_required:
+                self._pending[message_id] = record
             if len(self._pending) > self._max_pending:
                 oldest = sorted(self._pending.values(), key=lambda item: item.created_at)
                 for stale in oldest[: len(self._pending) - self._max_pending]:
                     self._pending.pop(stale.message_id, None)
-            self._append_journal({"event": "queued", "message_id": message_id, "record": asdict(record)})
+            if durable:
+                self._append_journal({
+                    "event": "queued", "message_id": message_id, "record": asdict(record),
+                })
         return (json.dumps(payload, sort_keys=True).encode("utf-8") + b"\n", record)
 
     def mark_sent(self, message_id: str) -> None:
@@ -502,7 +514,10 @@ class OutboundMessageQueue:
             record = self._pending.get(message_id)
             if record is not None:
                 record.attempts += 1
-                self._append_journal({"event": "sent", "message_id": message_id, "attempts": record.attempts})
+                if record.durable:
+                    self._append_journal({
+                        "event": "sent", "message_id": message_id, "attempts": record.attempts,
+                    })
 
     def mark_failed(self, message_id: str, error: str) -> None:
         with self._lock:
@@ -510,12 +525,13 @@ class OutboundMessageQueue:
             if record is not None:
                 record.attempts += 1
                 record.last_error = error
-                self._append_journal({
-                    "event": "failed",
-                    "message_id": message_id,
-                    "attempts": record.attempts,
-                    "error": error,
-                })
+                if record.durable:
+                    self._append_journal({
+                        "event": "failed",
+                        "message_id": message_id,
+                        "attempts": record.attempts,
+                        "error": error,
+                    })
 
     def ack(self, message_id: str) -> bool:
         with self._lock:
@@ -523,7 +539,10 @@ class OutboundMessageQueue:
             if record is None:
                 return False
             record.acked_at = time.time()
-            self._append_journal({"event": "acked", "message_id": message_id, "acked_at": record.acked_at})
+            if record.durable:
+                self._append_journal({
+                    "event": "acked", "message_id": message_id, "acked_at": record.acked_at,
+                })
             return True
 
     def pending_critical(self, *, older_than_seconds: float = 10.0) -> list[dict[str, Any]]:

@@ -53,7 +53,12 @@ class MemoryPort(Protocol):
         self, *, session_id: str, memory_mode: Any, request_id: str,
         event_id: str, content: str,
     ) -> None:
-        """Save accepted input or an action outcome before a final reply exists."""
+        """Save redacted, bounded input or action evidence under the retention policy.
+
+        ``request`` starts the request's retention scope. The reserved
+        ``request_closed`` event releases that scope on every lifecycle exit;
+        it carries no content and must never create a durable checkpoint.
+        """
         ...
 
     def record_interaction(
