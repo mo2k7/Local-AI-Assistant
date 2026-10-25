@@ -1,0 +1,195 @@
+#if os(macOS)
+import CryptoKit
+import Foundation
+import Testing
+@testable import AIAgentApp
+
+/// Real IPCClient/JSON parser/continuations over loopback, with no app, Keychain
+/// or shell session. Features are authority only after a successful hello.
+@Suite(.serialized) @MainActor
+struct BackendFeatureSetTests {
+    private static var uiRoot: URL {
+        URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    }
+
+    @Test func supportsIsFalseBeforeHello() {
+        let client = IPCClient()
+        #expect(client.backendFeatures.isEmpty)
+        #expect(!client.supports("permissions.list"))
+        #expect(!client.supports("shell.install_protection.v1"))
+        client.disconnect()
+    }
+
+    @Test func featuresStoredAfterHelloAndClearedOnDisconnect() async throws {
+        let features = FakeShellBackend.features + ["permissions.list", "permissions.list"]
+        let backend = try FakeShellBackend(features: features)
+        let client = IPCClient()
+        defer { client.disconnect(); backend.stop() }
+        client.configureAuthToken("test-token")
+        try await client.connect(toWebSocketURL: backend.start())
+        #expect(client.isConnected)
+        #expect(client.backendFeatures == Set(features))
+        #expect(client.supports("permissions.list"))
+        #expect(!client.supports("permissions.set"))
+        client.disconnect()
+        #expect(client.backendFeatures.isEmpty)
+        #expect(!client.supports("permissions.list"))
+    }
+
+    @Test func featuresClearedWhenTransportFails() async throws {
+        let backend = try FakeShellBackend(features: FakeShellBackend.features + ["task.list"])
+        let client = IPCClient()
+        defer { client.disconnect(); backend.stop() }
+        client.configureAuthToken("test-token")
+        try await client.connect(toWebSocketURL: backend.start())
+        #expect(client.supports("task.list"))
+        backend.dropConnections()
+        #expect(await eventually(5) { !client.isConnected && client.backendFeatures.isEmpty })
+        #expect(!client.supports("task.list"))
+    }
+
+    @Test func rejectedHelloNeverPublishesFeatures() async throws {
+        let features = FakeShellBackend.features.filter { $0 != "prompt" } + ["permissions.list"]
+        let backend = try FakeShellBackend(features: features)
+        let client = IPCClient()
+        defer { client.disconnect(); backend.stop() }
+        client.configureAuthToken("test-token")
+        do {
+            try await client.connect(toWebSocketURL: backend.start())
+            Issue.record("A hello missing a required feature succeeded")
+        } catch let error as IPCRequestError {
+            guard case .missingFeatures(let missing) = error else {
+                Issue.record("Expected missingFeatures, got \(error)")
+                return
+            }
+            #expect(missing == ["prompt"])
+        }
+        #expect(!client.isConnected)
+        #expect(client.backendFeatures.isEmpty)
+        #expect(!client.supports("permissions.list"))
+    }
+
+    @Test func reconnectReplacesOptionalFeatures() async throws {
+        let first = try FakeShellBackend(features: FakeShellBackend.features + ["permissions.list"])
+        let second = try FakeShellBackend()
+        let client = IPCClient()
+        defer { client.disconnect(); first.stop(); second.stop() }
+        client.configureAuthToken("test-token")
+        try await client.connect(toWebSocketURL: first.start())
+        #expect(client.supports("permissions.list"))
+        client.disconnect()
+        #expect(client.backendFeatures.isEmpty)
+        try await client.connect(toWebSocketURL: second.start())
+        #expect(client.isConnected)
+        #expect(client.backendFeatures == Set(FakeShellBackend.features))
+        #expect(!client.supports("permissions.list"))
+    }
+
+    @Test func requiredBackendFeaturesUnchanged() throws {
+        let source = try String(contentsOf: Self.uiRoot.appendingPathComponent("AIAgentUI/IPC/IPCClient.swift"),
+                                encoding: .utf8)
+        let start = try #require(source.range(of: "    private let requiredBackendFeatures: Set<String> = ["))
+        let end = try #require(source.range(of: "\n    ]", range: start.upperBound..<source.endIndex))
+        let bytes = Data(source[start.lowerBound..<end.upperBound].utf8)
+        // Byte-for-byte baseline from f3d1904; optional features must never enter this set (D-11).
+        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        #expect(digest == "cb4158166173b17400db42ce294f9a98628a828a2d233423dc5c6b8c54bfe26e")
+    }
+
+    @Test func appStateForwardsFeatureAccessors() throws {
+        // AppState's singleton starts product services. Inspect these two pure
+        // forwarding accessors instead of initializing it in an isolated test.
+        let source = try String(contentsOf: Self.uiRoot.appendingPathComponent("AIAgentUI/State/AppState.swift"),
+                                encoding: .utf8)
+        let forwardsFeatures = source.contains("var backendFeatures: Set<String> { ipcClient.backendFeatures }")
+        let forwardsSupport = source.contains("func supportsBackendFeature(_ name: String) -> Bool { ipcClient.supports(name) }")
+        #expect(forwardsFeatures)
+        #expect(forwardsSupport)
+    }
+
+    @Test(arguments: ["error", "result"])
+    func errorWithStringReasonThrowsRefused(envelope: String) async throws {
+        let message = "This change needs owner authentication."
+        let payload: [String: Any] = ["reason": "owner_auth_required", "index": 0,
+                                      "blocked": "~/.ssh", "version": 7,
+                                      "nested": ["enabled": true, "values": [1, "two", NSNull()]]]
+        let error = try await requestError(type: envelope, message: message, data: payload)
+        guard case .refused(let reason, let returnedMessage, let data) = error else {
+            Issue.record("A reason-bearing refusal was collapsed into a legacy backend error")
+            return
+        }
+        #expect(reason == "owner_auth_required")
+        #expect(returnedMessage == message)
+        #expect(error.reason == reason)
+        #expect(error.localizedDescription == message)
+        for value in [data, error.refusalData] {
+            let actual = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? NSDictionary
+            #expect(actual == payload as NSDictionary)
+        }
+    }
+
+    @Test func errorWithoutReasonStaysBackend() async throws {
+        let cases: [[String: Any]?] = [nil, [:], ["reason": NSNull()], ["reason": 7],
+                                      ["reason": true], ["reason": ["busy"]],
+                                      ["reason": ["value": "busy"]]]
+        for data in cases {
+            let error = try await requestError(message: "Legacy failure", data: data)
+            guard case .backend(let message, let code) = error else {
+                Issue.record("Expected the legacy backend error, got \(error)")
+                continue
+            }
+            #expect(message == "Legacy failure")
+            #expect(code == -32600)
+            #expect(error.reason == nil)
+            #expect(error.refusalData.isEmpty)
+            #expect(error.localizedDescription == "Backend error (-32600): Legacy failure")
+        }
+    }
+
+    @Test func unknownStringReasonsRemainStructuredAndMessageIsPreserved() async throws {
+        for reason in ["future_reason", ""] {
+            let message = "  A future refusal.  \n"
+            let error = try await requestError(message: message, data: ["reason": reason])
+            #expect(error.reason == reason)
+            #expect(error.localizedDescription == message)
+            #expect(error.refusalData["reason"]?.value as? String == reason)
+        }
+    }
+
+    @Test func nonRefusalErrorsHaveNoReasonOrRefusalData() {
+        let errors: [IPCRequestError] = [
+            .notConnected, .disconnected, .timeout(method: "test"), .backend(message: "failed", code: nil),
+            .invalidPayload("bad"), .authConfigMissing, .protocolMismatch(expected: "2", actual: "1"),
+            .missingFeatures(["prompt"]),
+        ]
+        for error in errors {
+            #expect(error.reason == nil)
+            #expect(error.refusalData.isEmpty)
+        }
+        let refusal = IPCRequestError.refused(reason: "busy", message: "Try again.")
+        #expect(refusal.reason == "busy")
+        #expect(refusal.refusalData.isEmpty)
+        #expect(refusal.localizedDescription == "Try again.")
+    }
+
+    private func requestError(type: String = "error", message: String,
+                              data: [String: Any]?) async throws -> IPCRequestError {
+        var error: [String: Any] = ["code": -32600, "message": message]
+        if let data { error["data"] = data }
+        let backend = try FakeShellBackend(rpcResponses: ["session.list": ["type": type, "error": error]])
+        let client = IPCClient()
+        defer { client.disconnect(); backend.stop() }
+        client.configureAuthToken("test-token")
+        try await client.connect(toWebSocketURL: backend.start())
+        do {
+            _ = try await client.listSessions()
+        } catch let error as IPCRequestError {
+            return error
+        }
+        throw BackendFeatureTestError.missingRefusal
+    }
+}
+
+private enum BackendFeatureTestError: Error { case missingRefusal }
+#endif

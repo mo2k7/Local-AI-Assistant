@@ -270,15 +270,29 @@ struct IPCRequestTimeoutPayload {
     let userMessage: String
 }
 
-enum IPCRequestError: LocalizedError {
+// Refusal data comes from the JSON decoder's immutable value tree (including
+// nested value-type arrays/dictionaries and NSNull). AnyCodable erases that
+// Sendable type. Constructors must keep this payload limited to owned JSON values.
+enum IPCRequestError: LocalizedError, @unchecked Sendable {
     case notConnected
     case disconnected
     case timeout(method: String)
     case backend(message: String, code: Int?)
+    case refused(reason: String, message: String, data: [String: AnyCodable] = [:])
     case invalidPayload(String)
     case authConfigMissing
     case protocolMismatch(expected: String, actual: String)
     case missingFeatures([String])
+
+    var reason: String? {
+        if case .refused(let reason, _, _) = self { return reason }
+        return nil
+    }
+
+    var refusalData: [String: AnyCodable] {
+        if case .refused(_, _, let data) = self { return data }
+        return [:]
+    }
 
     var errorDescription: String? {
         switch self {
@@ -293,6 +307,8 @@ enum IPCRequestError: LocalizedError {
                 return "Backend error (\(code)): \(message)"
             }
             return "Backend error: \(message)"
+        case .refused(_, let message, _):
+            return message
         case .invalidPayload(let details):
             return "Invalid backend payload: \(details)"
         case .authConfigMissing:
@@ -1361,7 +1377,13 @@ final class IPCClient: ObservableObject {
            let continuation = pendingRPCContinuations.removeValue(forKey: requestId) {
             clearRPCTimeout(for: requestId)
             logRequestCompletion(requestId: requestId, kind: "rpc", error: normalizedMessage)
-            continuation.resume(throwing: IPCRequestError.backend(message: normalizedMessage, code: code))
+            if let data, let reason = data["reason"] as? String {
+                continuation.resume(throwing: IPCRequestError.refused(
+                    reason: reason, message: message, data: data.mapValues { AnyCodable($0) }
+                ))
+            } else {
+                continuation.resume(throwing: IPCRequestError.backend(message: normalizedMessage, code: code))
+            }
             return
         }
         
