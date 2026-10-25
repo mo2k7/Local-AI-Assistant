@@ -51,7 +51,9 @@ from agent_host.response_sanitizer import (
 )
 from agent_host.tools.executor import ToolExecutionError, ToolExecutor
 from agent_host.cli_output import print_error, print_info, print_success
-from agent_host.composition import _build_async_plugins, _build_strict_tool_executor, build_blocked_paths
+from agent_host.composition import (
+    _build_async_plugins, _build_strict_tool_executor, build_blocked_paths, build_owner_auth_verifier,
+)
 from agent_host.secret_handoff import consume_api_key_from_stdin
 
 logger = logging.getLogger(__name__)
@@ -625,6 +627,7 @@ async def run_server(
         normalize_path_fn=functools.partial(normalize_user_path, blocked=blocked_paths),
         computer_checkpoints=computer_checkpoints,
         approval_responses=approval_responses,
+        owner_auth=build_owner_auth_verifier(),
     )
 
     # ------------------------------------------------------------------

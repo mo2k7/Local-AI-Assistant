@@ -16,8 +16,15 @@ from agent_host.tools.executor import ToolExecutor
 
 if TYPE_CHECKING:
     from agent_host.contracts.ports.roots import BlockedSet
+    from agent_host.contracts.ports.owner_auth import OwnerAuthVerifier
 
 logger = logging.getLogger(__name__)
+
+
+def build_owner_auth_verifier() -> OwnerAuthVerifier:
+    from agent_host.adapters.ipc.owner_auth_asserted import AssertedOwnerAuth
+
+    return AssertedOwnerAuth()
 
 
 def build_blocked_paths(config: Config) -> BlockedSet:

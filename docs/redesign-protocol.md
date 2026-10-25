@@ -38,8 +38,21 @@ not claims that those features are available. Only advertised features enable a 
 
 ## 1. Owner authentication
 
-<!-- WP0.5 fills this section: asserted mode (phases 0-7), the claim param, reasons.
-     The existing administrator approval contract remains in section 9. -->
+Phases 0–7 use asserted mode: a method needing owner authentication carries
+`"owner_authenticated": true`, the JSON literal. Missing or `false` means
+`owner_auth_required`; other values (`"true"`, `1`, an object) mean `owner_auth_invalid`.
+The request must arrive on an authenticated socket, and an answer to a card must come from
+the connection that received it. The backend cannot verify biometrics in this mode.
+P8 replaces the claim with a Secure Enclave signature behind the same `OwnerAuthVerifier`
+port. `tool.confirm` keeps its T0 behavior: an unverified claim means unauthenticated, and
+a card requiring owner authentication is then denied. A verifier failure denies without
+logging claim or signature content. The administrator contract remains in section 9.
+
+<!-- example: tool.confirm.owner_authenticated -->
+```json
+{"request_id": "approval-2f0c8a4e-5b1d-4c7e-9a63-1e2d3c4b5a69", "approved": true,
+ "decision": "once", "owner_authenticated": true}
+```
 
 ## 2. Errors
 
@@ -188,6 +201,7 @@ that constant. Listing a method family here reserves its boundary; it does not a
 | P0 | WP0.3 | Added the conventions, error vocabulary and UI-only reachability contract. |
 | P0 | WP0.6 | Added app feature accessors and preserved structured RPC refusals in Swift. |
 | P0 | WP0.4 | Added structured error builders, ordered event helpers, authenticated broadcasts, and metadata-only ACK storage. |
+| P0 | WP0.5 | Routed owner authentication through its replaceable port and added the shared millisecond clock. |
 
 ## 9. Backend install protection (A-17 / H2) and administrator commands (A-24)
 

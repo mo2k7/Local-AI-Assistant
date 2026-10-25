@@ -13,6 +13,7 @@ import logging
 import math
 import os
 import time
+from collections.abc import Mapping
 from typing import Any
 
 from agent_host.core.services.prompt_service import (
@@ -34,6 +35,11 @@ from agent_host.contracts.types.computer_scope import TaskScope
 from agent_host.contracts.types.computer_shell import ComputerShellContext
 from agent_host.contracts.types.ipc_errors import reason_error
 from agent_host.contracts.ports.computer_checkpoints import ComputerCheckpoints
+from agent_host.contracts.ports.owner_auth import (
+    OwnerAuthClaim,
+    OwnerAuthVerifier,
+    verify_asserted_claim,
+)
 from agent_host.core.reliability import (
     TimeoutBudget,
     exempt_from_prompt_timeout,
@@ -146,9 +152,11 @@ class InfrastructureHandlers:
         computer_checkpoints: ComputerCheckpoints | None = None,
         # Owner-approval answers (T0), shared by reference with IPCApprovalPort.
         approval_responses: dict[str, tuple[str, bool]] | None = None,
+        owner_auth: OwnerAuthVerifier | None = None,
         # The background preload task — set after construction
     ):
         self._approval_responses = approval_responses
+        self._owner_auth = owner_auth
         self._runtime = runtime
         self._orchestrator = orchestrator
         self._tool_executor = tool_executor
@@ -681,6 +689,20 @@ class InfrastructureHandlers:
     # handle_tool_confirm
     # ------------------------------------------------------------------
 
+    def _verify_owner_auth(self, method: str, params: Mapping[str, object],
+                           connection_id: str) -> bool:
+        claim = OwnerAuthClaim.from_params(connection_id, params)
+        verifier = self.__dict__.get("_owner_auth")
+        if verifier is None:
+            # Legacy __new__ test fixtures retain T0 semantics; main always injects.
+            return verify_asserted_claim(claim.asserted).verified
+        try:
+            return verifier.verify(method, params, claim).verified is True
+        except Exception:
+            # Exception text/trace may carry a claim or signature. Never log it.
+            logger.warning("Owner auth verifier failed for %s", method)
+            return False
+
     async def handle_tool_confirm(self, request: Any, client: Any) -> None:
         """Handle explicit confirmation/denial for pending destructive tool execution."""
         from agent_host.contracts.types.ipc_messages import ErrorMessage, StatusUpdate, ResultMessage
@@ -740,7 +762,9 @@ class InfrastructureHandlers:
         if approval_responses is not None and target_request_id.startswith("approval-"):
             # Owner approval (T0): the richer answer travels beside the yes/no.
             decision = request.params.get("decision", "once" if approved_value else "deny")
-            owner_authenticated = request.params.get("owner_authenticated") is True
+            owner_authenticated = self._verify_owner_auth(
+                "tool.confirm", request.params, str(client.address),
+            )
             if decision not in ("once", "always", "deny"):
                 await client.send(
                     ErrorMessage.invalid_request(
