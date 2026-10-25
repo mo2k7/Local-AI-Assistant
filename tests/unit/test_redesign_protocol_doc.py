@@ -84,6 +84,16 @@ def test_envelope_examples_match_helpers():
     ).to_json())
 
 
+def test_owner_auth_example_verifies_under_asserted_mode():
+    example = doc_examples()["tool.confirm.owner_authenticated"]
+    from agent_host.contracts.ports.owner_auth import OwnerAuthClaim, verify_asserted_claim
+
+    claim = OwnerAuthClaim.from_params("connection", example)
+    assert verify_asserted_claim(claim.asserted).verified
+    malformed = OwnerAuthClaim.from_params("connection", {**example, "owner_authenticated": "true"})
+    assert verify_asserted_claim(malformed.asserted).state == "invalid"
+
+
 def test_ui_only_list_matches_regression_constant():
     names = re.findall(r"^- `([^`]+)`$", section("6. UI-only methods (D-21)"), re.M)
     assert tuple(names) == UI_ONLY_METHODS

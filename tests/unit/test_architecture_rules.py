@@ -14,12 +14,44 @@ prevent integration errors when scaling.
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 
 # Project root
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 AGENT_HOST = PROJECT_ROOT / "agent_host"
+
+
+class TestOwnerAuthBoundary:
+    def test_no_direct_owner_authenticated_reads(self):
+        patterns = (r'''\.get\(\s*["']owner_authenticated["']''',
+                    r'''\[\s*["']owner_authenticated["']\s*\]''')
+        violations = []
+        for path in _get_python_files(AGENT_HOST):
+            if path.relative_to(AGENT_HOST).as_posix() == "contracts/ports/owner_auth.py":
+                continue
+            for line, text in enumerate(path.read_text().splitlines(), 1):
+                if any(re.search(pattern, text) for pattern in patterns):
+                    violations.append(f"{path.relative_to(AGENT_HOST)}:{line}")
+        assert violations == [], "Direct owner-auth claim reads: " + ", ".join(violations)
+
+    def test_main_injects_owner_auth_verifier(self):
+        tree = ast.parse((AGENT_HOST / "main.py").read_text())
+        calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+                 and isinstance(node.func, ast.Name) and node.func.id == "InfrastructureHandlers"]
+        assert calls
+        for call in calls:
+            keyword, = [key for key in call.keywords if key.arg == "owner_auth"]
+            assert isinstance(keyword.value, ast.Call)
+            assert isinstance(keyword.value.func, ast.Name)
+            assert keyword.value.func.id == "build_owner_auth_verifier"
+
+    def test_asserted_adapter_imports_only_contracts(self):
+        path = AGENT_HOST / "adapters/ipc/owner_auth_asserted.py"
+        assert path.is_file()
+        assert all(not module.startswith("agent_host.") or module.startswith("agent_host.contracts.")
+                   for module in _extract_imports(path))
 
 
 def _get_python_files(directory: Path) -> list[Path]:
