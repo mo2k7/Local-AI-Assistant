@@ -4,7 +4,139 @@ This document grows with the verified backend work packages. Existing shell and 
 envelopes remain defined in [shell-protocol.md](shell-protocol.md) and
 [computer-use-live-protocol.md](computer-use-live-protocol.md).
 
-## P0: backend install protection (A-17 / H2)
+It is the single contract for redesign methods, events, error reasons and enums (D-23 in
+[backend-plan/00-architecture.md](backend-plan/00-architecture.md)). Every named JSON example
+is checked by `tests/unit/test_redesign_protocol_doc.py`; wire changes update this document
+and its examples in the same commit. Empty sections are foundations for later work packages,
+not claims that those features are available. Only advertised features enable a surface.
+
+## 0. Conventions
+
+- JSON-RPC 2.0 over the authenticated local WebSocket. Requests use
+  `{"jsonrpc": "2.0", "id": <string>, "method": <string>, "params": {…}}`. Redesign handlers
+  ignore unknown params keys (the app adds `correlation_id`).
+- Method replies use `{"type": "result", "result": {"content": <JSON-encoded string>}}`.
+  The content is a JSON object encoded as a string, decoded in Swift with `decodeJSONPayload`.
+- Times are unix epoch milliseconds, integers, named `*_ms`.
+- Enum values are the Swift raw values from `contracts/models.md` (§4).
+- Feature detection: the app enables a surface only when its method or event family is in
+  `auth.hello.features` (§5). Nothing new is added to Swift's `requiredBackendFeatures`.
+- Mutating redesign methods validate → audit → commit → reply → broadcast. A loosening is
+  refused with `store_unavailable` if its audit write fails. A narrowing applies even if its
+  audit or store write fails, and its result then carries `"audit": "store_unavailable"`
+  (A-6). Audit records hold ids, enums, counts, lengths and digests —
+  never typed, command, correction, edit or note text, or credentials (D-22).
+  Digests use `sha256:` followed by the
+  first 32 lowercase hexadecimal characters of SHA-256 (H5); no raw 64-character digest.
+- Request-scoped redesign events contain only ids, enums and counts (A-18). Paths and content
+  belong in the appropriate RPC result, never the plaintext outbox or operation journal.
+- Example names: `<method>.params` / `<method>.result` per method,
+  `event.<domain>.<action>` per event, `error.<reason>[.<case>]` per error example.
+
+## 1. Owner authentication
+
+<!-- WP0.5 fills this section: asserted mode (phases 0-7), the claim param, reasons.
+     The existing administrator approval contract remains in section 9. -->
+
+## 2. Errors
+
+`{"type": "error", "error": {"code": <int>, "message": <display text>, "data": {"reason": <reason>, …}}}`.
+The app branches on `data.reason` only; `message` is display text. This table fixes the redesign
+vocabulary; WP0.4 supplies the shared implementation.
+
+| Reason | Code | Meaning |
+|---|---|---|
+| `invalid_params` | -32602 | A param is missing, of the wrong type, or out of range. |
+| `not_found` | -32600 | The named item does not exist (any more). |
+| `owner_auth_required` | -32600 | The method needs owner authentication and the request has none. |
+| `owner_auth_invalid` | -32600 | The owner-authentication claim is malformed or did not verify. |
+| `above_floor` | -32600 | The requested level is looser than the host floor allows. |
+| `locked` | -32600 | The item is host-mandatory and cannot be changed. |
+| `version_conflict` | -32600 | The store changed since the version the app sent. |
+| `store_unavailable` | -32603 | The store is damaged or unwritable, or the audit write failed. |
+| `not_owner` | -32600 | The request came from a connection that does not own the item. |
+| `not_in_flight` | -32600 | The task or request is not running. |
+| `busy` | -32600 | Another operation on the same item is in progress. |
+| `expired` | -32600 | A time-limited token or window has passed. |
+| `superseded` | -32600 | A newer item replaced the one named. |
+| `capability_missing` | -32600 | The backend or the Mac lacks a needed capability. |
+| `blocked_path` | -32600 | The path is in an always-blocked location (D-07). |
+| `outside_ceiling` | -32600 | The path is outside `AI_AGENT_ALLOWED_ROOTS`. |
+| `cap` | -32600 | A count or size cap was reached. |
+
+Extra `data` fields by reason:
+
+| Reason | Field | Type | Meaning |
+|---|---|---|---|
+| `blocked_path` | `blocked` | string | Label of the blocked location, e.g. `~/.ssh`. |
+| `blocked_path` | `index` | int | Position in `input_paths` (prompt only). |
+
+<!-- WP0.4 adds the error.blocked_path.input_paths example here. -->
+
+## 3. Events
+
+<!-- WP0.4 fills: broadcast vs request-scoped rules, the two envelope examples,
+     and the event table below. -->
+
+| Domain | Action | Scope | Phase | Payload |
+|---|---|---|---|---|
+
+## 4. Methods
+
+Every method here is UI-only (§6). Each implemented method gets a row and
+`<method>.params` / `<method>.result` examples in its own work package.
+
+| Method | Phase | Owner auth | Errors |
+|---|---|---|---|
+
+## 5. Features
+
+Names each completed phase adds to `auth.hello.features`.
+
+| Feature | Phase | Enables |
+|---|---|---|
+| `shell.install_protection.v1` | P0 WP0.1 | Mandatory native install/real-venv write protection (§9). |
+
+## 6. UI-only methods (D-21)
+
+These are IPC handlers only: no schema in `schemas/`, no model function declaration, no
+`system_prompt.py` mention, no device-proxy route. Guarded by
+`tests/regression/test_ui_only_methods_unreachable.py` (`UI_ONLY_METHODS`); this list must equal
+that constant. Listing a method family here reserves its boundary; it does not advertise it.
+
+- `permissions.*`
+- `rules.*`
+- `folders.*`
+- `task.*`
+- `files.undo`
+- `files.plan_update`
+- `plan.approve`
+- `prompt.steer`
+- `prompt.pause`
+- `prompt.resume`
+- `shell.rerun`
+- `shell.history`
+- `privacy.*`
+- `history.*`
+- `audit.status`
+- `owner_auth.*`
+- `tool.confirm`
+- `shell.allow_list`
+- `shell.allow_remove`
+
+## 7. Enums
+
+<!-- Each phase adds its enums here (levels, folder modes, expiry, tools, outcomes). -->
+
+## 8. Change log
+
+| Phase | WP | Change |
+|---|---|---|
+| P0 | WP0.1 | Added install protection and its feature gate. |
+| P0 | WP0.1 / A-24 | Retained exact-command administrator escalation with fresh owner approval. |
+| P0 | WP0.3 | Added the conventions, error vocabulary and UI-only reachability contract. |
+
+## 9. Backend install protection (A-17 / H2) and administrator commands (A-24)
 
 The backend advertises `shell.install_protection.v1` in `auth.hello.features`. The app records
 the authenticated feature set and clears it on disconnect. It advertises its matching device
