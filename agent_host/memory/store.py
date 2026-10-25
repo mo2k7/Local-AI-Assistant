@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -13,7 +15,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, TypeVar, TYPE_CHECKING, cast
+from typing import Any, Callable, Final, Literal, TypeVar, TYPE_CHECKING, cast, get_args
 
 from cryptography.exceptions import InvalidTag
 from agent_host.contracts.types.errors import MemoryStoreError  # noqa: F401
@@ -25,6 +27,12 @@ if TYPE_CHECKING:
 from .types import MemoryKind, MemoryMode, MemoryRecord, SessionMessage, SessionRecord
 
 logger = logging.getLogger(__name__)
+
+KeyPurpose = Literal[
+    "permissions", "rules", "folders", "receipts", "privacy", "owner-auth",
+    "shell-allow", "computer-checkpoint", "notes-library",
+]
+_KEY_PURPOSES: Final[frozenset[str]] = frozenset(get_args(KeyPurpose))
 
 
 def _safe_int(raw: str, default: int) -> int:
@@ -480,20 +488,20 @@ class MemoryStore:
         self._init_db()
         self._validate_session_deks()
 
+    def purpose_key(self, purpose: KeyPurpose) -> bytes:
+        """Derive a purpose-bound key; never expose or substitute the master key."""
+        if purpose not in _KEY_PURPOSES:
+            raise ValueError(f"Unknown key purpose {purpose!r}")
+        return hmac.new(self._master_key, f"{purpose}-key:v1".encode("ascii"),
+                        hashlib.sha256).digest()
+
     def computer_checkpoint_cipher(self) -> CryptoBox:
         """Separate purpose key for owner-approved progress, never expose the master key."""
-        import hashlib
-        import hmac
-
-        key = hmac.new(self._master_key, b"computer-checkpoint-key:v1", hashlib.sha256).digest()
-        return CryptoBox(key)
+        return CryptoBox(self.purpose_key("computer-checkpoint"))
 
     def shell_allow_key(self) -> bytes:
         """Separate purpose key for the shell's exact-command allow list (S2/S4a)."""
-        import hashlib
-        import hmac
-
-        return hmac.new(self._master_key, b"shell-allow-key:v1", hashlib.sha256).digest()
+        return self.purpose_key("shell-allow")
 
     # ------------------------------------------------------------------
     # setup

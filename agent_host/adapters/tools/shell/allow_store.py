@@ -13,17 +13,13 @@ missing, unreadable, tampered with, malformed or unsafe is treated as an *empty*
 
 from __future__ import annotations
 
-import json
 import logging
-import os
-import stat
 import threading
-import uuid
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from agent_host.contracts.types.errors import AdapterError
-from agent_host.memory.crypto import CryptoBox
+from agent_host.memory.sealed_file import SealedDocument
 
 logger = logging.getLogger(__name__)
 
@@ -52,9 +48,12 @@ class ExactCommandAllowStore:
 
     MAX_BYTES = 4_000_000
 
-    def __init__(self, path: Path, key: bytes) -> None:
+    def __init__(self, path: Path, key: bytes, *, shared_roots: Sequence[Path] = ()) -> None:
         self._path = Path(path)
-        self._box = CryptoBox(key)  # raises ValueError unless the key is 32 bytes
+        self._doc = SealedDocument(
+            path, key, _AAD, self.MAX_BYTES, source="shell_allow_store",
+            description="shell allow list", shared_roots=shared_roots,
+        )
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------------ public API
@@ -98,20 +97,20 @@ class ExactCommandAllowStore:
         The file is re-read on every call so tampering, deletion or revocation outside this
         process takes effect immediately instead of being masked by a cached copy.
         """
-        try:
-            encrypted = self._read_file()
-            if encrypted is None:
-                return {}
-            document: Any = json.loads(self._box.decrypt_text(encrypted.decode(), _AAD))
-            return self._parse(document)
-        except Exception as exc:  # fail closed: nothing is allowed
-            logger.warning(
-                "Shell allow store %s is unreadable or was tampered with; treating it as "
-                "empty (%s)",
-                self._path,
-                type(exc).__name__,
-            )
+        loaded = self._doc.load()
+        if loaded.state == "missing":
             return {}
+        problem: str | None = loaded.problem
+        if loaded.state == "ok":
+            try:
+                return self._parse(dict(loaded.document or {}))
+            except Exception as exc:
+                problem = type(exc).__name__
+        logger.warning(
+            "Shell allow store %s is unreadable or was tampered with; treating it as "
+            "empty (%s)", self._path, problem,
+        )
+        return {}
 
     @staticmethod
     def _parse(document: Any) -> dict[str, None]:
@@ -130,83 +129,7 @@ class ExactCommandAllowStore:
             entries[command] = None
         return entries
 
-    def _read_file(self) -> bytes | None:
-        """Read the ciphertext, or ``None`` if there is no file. Raises on unsafe files."""
-        try:
-            fd = os.open(self._path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        except FileNotFoundError:
-            return None
-        with os.fdopen(fd, "rb") as handle:
-            info = os.fstat(handle.fileno())
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or info.st_uid != os.getuid()
-                or info.st_mode & 0o077
-                or info.st_size > self.MAX_BYTES
-            ):
-                raise ValueError("allow store file is not a private regular file")
-            data = handle.read(self.MAX_BYTES + 1)
-        if len(data) > self.MAX_BYTES:
-            raise ValueError("allow store file exceeds its size limit")
-        return data
-
     # ------------------------------------------------------------------ writing
 
     def _save(self, entries: dict[str, None]) -> None:
-        directory = -1
-        temporary = ""
-        try:
-            plain = json.dumps(
-                {"version": _VERSION, "commands": [*entries]},
-                ensure_ascii=True,
-                allow_nan=False,
-            )
-            encrypted = self._box.encrypt_text(plain, _AAD).encode()
-            if len(encrypted) > self.MAX_BYTES:
-                raise ValueError("Shell allow list exceeds its size limit")
-            directory = self._private_directory()
-            temporary = ".pending-" + uuid.uuid4().hex
-            fd = os.open(
-                temporary,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                0o600,
-                dir_fd=directory,
-            )
-            with os.fdopen(fd, "wb") as handle:
-                os.fchmod(handle.fileno(), 0o600)
-                handle.write(encrypted)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, self._path.name, src_dir_fd=directory, dst_dir_fd=directory)
-            temporary = ""
-            os.fsync(directory)
-        except Exception as exc:
-            raise AdapterError(
-                "Could not save the shell allow list",
-                source="shell_allow_store",
-                cause=exc,
-            ) from exc
-        finally:
-            if directory >= 0:
-                if temporary:
-                    try:
-                        os.unlink(temporary, dir_fd=directory)
-                    except OSError:
-                        pass
-                os.close(directory)
-
-    def _private_directory(self) -> int:
-        """Create the parent directory (0o700) and return an open descriptor to it."""
-        parent = self._path.parent
-        parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            info = os.fstat(fd)
-            if info.st_uid != os.getuid():
-                raise ValueError("Shell allow directory must be owned by this user")
-            if stat.S_IMODE(info.st_mode) != 0o700:
-                os.fchmod(fd, 0o700)
-        except BaseException:
-            os.close(fd)
-            raise
-        return fd
+        self._doc.save({"version": _VERSION, "commands": [*entries]})

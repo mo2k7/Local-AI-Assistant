@@ -13,7 +13,6 @@ import os
 import logging
 import pwd
 import stat
-import tempfile
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Final, Sequence
@@ -21,6 +20,8 @@ from typing import Any, Final, Sequence
 from agent_host.contracts.ports.roots import BLOCKED_REASON, BlockedEntry, BlockedSet, fold_path
 from agent_host.contracts.types.errors import AgentError, ErrorCode
 from agent_host.contracts.types.result import Failure, Result, Success
+from agent_host.memory.private_files import is_shared_directory as _is_shared_dir
+from agent_host.memory.private_files import path_spellings as _spellings
 
 logger = logging.getLogger(__name__)
 
@@ -29,14 +30,12 @@ ALWAYS_BLOCKED_HOME_ENTRIES: Final = (
     "Library", ".local/share/ai-agent",
 )
 SEALED_STORE_NAMES: Final = (
-    "shell", "permissions.bin", "rules.bin", "folders.bin", "receipts", "privacy.bin",
+    "shell", "permissions", "rules", "folders", "receipts", "privacy", "owner_auth",
+    # Keep the original flat names denied too, including damaged/quarantined copies.
+    "permissions.bin", "rules.bin", "folders.bin", "privacy.bin",
     "owner_auth.bin", "owner_auth.reset", "folders.fresh",
 )
 LIFTABLE_HOME_ENTRIES: Final = frozenset({"Library"})
-_SHARED_SYSTEM_DIRS: Final = (
-    "/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp", "/var/folders",
-    "/private/var/folders", "/private", "/private/var", "/var", "/Volumes",
-)
 
 
 def account_homes() -> tuple[Path, ...]:
@@ -51,31 +50,12 @@ def install_root() -> Path:
     return _get_project_root().resolve()
 
 
-def _spellings(path: Path) -> tuple[Path, ...]:
-    path = path.expanduser().absolute()
-    return tuple(dict.fromkeys((Path(os.path.normpath(path)), path.resolve(strict=False))))
-
-
 def install_write_paths(root: Path) -> tuple[Path, ...]:
     """A-17: immutable shell denies, including an external real virtualenv."""
     paths = tuple(dict.fromkeys((*_spellings(root), *_spellings(root / ".venv"))))
     if any(path == Path("/") for path in paths):
         raise ValueError("The agent cannot use the filesystem root as its install or environment")
     return paths
-
-
-def _is_shared_dir(directory: Path, homes: Sequence[Path], roots: Sequence[Path]) -> bool:
-    keys = {fold_path(str(p)) for p in _spellings(directory)}
-    system = {fold_path(str(p)) for d in (*_SHARED_SYSTEM_DIRS, tempfile.gettempdir())
-              for p in _spellings(Path(d))}
-    if "/" in keys or keys & system:
-        return True
-    for path in (*homes, *roots):
-        for spelling in _spellings(path):
-            child = fold_path(str(spelling))
-            if any(child == key or child.startswith(key + "/") for key in keys):
-                return True
-    return False
 
 
 def build_blocked_set(

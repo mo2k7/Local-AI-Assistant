@@ -204,7 +204,7 @@ def register_shell(
     key_source = getattr(getattr(memory_manager, "store", None), "shell_allow_key", None)
     if callable(key_source):
         allow_store = ExactCommandAllowStore(
-            config.memory_root.parent / "shell" / "allow.bin", key_source()
+            config.memory_root.parent / "shell" / "allow.bin", key_source(), shared_roots=roots,
         )
     client = ShellSessionClient(
         home=str(home), base_path=base_path, allowed_roots=[str(root) for root in roots],

@@ -121,7 +121,8 @@ Abbreviations: `C` = `agent_host/contracts`, `Co` = `agent_host/core`, `A` = `ag
 
 | Name | Signature | File | Built in | Used by |
 |---|---|---|---|---|
-| `SealedDocument` (X-1) | `(path, key, aad, max_bytes, *, source="sealed_file", description=…)`; `.load() -> SealedLoad(state, document, problem)`; `.save(document)` raises `AdapterError` | `agent_host/memory/sealed_file.py` | P0 WP0.2 | P2, P3, P4, P6, P8 |
+| `SealedDocument` (X-1) | `(path, key, aad, max_bytes, *, source="sealed_file", description=…, shared_roots=())`; `.load() -> SealedLoad(state, document, problem)`; `.save(document)` raises `AdapterError`. Composition supplies configured roots for M7's shared-parent check. | `agent_host/memory/sealed_file.py` | P0 WP0.2 | P2, P3, P4, P6, P8 |
+| `open_directory`, `is_shared_directory`, `path_spellings` | `(path, *, create=False) -> int` holds a no-follow directory fd; `(directory, homes, roots) -> bool` implements P0-D4; `(path) -> tuple[Path, ...]` is for deny comparisons only. `files/io.py` re-exports `open_directory`. | `agent_host/memory/private_files.py` | P0 WP0.2 (extracted from existing P0 helpers) | files, blocked paths, sealed stores |
 | `MemoryStore.purpose_key` | `(purpose: KeyPurpose) -> bytes` = `hmac(master, b"<purpose>-key:v1")`; purposes `permissions`, `rules`, `folders`, `receipts`, `privacy`, `owner-auth`, `shell-allow`, `computer-checkpoint`, `notes-library` | `agent_host/memory/store.py` | P0 WP0.2 (`notes-library` requested by P6) | P2, P3, P4, P6, P8 |
 | `SystemClock` / `ManualClock` | `wall_ms()`, `monotonic_ms()`; test clock adds `advance(ms)`, `set_wall(ms)` | `agent_host/memory/clock.py`, `tests/support/clock.py` | P0 WP0.5 | all |
 | `build_blocked_set` | `(*, home, extra_homes=(), memory_root=None, audit_log_path=None, allowed_roots=(), install_root=None, env_files=()) -> BlockedSet` | `A/tools/_path_security.py` | P0 WP0.1 (A-2) | composition |
@@ -295,18 +296,29 @@ App capability (`device.register`, not `features`): `shell.read_only_paths` (P3 
 
 ## 10. Sealed files and keys
 
-All under `config.memory_root.parent` (0600 files, 0700 directories), always blocked (D-07), and
-named in P0's `SEALED_STORE_NAMES`.
+All under dedicated subfolders of `config.memory_root.parent` (0600 files, 0700 directories),
+always blocked (D-07), and named in P0's `SEALED_STORE_NAMES`. Review M7 supersedes the older
+phase specs' flat filenames: use the paths below when wiring each store. Existing flat names
+and their quarantined copies remain denied; they are not silently imported. The existing
+`shell/allow.bin` path and its encrypted format do not change.
+
+Every `SealedDocument` construction in composition supplies `shared_roots=config.allowed_roots`
+(or their authoritative snapshot once P3 is wired). A parent at or above a configured root,
+either home spelling, or a shared system directory is refused before creating/chmodding it.
+All user-controlled parent components are opened without following symlinks. Only macOS's
+fixed `/tmp`, `/var`, `/etc` aliases are normalized for file operations. A save exception after
+the atomic replacement (for example a directory-fsync error) can leave the complete new
+document in place; stores must not infer rollback from the exception alone.
 
 | File | Purpose key | AAD | Schema | Owner | Damaged / failed-narrowing behaviour |
 |---|---|---|---|---|---|
 | `shell/allow.bin` (v1) | `shell-allow` | `shell-allow:v1` | `{version: 1, commands}` | existing; P0 WP0.2 moves it onto `SealedDocument` | empty; migrated and deleted by P4 WP4.6 |
-| `rules.bin` | `rules` | `rules:v2` | `{schema_version: 2, version, records, v1_imported}` | P4 WP4.6 | moved aside, store empty (tightest) |
-| `permissions.bin` | `permissions` | `permissions:v1` | `{schema_version: 1, version, levels}` | P4 WP4.1 | safe mode; `mark_damaged` after a failed tightening |
-| `folders.bin` (+ `folders.fresh` intent, `app_meta.folders.seeded_at_ms`) | `folders` | `folders:v1` | `{schema_version: 1, version, folders}` | P3 WP3.2 | `damaged`: no roots; failed narrowing moves it aside |
+| `rules/rules.bin` | `rules` | `rules:v2` | `{schema_version: 2, version, records, v1_imported}` | P4 WP4.6 | moved aside, store empty (tightest) |
+| `permissions/permissions.bin` | `permissions` | `permissions:v1` | `{schema_version: 1, version, levels}` | P4 WP4.1 | safe mode; `mark_damaged` after a failed tightening |
+| `folders/folders.bin` (+ `folders/folders.fresh` intent and adjacent seed marker, M8) | `folders` | `folders:v1` | `{schema_version: 1, version, folders}` | P3 WP3.2 | `damaged`: no roots; failed narrowing moves it aside |
 | `receipts/index.bin`, `receipts/<task_id>.bin` | `receipts` | `receipt-index:v1`, `receipt:v1:<task_id>` | §6.3.1 of `03-…` | P2 WP2.2 | unreadable / rebuilt; never blocks a task |
-| `privacy.bin` | `privacy` | `privacy:v1` | `{schema_version: 1, version, receipt_retention, default_memory_mode, updated_at_ms}` | P6 WP6.7 | defaults shown, purge suspended; quarantined on next set |
-| `owner_auth.bin`, `owner_auth.reset` | `owner-auth` | `owner-auth:v1`, `owner-auth-reset:v1` | §6.3.1 of `09-…` | P8 WP8.2 / 8.3 | fail closed; reset tool only |
+| `privacy/privacy.bin` | `privacy` | `privacy:v1` | `{schema_version: 1, version, receipt_retention, default_memory_mode, updated_at_ms}` | P6 WP6.7 | defaults shown, purge suspended; quarantined on next set |
+| `owner_auth/owner_auth.bin`, `owner_auth/owner_auth.reset` | `owner-auth` | `owner-auth:v1`, `owner-auth-reset:v1` | §6.3.1 of `09-…` | P8 WP8.2 / 8.3 | fail closed; reset tool only |
 | `memory.db` notes key (not a file) | `notes-library` | per row (`note_id`) | `enc_scope = 'library'` | P6 WP6.1 | – |
 
 ---

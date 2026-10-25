@@ -25,6 +25,15 @@ def test_memory_root_parent_shared_blocks_children_only(tmp_path, caplog):
     assert "shared" in caplog.text
 
 
+def test_dedicated_sealed_store_folders_are_blocked_under_shared_parent(tmp_path):
+    home = tmp_path / "home"
+    blocked = build_blocked_set(home=home, memory_root=home / "mem")
+    for folder in ("permissions", "rules", "folders", "privacy", "owner_auth"):
+        for name in ("settings.bin", "settings.bin.damaged", ".pending-fixture"):
+            assert blocked.match(str(home / folder / name)), (folder, name)
+    assert blocked.match(str(home / "Documents/ordinary.txt")) is None
+
+
 def test_audit_parent_shared_blocks_log_and_rotations_only(tmp_path):
     home = tmp_path / "home"
     blocked = build_blocked_set(home=home, audit_log_path=home / "audit.log")
