@@ -351,8 +351,9 @@ async def test_rejects_duplicate_inflight_request_ids(monkeypatch, tmp_path: Pat
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("park_before_start", [False, True])
 async def test_cancel_without_request_id_cancels_all_client_prompts(
-    monkeypatch, tmp_path: Path
+    monkeypatch, tmp_path: Path, park_before_start: bool,
 ) -> None:
     """Cancel without target id should cancel every active prompt for that client."""
 
@@ -361,8 +362,31 @@ async def test_cancel_without_request_id_cancels_all_client_prompts(
             pass
 
         def send_prompt_with_tools(self, **_kwargs: object) -> dict[str, str]:
+            assert not park_before_start, "A cancelled unstarted prompt must never call the model"
             time.sleep(1.2)
             return {"text": "slow response"}
+
+    parked_tasks = []
+    if park_before_start:
+        real_create_task = asyncio.create_task
+        gate = asyncio.Event()
+
+        def defer_prompt(coro, **kwargs):
+            if getattr(getattr(coro, "cr_code", None), "co_name", "") != "_run_prompt_with_timeout":
+                return real_create_task(coro, **kwargs)
+
+            async def parked():
+                await gate.wait()
+                await coro
+
+            task = real_create_task(parked(), **kwargs)
+            # The production coroutine is deliberately never entered, including
+            # its cancellation handler. Always close it in fixture teardown.
+            task.add_done_callback(lambda _task: coro.close())
+            parked_tasks.append(task)
+            return task
+
+        monkeypatch.setattr(asyncio, "create_task", defer_prompt)
 
     async with _running_server(monkeypatch, tmp_path, _SlowGeminiClient) as (reader, writer, _):
         session_id = await _create_session_via_socket(reader, writer)
@@ -384,7 +408,14 @@ async def test_cancel_without_request_id_cancels_all_client_prompts(
                 },
             )
 
-        await asyncio.sleep(0.05)
+        if park_before_start:
+            for _ in range(100):
+                if len(parked_tasks) == 2:
+                    break
+                await asyncio.sleep(0.01)
+            assert len(parked_tasks) == 2, "Both requests must be registered before cancellation"
+        else:
+            await asyncio.sleep(0.05)
         await _send_request(
             writer,
             {
@@ -398,6 +429,8 @@ async def test_cancel_without_request_id_cancels_all_client_prompts(
         cancel_result_mentions_two = False
         cancelled_prompts: set[str] = set()
         completed_prompts: set[str] = set()
+        cancellation_counts = {request_id: 0 for request_id in prompt_ids}
+        completion_counts = {request_id: 0 for request_id in prompt_ids}
 
         deadline = asyncio.get_running_loop().time() + 8.0
         while asyncio.get_running_loop().time() < deadline:
@@ -418,10 +451,12 @@ async def test_cancel_without_request_id_cancels_all_client_prompts(
             if request_id in prompt_ids and message_type == "error":
                 if message.get("error", {}).get("code") == -32800:
                     cancelled_prompts.add(str(request_id))
+                    cancellation_counts[str(request_id)] += 1
 
             if request_id in prompt_ids and message_type == "status":
                 if message.get("status") == "complete":
                     completed_prompts.add(str(request_id))
+                    completion_counts[str(request_id)] += 1
 
             if (
                 cancel_result_mentions_two
@@ -437,6 +472,8 @@ async def test_cancel_without_request_id_cancels_all_client_prompts(
         assert completed_prompts == set(prompt_ids), (
             "Not all cancelled prompts emitted complete status."
         )
+        assert cancellation_counts == dict.fromkeys(prompt_ids, 1)
+        assert completion_counts == dict.fromkeys(prompt_ids, 1)
 
 
 @pytest.mark.anyio

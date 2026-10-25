@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-import hashlib
+from datetime import datetime, timezone
 from pathlib import Path
 
 from agent_host.audit_logger import AuditLogger, EventType
@@ -43,29 +43,10 @@ def test_audit_prune_older_than_removes_old_events(tmp_path: Path) -> None:
     logger.log_event(
         EventType.STARTUP,
         {"v": 1},
-        timestamp=None,
+        timestamp=datetime(2000, 1, 1, tzinfo=timezone.utc),
     )
 
-    # Inject a clearly old event directly to force pruning path.
-    old_event = {
-        "timestamp": "2000-01-01T00:00:00+00:00",
-        "event": "TEST",
-        "data": {"x": 1},
-    }
-    payload_for_hash = json.dumps(
-        {
-            "timestamp": old_event["timestamp"],
-            "event": old_event["event"],
-            "data": old_event["data"],
-        },
-        sort_keys=True,
-    )
-    old_event["integrity"] = {
-        "version": "sha256-chain-v1",
-        "prev_hash": "",
-        "entry_hash": hashlib.sha256(("|" + payload_for_hash).encode("utf-8")).hexdigest(),
-    }
-    log_path.write_text(json.dumps(old_event) + "\n", encoding="utf-8")
-
+    # Use a genuinely expired authenticated event. Replacing a live writer's
+    # known history with an unkeyed SHA record must now fail closed instead.
     removed = logger.prune_older_than(days=30)
     assert removed == 1

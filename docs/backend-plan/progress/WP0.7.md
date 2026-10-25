@@ -3,6 +3,10 @@
 Status: **Partial; not Done, not integrated.** Branch
 `codex/backend-p0-wp0.7-local-ipc-pairing`, based on `ee0fd44` after verified WP0.5.
 Implementation checkpoint: `b4d1bc6` (WIP, not integrated).
+The branch now incorporates verified WP0.8 integration `e34e6bd` (implementation
+`e260027`). Its three overlapping registry/store/test conflicts were resolved by
+keeping the single shared purpose-key helper with all 12 purposes, including
+`pairing`, `audit-log` and `audit-chain`; no existing derivation bytes changed.
 Main remains `5008be3`. PA-25 in `00-architecture.md` records the open app-versus-daemon
 lifecycle choice; an owner question is pending. Continue independent WP0.8 while it is
 pending, then return here before P1. No full verification/completion claim for this package.
@@ -180,3 +184,20 @@ Build complete! (67.15 secs.)
 
 All verification processes have completed. Full Python/native suites, release and Xcode builds
 have **not** run for this partial package; this is a WIP checkpoint, not permission to integrate.
+
+## Follow-up after verified WP0.8
+
+The merged registry regression first caught omission of `pairing`
+(`purpose-merge-red`, exit 1). After preserving it in `memory/purpose_keys.py`,
+the combined purpose, pairing store/path/listener, audit, Keychain and secret
+handoff suites passed (`audit-merge-focused`, exit 0):
+
+```text
+============================== 1 failed in 0.41s ===============================
+============================= 194 passed in 2.20s ==============================
+```
+
+The latter run used fake HOME/CFFIXED_USER_HOME and elevated ResourceWarning and
+PytestUnraisableExceptionWarning to errors. WP0.8's full verification is recorded
+in its own note; it does not establish full verification of this partial pairing
+branch. PA-25 is still unanswered.

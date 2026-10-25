@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import logging
 import os
@@ -15,25 +13,19 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Final, Literal, TypeVar, TYPE_CHECKING, cast, get_args
+from typing import Any, Callable, TypeVar, TYPE_CHECKING, cast
 
 from cryptography.exceptions import InvalidTag
 from agent_host.contracts.types.errors import MemoryStoreError  # noqa: F401
 
 from .crypto import CryptoBox, compute_hmac, verify_hmac
+from .purpose_keys import KeyPurpose as KeyPurpose, derive_purpose_key
 from .retriever import encode_text_semantic
 if TYPE_CHECKING:
     from .embeddings import EmbeddingService
 from .types import MemoryKind, MemoryMode, MemoryRecord, SessionMessage, SessionRecord
 
 logger = logging.getLogger(__name__)
-
-KeyPurpose = Literal[
-    "permissions", "rules", "folders", "receipts", "privacy", "owner-auth",
-    "shell-allow", "computer-checkpoint", "notes-library", "pairing",
-]
-_KEY_PURPOSES: Final[frozenset[str]] = frozenset(get_args(KeyPurpose))
-
 
 def _safe_int(raw: str, default: int) -> int:
     """Parse *raw* as an integer, returning *default* on failure."""
@@ -490,10 +482,7 @@ class MemoryStore:
 
     def purpose_key(self, purpose: KeyPurpose) -> bytes:
         """Derive a purpose-bound key; never expose or substitute the master key."""
-        if purpose not in _KEY_PURPOSES:
-            raise ValueError(f"Unknown key purpose {purpose!r}")
-        return hmac.new(self._master_key, f"{purpose}-key:v1".encode("ascii"),
-                        hashlib.sha256).digest()
+        return derive_purpose_key(self._master_key, purpose)
 
     def computer_checkpoint_cipher(self) -> CryptoBox:
         """Separate purpose key for owner-approved progress, never expose the master key."""

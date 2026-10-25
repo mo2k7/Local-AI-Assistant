@@ -1,6 +1,5 @@
 """Integrity verification must account for every on-disk audit record."""
 
-import builtins
 import os
 from pathlib import Path
 
@@ -39,14 +38,14 @@ def test_wrong_encryption_key_fails_verification(tmp_path: Path) -> None:
 def test_io_failure_is_not_a_valid_empty_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     audit = AuditLogger(tmp_path / "audit.jsonl", encrypt=False)
     audit.log_event("CONTROL", {})
-    real_open = builtins.open
+    real_open = os.open
 
-    def denied(path: object, mode: str = "r", *args: object, **kwargs: object):
-        if path == audit.log_path and mode == "r":
+    def denied(path, flags, *args, **kwargs):
+        if path == audit.log_path.name and kwargs.get("dir_fd") is not None:
             raise PermissionError("fixture refusal")
-        return real_open(path, mode, *args, **kwargs)
+        return real_open(path, flags, *args, **kwargs)
 
-    monkeypatch.setattr(builtins, "open", denied)
+    monkeypatch.setattr(os, "open", denied)
     valid, reason = audit.verify_integrity_chain()
     assert not valid
     assert "read" in reason.lower()

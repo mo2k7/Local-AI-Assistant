@@ -4,24 +4,40 @@ This module provides audit logging functionality that records all
 tool calls, errors, and validation failures to a JSONL file for
 debugging, compliance, and security review purposes.
 
-Encrypted mode (opt-in via ``encrypt=True`` or ``AI_AGENT_AUDIT_ENCRYPT=true``)
-encrypts each JSONL line with AES-256-GCM using the Keychain master key before
-writing to disk.
+New records are AES-256-GCM encrypted and HMAC-chained using separate Keychain-
+derived purpose keys. Only ``AI_AGENT_AUDIT_ENCRYPT=0`` opts out of encryption;
+keyed integrity remains mandatory. Legacy segments are archived, never rewritten.
 """
 
 import json
 import logging
 import os
-import hashlib
+import fcntl
+import re
 import shutil
-import tempfile
+import stat
 import threading
+import time
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, Optional, TextIO
+from typing import Any, Dict, Optional
 
+from agent_host.contracts.ports.clock import Clock
+from agent_host.contracts.types.audit import audit_digest
 from agent_host.contracts.types.errors import AuditLogError  # noqa: F401
+from agent_host.memory.audit_codec import (
+    AUDIT_AAD, INTEGRITY_VERSION, AuditScan, decode_record, encode_record,
+    raw_records, scan_records, signed_event,
+)
+from agent_host.memory.crypto import CryptoBox
+from agent_host.memory.clock import SystemClock
+from agent_host.memory.private_files import open_directory, storage_path
+from agent_host.memory.purpose_keys import derive_purpose_key
 from agent_host.redaction import redact_value
 
 logger = logging.getLogger(__name__)
@@ -61,7 +77,7 @@ class EventType(str, Enum):
 
 def _audit_text(value: Any, label: str) -> dict[str, Any]:
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=True, sort_keys=True)
-    return {f"{label}_sha256": hashlib.sha256(text.encode("utf-8", errors="surrogatepass")).hexdigest(),
+    return {f"{label}_sha256": audit_digest(text.encode("utf-8", errors="surrogatepass")),
             f"{label}_chars": len(text)}
 
 
@@ -129,66 +145,42 @@ class AuditLogger:
         >>> logger.log_event(EventType.TOOL_CALL, {"tool": "files", "args": {}})
     """
     
-    _AUDIT_AAD = b"audit-log-entry"
-    _INTEGRITY_VERSION = "sha256-chain-v1"
+    _AUDIT_AAD = AUDIT_AAD
+    _INTEGRITY_VERSION = INTEGRITY_VERSION
+    _LOCK_TIMEOUT_MS = 2000
 
     def __init__(
-        self, log_path: Path, *, encrypt: bool | None = None
+        self, log_path: Path, *, encrypt: bool | None = None, clock: Clock | None = None,
     ) -> None:
-        """Initialize the audit logger.
+        """Acquire keys before touching disk; validate or migrate the active chain."""
+        from agent_host.memory.keychain import get_or_create_master_key
 
-        Creates the log directory if it doesn't exist.
-
-        Args:
-            log_path: Path to the JSONL log file.
-            encrypt: Encrypt log lines at rest. ``None`` reads from
-                ``AI_AGENT_AUDIT_ENCRYPT`` env var. ``True`` raises
-                ``KeychainError`` if the master key is unavailable.
-
-        Raises:
-            AuditLogError: If the log directory cannot be created.
-            KeychainError: If ``encrypt=True`` but Keychain access fails.
-        """
-        self.log_path = Path(log_path).expanduser()
-        self._ensure_directory()
-
+        master = get_or_create_master_key()
+        self._read_box = CryptoBox(derive_purpose_key(master.raw, "audit-log"))
+        self._legacy_box = CryptoBox(master.raw)
+        self._chain_key = derive_purpose_key(master.raw, "audit-chain")
+        self._clock = clock or SystemClock()
         if encrypt is None:
-            encrypt = os.environ.get(
-                "AI_AGENT_AUDIT_ENCRYPT", ""
-            ).strip().lower() in {"1", "true", "yes", "on"}
-
-        self._crypto_box = None
-        if encrypt:
-            from agent_host.memory.keychain import get_or_create_master_key
-            from agent_host.memory.crypto import CryptoBox
-            master = get_or_create_master_key()
-            self._crypto_box = CryptoBox(master.raw)
-
+            encrypt = os.environ.get("AI_AGENT_AUDIT_ENCRYPT", "").strip() != "0"
+        self._crypto_box = self._read_box if encrypt else None
+        self.log_path = storage_path(log_path)
+        self._archive_path = re.fullmatch(
+            r".+\.[0-9a-f]+-[0-9a-f]+\.\d{8}_\d{6}-[0-9a-f]{32}\.jsonl", self.log_path.name,
+        ) is not None
         self._write_lock = threading.RLock()
-        self.rotate_log()
-        self._last_entry_hash = self._load_last_entry_hash()
-        retention_days = self._resolve_retention_days()
-        if retention_days > 0:
-            self.prune_older_than(days=retention_days)
-    
-    def _ensure_directory(self) -> None:
-        """Ensure the log directory exists.
-        
-        Creates the directory with appropriate permissions if needed.
-        
-        Raises:
-            AuditLogError: If directory creation fails.
-        """
-        try:
-            log_dir = self.log_path.parent
-            if not log_dir.exists():
-                log_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
-                logger.info(f"Created audit log directory: {log_dir}")
-            else:
-                # Enforce least-privilege permissions for audit data.
-                log_dir.chmod(0o700)
-        except OSError as e:
-            raise AuditLogError(f"Failed to create log directory: {e}") from e
+        self._directory_fd: int | None = None
+        self._fingerprint: tuple[int, ...] | None = None
+        self._identity: tuple[int, int] | None = None
+        self._last_entry_hash = ""
+        self._scan = AuditScan()
+        self._read_only = self._archive_path
+        with self._locked(create=True) as directory:
+            self._refresh(directory, startup=True)
+            if not self._read_only:
+                self.rotate_log()
+                retention_days = self._resolve_retention_days()
+                if retention_days > 0:
+                    self.prune_older_than(days=retention_days)
     
     def log_event(
         self,
@@ -215,8 +207,12 @@ class AuditLogger:
             ...     {"tool": "files", "args": {"action": "find", "query": "python"}}
             ... )
         """
+        if not isinstance(event_type, str) or not isinstance(data, dict):
+            raise AuditLogError("Audit events require a string type and an object payload.")
+        if timestamp is not None and not isinstance(timestamp, datetime):
+            raise AuditLogError("Audit event timestamp is invalid.")
         if timestamp is None:
-            timestamp = datetime.now(timezone.utc)
+            timestamp = self._now()
         
         # Convert EventType enum to string
         event_type_str = str(event_type) if isinstance(event_type, EventType) else event_type
@@ -226,32 +222,18 @@ class AuditLogger:
             "event": event_type_str,
             "data": redact_value(data),
         }
-        with self._write_lock:
-            payload_for_hash = json.dumps(event, default=self._json_serializer, sort_keys=True)
-            prev_hash = self._last_entry_hash
-            entry_hash = hashlib.sha256(
-                (prev_hash + "|" + payload_for_hash).encode("utf-8")
-            ).hexdigest()
-            event["integrity"] = {
-                "version": self._INTEGRITY_VERSION,
-                "prev_hash": prev_hash,
-                "entry_hash": entry_hash,
-            }
-
-            try:
-                line = json.dumps(event, default=self._json_serializer)
-                if self._crypto_box is not None:
-                    line = self._crypto_box.encrypt_text(line, aad=self._AUDIT_AAD)
-                with open(self.log_path, "a", encoding="utf-8") as f:
-                    f.write(line)
-                    f.write("\n")
-                # Enforce least-privilege file permissions for on-disk audit data.
-                self.log_path.chmod(0o600)
-                self._last_entry_hash = entry_hash
-            except OSError as e:
-                raise AuditLogError(f"Failed to write to audit log: {e}") from e
-            except TypeError as e:
-                raise AuditLogError(f"Failed to serialize event data: {e}") from e
+        try:
+            # Normalize supported values once so the hash covers the exact JSON
+            # representation that a verifier reads, not a Python-only object.
+            event = json.loads(json.dumps(event, default=self._json_serializer, allow_nan=False))
+            with self._locked() as directory:
+                self._refresh(directory)
+                event = signed_event(event, self._last_entry_hash, self._chain_key)
+                self._append(directory, encode_record(event, self._crypto_box), event)
+        except AuditLogError:
+            raise
+        except Exception:
+            raise AuditLogError("Failed to serialize or persist audit event.") from None
         
         logger.debug(f"Logged event: {event_type_str}")
     
@@ -386,253 +368,430 @@ class AuditLogger:
         
         raise TypeError(f"Object of type {type(obj)} is not JSON serializable")
     
-    def read_events(
-        self,
-        event_type: Optional[EventType | str] = None,
-        limit: Optional[int] = None,
-    ) -> list[Dict[str, Any]]:
-        """Read events from the audit log.
-        
-        Parses the JSONL file and returns events, optionally filtered
-        by type and limited to a certain count.
-        
-        Args:
-            event_type: Optional filter by event type.
-            limit: Optional maximum number of events to return.
-        
-        Returns:
-            List of event dictionaries.
-        
-        Example:
-            >>> events = logger.read_events(EventType.TOOL_CALL, limit=10)
-            >>> print(len(events))
-            10
+    @contextmanager
+    def _locked(self, *, create: bool = False) -> Iterator[int]:
+        """Serialize writers across processes without a replaceable lock file.
+
+        macOS flock supports directory descriptors. Holding the same directory
+        also pins all relative IO against parent/symlink substitution. Nested
+        retention/rotation uses the already-held fd and the reentrant mutex.
         """
-        events: list[Dict[str, Any]] = []
-        
-        if not self.log_path.exists():
-            return events
-        
-        event_type_str = str(event_type) if event_type else None
-        
-        try:
-            with open(self.log_path, "r", encoding="utf-8") as f:
-                for index, line in enumerate(f, start=1):
-                    line = line.strip()
-                    if not line:
-                        continue
-
+        with self._write_lock:
+            if self._directory_fd is not None:
+                yield self._directory_fd
+                return
+            directory: int | None = None
+            try:
+                directory = open_directory(self.log_path.parent, create=create)
+                directory_info = os.fstat(directory)
+                if directory_info.st_uid not in {0, os.geteuid()}:
+                    raise AuditLogError("Audit directory has an unexpected owner.")
+                if (directory_info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+                        and not directory_info.st_mode & stat.S_ISVTX):
+                    raise AuditLogError("Audit directory permits unsafe replacement by other users.")
+                deadline = self._clock.monotonic_ms() + self._LOCK_TIMEOUT_MS
+                while True:
                     try:
-                        event = self._decode_event(line)
+                        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if self._clock.monotonic_ms() >= deadline:
+                            raise AuditLogError("Audit directory is busy.") from None
+                        time.sleep(0.005)
+            except (OSError, ValueError, AuditLogError) as exc:
+                if directory is not None:
+                    os.close(directory)
+                if isinstance(exc, AuditLogError):
+                    raise
+                raise AuditLogError("Unable to open private audit directory.") from None
+            self._directory_fd = directory
+            try:
+                yield directory
+            finally:
+                self._directory_fd = None
+                os.close(directory)
 
-                        # Apply filter
-                        if event_type_str and event.get("event") != event_type_str:
+    def _now(self) -> datetime:
+        return datetime.fromtimestamp(self._clock.wall_ms() / 1000, tz=timezone.utc)
+
+    @staticmethod
+    def _file_fingerprint(info: os.stat_result) -> tuple[int, ...]:
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
+                info.st_ctime_ns, info.st_mode, info.st_nlink, info.st_uid)
+
+    def _open_file(
+        self, directory: int, name: str, *, write: bool = False, create: bool = False,
+    ) -> int:
+        flags = os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+        flags |= (os.O_WRONLY | os.O_APPEND) if write else os.O_RDONLY
+        if create:
+            flags |= os.O_CREAT | os.O_EXCL
+        fd = os.open(name, flags, 0o600, dir_fd=directory)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or info.st_uid != os.geteuid()):
+                raise AuditLogError("Audit file must be an owned regular file without hard links.")
+            if write and not info.st_mode & stat.S_IWUSR:
+                raise AuditLogError("Audit archive is read-only.")
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def _scan_fd(self, fd: int, *, known_tail: str = "") -> AuditScan:
+        before = self._file_fingerprint(os.fstat(fd))
+        os.lseek(fd, 0, os.SEEK_SET)
+        with os.fdopen(os.dup(fd), "rb") as stream:
+            result = scan_records(
+                stream, current_box=self._crypto_box or self._read_box,
+                legacy_box=self._legacy_box, chain_key=self._chain_key, known_tail=known_tail,
+            )
+        if self._file_fingerprint(os.fstat(fd)) != before:
+            raise AuditLogError("Audit file changed during verification.")
+        return result
+
+    def _archive_prefix(self, identity: tuple[int, int]) -> str:
+        return f"{self.log_path.stem}.{identity[0]:x}-{identity[1]:x}."
+
+    def _known_rotation(self, directory: int) -> bool:
+        """An inode change is legitimate only if our known history is archived.
+
+        The filename is an index, not authority: every candidate is checked with
+        the HMAC key and must contain the previously observed tail. No persisted
+        mutable head or unauthenticated rotation marker is trusted.
+        """
+        if self._identity is None or not self._last_entry_hash:
+            return True
+        prefix = self._archive_prefix(self._identity)
+        with os.scandir(directory) as entries:
+            for index, entry in enumerate(entries):
+                if index >= 4096:
+                    raise AuditLogError("Audit archive lookup exceeds its bound.")
+                if not entry.name.startswith(prefix) or not entry.name.endswith(".jsonl"):
+                    continue
+                try:
+                    fd = self._open_file(directory, entry.name)
+                    try:
+                        scanned = self._scan_fd(fd, known_tail=self._last_entry_hash)
+                        if scanned.known_tail_seen and scanned.encoding in {"plain-v2", "sealed-v2"}:
+                            return True
+                    finally:
+                        os.close(fd)
+                except (OSError, AuditLogError):
+                    continue
+        return False
+
+    def _refresh(self, directory: int, *, force: bool = False, startup: bool = False) -> AuditScan:
+        """Verify external changes before appending, retaining known-tail checks."""
+        fd: int | None = None
+        try:
+            try:
+                fd = self._open_file(directory, self.log_path.name)
+            except FileNotFoundError:
+                if not self._known_rotation(directory):
+                    raise AuditLogError("Audit log is missing without a verified archive.") from None
+                self._forget_segment()
+                return self._scan
+            info = os.fstat(fd)
+            fingerprint = self._file_fingerprint(info)
+            identity = (info.st_dev, info.st_ino)
+            if not force and not startup and fingerprint == self._fingerprint:
+                return self._scan
+            changed_identity = self._identity is not None and identity != self._identity
+            if changed_identity and not self._known_rotation(directory):
+                raise AuditLogError("Audit file was replaced without a verified archive.")
+            known = "" if changed_identity else self._last_entry_hash
+            scanned = self._scan_fd(fd, known_tail=known)
+            if not scanned.known_tail_seen:
+                raise AuditLogError("Audit tail does not match the last known event.")
+            wanted = "sealed-v2" if self._crypto_box is not None else "plain-v2"
+            self._read_only = self._archive_path or not bool(info.st_mode & stat.S_IWUSR)
+            if scanned.encoding is not None and scanned.encoding != wanted:
+                if not startup or self._read_only:
+                    raise AuditLogError("Audit format changed; reopen the active writer explicitly.")
+                self._migrate(directory, fd, scanned)
+                self._forget_segment()
+                return self._refresh(directory, force=True)
+            self._fingerprint, self._identity = fingerprint, identity
+            self._last_entry_hash, self._scan = scanned.tail, scanned
+            return scanned
+        except OSError:
+            raise AuditLogError("Unable to read private audit log.") from None
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+    def _forget_segment(self) -> None:
+        self._fingerprint, self._identity = None, None
+        self._last_entry_hash = ""
+        self._scan = AuditScan()
+        self._read_only = self._archive_path
+
+    def _check_current(self, directory: int, fd: int, expected: tuple[int, ...]) -> None:
+        info = os.stat(self.log_path.name, dir_fd=directory, follow_symlinks=False)
+        if (self._file_fingerprint(info) != expected
+                or self._file_fingerprint(os.fstat(fd)) != expected):
+            raise AuditLogError("Audit file changed before commit.")
+
+    def _source_unchanged(self, directory: int, fd: int, expected: tuple[int, ...]) -> bool:
+        try:
+            self._check_current(directory, fd, expected)
+            return True
+        except (OSError, AuditLogError):
+            return False
+
+    @staticmethod
+    def _write_all(fd: int, raw: bytes) -> None:
+        remaining = memoryview(raw)
+        while remaining:
+            size = os.write(fd, remaining)
+            if size <= 0:
+                raise OSError("Incomplete audit write")
+            remaining = remaining[size:]
+
+    def _append(self, directory: int, raw: bytes, event: dict[str, Any]) -> None:
+        if self._read_only:
+            raise AuditLogError("Audit archive is read-only.")
+        created = self._fingerprint is None
+        fd = self._open_file(directory, self.log_path.name, write=True, create=created)
+        try:
+            before = self._file_fingerprint(os.fstat(fd))
+            self._check_current(directory, fd, self._fingerprint or before)
+            os.fchmod(fd, 0o600)
+            self._write_all(fd, raw)
+            os.fsync(fd)
+            if created:
+                os.fsync(directory)
+            info = os.fstat(fd)
+            self._check_current(directory, fd, self._file_fingerprint(info))
+            self._identity = (info.st_dev, info.st_ino)
+            self._fingerprint = self._file_fingerprint(info)
+            self._last_entry_hash = event["integrity"]["entry_hash"]
+            self._scan = replace(
+                self._scan, count=self._scan.count + 1, tail=self._last_entry_hash,
+                encoding="sealed-v2" if self._crypto_box is not None else "plain-v2",
+                source_bytes=info.st_size, source_digest="", known_tail_seen=True,
+            )
+        except BaseException:
+            # Never truncate a partially persisted record or pretend it was
+            # acknowledged. The next operation must re-verify the actual bytes.
+            self._fingerprint = None
+            raise
+        finally:
+            os.close(fd)
+
+    def _copy_archive(self, directory: int, source: int, *, read_only: bool) -> str:
+        source_scan = self._scan_fd(source)
+        info = os.fstat(source)
+        identity = (info.st_dev, info.st_ino)
+        timestamp = self._now().strftime("%Y%m%d_%H%M%S")
+        name = f"{self._archive_prefix(identity)}{timestamp}-{uuid.uuid4().hex}.jsonl"
+        fd = self._open_file(directory, name, write=True, create=True)
+        try:
+            os.lseek(source, 0, os.SEEK_SET)
+            with os.fdopen(os.dup(source), "rb") as stream, os.fdopen(os.dup(fd), "wb") as archive:
+                shutil.copyfileobj(stream, archive)
+                archive.flush()
+            # A completed copy call is not proof of a complete archive. Verify
+            # both its chain and the digest of every copied byte before commit.
+            check_fd = self._open_file(directory, name)
+            try:
+                if self._scan_fd(check_fd) != source_scan:
+                    raise AuditLogError("Audit archive does not match its source.")
+            finally:
+                os.close(check_fd)
+            if read_only:
+                os.fchmod(fd, 0o400)
+            os.fsync(fd)
+            os.fsync(directory)
+            return name
+        except BaseException:
+            # Even a failed flush can leave this as the only remaining copy.
+            # Discard it only while the original name still holds the same
+            # verified bytes; otherwise preserve whatever evidence remains.
+            if self._source_unchanged(directory, source, self._file_fingerprint(info)):
+                try:
+                    os.unlink(name, dir_fd=directory)
+                except OSError:
+                    logger.error("Unable to remove an incomplete audit archive")
+            raise
+        finally:
+            os.close(fd)
+
+    def _migrate(self, directory: int, source: int, scanned: AuditScan) -> None:
+        """Commit a prepared new anchor only after the unchanged archive is durable."""
+        expected = self._file_fingerprint(os.fstat(source))
+        archive: str | None = None
+        pending: str | None = None
+        committed = False
+        try:
+            anchor = signed_event({
+                "timestamp": self._now().isoformat(),
+                "event": "audit_migrated",
+                "data": {
+                    "source_digest": scanned.source_digest,
+                    "source_final_hash": "sha256:" + scanned.tail[:32],
+                    "source_bytes": scanned.source_bytes, "records": scanned.count,
+                    "source_format": scanned.encoding,
+                },
+            }, "", self._chain_key)
+            raw = encode_record(anchor, self._crypto_box)
+            archive = self._copy_archive(directory, source, read_only=True)
+            self._check_current(directory, source, expected)
+            # Use the already always-blocked audit stem family, including when
+            # the configured log lives directly in a shared parent (WP0.1).
+            pending = f"{self.log_path.stem}.{uuid.uuid4().hex}.pending"
+            fd = self._open_file(directory, pending, write=True, create=True)
+            try:
+                self._write_all(fd, raw)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            self._check_current(directory, source, expected)
+            os.replace(pending, self.log_path.name, src_dir_fd=directory, dst_dir_fd=directory)
+            committed = True
+            os.fsync(directory)
+        except Exception:
+            if not committed:
+                # A concurrent removal/replacement may have made our verified
+                # archive the only remaining copy even before our own commit.
+                removable_archive = archive if self._source_unchanged(
+                    directory, source, expected,
+                ) else None
+                for name in (pending, removable_archive):
+                    if name is not None:
+                        try:
+                            os.unlink(name, dir_fd=directory)
+                        except OSError:
+                            logger.error("Unable to remove an incomplete audit migration file")
+            # After replace, the archive is the only copy of old history. Never
+            # remove it even if the final directory flush or diagnostics fail.
+            raise AuditLogError("Audit migration did not complete; history was preserved.") from None
+
+    def _decode_event(self, line: str) -> Dict[str, Any]:
+        event, _ = decode_record(line, current_box=self._crypto_box or self._read_box,
+                                 legacy_box=self._legacy_box)
+        return event
+
+    def read_events(
+        self, event_type: Optional[EventType | str] = None, limit: Optional[int] = None,
+    ) -> list[Dict[str, Any]]:
+        """Best-effort display reader; use verification for integrity decisions."""
+        events: list[Dict[str, Any]] = []
+        try:
+            with self._locked() as directory:
+                fd = self._open_file(directory, self.log_path.name)
+                with os.fdopen(fd, "rb") as stream:
+                    for index, raw in raw_records(stream):
+                        if not raw.strip():
                             continue
-
-                        events.append(event)
-
-                        # Apply limit
-                        if limit and len(events) >= limit:
-                            break
-                    except Exception:
-                        logger.warning("Skipping unreadable audit record at line %d", index)
-        except (OSError, UnicodeError):
-            logger.error("Failed to read audit log")
-        
+                        try:
+                            event = self._decode_event(raw.decode("utf-8"))
+                            if event_type and event.get("event") != str(event_type):
+                                continue
+                            events.append(event)
+                            if limit and len(events) >= limit:
+                                break
+                        except Exception:
+                            logger.warning("Skipping unreadable audit record at line %d", index)
+        except FileNotFoundError:
+            pass
+        except (OSError, AuditLogError):
+            logger.error("Unable to read audit log")
         return events
 
     def verify_integrity_chain(self) -> tuple[bool, str]:
-        """Verify every record, failing closed without exposing damaged contents.
-
-        Unlike ``read_events``, verification must never silently discard a record.
-        Hold the writer lock so a local append cannot look like a truncated record.
-        Stream records to keep memory bounded by one record, not the whole file.
-        """
-        with self._write_lock:
-            try:
-                with open(self.log_path, "r", encoding="utf-8") as stream:
-                    return self._verify_records(stream)
-            except FileNotFoundError:
-                if self._last_entry_hash:
-                    return False, "Audit log is missing."
-                return True, "ok"
-            except (OSError, UnicodeError):
-                return False, "Unable to read audit log."
-
-    def _decode_event(self, line: str) -> Dict[str, Any]:
-        if self._crypto_box is not None:
-            line = self._crypto_box.decrypt_text(line, aad=self._AUDIT_AAD)
-        event = json.loads(line)
-        if not isinstance(event, dict):
-            raise ValueError("Audit record must be an object")
-        return event
-
-    def _verify_records(self, stream: TextIO) -> tuple[bool, str]:
-        prev_hash = ""
-        for index, line in enumerate(stream, start=1):
-            if not line.strip():
-                continue
-            try:
-                event = self._decode_event(line)
-            except Exception:
-                return False, f"Unreadable audit record at line {index}."
-            integrity = event.get("integrity", {})
-            if not isinstance(integrity, dict):
-                return False, f"Missing integrity payload at event #{index}."
-            if integrity.get("version") != self._INTEGRITY_VERSION:
-                return False, f"Unexpected integrity version at event #{index}."
-            if integrity.get("prev_hash", "") != prev_hash:
-                return False, f"Hash-chain mismatch at event #{index}."
-            event_copy = {
-                "timestamp": event.get("timestamp"),
-                "event": event.get("event"),
-                "data": event.get("data"),
-            }
-            try:
-                payload_for_hash = json.dumps(
-                    event_copy, default=self._json_serializer, sort_keys=True
-                )
-                expected = hashlib.sha256(
-                    (prev_hash + "|" + payload_for_hash).encode("utf-8")
-                ).hexdigest()
-            except (TypeError, ValueError, UnicodeError):
-                return False, f"Invalid audit payload at line {index}."
-            if integrity.get("entry_hash") != expected:
-                return False, f"Entry hash mismatch at event #{index}."
-            prev_hash = expected
-        if prev_hash != self._last_entry_hash:
-            return False, "Audit tail does not match the last known event."
-        return True, "ok"
+        """Check every record, including known-tail continuity after another writer."""
+        try:
+            with self._locked() as directory:
+                self._refresh(directory, force=True)
+            return True, "ok"
+        except AuditLogError as exc:
+            return False, str(exc)
+        except (OSError, UnicodeError):
+            return False, "Unable to read audit log."
 
     def prune_older_than(self, *, days: int) -> int:
-        """Archive a wholly expired segment without rewriting its history.
-
-        A mixed-age or unreadable segment is preserved in full. The return value
-        counts events removed from the *active* segment, not erased from disk.
-        Archives remain immutable forensic evidence; this operation does not
-        reclaim disk space or repair chains damaged by older versions.
-        """
+        """Archive a wholly expired segment; mixed or damaged history stays intact."""
         if days <= 0:
             return 0
-        with self._write_lock:
-            threshold = datetime.now(timezone.utc) - timedelta(days=days)
-            expired = 0
-            try:
-                with open(self.log_path, "r", encoding="utf-8") as stream:
-                    for line in stream:
-                        if not line.strip():
+        try:
+            with self._locked() as directory:
+                scanned = self._refresh(directory, force=True)
+                if not scanned.count or self._read_only:
+                    return 0
+                threshold = self._now() - timedelta(days=days)
+                fd = self._open_file(directory, self.log_path.name)
+                with os.fdopen(fd, "rb") as stream:
+                    for _, raw in raw_records(stream):
+                        if not raw.strip():
                             continue
-                        event = self._decode_event(line)
+                        event = self._decode_event(raw.decode("utf-8"))
                         timestamp = event.get("timestamp")
                         if not isinstance(timestamp, str):
                             return 0
-                        event_time = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-                        if event_time.tzinfo is None:
-                            event_time = event_time.replace(tzinfo=timezone.utc)
-                        if event_time >= threshold:
+                        value = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+                        if value.tzinfo is None:
+                            value = value.replace(tzinfo=timezone.utc)
+                        if value >= threshold:
                             return 0
-                        expired += 1
-                if expired and self.rotate_log(max_size_bytes=1) is not None:
-                    return expired
-            except FileNotFoundError:
-                return 0
-            except Exception:
-                # Failed decode/decrypt/read is evidence to keep, never to erase.
-                logger.warning("Preserving unreadable audit segment during retention")
-            return 0
+                if self.rotate_log(max_size_bytes=1) is not None:
+                    return scanned.count
+        except Exception:
+            logger.warning("Preserving unreadable audit segment during retention")
+        return 0
 
     def get_log_size(self) -> int:
-        """Get the size of the audit log file in bytes.
-        
-        Returns:
-            Size in bytes, or 0 if file doesn't exist.
-        """
-        if not self.log_path.exists():
-            return 0
-        return self.log_path.stat().st_size
-    
-    def rotate_log(
-        self,
-        max_size_bytes: int = 10 * 1024 * 1024,  # 10 MB default
-    ) -> Optional[Path]:
-        """Rotate the log file if it exceeds the maximum size.
-        
-        Copies the complete segment to an exclusive, owner-only archive and
-        removes the active file only after the archive is flushed to disk.
-        Subsequent writes start an independent chain in a new active file.
-        
-        Args:
-            max_size_bytes: Maximum file size before rotation.
-        
-        Returns:
-            Path to the rotated file if rotation occurred, None otherwise.
-        """
-        with self._write_lock:
-            rotated_path: Path | None = None
+        with self._locked() as directory:
             try:
-                if not self.log_path.exists() or self.get_log_size() < max_size_bytes:
+                fd = self._open_file(directory, self.log_path.name)
+            except FileNotFoundError:
+                return 0
+            try:
+                return os.fstat(fd).st_size
+            finally:
+                os.close(fd)
+
+    def rotate_log(self, max_size_bytes: int = 10 * 1024 * 1024) -> Optional[Path]:
+        """Archive whole bytes durably, then remove the active name (never rewrite)."""
+        with self._locked() as directory:
+            archive: str | None = None
+            source: int | None = None
+            expected: tuple[int, ...] | None = None
+            committed = False
+            try:
+                scanned = self._refresh(directory)
+                if (not scanned.count or scanned.source_bytes < max_size_bytes or self._read_only):
                     return None
-                timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-                # Exclusive creation avoids replacing an earlier archive even if
-                # several rotations happen in the same timestamp interval.
-                with tempfile.NamedTemporaryFile(
-                    mode="wb", prefix=f"{self.log_path.stem}.{timestamp}-",
-                    suffix=".jsonl", dir=self.log_path.parent, delete=False,
-                ) as archive:
-                    rotated_path = Path(archive.name)
-                    with open(self.log_path, "rb") as source:
-                        shutil.copyfileobj(source, archive)
-                    archive.flush()
-                    os.fsync(archive.fileno())
-                # Persist the new directory entry before removing the only old
-                # name. A crash may leave duplicate segments, never no segment.
-                directory_fd = os.open(self.log_path.parent, os.O_RDONLY)
-                try:
-                    os.fsync(directory_fd)
-                finally:
-                    os.close(directory_fd)
-                self.log_path.unlink()
-            except OSError:
-                # The active segment remains intact on any failed copy/flush/
-                # unlink. Remove only this attempt's newly allocated archive.
-                if rotated_path is not None:
+                source = self._open_file(directory, self.log_path.name)
+                expected = self._file_fingerprint(os.fstat(source))
+                if expected != self._fingerprint:
+                    raise AuditLogError("Audit file changed before rotation.")
+                archive = self._copy_archive(directory, source, read_only=False)
+                self._check_current(directory, source, expected)
+                os.unlink(self.log_path.name, dir_fd=directory)
+                committed = True
+                self._forget_segment()
+                os.fsync(directory)
+            except (OSError, AuditLogError):
+                if committed:
+                    raise AuditLogError("Audit rotation committed; directory flush failed.") from None
+                if (archive is not None and source is not None and expected is not None
+                        and self._source_unchanged(directory, source, expected)):
                     try:
-                        rotated_path.unlink(missing_ok=True)
+                        os.unlink(archive, dir_fd=directory)
                     except OSError:
-                        logger.error("Failed to remove an incomplete audit archive")
-                logger.error("Failed to rotate audit log; active segment preserved")
+                        logger.error("Unable to remove an incomplete audit archive")
+                logger.error("Audit rotation refused; available history preserved")
                 return None
-            # Unlink commits the rotation. A diagnostic handler failure after
-            # this point must never run rollback and delete the only segment.
-            self._last_entry_hash = ""
+            finally:
+                if source is not None:
+                    os.close(source)
+            rotated_path = self.log_path.parent / archive
+            # Outside rollback: a broken diagnostic handler cannot erase history.
             logger.info("Rotated audit log to: %s", rotated_path)
             return rotated_path
-
-    def _load_last_entry_hash(self) -> str:
-        if not self.log_path.exists():
-            return ""
-        last_hash = ""
-        try:
-            with open(self.log_path, "r", encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        decoded = (
-                            self._crypto_box.decrypt_text(line, aad=self._AUDIT_AAD)
-                            if self._crypto_box is not None
-                            else line
-                        )
-                        payload = json.loads(decoded)
-                        integrity = payload.get("integrity", {})
-                        if isinstance(integrity, dict):
-                            last_hash = str(integrity.get("entry_hash", "")) or last_hash
-                    except Exception:
-                        continue
-        except OSError:
-            return ""
-        return last_hash
 
     def _resolve_retention_days(self) -> int:
         raw_env = os.environ.get("AI_AGENT_AUDIT_RETENTION_DAYS")
