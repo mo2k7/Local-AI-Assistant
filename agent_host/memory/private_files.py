@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
@@ -13,6 +14,19 @@ _SHARED_SYSTEM_DIRS = (
     "/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp", "/var/folders",
     "/private/var/folders", "/private", "/private/var", "/var", "/Volumes",
 )
+
+
+def storage_path(path: Path) -> Path:
+    """Pin cwd and fixed macOS aliases without resolving owner-controlled links."""
+    path = Path(os.path.abspath(path.expanduser()))
+    if sys.platform == "darwin":
+        for source in ("/tmp", "/var", "/etc"):
+            if path == Path(source) or path.is_relative_to(source):
+                path = Path("/private") / str(path).lstrip("/")
+                break
+    if not path.name or "\0" in str(path):
+        raise ValueError("Expected a private store filename")
+    return path
 
 
 def path_spellings(path: Path) -> tuple[Path, ...]:

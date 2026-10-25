@@ -435,7 +435,8 @@ async def test_input_paths_blocked_error_text_and_reason(owner_home, tmp_path, m
         error = client.sent[0]["error"]
         assert error["message"].startswith("Invalid request: Invalid input_paths[0]: ")
         assert "always-blocked location (~/.ssh)" in error["message"]
-        assert "data" not in error  # WP0.4 adds the structured reason.
+        assert error["code"] == -32600
+        assert error["data"] == {"reason": "blocked_path", "index": 0, "blocked": "~/.ssh"}
         assert not any(message.get("status") == "thinking" for message in client.sent)
     finally:
         if _FakeServer.latest is not None:

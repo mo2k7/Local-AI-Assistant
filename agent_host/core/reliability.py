@@ -15,6 +15,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Mapping, TypeVar
 
+from agent_host.contracts.ports.outbox_journal import OutboxEntry, OutboxJournal
+
 _T = TypeVar("_T")
 
 
@@ -391,51 +393,44 @@ class OutboundMessageRecord:
 
 
 class OutboundMessageQueue:
-    """Durable outbound IPC record queue with ACK tracking."""
+    """Critical ACK tracking. Full wire payloads exist only for the current send.
+
+    A-18 forbids persisting content. The injected journal owns private metadata
+    storage and legacy migration; this core policy never accesses its files.
+    There is no payload replay consumer. A full queue refuses new critical
+    deliveries instead of silently discarding unacknowledged messages.
+    """
 
     _CRITICAL_TYPES = {"result", "error", "tool_call"}
 
-    def __init__(self, path: Path, *, max_pending: int = 2000) -> None:
-        self._path = path
-        self._path.parent.mkdir(parents=True, exist_ok=True)
+    def __init__(self, journal: OutboxJournal, *, max_pending: int = 2000) -> None:
+        if isinstance(max_pending, bool) or not isinstance(max_pending, int) or max_pending < 1:
+            raise ValueError("Outbox capacity must be a positive integer")
+        self._journal = journal
         self._max_pending = max_pending
         self._lock = threading.RLock()
         self._pending: dict[str, OutboundMessageRecord] = {}
         self._sequences: dict[str, int] = {}
-        self._load()
+        entries = journal.load()
+        if len(entries) > max_pending:
+            raise TransportError("Outbox acknowledgement capacity exceeded")
+        for entry in entries:
+            self._pending[entry.message_id] = OutboundMessageRecord(
+                message_id=entry.message_id, request_id=entry.request_id, client_address="",
+                sequence=entry.sequence, payload={"type": entry.message_type}, ack_required=True,
+                created_at=entry.created_at, attempts=entry.attempts,
+            )
+            self._sequences[entry.request_id] = max(
+                self._sequences.get(entry.request_id, 0), entry.sequence,
+            )
 
-    def _append_journal(self, event: Mapping[str, Any]) -> None:
-        with self._path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(dict(event), sort_keys=True, default=str) + "\n")
-
-    def _load(self) -> None:
-        if not self._path.exists():
-            return
-        try:
-            lines = self._path.read_text(encoding="utf-8").splitlines()
-        except OSError:
-            return
-        for line in lines[-self._max_pending * 4:]:
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            kind = event.get("event")
-            message_id = event.get("message_id")
-            if not isinstance(message_id, str):
-                continue
-            if kind == "queued":
-                try:
-                    record = OutboundMessageRecord(**event["record"])
-                except (KeyError, TypeError):
-                    continue
-                self._pending[message_id] = record
-                self._sequences[record.request_id] = max(
-                    self._sequences.get(record.request_id, 0),
-                    int(record.sequence),
-                )
-            elif kind == "acked":
-                self._pending.pop(message_id, None)
+    @staticmethod
+    def _snapshot(pending: Mapping[str, OutboundMessageRecord]) -> tuple[OutboxEntry, ...]:
+        return tuple(OutboxEntry(
+            message_id=record.message_id, request_id=record.request_id,
+            message_type=record.payload["type"], sequence=record.sequence,
+            created_at=record.created_at, attempts=record.attempts,
+        ) for record in pending.values())
 
     def _next_sequence(self, request_id: str) -> int:
         current = self._sequences.get(request_id, 0) + 1
@@ -489,12 +484,17 @@ class OutboundMessageQueue:
                 ack_required=bool(metadata["ack_required"]),
                 created_at=float(metadata["queued_at"]),
             )
-            self._pending[message_id] = record
-            if len(self._pending) > self._max_pending:
-                oldest = sorted(self._pending.values(), key=lambda item: item.created_at)
-                for stale in oldest[: len(self._pending) - self._max_pending]:
-                    self._pending.pop(stale.message_id, None)
-            self._append_journal({"event": "queued", "message_id": message_id, "record": asdict(record)})
+            if record.ack_required:
+                if len(self._pending) >= self._max_pending:
+                    raise TransportError("Outbox acknowledgement capacity exceeded")
+                pending = dict(self._pending)
+                pending[message_id] = OutboundMessageRecord(
+                    message_id=message_id, request_id=request_id, client_address="",
+                    sequence=sequence, payload={"type": payload["type"]}, ack_required=True,
+                    created_at=record.created_at,
+                )
+                self._journal.save(self._snapshot(pending))
+                self._pending = pending
         return (json.dumps(payload, sort_keys=True).encode("utf-8") + b"\n", record)
 
     def mark_sent(self, message_id: str) -> None:
@@ -502,28 +502,22 @@ class OutboundMessageQueue:
             record = self._pending.get(message_id)
             if record is not None:
                 record.attempts += 1
-                self._append_journal({"event": "sent", "message_id": message_id, "attempts": record.attempts})
 
     def mark_failed(self, message_id: str, error: str) -> None:
         with self._lock:
             record = self._pending.get(message_id)
             if record is not None:
                 record.attempts += 1
-                record.last_error = error
-                self._append_journal({
-                    "event": "failed",
-                    "message_id": message_id,
-                    "attempts": record.attempts,
-                    "error": error,
-                })
+                record.last_error = "transport_failed"  # Never retain raw exception content.
 
     def ack(self, message_id: str) -> bool:
         with self._lock:
-            record = self._pending.pop(message_id, None)
-            if record is None:
+            if message_id not in self._pending:
                 return False
-            record.acked_at = time.time()
-            self._append_journal({"event": "acked", "message_id": message_id, "acked_at": record.acked_at})
+            pending = dict(self._pending)
+            pending.pop(message_id)
+            self._journal.save(self._snapshot(pending))
+            self._pending = pending
             return True
 
     def pending_critical(self, *, older_than_seconds: float = 10.0) -> list[dict[str, Any]]:

@@ -14,6 +14,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import ssl
 import time
@@ -24,6 +25,7 @@ from typing import Any, Callable, Optional, Awaitable
 from dataclasses import dataclass
 from websockets.asyncio.server import Server, ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
+from websockets.protocol import State
 
 from agent_host.ipc.protocol import (
     IncomingRequest,
@@ -136,6 +138,11 @@ class ClientConnection:
     address: str
     connected_at: float
     trace_outbound: Optional[Callable[[bytes], None]] = None
+    authenticated: bool = False
+
+    @property
+    def is_connected(self) -> bool:
+        return self.websocket.state is State.OPEN
 
     async def send(self, data: bytes) -> None:
         """Sends data to the client."""
@@ -146,9 +153,9 @@ class ClientConnection:
                 logger.exception("Outbound trace hook failed for client %s", self.address)
         try:
             await self.websocket.send(data)
-        except ConnectionClosed:
-            # Client disconnected during write; ignore
-            pass
+        except ConnectionClosed as exc:
+            # Core sees a transport-neutral failure, never a false delivery ACK.
+            raise ConnectionError("IPC connection closed") from exc
 
     async def close(self) -> None:
         """Closes the client connection."""
@@ -214,6 +221,7 @@ class IPCServer:
         self._server: Optional[Server] = None
         self._clients: dict[str, ClientConnection] = {}
         self._handlers: dict[str, RequestHandler] = {}
+        self._extra_features: set[str] = set()
         self._disconnect_handler: Optional[DisconnectHandler] = None
         self._running = False
         self._shutdown_event = asyncio.Event()
@@ -270,6 +278,12 @@ class IPCServer:
         """Unregisters a handler for a method."""
         self._handlers.pop(method, None)
 
+    def advertise_feature(self, name: str) -> None:
+        """Advertise an optional capability without adding an RPC or model tool."""
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z_]+(\.[a-z_]+)+", name):
+            raise ValueError("Invalid IPC feature name")
+        self._extra_features.add(name)
+
     def set_disconnect_handler(self, handler: Optional[DisconnectHandler]) -> None:
         """Register an optional callback invoked when a client disconnects."""
         self._disconnect_handler = handler
@@ -321,6 +335,7 @@ class IPCServer:
             "system.memory_events",
         }
         base_features.update(self._handlers.keys())
+        base_features.update(self._extra_features)
         if "shell.done" in self._handlers:
             from agent_host.contracts.types.computer_shell import SHELL_INSTALL_PROTECTION
 
@@ -560,6 +575,7 @@ class IPCServer:
             address=client_id,
             connected_at=asyncio.get_event_loop().time(),
             trace_outbound=lambda data: self._trace_message("out", client_id, data),
+            authenticated=not self._require_auth,
         )
         self._clients[client_id] = client
         
@@ -643,6 +659,7 @@ class IPCServer:
                     auth_complete = await self._handle_auth_hello(client_id, client, request)
                     if not auth_complete:
                         break
+                    client.authenticated = True
                     continue
 
                 if not self._rate_limiter.check(client_id, request.method):
@@ -880,8 +897,9 @@ class IPCServer:
         return "global"
     
     async def broadcast(self, message: bytes) -> None:
-        """Broadcasts a message to all connected clients."""
-        for client in self._clients.values():
+        """Broadcast to an authenticated snapshot; sends may disconnect peers."""
+        clients = [client for client in self._clients.values() if client.authenticated]
+        for client in clients:
             try:
                 await client.send(message)
             except Exception as e:

@@ -12,7 +12,6 @@ import json
 import os
 import pwd
 import stat
-import sys
 import uuid
 from collections.abc import Mapping, Sequence
 from contextlib import ExitStack
@@ -24,7 +23,7 @@ from typing import Any, Literal
 from agent_host.contracts.types.errors import AdapterError
 from agent_host.contracts.types.store_state import StoreState
 from agent_host.memory.crypto import CryptoBox
-from agent_host.memory.private_files import is_shared_directory, open_directory
+from agent_host.memory.private_files import is_shared_directory, open_directory, storage_path
 
 SealedProblem = Literal[
     "unsafe_file", "too_large", "io_error", "decrypt_failed", "not_json", "not_object",
@@ -36,19 +35,6 @@ class SealedLoad:
     state: StoreState
     document: Mapping[str, Any] | None = None
     problem: SealedProblem | None = None
-
-
-def _storage_path(path: Path) -> Path:
-    """Pin cwd and only the OS's fixed macOS directory aliases; never resolve user links."""
-    path = Path(os.path.abspath(path.expanduser()))
-    if sys.platform == "darwin":
-        for source in ("/tmp", "/var", "/etc"):
-            if path == Path(source) or path.is_relative_to(source):
-                path = Path("/private") / str(path).lstrip("/")
-                break
-    if not path.name or "\0" in str(path):
-        raise ValueError("Expected a sealed document filename")
-    return path
 
 
 def _reject_constant(value: str) -> Any:
@@ -68,7 +54,7 @@ class SealedDocument:
             raise ValueError("AAD must be non-empty bytes")
         if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
             raise ValueError("max_bytes must be a positive integer")
-        self._path = _storage_path(Path(path))
+        self._path = storage_path(Path(path))
         self._aad, self._max_bytes = aad, max_bytes
         self._source, self._description = source, description
         self._shared_roots = tuple(Path(root).expanduser().absolute() for root in shared_roots)
