@@ -1,0 +1,15 @@
+{
+  "submitted_at_ms": 1792961255319,
+  "answers": {
+    "reasoning": "unchanged",
+    "quality": "quality",
+    "model": "selected",
+    "stream": "immediate",
+    "thought_detail": "compact",
+    "thought_finish": "collapse",
+    "slow": "controls",
+    "interruption": "resume",
+    "success": "both"
+  },
+  "fixed_requirement": "Thought summaries visible while thinking; no Copy button or text selection."
+}
