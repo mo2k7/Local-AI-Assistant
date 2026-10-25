@@ -45,7 +45,7 @@ not claims that those features are available. Only advertised features enable a 
 
 `{"type": "error", "error": {"code": <int>, "message": <display text>, "data": {"reason": <reason>, …}}}`.
 The app branches on `data.reason` only; `message` is display text. This table fixes the redesign
-vocabulary; WP0.4 supplies the shared implementation.
+vocabulary; `contracts/types/ipc_errors.py` supplies the shared implementation.
 
 The Swift RPC client throws `IPCRequestError.refused(reason:message:data:)` when `data.reason`
 is a string, retaining the original message and every data field. Its `reason` and
@@ -81,12 +81,53 @@ Extra `data` fields by reason:
 | `blocked_path` | `blocked` | string | Label of the blocked location, e.g. `~/.ssh`. |
 | `blocked_path` | `index` | int | Position in `input_paths` (prompt only). |
 
-<!-- WP0.4 adds the error.blocked_path.input_paths example here. -->
+<!-- example: error.blocked_path.input_paths -->
+```json
+{"jsonrpc": "2.0", "id": "req-1", "type": "error",
+ "error": {"code": -32600,
+           "message": "Invalid request: Invalid input_paths[0]: Path '/Users/me/.ssh/id_ed25519' is in an always-blocked location (~/.ssh). The agent can never read or change anything there, by any path or link; do not retry.",
+           "data": {"reason": "blocked_path", "index": 0, "blocked": "~/.ssh"}}}
+```
 
 ## 3. Events
 
-<!-- WP0.4 fills: broadcast vs request-scoped rules, the two envelope examples,
-     and the event table below. -->
+- **Broadcast** (domains `permissions`, `rules`, `folders`, `privacy`, `notes`, `owner_auth`):
+  sent to every authenticated client with a global `seq`, strictly increasing per backend
+  process and shared with existing `session`/`notes`/`memory` events. The app drops a `seq`
+  at or below the last seen and resets on disconnect.
+- **Request-scoped** (domains `task`, `step`, `plan`, `approval`, `doc`): envelope `id` is the
+  prompt request id, there is no `system.seq`, and payload `task_seq` starts at 1 and increases
+  per request. Failed sends may leave gaps. The app drops a `task_seq` at or below the last seen
+  for that request. From P2 the task journal owns allocation and passes it to the bridge.
+- Old apps ignore unknown domains; new apps ignore unknown actions.
+- Request-scoped event payloads contain only ids, enums and counts (A-18). Paths, model text,
+  quotes, diffs and plan operations travel in RPC results. Each phase owns its payload schema;
+  the generic helpers validate the JSON shape, domains, action and sequence.
+- When the outbox is enabled, request messages retain their existing wire `meta` fields.
+  The plaintext `ipc_outbox.jsonl` holds only critical ACK metadata (ids, message type,
+  sequence, timestamp and attempt count). Payloads and raw transport errors are not persisted,
+  and noncritical streams/events produce no durable records. Legacy content is scrubbed by
+  atomic metadata replacement at startup. There is no payload replay consumer; a future
+  replay implementation must use the `outbox` purpose key. This file is ACK bookkeeping,
+  separate from the append-only audit log. It is bounded to 2,000 pending critical records;
+  capacity or unsafe/oversized storage fails closed rather than discarding pending ACKs.
+
+These examples specify the envelopes. P2 and P3 define the final event payloads; P0 adds
+no event producer or feature flag.
+
+<!-- example: envelope.broadcast -->
+```json
+{"jsonrpc": "2.0", "id": "6f1c2b9e-0d4a-4a8e-9b51-3c2d7e8f9a10", "type": "system",
+ "system": {"event": "lifecycle", "domain": "folders", "action": "changed",
+            "payload": {"version": 4}, "seq": 12}}
+```
+
+<!-- example: envelope.request_scoped -->
+```json
+{"jsonrpc": "2.0", "id": "req-42", "type": "system",
+ "system": {"event": "lifecycle", "domain": "task", "action": "started",
+            "payload": {"task_seq": 1}}}
+```
 
 | Domain | Action | Scope | Phase | Payload |
 |---|---|---|---|---|
@@ -146,6 +187,7 @@ that constant. Listing a method family here reserves its boundary; it does not a
 | P0 | WP0.1 / A-24 | Retained exact-command administrator escalation with fresh owner approval. |
 | P0 | WP0.3 | Added the conventions, error vocabulary and UI-only reachability contract. |
 | P0 | WP0.6 | Added app feature accessors and preserved structured RPC refusals in Swift. |
+| P0 | WP0.4 | Added structured error builders, ordered event helpers, authenticated broadcasts, and metadata-only ACK storage. |
 
 ## 9. Backend install protection (A-17 / H2) and administrator commands (A-24)
 

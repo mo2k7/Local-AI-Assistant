@@ -32,6 +32,7 @@ from agent_host.core.services.prompt_service import (
 from agent_host.contracts.types.domain import ExecutionMode, MemoryMode
 from agent_host.contracts.types.computer_scope import TaskScope
 from agent_host.contracts.types.computer_shell import ComputerShellContext
+from agent_host.contracts.types.ipc_errors import reason_error
 from agent_host.contracts.ports.computer_checkpoints import ComputerCheckpoints
 from agent_host.core.reliability import (
     TimeoutBudget,
@@ -500,12 +501,16 @@ class InfrastructureHandlers:
                         must_exist=True,
                     )
                     if not _path_result.is_ok:
-                        await client.send(
-                            ErrorMessage.invalid_request(
-                                request_id,
-                                f"Invalid input_paths[{idx}]: {_path_result.error.message}",
-                            ).to_bytes()
+                        err = _path_result.error
+                        refusal = ErrorMessage.invalid_request(
+                            request_id, f"Invalid input_paths[{idx}]: {err.message}",
                         )
+                        if err.context.get("reason") == "blocked_path":
+                            refusal = reason_error(
+                                request_id, "blocked_path", refusal.error["message"],
+                                extra={"index": idx, "blocked": err.context["blocked"]},
+                            )
+                        await client.send(refusal.to_bytes())
                         return
                     normalized = _path_result.unwrap()
                     normalized_str = str(normalized)

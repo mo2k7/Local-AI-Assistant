@@ -302,7 +302,11 @@ async def run_server(
     reliability_root = config.memory_root / "reliability"
     active_request_store = ActiveRequestStore(reliability_root / "active_requests.json")
     request_lifecycle = RequestLifecycleTracker(active_request_store)
-    outbound_queue = OutboundMessageQueue(reliability_root / "ipc_outbox.jsonl")
+    from agent_host.memory.outbox_journal import MetadataOutboxJournal
+
+    outbound_queue = OutboundMessageQueue(MetadataOutboxJournal(
+        reliability_root / "ipc_outbox.jsonl", shared_roots=(config.memory_root,),
+    ))
     tool_circuit_breaker = ToolCircuitBreaker()
     tool_idempotency_store = ToolIdempotencyStore()
     operation_journal = OperationJournal(reliability_root / "operation_journal.jsonl")

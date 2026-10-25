@@ -9,21 +9,12 @@ from agent_host.adapters.ipc_approval import _decide
 from agent_host.adapters.tools.shell.plugin import ADMIN_COMMAND_REASON
 from agent_host.contracts.types.approval import ApprovalRequest
 from agent_host.contracts.types.computer_shell import ComputerShellContext
+from agent_host.contracts.types.ipc_errors import REASON_CODES, reason_error
+from agent_host.contracts.types.ipc_messages import BROADCAST_DOMAINS, REQUEST_DOMAINS, SystemMessage
 from tests.regression.test_ui_only_methods_unreachable import UI_ONLY_METHODS, is_ui_only
 
 DOC = Path(__file__).resolve().parents[2] / "docs/redesign-protocol.md"
 _EXAMPLE_RE = re.compile(r"^<!-- example: ([\w.]+) -->\n```json\n(.*?)\n```", re.M | re.S)
-# WP0.4 replaces these planned contract values with the production imports.
-REASON_CODES = {
-    "invalid_params": -32602, "not_found": -32600, "owner_auth_required": -32600,
-    "owner_auth_invalid": -32600, "above_floor": -32600, "locked": -32600,
-    "version_conflict": -32600, "store_unavailable": -32603, "not_owner": -32600,
-    "not_in_flight": -32600, "busy": -32600, "expired": -32600,
-    "superseded": -32600, "capability_missing": -32600, "blocked_path": -32600,
-    "outside_ceiling": -32600, "cap": -32600,
-}
-BROADCAST_DOMAINS = {"permissions", "rules", "folders", "privacy", "notes", "owner_auth"}
-REQUEST_DOMAINS = {"task", "step", "plan", "approval", "doc"}
 
 
 def doc_text() -> str:
@@ -68,6 +59,29 @@ def test_error_reason_table_matches_contract():
     rows = table_rows(section("2. Errors"))
     assert len(rows) == len(REASON_CODES)
     assert {row[0]: int(row[1]) for row in rows} == REASON_CODES
+
+
+def test_blocked_path_error_example_matches_builder():
+    example = doc_examples()["error.blocked_path.input_paths"]
+    message = ("Invalid request: Invalid input_paths[0]: Path '/Users/me/.ssh/id_ed25519' is in "
+               "an always-blocked location (~/.ssh). The agent can never read or change "
+               "anything there, by any path or link; do not retry.")
+    assert example == json.loads(reason_error(
+        "req-1", "blocked_path", message, extra={"index": 0, "blocked": "~/.ssh"},
+    ).to_json())
+
+
+def test_envelope_examples_match_helpers():
+    examples = doc_examples()
+    broadcast = examples["envelope.broadcast"]
+    message = SystemMessage.lifecycle_event(
+        broadcast["id"], domain="folders", action="changed", payload={"version": 4},
+    )
+    message.system["seq"] = 12
+    assert broadcast == json.loads(message.to_json())
+    assert examples["envelope.request_scoped"] == json.loads(SystemMessage.task_event(
+        "req-42", domain="task", action="started", task_seq=1,
+    ).to_json())
 
 
 def test_ui_only_list_matches_regression_constant():
