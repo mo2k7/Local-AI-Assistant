@@ -110,6 +110,10 @@ SUDO_SETUP_TEXT = (
     "/etc/pam.d/sudo_local (the app shows how; it never edits /etc itself). Do not retry "
     "sudo until then; tell the owner what you need root for."
 )
+ADMIN_COMMAND_REASON = (
+    "Runs as administrator outside the shell sandbox. Can change the agent's code, "
+    "environment and stored data."
+)
 PLAN_MODE_TEXT = (
     "Plan Mode runs only read-only shell commands that need no approval. This command "
     "can't run here ({why}). Switch to Direct mode to run it."
@@ -526,6 +530,7 @@ class ShellPlugin:
                 return refusal or "This sudo command can't run."
             plan.privileged_argv = argv
             plan.executed = shlex.join(argv)
+            plan.reasons.insert(0, ADMIN_COMMAND_REASON)
         elif assessment.hardened_command:
             plan.executed = assessment.hardened_command
 
@@ -633,7 +638,7 @@ class ShellPlugin:
         low = assessment.read_only and assessment.confident and not plan.never_always
         request = ApprovalRequest(
             tool=TOOL_NAME,
-            title="Run command",
+            title="Run administrator command" if assessment.sudo else "Run command",
             detail=plan.executed,
             reasons=tuple(dict.fromkeys(plan.reasons)),
             risk="high" if high else "low" if low else "medium",

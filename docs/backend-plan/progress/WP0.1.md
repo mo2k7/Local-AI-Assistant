@@ -1,7 +1,6 @@
 # WP0.1 — Always-blocked paths and install protection
 
-Status: **verified implementation checkpoint; not Done, not integrated or ready
-for owner merge until PA-24 and the WP0.1b dependency are resolved**. Branch:
+Status: **verified implementation including accepted A-24; not yet integrated**. The WP0.1b dependency remains required before the pair ships. Branch:
 `codex/backend-p0-wp0.1-blocked-paths`, based on `7f15ef0`. No app launch,
 production Keychain access, push, or main merge was performed. WP0.1b/C1 is
 still required before this first security pair can ship.
@@ -90,15 +89,18 @@ the logs; failing intermediate runs are retained rather than erased.
 
 ## Pending / residual scope
 
-- **PA-24 requires the owner's decision:** existing Touch ID sudo runs outside
-  sandbox-exec and can bypass mandatory install protection. It is unchanged
-  pending that decision; this WP must not claim A-17 is complete while it remains.
+- **PA-24 was resolved by the owner on 2026-10-25 as accepted A-24:** retain admin
+  commands, blocked until each exact command is approved with Touch ID escalation.
+  The existing unsandboxed argv route stays. Its card now explicitly names the
+  administrator scope and discloses access to agent code, environment and stores.
+  Mandatory install protection applies to sandboxed runs; no unconditional denial
+  is claimed for an explicitly approved administrator command.
 - Native git restoration/quarantine helper races were reproduced before the fix.
   Both now check the install deny and use held, no-follow parents. The regression
   also asserts its swap actually ran; safe early refusal cannot hide a missed test.
   Ordinary git operations pass the unchanged existing suites.
-- All code-verification gates below pass. PA-24 is still a policy blocker, so
-  passing builds/tests do not mean unconditional A-17 or this WP is complete.
+- The earlier checkpoint's verification gates below passed. A-24's final full
+  verification is recorded separately below before integration.
 - P2 will reduce the inherited 200,000-entry fingerprint bound as H6 specifies;
   this WP preserves its digest format and the existing performance budget.
 - This is fixture/build evidence, not live macOS app validation. The task forbids
@@ -383,3 +385,124 @@ from `codex/backend-plan` and take this checkpoint as a dependency merge. Neithe
 WP will be merged into the integration branch or declared Done until the pair's
 policy and implementation requirements are met. This preserves separate WP
 branches without pretending the unresolved sudo exception is verified away.
+
+
+## A-24 resolution — owner-approved administrator commands (2026-10-25)
+
+The owner chose to keep admin commands with escalation: "just block till approved
+and approve on touch id and keep it as an admin command", then clarified "agent
+can run it but it requires escalation". This resolves PA-24; no further policy
+question is pending. The preceding pending text describes the earlier checkpoint.
+
+Rechecked `main` `b2a8e34` at `ShellSession.swift:1792-1831`: the existing argv route
+uses `ShellProcess.launchRaw`. Preserved that route and its `sudo -k`, fixed base
+environment, capability refusal, no-password-input rule, timeout and output limits.
+Added the host-owned "Run administrator command" title and first card reason:
+"Runs as administrator outside the shell sandbox. Can change the agent's code,
+environment and stored data." No wire shape or Swift production code changed.
+
+Tests first: the new scope-disclosure regression failed on the old ordinary
+command title. Seven real plugin/T0/confirmation-handler cases already proved the
+existing enforcement: no run while pending; only literal true owner auth plus
+Allow Once dispatches; missing/false/string/integer auth, denial and Always refuse;
+replaying a consumed approval is rejected. Existing suites cover missing sudo
+Touch ID configuration, per-run cards, saved-rule bypass attempts and auth failure.
+The native card test uses fake authentication and waits for its completion. A
+harmless executable stand-in writes only a temporary fixture's install-denied path,
+then proves the next sandboxed write is still denied. No real sudo, Touch ID,
+login Keychain or owner file was accessed.
+
+Commands used the same isolated environment and scratch/cache paths as the earlier
+checkpoint. Raw logs are under `.build/backend-evidence/`.
+
+`wp0.1-a24-red.log` (exit 1; expected failed-first disclosure):
+
+```text
+E       AssertionError: assert 'Run command' == 'Run administrator command'
+========================= 1 failed, 7 passed in 4.04s ==========================
+```
+
+`wp0.1-a24-focused-green.log` (exit 0; shell tool, real shell wiring, T0 contract):
+
+```text
+============================= 100 passed in 8.90s ==============================
+```
+
+`wp0.1-a24-doc-red.log` (exit 1; new administrator example absent), then
+`wp0.1-a24-doc-green.log` (exit 0; example exercises actual T0 decision logic):
+
+```text
+========================= 1 failed, 1 passed in 1.60s ==========================
+============================== 2 passed in 1.61s ===============================
+```
+
+`wp0.1-a24-native-baseline.log` (exit 0; existing native behavior, new scope/exception tests):
+
+```text
+Build complete! (87.35 secs.)
+✔ Test administratorCardShowsScopeAndWaitsForOwnerAuthentication() passed after 0.001 seconds.
+✔ Test administratorExceptionDoesNotLiftTheNextSandboxedRun() passed after 21.365 seconds.
+✔ Test run with 2 tests passed after 21.405 seconds.
+```
+
+Full-suite verification below passed. The policy exception is intentional and
+disclosed; the fixtures do not prove live Touch ID/PAM behavior. Owner-run live verification remains separate from these
+permitted build/test checks.
+
+
+### Final A-24 verification (all exit 0)
+
+The full Python result is 9 tests above the earlier WP0.1 checkpoint, with
+the same 8 skips. The native run adds 2 tests, retaining the existing opt-in
+Keychain/AX skips. No tests were skipped or weakened to make this pass.
+
+`wp0.1-a24-full-pytest.log`:
+
+```text
+TOTAL                                                      27024   4720    83%
+=========== 5553 passed, 8 skipped, 11 warnings in 452.06s (0:07:32) ===========
+```
+
+`wp0.1-a24-ruff.log`:
+
+```text
+All checks passed!
+```
+
+`wp0.1-a24-mypy.log`:
+
+```text
+agent_host/ipc/streaming.py:197: note: By default the bodies of untyped functions are not checked, consider using --check-untyped-defs  [annotation-unchecked]
+Success: no issues found in 192 source files
+```
+
+`wp0.1-a24-swift-build.log`:
+
+```text
+Build complete! (1.08 secs.)
+```
+
+`wp0.1-a24-swift-test.log`:
+
+```text
+✔ Test run with 1658 tests passed after 258.288 seconds.
+```
+
+`wp0.1-a24-swift-release.log`:
+
+```text
+Build complete! (9.23 secs.)
+```
+
+`wp0.1-a24-xcode-build.log`:
+
+```text
+** BUILD SUCCEEDED **
+```
+
+Self-review checked the changed approval payload, real T0 confirmation path,
+native authentication display, one-run administrator exception, A-17/H2/A-24,
+and the unchanged computer-use refusal. CLAUDE/AGENTS security sections match;
+`git diff --check` passes. No stub was removed. Main remains `b2a8e34`; the
+infra-audit branch has not been merged into it. The complete first pair must
+still be verified together before subsequent WPs begin.

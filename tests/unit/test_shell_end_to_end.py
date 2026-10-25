@@ -285,6 +285,77 @@ async def test_risky_command_shows_card_then_runs_and_always_lands_in_settings(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("approved", "decision", "claim", "runs"),
+    [
+        (True, "once", {"owner_authenticated": True}, True),
+        (True, "once", {}, False),
+        (True, "once", {"owner_authenticated": False}, False),
+        (True, "once", {"owner_authenticated": "true"}, False),
+        (True, "once", {"owner_authenticated": 1}, False),
+        (True, "always", {"owner_authenticated": True}, False),
+        (False, "deny", {"owner_authenticated": True}, False),
+    ],
+)
+async def test_admin_command_waits_for_exact_owner_authenticated_approval(
+    harness, approved, decision, claim, runs,
+) -> None:
+    """Real plugin → T0 port → confirmation handler; the app executes no real command."""
+    _ScriptedModel.script = [_call({
+        "action": "run", "command": "sudo /usr/bin/printf 'admin marker'",
+    })]
+    run_task, server, client, session_id = await _start(
+        harness, capabilities=("shell", "shell.install_protection.v1", "shell.sudo_touch_id"),
+    )
+    app = _App(server, client)
+    try:
+        prompt_task = asyncio.create_task(_prompt(server, client, session_id, "req-admin"))
+
+        def approval():
+            return next((
+                m["tool"]["arguments"] for m in client.sent
+                if str(((m.get("tool") or {}).get("arguments") or {}).get(
+                    "approval_id", "")).startswith("approval-")
+            ), None)
+
+        await _wait_until(lambda: approval() is not None, what="administrator approval card")
+        card = approval()
+        assert card["detail"] == "sudo -k /usr/bin/printf 'admin marker'"
+        assert card["requires_owner_auth"] is True
+        assert card["offers_always"] is False
+        assert card["risk"] == "high"
+        assert _shell_events(client, "run") == []
+
+        await server.handlers["tool.confirm"](IncomingRequest(
+            id="admin-answer", method="tool.confirm",
+            params={"request_id": card["approval_id"], "approved": approved,
+                    "decision": decision, **claim},
+        ), client)
+        await prompt_task
+        await _wait_until(lambda: _complete(client, "req-admin"), what="admin request complete")
+        sent = _shell_events(client, "run")
+        assert len(sent) == int(runs)
+        if runs:
+            assert sent[0]["privileged"] is True
+            assert sent[0]["privileged_argv"] == [
+                "sudo", "-k", "/usr/bin/printf", "admin marker",
+            ]
+
+        # A completed card cannot authorize another run, even with the original true claim.
+        await server.handlers["tool.confirm"](IncomingRequest(
+            id="admin-replay", method="tool.confirm",
+            params={"request_id": card["approval_id"], "approved": True,
+                    "decision": "once", "owner_authenticated": True},
+        ), client)
+        assert any(m.get("id") == "admin-replay" and m.get("type") == "error"
+                   for m in client.sent)
+        assert len(_shell_events(client, "run")) == int(runs)
+    finally:
+        app.close()
+        await _stop(run_task)
+
+
+@pytest.mark.anyio
 async def test_chat_deleted_sends_shell_end(harness) -> None:
     _ScriptedModel.script = [_call({"action": "run", "command": "pwd"})]
     run_task, server, client, session_id = await _start(harness)
