@@ -1,6 +1,6 @@
-# Backend plan handoff — WP0.6 integrated; next WP0.4
+# Backend plan handoff — WP0.4 integrated; next WP0.5
 
-The P0–P8 goal is **not complete** and remains active. **WP0.1, WP0.1b, WP0.2, WP0.3 and WP0.6
+The P0–P8 goal is **not complete** and remains active. **WP0.1, WP0.1b, WP0.2, WP0.3, WP0.6 and WP0.4
 are Done and integrated into `codex/backend-plan`.** The owner resolved the sudo
 policy as A-24. The owner has now merged infra-audit into main (`5008be3`), and
 that merge is now integrated here as **`ac222a7`**, fully verified with
@@ -8,13 +8,16 @@ all overlap fixes, full Python/native tests, lint, typing and builds passing.
 WP0.3 is integrated as **`fe00668`** (implementation **`1d0f8fc`**), followed by
 WP0.6 as **`fa3a06e`** (implementation **`0ff63a6`**). Both packages used the
 explicit eight-test AX/display-asleep exception documented below. The next
-package is WP0.4.
+package is WP0.5. WP0.4 is now integrated as **`eae3429`**
+(implementation **`d15a746`**), with the same explicit AX/display-asleep exception.
 
 ## Workspace and commits
 
 - Worktree: `/Users/muhammadabdullah/Developer/ai-agent-backend`.
 - Current branch: `codex/backend-plan`.
-- Latest integration: **`fa3a06e`**, WP0.6 branch
+- Latest integration: **`eae3429`**, WP0.4 branch
+  `codex/backend-p0-wp0.4-ipc-foundations` at **`d15a746`**.
+- Prior integration: **`fa3a06e`**, WP0.6 branch
   `codex/backend-p0-wp0.6-swift-foundations` at **`0ff63a6`**.
 - Prior integration: **`fe00668`**, WP0.3 branch
   `codex/backend-p0-wp0.3-ui-only-guard` at **`1d0f8fc`**.
@@ -34,7 +37,49 @@ package is WP0.4.
   worktree was performed. Changes are confined to this worktree's WP branches
   and their verified integration/main-sync merges.
 
-## Latest verified package — WP0.6
+## Latest verified package — WP0.4
+
+Added the shared 17 error reasons, ordered lifecycle/task event helpers, authenticated-only
+broadcasts and optional feature advertisement. The new request helper preserves exact-task
+ownership and the parent-bound sender. Real closed WebSocket clients no longer report
+successful delivery. The blocked attachment error retains its text/code and gains its
+structured reason. Wire examples are checked against the builders.
+
+A-18/H4 is implemented through a contract-injected metadata-only outbox. Noncritical events
+never persist or evict pending critical ACKs. Full payloads and raw errors are absent from
+the journal and pending queue; the wire content is unchanged. Successful legacy loading
+scrubs plaintext via private, bounded, no-follow atomic replacement. There is no payload
+replay consumer; future replay requires the outbox purpose key. The computer-use live
+Outbox is untouched. Unsafe/oversized legacy storage and exhausted capacity fail closed.
+Full adaptations, tests-first evidence, storage limitations and fault cases are in
+[WP0.4.md](WP0.4.md). The integrated tree exactly matches the verified package tree.
+
+Latest full output (raw `wp0.4-*` logs in `.build/backend-evidence/`):
+
+```text
+TOTAL                                                      28752   4512    84%
+================= 6514 passed, 8 skipped in 544.38s (0:09:04) ==================
+All checks passed!
+Success: no issues found in 203 source files
+Build complete! (9.48 secs.)
+✘ Test run with 1722 tests failed after 388.120 seconds with 8 issues.
+Build complete! (85.72 secs.)
+** BUILD SUCCEEDED **
+```
+
+All commands exited 0 except native tests (exit 1). Its only issues are the eight existing
+AXElementMapTests fixture-window failures; CoreGraphics confirmed the display asleep and
+zero active displays before the run and during those failures. The explicit exception
+applies. These tests still need an awake-display rerun before a complete native/live claim.
+No skip/assertion was weakened. Python had no warnings; its eight skipped nodes match WP0.6.
+All 74 real CLI shell workloads and the native stub invariant passed. All 62 UI stubs remain.
+There are no Swift source or shell engine/classifier changes in WP0.4.
+
+WP0.5 read-only preflight is saved at `.build/backend-evidence/wp0.5-preflight.md`. Only one
+production handler directly reads `owner_authenticated`; replace it through the port while
+preserving wrong-client checks, T0 responses and the approved A-24 administrator policy.
+
+## WP0.6
 
 Reused WP0.1's authenticated feature set and disconnect clearing. Added the two
 AppState accessors and `IPCRequestError.refused(reason:message:data:)`, preserving
@@ -64,12 +109,6 @@ before a complete native/live validation claim. No skips/assertions were changed
 The 11 new native tests and all other native tests passed. Focused compatibility
 verification passed 72 tests; protocol, lint and typing passed. No Python warning;
 the eight Python skips are unchanged. All 62 UI stub markers remain.
-
-WP0.4 read-only preflight is saved at `.build/backend-evidence/wp0.4-preflight.md`.
-In particular, preserve the newer parent-bound IPC sender/strict task ownership.
-The actual outbox is `core/reliability.py:OutboundMessageQueue`; it currently
-persists full payloads, but no restart replay consumer was found. A-18 applies
-in WP0.4. Storage helpers must cross a contract port, not a core-to-memory import.
 
 ## WP0.3
 
@@ -304,11 +343,10 @@ the complete native suite.
 
 ## Resume order and remaining scope
 
-1. Continue with WP0.4 on a new package branch. Main synchronization is complete.
+1. Continue with WP0.5 on a new package branch. Main synchronization is complete.
    A-24 is accepted, implemented and verified; no owner choice is pending.
    Preserve administrator escalation.
-2. Then WP0.5 per the dependency order, and
-   finish P0 WP0.7/A-15 and WP0.8/A-16 before P1. Use a separate branch for each WP.
+2. Then finish P0 WP0.7/A-15 and WP0.8/A-16 before P1. Use a separate branch for each WP.
    Recheck main from this worktree before continuing.
    Never enter or change `/Users/muhammadabdullah/Developer/ai-agent-codex-audit`.
 3. Complete remaining P0 WPs in dependency order, including WP0.7/A-15 and
@@ -318,7 +356,7 @@ the complete native suite.
 
 Shell reads remain an approval boundary, not a kernel read deny. Hard-link
 aliases and filesystem changes between classification and execution are not
-made impossible by these hotfixes. P3/P4 snapshots, outbox content minimization,
+made impossible by these hotfixes. P3/P4 snapshots,
 per-launch token/bind changes, default audit encryption, owner signatures and
 all remaining UI features are still assigned to their later WPs. Automated
 fixture/native tests do not prove live product behavior; no product app was
