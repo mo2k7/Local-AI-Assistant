@@ -13,14 +13,15 @@ import pytest
 from agent_host.audit_logger import AuditLogger
 
 
-def test_same_second_rotations_preserve_every_segment(tmp_path: Path, monkeypatch):
-    class FrozenTime(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return cls(2026, 10, 23, tzinfo=timezone.utc)
+def test_same_second_rotations_preserve_every_segment(tmp_path: Path):
+    class FrozenClock:
+        def wall_ms(self):
+            return int(datetime(2026, 10, 23, tzinfo=timezone.utc).timestamp() * 1000)
 
-    monkeypatch.setattr("agent_host.audit_logger.datetime", FrozenTime)
-    audit = AuditLogger(tmp_path / "audit.jsonl", encrypt=False)
+        def monotonic_ms(self):
+            return 1000
+
+    audit = AuditLogger(tmp_path / "audit.jsonl", encrypt=False, clock=FrozenClock())
     audit.log_event("FIRST", {})
     original = audit.log_path.read_bytes()
     first = audit.rotate_log(max_size_bytes=1)
@@ -83,7 +84,9 @@ def test_failed_rotation_preserves_the_active_file(tmp_path: Path, monkeypatch, 
         raise OSError("fixture flush failure")
 
     def fail_active_unlink(path, *args, **kwargs):
-        if Path(path) == audit.log_path:
+        if Path(path) == audit.log_path or (
+            path == audit.log_path.name and kwargs.get("dir_fd") is not None
+        ):
             raise OSError("fixture unlink failure")
         return original_unlink(path, *args, **kwargs)
 
@@ -133,7 +136,9 @@ def test_archive_and_directory_are_flushed_before_removing_active(tmp_path: Path
         return original_fsync(fd)
 
     def check_unlink(path, *args, **kwargs):
-        if Path(path) == audit.log_path:
+        if Path(path) == audit.log_path or (
+            path == audit.log_path.name and kwargs.get("dir_fd") is not None
+        ):
             assert synced == ["file", "directory"]
         return original_unlink(path, *args, **kwargs)
 

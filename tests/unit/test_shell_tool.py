@@ -334,7 +334,7 @@ async def test_output_redacted_and_capped_for_model(h: Harness):
 async def test_audit_has_hash_not_text(h: Harness):
     command = "rm notes.txt"
     await h.run(command)
-    digest = hashlib.sha256(command.encode()).hexdigest()
+    digest = "sha256:" + hashlib.sha256(command.encode()).hexdigest()[:32]
     blob = json.dumps(h.audit)
     assert command not in blob and "notes.txt" not in blob
     assert "ok\\n" not in blob  # output never reaches the audit log
@@ -915,7 +915,7 @@ async def test_no_engine_and_classifier_errors_are_audited_by_hash(h: Harness):
     assert result["ok"] is False
     decisions = [d for e, d in h.audit if d.get("phase") == "decision"]
     assert [d["decision"] for d in decisions] == ["no_engine", "classifier_error"]
-    digest = hashlib.sha256(b"rm notes.txt").hexdigest()
+    digest = "sha256:" + hashlib.sha256(b"rm notes.txt").hexdigest()[:32]
     assert all(d["command_sha256"] == digest for d in decisions)
     assert "notes.txt" not in json.dumps(h.audit)
 

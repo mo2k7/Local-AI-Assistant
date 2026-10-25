@@ -31,6 +31,7 @@ from agent_host.core.services.prompt_service import (
     _VERBOSITY_LEVEL_BY_NAME,
 )
 from agent_host.contracts.types.domain import ExecutionMode, MemoryMode
+from agent_host.contracts.types.audit import audit_digest
 from agent_host.contracts.types.computer_scope import TaskScope
 from agent_host.contracts.types.computer_shell import ComputerShellContext
 from agent_host.contracts.types.ipc_errors import reason_error
@@ -74,7 +75,7 @@ def _audit_text_fields(
     """
     raw = "" if text is None else str(text)
     fields: dict[str, Any] = {
-        f"{prefix}_sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+        f"{prefix}_sha256": audit_digest(raw.encode("utf-8", errors="surrogatepass")),
         f"{prefix}_chars": len(raw),
     }
     if include_text:
@@ -172,6 +173,9 @@ class InfrastructureHandlers:
 
         # Shared mutable state (by reference)
         self._active_prompt_tasks = active_prompt_tasks
+        # A task cancelled before its coroutine enters cannot run the
+        # orchestrator's cancellation handler. The host owns that terminal reply.
+        self._started_prompt_tasks: set[asyncio.Task[Any]] = set()
         self._cancelled_prompt_requests = cancelled_prompt_requests
         self._client_prompt_index = client_prompt_index
         self._pending_tool_confirmations = pending_tool_confirmations
@@ -571,6 +575,9 @@ class InfrastructureHandlers:
                 # Prevent a startup race where the task runs before it is indexed
                 # as in-flight for request-scoped status/result routing.
                 await task_start_gate.wait()
+                running = asyncio.current_task()
+                if running is not None:
+                    self._started_prompt_tasks.add(running)
                 try:
                     # Ruling 112: a computer-use session inside this prompt is exempt.
                     await run_with_prompt_timeout(
@@ -623,6 +630,7 @@ class InfrastructureHandlers:
                 prompt_hash=hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
                 correlation_id=correlation_id,
             )
+            task.add_done_callback(self._started_prompt_tasks.discard)
             task_start_gate.set()
         finally:
             reset_request_context(context_tokens)
@@ -637,6 +645,7 @@ class InfrastructureHandlers:
 
         target_request_id = request.params.get("request_id")
         cancelled_request_ids: list[str] = []
+        unstarted_request_ids: list[str] = []
 
         def _cancel_request(request_id: str) -> None:
             task = self._active_prompt_tasks.get(request_id)
@@ -652,6 +661,8 @@ class InfrastructureHandlers:
                     _, capture_future = pending_capture
                     if not capture_future.done():
                         capture_future.set_result(None)
+                if task not in self._started_prompt_tasks:
+                    unstarted_request_ids.append(request_id)
                 task.cancel()
                 cancelled_request_ids.append(request_id)
 
@@ -677,6 +688,16 @@ class InfrastructureHandlers:
             )
             await client.send(StatusUpdate.complete(request.id).to_bytes())
             return
+
+        # No task body/finally block runs when cancellation wins before startup.
+        # These ids were checked against this client's owned request index above;
+        # the handler sends the existing terminal triplet on their behalf. Started
+        # prompts continue to report cancellation from the orchestrator, once only.
+        for request_id in unstarted_request_ids:
+            await self._ipc_bridge.send_request_error(
+                client=client, request_id=request_id, code=-32800,
+                message="Request cancelled by user",
+            )
 
         result = ResultMessage.create(
             request.id,

@@ -42,6 +42,7 @@ from agent_host.system_prompt import build_system_prompt, inject_model_identity
 from agent_host.system_prompt import SystemPromptLoadError
 from agent_host.memory.embeddings import EmbeddingService
 from agent_host.memory.manager import MemoryManager
+from agent_host.memory.keychain import KeychainError
 from agent_host.memory.migration import MemoryMigrationError, run_preflight_migration
 from agent_host.memory.store import get_db_metrics_snapshot
 from agent_host.observability import configure_logging
@@ -241,7 +242,7 @@ async def run_server(
                 "endpoint": f"ws://{host}:{port}",
             },
         )
-    except AuditLogError as e:
+    except (AuditLogError, KeychainError) as e:
         logger.error("Audit logging initialization failed: %s", e)
         return EXIT_CONFIG_ERROR
     
@@ -1141,7 +1142,7 @@ def main(args: list[str] | None = None) -> int:
             startup_payload["prompt"] = parsed_args.prompt
         audit_logger.log_event(EventType.STARTUP, startup_payload)
         logger.debug("Audit logger initialized")
-    except AuditLogError as e:
+    except (AuditLogError, KeychainError) as e:
         print_error(f"Audit logging initialization failed: {e}", no_color)
         return EXIT_CONFIG_ERROR
     
