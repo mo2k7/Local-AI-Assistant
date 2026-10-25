@@ -1,0 +1,182 @@
+# WP0.7 — Local IPC and iOS pairing (in progress)
+
+Status: **Partial; not Done, not integrated.** Branch
+`codex/backend-p0-wp0.7-local-ipc-pairing`, based on `ee0fd44` after verified WP0.5.
+Implementation checkpoint: `b4d1bc6` (WIP, not integrated).
+Main remains `5008be3`. PA-25 in `00-architecture.md` records the open app-versus-daemon
+lifecycle choice; an owner question is pending. Continue independent WP0.8 while it is
+pending, then return here before P1. No full verification/completion claim for this package.
+
+## Implemented foundations
+
+- App launch now generates a fresh 256-bit URL-safe token and passes it with an optional
+  provider key in a bounded version-1 JSON stdin envelope. No token file, argv or initial
+  child environment carries the local credential. Every contained secret is individually
+  redacted from child output; failed writes fail launch, with existing ownership/cancellation
+  and drain safeguards retained. The old plaintext pairing getter is disabled pending the
+  new Settings model; Settings no longer falls back to the local token. No owner file is
+  read, migrated or deleted by this work session.
+- Python validates the complete bounded envelope before applying the provider key, clears
+  handoff flags and retains the local token in a repr-hidden frozen value. Invalid, oversized,
+  duplicate/unknown-field or truncated handoffs fail without exposing contents. The legacy
+  key-only stdin path is now bounded. Main passes the token directly to run_server; explicit
+  process-owned CLI/test token configuration remains, but the PYTEST_CURRENT_TEST production
+  fallback was removed. The existing test fixture already supplies its own explicit token.
+- Primary IPC listens only on loopback, independent of inherited bind settings. Optional TLS
+  pairing-listener primitives share the real registry/handlers but have a separate token and
+  auth realm, actual peer metadata and generation-bound reconnect tokens. Revocation invalidates
+  authority before awaiting socket closure, including delayed sends and pending listener startup.
+  Local connections survive. Paired clients cannot reach pairing-management methods or negotiate
+  their features. These primitives are **not yet wired to production Settings/controller RPCs**.
+- Opt-in protocol traces now contain frame metadata only. Redaction previously missed credentials
+  inside result.content JSON strings and malformed/truncated frames; regression tests reproduced
+  that disclosure. Frame payloads are no longer persisted.
+- Added the separate `pairing` purpose key, stdlib credential-store port/value and a strict v1
+  SealedDocument wrapper. Loads fail closed, save/revoke retain private modes and authenticated
+  encryption, secrets are omitted from repr, and legacy plaintext tokens are never imported.
+  The whole `pairing` directory joins the always-blocked set even under shared storage parents.
+  Tests verify files/prompt refusal and the shell's existing fresh sensitive-read card.
+
+No new Swift file, model tool, feature advertisement or stub removal. All 62 stubs remain.
+No shell implementation/classifier changes. No push, main merge, app launch, owner data,
+production Keychain, external site or other worktree access.
+
+## Current-code adaptations and remaining work
+
+The spec's BackendLauncher path is stale: it is under `ui/AIAgentUI/IPC/`, not Services.
+Normal app startup was already loopback because its explicit CLI host wins over the stale
+wildcard environment value. The **daemon** is the confirmed unconditional wildcard bind.
+Do not repeat the earlier incorrect inference that normal app startup listened everywhere.
+The existing API-key pipe, process ownership, TLS provisioning helper, authenticated broadcasts,
+metadata outbox and real liveness were reused/preserved.
+
+Remaining: resolve PA-25, then implement the owner-only controller, enable/revoke Settings
+controls, TLS activation, launch/daemon migration and multi-process/restart behavior. Use
+OwnerAuthVerifier, audit-before-loosening, immediate narrowing despite audit/store failure,
+background bounded handlers and capability-gated honest UI. Add pairing methods to the
+canonical UI-only registry/doc examples, and add their P8 signed-auth integration requirement.
+Remove the temporary nil pairing-token accessor when the real Settings model owns that state.
+Review custom endpoint startup and explicit CLI scripts under the selected lifecycle; do not
+silently retain a wildcard/legacy-token bypass. The existing daemon script is unchanged and
+will now be refused by the primary listener's loopback rule; this is an incomplete migration,
+not a finished user flow. The sealed credential wrapper is not yet composed into main.
+
+Review notes to finish: configuration of the native IPCClient currently retains the old
+rotation token across a bootstrap-token change; add a regression and clear it when the launch
+credential changes. Check custom IPv6 endpoint spelling and validate local-only launch before
+any TLS helper/child startup. Full matrix, final diff review, production wiring and WP note
+completion are still mandatory before integration. Real Mac/iOS/Tailscale validation remains
+owner-run under the no-app/no-external-network constraint.
+
+## Tests first — real output
+
+Raw logs are in `.build/backend-evidence/wp0.7-*` (ignored). New Python handoff tests before
+implementation, exit 1 (`handoff-red`):
+
+```text
+============================== 29 failed in 0.38s ==============================
+```
+
+The failures cover the missing launch protocol and direct main wiring plus the existing
+unbounded legacy read. Native harmless-child fixtures before implementation, exit 1
+(`native-handoff-red`):
+
+```text
+Build complete! (59.29 secs.)
+Caught error: launchFailed("Backend exited with code 4\n\nERROR: missing stdin flag")
+Caught error: launchFailed("Backend exited with code 3\n\nERROR: local token leaked into env")
+✘ Test run with 2 tests failed after 0.347 seconds with 2 issues.
+```
+
+Listener boundaries before implementation, exit 1 (`listeners-red`):
+
+```text
+============================== 11 failed in 0.40s ==============================
+```
+
+Additional delayed-send/trace regressions, exit 1 (`revoke-trace-red`):
+
+```text
+================== 2 failed, 1 passed, 11 deselected in 0.36s ==================
+```
+
+The concurrent-start revoke case already passed. The trace failure showed fixture credentials
+in serialized result strings; the delayed-send failure showed revoked transport liveness.
+A subsequent intermediate run caught a `data` versus `payload` local variable typo, fixed
+before the focused green run.
+
+Store tests initially failed collection because the module was absent (`store-red`, exit 2):
+
+```text
+=============================== 1 error in 0.10s ===============================
+```
+
+Existing boundary tests expanded for the new store/purpose (`store-boundary-red`, exit 1):
+
+```text
+========================= 2 failed, 15 passed in 0.33s =========================
+```
+
+Missing handoff doc example (`doc-red`, exit 1), then the Settings local-token disclosure
+(`settings-red`, exit 1):
+
+```text
+======================= 1 failed, 11 deselected in 0.33s =======================
+======================= 1 failed, 29 deselected in 0.30s =======================
+```
+
+## Focused verification only
+
+Initial handoff/launcher Python suite (`handoff-python`, exit 0):
+
+```text
+============================== 60 passed in 0.89s ==============================
+```
+
+Initial full BackendStartupRegressionTests (`native-handoff`, exit 0):
+
+```text
+Build complete! (97.82 secs.)
+✔ Test run with 8 tests passed after 1.239 seconds.
+```
+
+IPC runtime/auth/listeners/handoff (`ipc-focused`, exit 0):
+
+```text
+============================== 77 passed in 7.17s ==============================
+```
+
+Store/purpose/blocked/private-file/shell-read suites (`store-focused`, exit 0):
+
+```text
+============================= 194 passed in 1.28s ==============================
+```
+
+New foundations, paths, doc examples, architecture and relevant boundaries
+(`foundations-focused`, exit 0):
+
+```text
+============================= 137 passed in 1.83s ==============================
+```
+
+Ruff/mypy (`partial-ruff`, `partial-mypy`, exit 0):
+
+```text
+All checks passed!
+agent_host/ipc/streaming.py:197: note: By default the bodies of untyped functions are not checked, consider using --check-untyped-defs  [annotation-unchecked]
+Success: no issues found in 209 source files
+```
+
+`git diff --check` passed. Python runs used the isolated Poetry environment, fake HOME and
+CFFIXED_USER_HOME; latest focused runs elevated ResourceWarning and PytestUnraisableExceptionWarning
+to errors. Native tests use the existing isolated scratch/cache paths and fake home, no
+production app or Keychain. Final native focused run after the Settings/token-generation changes
+(`native-handoff-final`, exit 0):
+
+```text
+Build complete! (67.15 secs.)
+✔ Test run with 9 tests passed after 1.484 seconds.
+```
+
+All verification processes have completed. Full Python/native suites, release and Xcode builds
+have **not** run for this partial package; this is a WIP checkpoint, not permission to integrate.

@@ -586,4 +586,39 @@ Evidence rechecked against `main` `b2a8e34`: `ShellSession.swift:1792-1831` impl
 separate path through `ShellProcess.launchRaw`. Tests use temporary directories and harmless
 stand-ins, never real sudo authentication or the owner's Keychain. WP0.1 implements the
 disclosure and pins the approval/exception behavior; WP0.1b remains required before the first
-security pair is integrated. No proposed amendment remains open.
+security pair is integrated. PA-24 itself is closed.
+
+## Proposed amendments
+
+### PA-25 — Pairing lifecycle with the existing background daemon (open)
+
+WP0.7 preflight rechecked `main` at `5008be3`. The normal Mac app already passes
+`--host 127.0.0.1`; its stale wildcard environment setting does not override that argument.
+The independent launchd entry, `scripts/start-backend.sh`, explicitly passes `--host 0.0.0.0`.
+Both previously reused the plaintext `pairing-auth-token`. A-15 settles the bind and credential
+requirements, but does not specify whether iOS access must survive closing the Mac app.
+
+This is a product-lifecycle choice, not permission to weaken A-15. An app-only controller
+must not claim to revoke a separate daemon that retains its own cached token/listener.
+Conversely, removing background access without saying so changes an existing feature.
+
+Options:
+
+1. **App-managed pairing (recommended).** The Mac app owns the backend and the remote listener;
+   closing the app stops iOS access. Reuse the app's private launch channel and existing child
+   ownership rules. Replace the legacy daemon's automatic remote startup with an explicit
+   migration/unavailable message. Settings must say the Mac app must remain running. Decide
+   restoration of the sealed enabled preference under this lifecycle, including crash recovery
+   and concurrent-instance exclusion, before implementation.
+2. **Background pairing retained.** Keep one authoritative background pairing service with an
+   authenticated local control/enrollment path. Settings enable/revoke must control that same
+   authority across app and daemon processes, including cached credentials, rotations, active
+   connections, disk failures and restart. A second independent listener/controller is not a
+   valid implementation. This needs explicit design and tests for the shared authority before
+   choosing its bootstrap/lifecycle protocol.
+
+An asynchronous owner question presents these two options. No answer has arrived and neither
+option is accepted. The independent stdin, listener-boundary and sealed-credential foundations
+are on `codex/backend-p0-wp0.7-local-ipc-pairing`; the package is not Done or integrated.
+Per CODEX-PROMPT's unresolved-overlap rule, continue independent WP0.8 while this choice is
+pending, then return to WP0.7. All security requirements and the P0-before-P1 gate remain.
