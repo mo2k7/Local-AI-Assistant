@@ -46,6 +46,28 @@ def test_append_after_rotation_starts_a_valid_segment(tmp_path: Path):
     assert [record["event"] for record in audit.read_events()] == ["NEW"]
 
 
+def test_notification_failure_cannot_remove_the_committed_archive(tmp_path: Path, monkeypatch):
+    audit = AuditLogger(tmp_path / "audit.jsonl", encrypt=False)
+    audit.log_event("PRESERVE", {})
+    original = audit.log_path.read_bytes()
+
+    def fail_notification(*args, **kwargs):
+        raise OSError("fixture diagnostic handler failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("agent_host.audit_logger.logger.info", fail_notification)
+        with pytest.raises(OSError, match="diagnostic handler"):
+            audit.rotate_log(max_size_bytes=1)
+
+    archives = list(tmp_path.glob("*.jsonl"))
+    assert len(archives) == 1 and archives[0] != audit.log_path
+    assert archives[0].read_bytes() == original
+    assert AuditLogger(archives[0], encrypt=False).verify_integrity_chain() == (True, "ok")
+    audit.log_event("NEW", {})
+    assert audit.verify_integrity_chain() == (True, "ok")
+    assert [record["event"] for record in audit.read_events()] == ["NEW"]
+
+
 @pytest.mark.parametrize("failure", ["copy", "fsync", "unlink"])
 def test_failed_rotation_preserves_the_active_file(tmp_path: Path, monkeypatch, failure: str):
     audit = AuditLogger(tmp_path / "audit.jsonl", encrypt=False)

@@ -38,7 +38,7 @@ _RUFF_CONCISE = re.compile(_LOCATION + r":\s*(?P<message>[A-Z]{1,4}\d{3,4} .*)")
 _CARGO_COUNTS = re.compile(r"test result: (?:ok|FAILED)\. (\d{1,9}) passed; (\d{1,9}) failed;")
 _XCTEST_COUNTS = re.compile(r"Executed (\d{1,9}) tests?, with (\d{1,9}) failures? ")
 _SWIFT_COUNTS = re.compile(
-    r"Test run with (\d{1,9}) tests? in \d{1,9} suites? (passed|failed) after "
+    r"Test run with (\d{1,9}) tests?(?: in \d{1,9} suites?)? (passed|failed) after "
 )
 
 

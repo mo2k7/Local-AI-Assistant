@@ -72,8 +72,31 @@ def _audit_arguments(tool_name: Any, arguments: Any) -> Any:
         return arguments
     if not isinstance(arguments, dict):
         return _audit_text(arguments, "arguments")
-    safe = {key: value for key, value in arguments.items() if key not in {"command", "commands", "grep", "ready_pattern"}}
-    for key in ("command", "grep", "ready_pattern"):
+    safe: dict[str, Any] = {}
+    integer_fields = {
+        "timeout_s": (1, 1800), "offset_line": (0, None), "max_lines": (1, 2000),
+        "ready_timeout_s": (1, 120), "tail_lines": (1, 500), "since_offset": (0, None),
+    }
+    for key, (minimum, maximum) in integer_fields.items():
+        if key in arguments:
+            value = arguments[key]
+            if type(value) is int and value >= minimum and (maximum is None or value <= maximum):
+                safe[key] = value
+            else:
+                safe.update(_audit_text(value, key))
+    if "action" in arguments:
+        action = arguments["action"]
+        if isinstance(action, str) and action in {"run", "run_many", "output", "jobs", "stop", "logs"}:
+            safe["action"] = action
+        else:
+            safe.update(_audit_text(action, "action"))
+    if "background" in arguments:
+        if type(arguments["background"]) is bool:
+            safe["background"] = arguments["background"]
+        else:
+            safe.update(_audit_text(arguments["background"], "background"))
+    text_fields = ("command", "grep", "ready_pattern", "run_id", "job_id")
+    for key in text_fields:
         if key in arguments:
             safe.update(_audit_text(arguments[key], key))
     if "commands" in arguments:
@@ -82,6 +105,12 @@ def _audit_arguments(tool_name: Any, arguments: Any) -> Any:
             safe["commands"] = [_audit_text(command, "command") for command in commands]
         else:
             safe.update(_audit_text(commands, "commands"))
+    # Validation failures reach the audit sink too. Even an unknown field's name
+    # can contain user text, so retain neither its name nor its value in clear.
+    known = {*integer_fields, *text_fields, "action", "background", "commands"}
+    extra = {key: value for key, value in arguments.items() if key not in known}
+    if extra:
+        safe.update(_audit_text(extra, "extra_arguments"))
     return safe
 
 
@@ -563,9 +592,6 @@ class AuditLogger:
                 finally:
                     os.close(directory_fd)
                 self.log_path.unlink()
-                self._last_entry_hash = ""
-                logger.info("Rotated audit log to: %s", rotated_path)
-                return rotated_path
             except OSError:
                 # The active segment remains intact on any failed copy/flush/
                 # unlink. Remove only this attempt's newly allocated archive.
@@ -576,6 +602,11 @@ class AuditLogger:
                         logger.error("Failed to remove an incomplete audit archive")
                 logger.error("Failed to rotate audit log; active segment preserved")
                 return None
+            # Unlink commits the rotation. A diagnostic handler failure after
+            # this point must never run rollback and delete the only segment.
+            self._last_entry_hash = ""
+            logger.info("Rotated audit log to: %s", rotated_path)
+            return rotated_path
 
     def _load_last_entry_hash(self) -> str:
         if not self.log_path.exists():

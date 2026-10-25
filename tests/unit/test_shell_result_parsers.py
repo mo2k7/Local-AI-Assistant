@@ -292,13 +292,30 @@ def test_errors_are_bounded_and_deduplicated() -> None:
     assert errors[:2] == [error("a.c", 2, 3, "same"), error("src/0.c", 1, 2, "broken 0")]
 
 
-def test_swift_issue_count_is_not_failed_test_count() -> None:
+@pytest.mark.parametrize("suites", ["", " in 0 suites", " in 1 suite"])
+def test_swift_issue_count_is_not_failed_test_count(suites: str) -> None:
     text = "✘ Test first() failed after 0.1 seconds with 3 issues.\n" + (
         "✔ Test second() passed after 0.1 seconds.\n"
-        "✘ Test run with 2 tests in 0 suites failed after 0.1 seconds with 3 issues.\n"
+        f"✘ Test run with 2 tests{suites} failed after 0.1 seconds with 3 issues.\n"
     )
     result = parse_tool_output("swift test", text, 1)
     assert (result["passed"], result["failed"]) == (1, 1)
+
+
+@pytest.mark.parametrize("count", [1, 7])
+@pytest.mark.parametrize("suites", ["", " in 0 suites", " in 1 suite"])
+def test_swift_success_summary_with_or_without_suites(count: int, suites: str) -> None:
+    noun = "test" if count == 1 else "tests"
+    text = f"✔ Test run with {count} {noun}{suites} passed after 12.275 seconds.\n"
+    result = parse_tool_output("swift test", text, 0)
+    assert (result["passed"], result["failed"]) == (count, 0)
+
+
+def test_swift_summary_without_suite_or_test_outcomes_keeps_failures_unknown() -> None:
+    result = parse_tool_output(
+        "swift test", "✘ Test run with 2 tests failed after 1s with 3 issues.\n", 1
+    )
+    assert (result["passed"], result["failed"]) == (None, None)
 
 
 def test_xctest_assertion_count_is_not_failed_test_count() -> None:

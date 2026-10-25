@@ -669,7 +669,12 @@ setup sheet.
 The model's call is:
 
 ```json
-{"action": "run" | "run_many" | "output" | "jobs" | "stop", "command"?: string(1..8000), "timeout_s"?: int 1..1800 (default 120), "background"?: bool, "job_id"?: string, "commands"?: [string(1..8000)](1..8), "run_id"?: string, "offset_line"?: int >= 0, "max_lines"?: int 1..2000, "grep"?: string(0..2000)}
+{"action": "run" | "run_many" | "output" | "jobs" | "stop" | "logs", "command"?: string(1..8000),
+ "timeout_s"?: int 1..1800 (default 120), "background"?: bool, "job_id"?: string(1..200),
+ "commands"?: [string(1..8000)](1..8), "run_id"?: string(1..200), "offset_line"?: int >= 0,
+ "max_lines"?: int 1..2000, "grep"?: string(0..2000), "ready_pattern"?: string(1..200),
+ "ready_timeout_s"?: int 1..120 (default 30), "tail_lines"?: int 1..500 (default 100),
+ "since_offset"?: int >= 0}
 ```
 
 `run` returns:
@@ -883,8 +888,12 @@ Event `shell`, never the command text and never output:
 Outside the tool, the audit logger's `log_tool_call`, `log_validation_fail` and
 `log_error` (the CLI one-shot path) replace a `shell` command argument with
 `command_sha256` and `command_chars`. Batch `commands` contain these metadata
-objects, never command text; malformed command values and `grep` also become
-hashes/lengths. Shell validation/exception messages are hashed because they can echo
+objects, never command text. All free-text arguments, including `grep`, readiness
+patterns and model-supplied run/job IDs, become hashes/lengths. Only recognized
+actions and valid boolean/integer metadata remain in clear. Malformed known fields
+are hashed; unknown field names and values are hashed together as `extra_arguments`.
+The shell tool's own server-generated audit correlation IDs remain unchanged.
+Shell validation/exception messages are hashed because they can echo
 rejected values or output. The backend's schema-warning log records only the error
 class for shell calls; repair feedback still reaches the requesting model. Audit
 history, encryption and chaining are unchanged.

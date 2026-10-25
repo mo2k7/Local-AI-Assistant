@@ -49,6 +49,14 @@ def test_other_tools_are_logged_as_before(tmp_path):
         {"action": "run", "ready_pattern": "PRIVATE_UNPATTERNED_TEXT"},
         {"action": "run_many", "commands": {"invalid": "PRIVATE_UNPATTERNED_TEXT"}},
         {"action": "run", "command": ["PRIVATE_UNPATTERNED_TEXT"]},
+        {"action": "run", "unexpected": "PRIVATE_UNPATTERNED_TEXT"},
+        {"action": "PRIVATE_UNPATTERNED_TEXT"},
+        {"action": ["PRIVATE_UNPATTERNED_TEXT"]},
+        {"action": "output", "run_id": "PRIVATE_UNPATTERNED_TEXT"},
+        {"action": "stop", "job_id": "PRIVATE_UNPATTERNED_TEXT"},
+        {"action": "run", "PRIVATE_UNPATTERNED_TEXT": "value"},
+        {"action": "output", "offset_line": "PRIVATE_UNPATTERNED_TEXT"},
+        {"action": "run", "background": {"PRIVATE_UNPATTERNED_TEXT": True}},
     ],
 )
 def test_new_and_malformed_shell_text_arguments_never_enter_audit(tmp_path, args):
@@ -60,6 +68,13 @@ def test_new_and_malformed_shell_text_arguments_never_enter_audit(tmp_path, args
     assert "PRIVATE_UNPATTERNED_TEXT" not in json.dumps(seen)
     assert "sha256" in json.dumps(seen)
     assert json.dumps(args) == original
+
+
+def test_valid_shell_metadata_remains_useful_without_recording_free_text(tmp_path):
+    logger, seen = _capture(tmp_path)
+    args = {"action": "output", "offset_line": 3, "max_lines": 100, "background": False}
+    logger.log_tool_call("shell", args)
+    assert seen[0]["data"]["arguments"] == args
 
 
 def test_shell_validation_and_exception_messages_cannot_echo_typed_text_to_audit(tmp_path):

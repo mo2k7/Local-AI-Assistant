@@ -455,9 +455,15 @@ End with a single "Questions for the owner" list (one line each, options + recom
 
 ### Task 14: Final verification and handoff
 
-- [ ] **Step 1:** Full verification: pytest (full), `pytest -m e2e_shell` 3× green, mypy (zero errors after the Task 3 repair), ruff on changed files, `swift build`, full `swift test` (AX baseline only), protocol doc tests.
-- [ ] **Step 2:** Self-review the whole branch diff against this plan and `CLAUDE.md`; fix anything off.
-- [ ] **Step 3:** Write `docs/superpowers/plans/2026-10-23-codex-evidence/handoff.md`: what changed
+- [x] **Step 1:** Full verification: pytest (full), `pytest -m e2e_shell` 3× green, mypy (zero errors after the Task 3 repair), ruff on changed files, `swift build`, full `swift test` (AX baseline only), protocol doc tests.
+- [x] **Step 2:** Self-review the whole branch diff against this plan and `CLAUDE.md`; fix anything off.
+- [x] **Step 3:** Write `docs/superpowers/plans/2026-10-23-codex-evidence/handoff.md`: what changed
   (per task, with commit ids), before/after numbers vs `baseline.md`, every bug found (security-relevant
   ones marked), what was skipped and why, and the owner questions from Task 13.
-- [ ] **Step 4:** Commit. Do not merge or push. Stop.
+- [x] **Step 4:** Commit. Do not merge or push. Stop.
+
+Final gate: 5,966 Python tests passed with 8 existing skips; three consecutive 74-test
+shell workload runs passed with zero leftover processes; mypy and whole-tree Ruff clean;
+Swift build and all 1,686 reported Swift tests passed (zero AX issues, 10 opt-in skips);
+guarded macOS Xcode build succeeded. Task 14 self-review fixes and complete per-file
+backend rebase notes are in [the handoff](2026-10-23-codex-evidence/handoff.md).
