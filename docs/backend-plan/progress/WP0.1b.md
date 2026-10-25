@@ -1,11 +1,12 @@
 # WP0.1b — Shell reads of always-blocked paths (review C1)
 
-Status: **verified including accepted A-24; ready for first-pair integration**. Branch `codex/backend-p0-wp0.1b-sensitive-reads` was created from
+Status: **Done and integrated** into `codex/backend-plan` through `5f7e2f2`,
+after WP0.1 integration `708782a`. Verified WP checkpoint: `401078d`. Branch `codex/backend-p0-wp0.1b-sensitive-reads` was created from
 `codex/backend-plan` (`7f15ef0`), took WP0.1 checkpoint `1375cf0` through dependency
 merge `eeec674`, then its verified A-24 resolution `3cc2125` through merge
 `38ea01b`. The owner explicitly retained administrator commands with fresh
 exact-command approval and Touch ID escalation. No policy question remains.
-The final combined checks below pass; integration follows this verified checkpoint.
+The integrated tree exactly matches the fully verified WP0.1b tree; no merge conflict occurred.
 
 ## Implementation and adaptations
 

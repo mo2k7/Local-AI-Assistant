@@ -1,6 +1,8 @@
 # WP0.1 — Always-blocked paths and install protection
 
-Status: **verified implementation including accepted A-24; not yet integrated**. The WP0.1b dependency remains required before the pair ships. Branch:
+Status: **Done and integrated** into `codex/backend-plan` through `708782a`;
+WP0.1b followed in `5f7e2f2`, completing the required first pair. Implementation
+and A-24 resolution: `1375cf0` and `3cc2125`. Branch:
 `codex/backend-p0-wp0.1-blocked-paths`, based on `7f15ef0`. No app launch,
 production Keychain access, push, or main merge was performed. WP0.1b/C1 is
 still required before this first security pair can ship.

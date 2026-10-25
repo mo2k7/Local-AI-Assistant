@@ -1,15 +1,16 @@
-# Backend plan handoff — A-24 resolved; first pair verified
+# Backend plan handoff — first security pair complete
 
-The P0–P8 goal is **not complete** and remains active. The owner resolved the
-sudo policy; no policy question remains. WP0.1 including A-24 passed its full
-matrix. WP0.1b has taken that dependency and passed the full combined
-verification. Both packages are ready to integrate. No later WP has been implemented.
+The P0–P8 goal is **not complete** and remains active. **WP0.1 and WP0.1b are
+Done and integrated into `codex/backend-plan`.** The owner resolved the sudo
+policy as A-24. Both packages passed their full checks, and the integration
+tree exactly matches the verified combined tree. No later WP is complete.
 
 ## Workspace and commits
 
 - Worktree: `/Users/muhammadabdullah/Developer/ai-agent-backend`.
-- Current branch: `codex/backend-p0-wp0.1b-sensitive-reads`.
-- Integration branch `codex/backend-plan`: still `7f15ef0`.
+- Current branch: `codex/backend-plan`.
+- Integration: `708782a` (WP0.1), then **`5f7e2f2`** (WP0.1b).
+- Final verified WP0.1b checkpoint: `401078d`; no merge conflict or code change occurred.
 - WP0.1 branch `codex/backend-p0-wp0.1-blocked-paths`: **`3cc2125`**, including
   accepted A-24; the earlier blocked-path checkpoint was `1375cf0`.
 - WP0.1b implementation checkpoint: `4356a9e`. It took WP0.1 initially through
@@ -170,19 +171,16 @@ the complete native suite.
 
 ## Resume order and remaining scope
 
-1. Integrate the verified first pair: WP0.1 then WP0.1b into `codex/backend-plan`.
-   A-24 is accepted, implemented and verified; preserve the administrator
-   capability and its fresh approval/authentication gates. No owner choice is
-   pending. The final evidence is recorded in both WP notes.
+1. Continue with P0 WP0.2 (`SealedDocument` and purpose keys), on its own branch
+   from `codex/backend-plan`, tests first. A-24 is accepted, implemented and
+   verified; no owner choice is pending. Preserve administrator escalation.
 2. Recheck main from this worktree. When the owner merges `codex/infra-audit`,
    merge main into `codex/backend-plan` and rerun the full matrix before continuing.
    Never enter or change `/Users/muhammadabdullah/Developer/ai-agent-codex-audit`.
-3. Once the first pair is fully resolved and verified, integrate WP0.1 then
-   WP0.1b into `codex/backend-plan`, resolving any dependency changes and verifying
-   again as required. Only the owner merges into main. Never push.
-4. Continue P0 WP0.2 onward in the plan's order, including WP0.7/A-15 and
+3. Complete remaining P0 WPs in dependency order, including WP0.7/A-15 and
    WP0.8/A-16, then P1–P8. Read each phase before implementation and recheck its
    cited anchors. Use one branch per WP and real failed-first/full evidence.
+4. Only the owner merges into main. Never push or launch the product app.
 
 Shell reads remain an approval boundary, not a kernel read deny. Hard-link
 aliases and filesystem changes between classification and execution are not
