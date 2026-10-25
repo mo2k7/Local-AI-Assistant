@@ -3,9 +3,9 @@
 The P0–P8 goal is **not complete** and remains active. **WP0.1, WP0.1b and WP0.2
 are Done and integrated into `codex/backend-plan`.** The owner resolved the sudo
 policy as A-24. The owner has now merged infra-audit into main (`5008be3`), and
-that merge is being integrated here. **The main merge is fully verified, with
-all overlap fixes, full Python/native tests, lint, typing and builds passing.**
-Finalize the merge before beginning WP0.3.
+that merge is now integrated here as **`ac222a7`**, fully verified with
+all overlap fixes, full Python/native tests, lint, typing and builds passing.
+The next package is WP0.3.
 
 ## Workspace and commits
 
@@ -13,7 +13,7 @@ Finalize the merge before beginning WP0.3.
 - Current branch: `codex/backend-plan`.
 - Integration: `708782a` (WP0.1), `5f7e2f2` (WP0.1b), then **`d17be12`** (WP0.2).
 - WP0.2 branch `codex/backend-p0-wp0.2-sealed-documents`: **`ebafe04`**.
-- `MERGE_HEAD` is main **`5008be3`**, which includes infra-audit `4f59477`.
+- Verified main merge: **`ac222a7`**, bringing in main **`5008be3`** and infra-audit `4f59477`.
 - Final verified WP0.1b checkpoint: `401078d`; no merge conflict or code change occurred.
 - WP0.1 branch `codex/backend-p0-wp0.1-blocked-paths`: **`3cc2125`**, including
   accepted A-24; the earlier blocked-path checkpoint was `1375cf0`.
@@ -24,7 +24,8 @@ Finalize the merge before beginning WP0.3.
   opening (`b2a8e34`). Its terminal/infra changes and merge adaptations are recorded
   in [MAIN-SYNC-2026-10-25.md](MAIN-SYNC-2026-10-25.md).
 - No push, merge into main, product-app launch or access to the infra-audit
-  worktree was performed. All code changes are on this worktree's WP branches.
+  worktree was performed. Changes are confined to this worktree's WP branches
+  and their verified integration/main-sync merges.
 
 ## Latest verified package and main synchronization
 
@@ -53,7 +54,7 @@ The native builds above are debug, test, release and Xcode, respectively; mypy's
 existing `streaming.py:197` untyped-body note remains. Integration `d17be12` exactly
 matched the verified WP tree before starting the main merge.
 
-Main-sync status: all 11 textual conflicts have manual resolutions. Five new
+Main-sync status: **Done (`ac222a7`)**. All 11 textual conflicts were resolved. Five new
 overlap regressions first failed, then passed after configured blocked paths
 were wired into batch preflight and the install-protection gate was shared with
 internal job-log reads. The focused Python run passed **300 tests in 12.11s**;
@@ -228,10 +229,10 @@ the complete native suite.
 
 ## Resume order and remaining scope
 
-1. Finalize the verified main synchronization; the complete matrix passed and
-   its real output is recorded. A-24 is accepted, implemented
-   and verified; no owner choice is pending. Preserve administrator escalation.
-2. Continue with WP0.3, then WP0.6 → WP0.4 → WP0.5 per the dependency order, and
+1. Continue with WP0.3 on a new package branch. Main synchronization is complete.
+   A-24 is accepted, implemented and verified; no owner choice is pending.
+   Preserve administrator escalation.
+2. Then WP0.6 → WP0.4 → WP0.5 per the dependency order, and
    finish P0 WP0.7/A-15 and WP0.8/A-16 before P1. Use a separate branch for each WP.
    Recheck main from this worktree before continuing.
    Never enter or change `/Users/muhammadabdullah/Developer/ai-agent-codex-audit`.
