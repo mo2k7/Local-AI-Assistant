@@ -9,6 +9,7 @@
 
 import Darwin
 import Foundation
+import Security
 
 struct BackendReadyContext: Sendable {
     let endpointURL: String
@@ -137,20 +138,9 @@ final class BackendLauncher {
     /// Per-process IPC auth token required by backend auth.hello.
     private(set) var authToken: String?
 
-    /// Cached pairing token.  Resolving the token does file I/O
-    /// (`String(contentsOf:)` / `write(to:)`), so we read/create it once
-    /// and serve the cached value to every view render instead of
-    /// hitting disk synchronously on each Settings render (M-4).
-    private var cachedPairingAuthToken: String?
-
-    /// Stable pairing token shared with the background daemon.
-    /// Resolved once and cached — never blocks the render path on disk I/O.
-    var pairingAuthToken: String? {
-        if let cachedPairingAuthToken { return cachedPairingAuthToken }
-        let token = try? Self.loadOrCreatePairingAuthToken()
-        cachedPairingAuthToken = token
-        return token
-    }
+    /// Pairing credentials come only from the backend's sealed store via owner-only RPC.
+    /// This temporary unavailable accessor is removed when the pairing Settings model is wired.
+    var pairingAuthToken: String? { nil }
 
     /// Cached Tailscale identity.  `detectTailscaleIdentity()` shells out
     /// to `tailscale status --json` (blocking `process.run()` +
@@ -410,8 +400,7 @@ final class BackendLauncher {
     }
 
     private func launch(customEndpointURL: String?, attemptID: UUID) async throws {
-        let generatedAuthToken = try authTokenProvider?() ?? Self.loadOrCreatePairingAuthToken()
-        cachedPairingAuthToken = generatedAuthToken
+        let generatedAuthToken = try authTokenProvider?() ?? Self.generateLocalAuthToken()
 
         // Resolve the Tailscale identity off the main thread so opening
         // Settings later never blocks on `tailscale status --json` (H-4).
@@ -488,15 +477,11 @@ final class BackendLauncher {
 
         // Start the process
         var extraEnv: [String: String] = [
-            "AI_AGENT_IPC_AUTH_TOKEN": generatedAuthToken,
+            "AI_AGENT_LAUNCH_SECRETS_STDIN": "1",
             "AI_AGENT_ENV": ProcessInfo.processInfo.environment["AI_AGENT_ENV"] ?? "production",
-            "AI_AGENT_IPC_HOST": "0.0.0.0",
+            "AI_AGENT_IPC_HOST": "127.0.0.1",
         ]
-        var stdinSecret: String?
-        if !apiKey.isEmpty {
-            extraEnv["AI_AGENT_API_KEY_STDIN"] = "1"
-            stdinSecret = apiKey
-        }
+        let stdinSecret = try Self.encodeLaunchSecrets(ipcToken: generatedAuthToken, apiKey: apiKey)
         if Self.shouldEnableTLS(for: endpoint) {
             let tlsConfig = try await Self.loadPairingTLSConfig(projectPath: projectPath)
             extraEnv["AI_AGENT_TLS_CERT"] = tlsConfig.certPath
@@ -515,8 +500,10 @@ final class BackendLauncher {
             arguments: finalArgs,
             extraEnvironment: extraEnv,
             // Never let an inherited key reach the child's environment.
-            removingEnvironment: stdinSecret == nil ? [] : ["GOOGLE_API_KEY", "GEMINI_API_KEY"],
-            stdinSecret: stdinSecret
+            removingEnvironment: ["GOOGLE_API_KEY", "GEMINI_API_KEY", "AI_AGENT_IPC_AUTH_TOKEN",
+                                  "AI_AGENT_API_KEY_STDIN"],
+            stdinSecret: stdinSecret,
+            redactingSecrets: [generatedAuthToken, apiKey]
         )
         
         switch result {
@@ -584,39 +571,32 @@ final class BackendLauncher {
         return !["127.0.0.1", "localhost"].contains(host)
     }
 
-    private nonisolated static func pairingRuntimeDirectory(fileManager: FileManager = .default) throws -> URL {
-        let base = try fileManager.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        )
-        let runtimeDir = base.appendingPathComponent("AIAgent", isDirectory: true)
-        try fileManager.createDirectory(
-            at: runtimeDir,
-            withIntermediateDirectories: true,
-            attributes: nil
-        )
-        try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: runtimeDir.path)
-        return runtimeDir
+    nonisolated static func generateLocalAuthToken() throws -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            throw BackendError.launchFailed("Could not generate a private launch credential.")
+        }
+        return Data(bytes).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
     }
 
-    private nonisolated static func loadOrCreatePairingAuthToken(
-        fileManager: FileManager = .default
-    ) throws -> String {
-        let runtimeDir = try pairingRuntimeDirectory(fileManager: fileManager)
-        let tokenURL = runtimeDir.appendingPathComponent("pairing-auth-token", isDirectory: false)
-
-        if let existing = try? String(contentsOf: tokenURL, encoding: .utf8)
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-           !existing.isEmpty {
-            return existing
+    nonisolated static func encodeLaunchSecrets(ipcToken: String, apiKey: String) throws -> String {
+        guard (32...256).contains(ipcToken.utf8.count),
+              ipcToken.unicodeScalars.allSatisfy({
+                  CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-").contains($0)
+              }),
+              apiKey.unicodeScalars.allSatisfy({ $0.value >= 32 }) else {
+            throw BackendError.launchFailed("Invalid private launch credential.")
         }
-
-        let token = UUID().uuidString
-        try token.write(to: tokenURL, atomically: true, encoding: .utf8)
-        try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tokenURL.path)
-        return token
+        var envelope: [String: Any] = ["version": 1, "ipc_token": ipcToken]
+        if !apiKey.isEmpty { envelope["api_key"] = apiKey }
+        let data = try JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys])
+        guard data.count + 1 <= 4096, let text = String(data: data, encoding: .utf8) else {
+            throw BackendError.launchFailed("Private launch handoff exceeds its size limit.")
+        }
+        return text
     }
 
     private nonisolated static func loadPairingTLSConfig(projectPath: String) async throws -> PairingTLSConfig {
@@ -1035,7 +1015,8 @@ final class ProcessRef: @unchecked Sendable {
         arguments: [String],
         extraEnvironment: [String: String],
         removingEnvironment: [String] = [],
-        stdinSecret: String? = nil
+        stdinSecret: String? = nil,
+        redactingSecrets: [String] = []
     ) async -> Result<Int32, Error> {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async { [self] in
@@ -1051,6 +1032,7 @@ final class ProcessRef: @unchecked Sendable {
                 var secrets = ["GOOGLE_API_KEY", "GEMINI_API_KEY", "AI_AGENT_IPC_AUTH_TOKEN"]
                     .compactMap { env[$0] }.filter { !$0.isEmpty }
                 if let stdinSecret, !stdinSecret.isEmpty { secrets.append(stdinSecret) }
+                secrets.append(contentsOf: redactingSecrets.filter { !$0.isEmpty })
                 let stdout = Pipe()
                 let stderr = Pipe()
                 child.standardOutput = stdout
@@ -1087,6 +1069,8 @@ final class ProcessRef: @unchecked Sendable {
                     try? stdout.fileHandleForWriting.close()
                     try? stderr.fileHandleForReading.close()
                     try? stderr.fileHandleForWriting.close()
+                    try? stdinPipe?.fileHandleForReading.close()
+                    try? stdinPipe?.fileHandleForWriting.close()
                     continuation.resume(returning: .failure(CancellationError()))
                     return
                 }
@@ -1097,11 +1081,13 @@ final class ProcessRef: @unchecked Sendable {
                     lock.unlock()
                     try? stdout.fileHandleForWriting.close()
                     try? stderr.fileHandleForWriting.close()
+                    var handoffFailed = false
                     if let stdinPipe, let stdinSecret {
-                        // One line, then EOF. Far below the pipe buffer, so the
-                        // write cannot block even if the child is slow to read.
+                        // One bounded line, then EOF; never silently run without the credential.
                         try? stdinPipe.fileHandleForReading.close()
-                        try? stdinPipe.fileHandleForWriting.write(contentsOf: Data((stdinSecret + "\n").utf8))
+                        do {
+                            try stdinPipe.fileHandleForWriting.write(contentsOf: Data((stdinSecret + "\n").utf8))
+                        } catch { handoffFailed = true }
                         try? stdinPipe.fileHandleForWriting.close()
                     }
                     DispatchQueue.global(qos: .utility).async { [self] in
@@ -1112,7 +1098,12 @@ final class ProcessRef: @unchecked Sendable {
                         drain(stderr.fileHandleForReading, isError: true, secrets: secrets, callback: errorCallback)
                         drained.leave()
                     }
-                    continuation.resume(returning: .success(pid))
+                    if handoffFailed {
+                        requestTermination()
+                        continuation.resume(returning: .failure(BackendError.launchFailed("Private launch handoff failed.")))
+                    } else {
+                        continuation.resume(returning: .success(pid))
+                    }
                 } catch {
                     lock.unlock()
                     child.terminationHandler = nil
@@ -1120,6 +1111,8 @@ final class ProcessRef: @unchecked Sendable {
                     try? stdout.fileHandleForWriting.close()
                     try? stderr.fileHandleForReading.close()
                     try? stderr.fileHandleForWriting.close()
+                    try? stdinPipe?.fileHandleForReading.close()
+                    try? stdinPipe?.fileHandleForWriting.close()
                     continuation.resume(returning: .failure(error))
                 }
             }

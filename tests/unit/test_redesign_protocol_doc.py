@@ -94,6 +94,20 @@ def test_owner_auth_example_verifies_under_asserted_mode():
     assert verify_asserted_claim(malformed.asserted).state == "invalid"
 
 
+def test_private_launch_handoff_example_uses_only_stdin(monkeypatch):
+    import io
+    import os
+
+    from agent_host.secret_handoff import LAUNCH_SECRETS_STDIN_FLAG, consume_launch_secrets
+
+    example = doc_examples()["launch.secrets.v1"]
+    monkeypatch.setenv(LAUNCH_SECRETS_STDIN_FLAG, "1")
+    monkeypatch.delenv("AI_AGENT_IPC_AUTH_TOKEN", raising=False)
+    result = consume_launch_secrets(io.StringIO(json.dumps(example) + "\n"))
+    assert result.ipc_token == example["ipc_token"]
+    assert "AI_AGENT_IPC_AUTH_TOKEN" not in os.environ
+
+
 def test_ui_only_list_matches_regression_constant():
     names = re.findall(r"^- `([^`]+)`$", section("6. UI-only methods (D-21)"), re.M)
     assert tuple(names) == UI_ONLY_METHODS

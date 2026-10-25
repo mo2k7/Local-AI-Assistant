@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 KeyPurpose = Literal[
     "permissions", "rules", "folders", "receipts", "privacy", "owner-auth",
-    "shell-allow", "computer-checkpoint", "notes-library",
+    "shell-allow", "computer-checkpoint", "notes-library", "pairing",
 ]
 _KEY_PURPOSES: Final[frozenset[str]] = frozenset(get_args(KeyPurpose))
 

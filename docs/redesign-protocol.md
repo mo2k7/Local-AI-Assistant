@@ -38,6 +38,33 @@ not claims that those features are available. Only advertised features enable a 
 
 ## 1. Owner authentication
 
+App-managed launches set `AI_AGENT_LAUNCH_SECRETS_STDIN=1` and send one UTF-8 JSON
+line on a private stdin pipe, then close it. Version 1 is capped at 4096 bytes
+including the newline; duplicate/unknown fields, malformed values, a missing
+newline or conflicting handoff flags refuse startup. `ipc_token` is a fresh
+256-bit URL-safe credential for that launch, never an argument, initial environment
+variable, persisted file or pairing credential. `api_key` is optional; when present
+it wins over provider dotenv. Neither value appears in launcher diagnostics. Explicit
+CLI integrations retain their process-owned `AI_AGENT_IPC_AUTH_TOKEN` path. The old
+API-key-only stdin flag is bounded too and cannot be combined with the new envelope.
+
+<!-- example: launch.secrets.v1 -->
+```json
+{"version": 1, "ipc_token": "fixture_local_launch_token_0123456789_abcdef", "api_key": "fixture-provider-key"}
+```
+
+The primary listener binds loopback. The optional pairing listener requires TLS
+1.2 or later and a separate credential. Reconnect tokens are bound to their listener
+realm and pairing generation. Revoking pairing ends its listener, connections and
+reconnect authority while retaining the local owner channel. A loopback connection
+to the pairing listener is still a paired client, never the local owner. The server
+derives this from its own listener and the actual socket peer, not client-supplied
+names or headers. Protocol traces contain frame metadata only, since a result string
+or malformed frame can contain a credential.
+
+WP0.7 is in progress: the sealed store and listener primitives exist; Settings/controller
+wiring and daemon lifecycle are not yet complete. No pairing capability is advertised.
+
 Phases 0–7 use asserted mode: a method needing owner authentication carries
 `"owner_authenticated": true`, the JSON literal. Missing or `false` means
 `owner_auth_required`; other values (`"true"`, `1`, an object) mean `owner_auth_invalid`.

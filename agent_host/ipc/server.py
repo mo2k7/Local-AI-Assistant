@@ -10,6 +10,7 @@ Provides an async server that:
 
 import asyncio
 import inspect
+import ipaddress
 import hmac
 import json
 import logging
@@ -34,6 +35,7 @@ from agent_host.ipc.protocol import (
     PROTOCOL_VERSION,
 )
 from agent_host.ipc.streaming import StreamingHandler
+from agent_host.contracts.types.ipc_errors import reason_error
 from agent_host.observability import (
     generate_correlation_id,
     reset_request_context,
@@ -139,13 +141,23 @@ class ClientConnection:
     connected_at: float
     trace_outbound: Optional[Callable[[bytes], None]] = None
     authenticated: bool = False
+    auth_realm: str = "local"
+    peer_is_loopback: bool = False
+    pairing_generation: int | None = None
+    revoked: bool = False
+
+    @property
+    def is_local_owner(self) -> bool:
+        return self.authenticated and self.auth_realm == "local" and self.peer_is_loopback
 
     @property
     def is_connected(self) -> bool:
-        return self.websocket.state is State.OPEN
+        return not self.revoked and self.websocket.state is State.OPEN
 
     async def send(self, data: bytes) -> None:
         """Sends data to the client."""
+        if self.revoked:
+            raise ConnectionError("IPC connection revoked")
         if self.trace_outbound is not None:
             try:
                 self.trace_outbound(data)
@@ -182,7 +194,7 @@ class IPCServer:
         await server.stop()
     """
     
-    DEFAULT_HOST = os.environ.get("AI_AGENT_IPC_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    DEFAULT_HOST = "127.0.0.1"
     DEFAULT_PORT = 8765
     MAX_INCOMING_BUFFER = 16 * 1_048_576
     # Timeout for client handshake/first request to prevent resource exhaustion
@@ -210,6 +222,10 @@ class IPCServer:
             required_protocol_version: Required frontend protocol version.
         """
         self._host = (host or self.DEFAULT_HOST).strip() or self.DEFAULT_HOST
+        if self._host == "localhost":
+            self._host = "127.0.0.1"
+        if self._host not in {"127.0.0.1", "::1"}:
+            raise ValueError("The primary IPC listener must bind loopback; enable pairing in Settings")
         resolved_port = self.DEFAULT_PORT if port is None else int(port)
         if resolved_port < 0 or resolved_port > 65535:
             raise ValueError("WebSocket port must be between 0 and 65535")
@@ -246,13 +262,111 @@ class IPCServer:
         self._active_rotation_tokens: dict[str, dict[str, object]] = {}
         self._rotation_token_ttl_seconds = 3600.0
         self._tls_enabled = False
+        self._pairing_server: Server | None = None
+        self._pairing_token: str | None = None
+        self._pairing_generation = 0
+        self._pairing_starting = False
+        self._pairing_closers: set[asyncio.Task[None]] = set()
+        self._pairing_endpoint: str | None = None
     
     @property
     def endpoint_url(self) -> str:
         """Returns the bound WebSocket endpoint URL."""
         scheme = "wss" if self._tls_enabled else "ws"
-        return f"{scheme}://{self._host}:{self._port}"
+        host = f"[{self._host}]" if ":" in self._host else self._host
+        return f"{scheme}://{host}:{self._port}"
     
+    @property
+    def pairing_enabled(self) -> bool:
+        return self._pairing_server is not None and self._pairing_token is not None
+
+    @property
+    def pairing_endpoint_url(self) -> str | None:
+        return self._pairing_endpoint if self.pairing_enabled else None
+
+    async def enable_pairing(
+        self, *, token: str, ssl_context: ssl.SSLContext | None,
+        host: str = "0.0.0.0", port: int = 8766,
+    ) -> None:
+        """Open the optional TLS listener after the owner controller grants access.
+
+        A separate listener leaves the local owner connection usable during revoke.
+        No startup flag or environment variable invokes this operation.
+        """
+        if not self._require_auth or not self._running:
+            raise ValueError("Pairing requires a running authenticated local server")
+        if (not isinstance(ssl_context, ssl.SSLContext)
+                or ssl_context.protocol != ssl.PROTOCOL_TLS_SERVER
+                or ssl_context.minimum_version < ssl.TLSVersion.TLSv1_2):
+            raise ValueError("Pairing requires a server TLS context with TLS 1.2 or later")
+        if (not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", token)
+                or hmac.compare_digest(token, self._auth_token)):
+            raise ValueError("Pairing requires a separate strong credential")
+        if self.pairing_enabled or self._pairing_starting:
+            raise RuntimeError("Pairing listener is already active or starting")
+        generation = self._pairing_generation
+        self._pairing_starting = True
+        listener: Server | None = None
+        try:
+            async def accept(websocket: ServerConnection) -> None:
+                await self._handle_client(websocket, pairing_generation=generation)
+
+            listener = await serve(
+                accept, host, port, ssl=ssl_context, max_size=self.MAX_INCOMING_BUFFER,
+                open_timeout=self.HANDSHAKE_TIMEOUT, close_timeout=1,
+                start_serving=False,
+            )
+            if generation != self._pairing_generation or not self._running:
+                raise RuntimeError("Pairing was revoked during startup")
+            bound = listener.sockets[0].getsockname()
+            bound_host = str(bound[0])
+            if ":" in bound_host:
+                bound_host = f"[{bound_host}]"
+            self._pairing_endpoint = f"wss://{bound_host}:{int(bound[1])}"
+            self._pairing_server = listener
+            self._pairing_token = token
+            await listener.start_serving()
+            if generation != self._pairing_generation or not self._running:
+                raise RuntimeError("Pairing was revoked during startup")
+        except BaseException:
+            if listener is not None:
+                listener.close()
+                self._track_pairing_close(listener)
+            if generation == self._pairing_generation:
+                self._pairing_server = None
+                self._pairing_token = None
+                self._pairing_endpoint = None
+            raise
+        finally:
+            self._pairing_starting = False
+
+    def _track_pairing_close(self, listener: Server) -> asyncio.Task[None]:
+        task = asyncio.create_task(listener.wait_closed())
+        self._pairing_closers.add(task)
+        task.add_done_callback(self._pairing_closers.discard)
+        return task
+
+    async def disable_pairing(self) -> None:
+        # Narrow first, before any await. Existing clients, pending handshakes and
+        # rotation credentials all lose authority even if later cleanup times out.
+        self._pairing_generation += 1
+        self._pairing_token = None
+        self._pairing_endpoint = None
+        listener, self._pairing_server = self._pairing_server, None
+        for client in list(self._clients.values()):
+            if client.auth_realm == "pairing":
+                client.authenticated = False
+                client.revoked = True
+                self._purge_rotation_tokens_for_client(client.address)
+        if listener is not None:
+            listener.close()
+            task = self._track_pairing_close(listener)
+            await asyncio.shield(task)
+
+    def _realm_active(self, client: ClientConnection) -> bool:
+        return (client.auth_realm == "local" or
+                (self.pairing_enabled and client.pairing_generation == self._pairing_generation))
+
     @property
     def is_running(self) -> bool:
         """Returns whether the server is running."""
@@ -288,23 +402,31 @@ class IPCServer:
         """Register an optional callback invoked when a client disconnects."""
         self._disconnect_handler = handler
 
-    def _generate_rotation_token(self, client_id: str) -> str:
+    def _generate_rotation_token(
+        self, client_id: str, *, realm: str = "local", generation: int | None = None,
+    ) -> str:
         """Generate a one-time rotation token for a client."""
         token = secrets.token_urlsafe(32)
         self._active_rotation_tokens[token] = {
             "client_id": client_id,
             "created_at": time.monotonic(),
+            "realm": realm,
+            "generation": generation,
         }
         return token
 
-    def _consume_rotation_token(self, token: str) -> str | None:
+    def _consume_rotation_token(
+        self, token: str, *, realm: str = "local", generation: int | None = None,
+    ) -> str | None:
         """Consume a rotation token if valid and not expired.
 
         Returns the associated client_id on success, None otherwise.
         """
-        entry = self._active_rotation_tokens.pop(token, None)
-        if entry is None:
+        entry = self._active_rotation_tokens.get(token)
+        if (entry is None or entry.get("realm") != realm
+                or entry.get("generation") != generation):
             return None
+        self._active_rotation_tokens.pop(token, None)
         created_at = entry["created_at"]
         if not isinstance(created_at, (int, float)):
             return None
@@ -324,7 +446,7 @@ class IPCServer:
         for tok in to_remove:
             self._active_rotation_tokens.pop(tok, None)
 
-    def _auth_feature_list(self) -> list[str]:
+    def _auth_feature_list(self, *, local_owner: bool = True) -> list[str]:
         """Return feature names exposed for version/auth negotiation."""
         base_features = {
             "auth.hello",
@@ -340,15 +462,17 @@ class IPCServer:
             from agent_host.contracts.types.computer_shell import SHELL_INSTALL_PROTECTION
 
             base_features.add(SHELL_INSTALL_PROTECTION)
+        if not local_owner:
+            base_features = {name for name in base_features if not name.startswith("pairing.")}
         return sorted(base_features)
 
     def _build_auth_success_payload(
-        self, *, rotation_token: str | None = None
+        self, *, rotation_token: str | None = None, local_owner: bool = True,
     ) -> str:
         payload: dict[str, object] = {
             "authenticated": True,
             "protocol_version": self._required_protocol_version,
-            "features": self._auth_feature_list(),
+            "features": self._auth_feature_list(local_owner=local_owner),
         }
         if rotation_token is not None:
             payload["rotation_token"] = rotation_token
@@ -451,7 +575,10 @@ class IPCServer:
         
         logger.info("Stopping IPC Server...")
         self._running = False
-        
+        await self.disable_pairing()
+        if self._pairing_closers:
+            await asyncio.gather(*tuple(self._pairing_closers), return_exceptions=True)
+
         # Close all client connections
         for client_id, client in list(self._clients.items()):
             try:
@@ -533,7 +660,11 @@ class IPCServer:
                 "method": method,
                 "correlation_id": correlation_id,
                 "truncated": truncated,
-                "payload": parsed if parsed is not None else decoded,
+                # Credentials can live inside result.content JSON strings, or a
+                # malformed/truncated frame. Never persist frame bodies, even in
+                # opt-in diagnostics. Metadata still correlates framing/delivery.
+                "frame_bytes": len(payload),
+                "json_object": parsed is not None,
             }
         )
         try:
@@ -545,24 +676,25 @@ class IPCServer:
     async def _handle_client(
         self,
         websocket: ServerConnection,
+        *, pairing_generation: int | None = None,
     ) -> None:
-        """Handles a new client connection."""
+        """Handles a new client connection with listener-owned authentication realm."""
         # Generate client ID with monotonic counter for uniqueness.
         self._client_counter += 1
         client_id = f"client-{self._client_counter}-{secrets.token_hex(4)}"
 
-        # Security: when bound to 0.0.0.0, restrict to Tailscale/local/private subnets
-        if self._host == "0.0.0.0":
-            remote_addr = websocket.remote_address
-            client_ip = remote_addr[0] if remote_addr else ""
-            if not self._is_allowed_ip(client_ip):
-                logger.warning(
-                    "Rejected connection from non-Tailscale IP: %s (client %s)",
-                    client_ip, client_id,
-                )
-                await websocket.close(code=1008, reason="Connection not allowed from this IP")
-                return
-        
+        address = websocket.remote_address
+        client_ip = address[0] if isinstance(address, tuple) and address else ""
+        try:
+            loopback = ipaddress.ip_address(client_ip).is_loopback
+        except ValueError:
+            loopback = False
+        paired = pairing_generation is not None
+        if ((paired and (not self.pairing_enabled or pairing_generation != self._pairing_generation
+                         or not self._is_allowed_ip(client_ip))) or (not paired and not loopback)):
+            await websocket.close(code=1008, reason="Connection not allowed")
+            return
+
         # Check max clients
         if len(self._clients) >= self._max_clients:
             logger.warning(f"Max clients reached, rejecting {client_id}")
@@ -576,6 +708,8 @@ class IPCServer:
             connected_at=asyncio.get_event_loop().time(),
             trace_outbound=lambda data: self._trace_message("out", client_id, data),
             authenticated=not self._require_auth,
+            auth_realm="pairing" if paired else "local", peer_is_loopback=loopback,
+            pairing_generation=pairing_generation,
         )
         self._clients[client_id] = client
         
@@ -621,7 +755,7 @@ class IPCServer:
             try:
                 timeout = self.HANDSHAKE_TIMEOUT if not auth_complete else 300.0
                 incoming = await asyncio.wait_for(client.websocket.recv(), timeout=timeout)
-                if incoming is None:
+                if incoming is None or not self._realm_active(client):
                     break
 
                 if isinstance(incoming, bytes):
@@ -702,6 +836,8 @@ class IPCServer:
         request: IncomingRequest,
     ) -> bool:
         """Validate auth.hello request and emit explicit auth negotiation result."""
+        if not self._realm_active(client):
+            return False
         params = request.params
         client_name = params.get("client_name")
         client_pid = params.get("client_pid")
@@ -749,7 +885,9 @@ class IPCServer:
         auth_method = "bootstrap"
 
         if isinstance(rotation_token_param, str) and rotation_token_param:
-            consumed_client = self._consume_rotation_token(rotation_token_param)
+            consumed_client = self._consume_rotation_token(
+                rotation_token_param, realm=client.auth_realm, generation=client.pairing_generation,
+            )
             if consumed_client is not None:
                 token_valid = True
                 auth_method = "rotation"
@@ -763,7 +901,8 @@ class IPCServer:
                     ).to_bytes()
                 )
                 return False
-            if hmac.compare_digest(auth_token.encode("utf-8"), self._auth_token.encode("utf-8")):
+            expected = self._pairing_token if client.auth_realm == "pairing" else self._auth_token
+            if expected and hmac.compare_digest(auth_token.encode("utf-8"), expected.encode("utf-8")):
                 token_valid = True
 
         if not token_valid:
@@ -776,13 +915,16 @@ class IPCServer:
             return False
 
         # Auth succeeded — issue a fresh rotation token for reconnect.
-        new_rotation_token = self._generate_rotation_token(client_id)
+        new_rotation_token = self._generate_rotation_token(
+            client_id, realm=client.auth_realm, generation=client.pairing_generation,
+        )
 
         await client.send(
             ResultMessage.create(
                 request.id,
                 self._build_auth_success_payload(
-                    rotation_token=new_rotation_token
+                    rotation_token=new_rotation_token,
+                    local_owner=client.auth_realm == "local" and client.peer_is_loopback,
                 ),
             ).to_bytes()
         )
@@ -793,8 +935,8 @@ class IPCServer:
             client_pid,
             auth_method,
         )
-        return True
-    
+        return self._realm_active(client)
+
     async def _handle_message(
         self,
         client_id: str,
@@ -826,6 +968,10 @@ class IPCServer:
             )
             logger.debug(f"Received request from {client_id}: method={request.method}")
             
+            if request.method.startswith("pairing.") and not client.is_local_owner:
+                await client.send(reason_error(request.id, "owner_auth_required",
+                                               "Pairing is managed in the local Mac app.").to_bytes())
+                return
             # Find handler
             handler = self._handlers.get(request.method)
             

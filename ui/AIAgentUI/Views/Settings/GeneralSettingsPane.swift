@@ -233,11 +233,11 @@ struct GeneralSettingsPane: View {
     #if os(macOS)
     private var pairingSection: some View {
         let launcher = appState.backendLauncher
-        let token = launcher.pairingAuthToken ?? launcher.authToken ?? "—"
+        let token = launcher.pairingAuthToken ?? "—"
         return SettingsGroup(
             title: "iOS Pairing (Tailscale)",
             note: launcher.tailscaleEndpointURL == nil
-                ? "Install Tailscale on this Mac and sign in. The backend is bound to 0.0.0.0 and will accept Tailscale connections automatically."
+                ? "Install Tailscale on this Mac and sign in. Remote access requires pairing to be enabled."
                 : "Use the endpoint URL and token in the iPhone app. The MagicDNS hostname is preferred because it stays stable when the Tailscale IP changes."
         ) {
             if let endpoint = launcher.tailscaleEndpointURL {

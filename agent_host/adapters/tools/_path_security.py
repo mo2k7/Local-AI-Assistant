@@ -30,7 +30,7 @@ ALWAYS_BLOCKED_HOME_ENTRIES: Final = (
     "Library", ".local/share/ai-agent",
 )
 SEALED_STORE_NAMES: Final = (
-    "shell", "permissions", "rules", "folders", "receipts", "privacy", "owner_auth",
+    "shell", "permissions", "rules", "folders", "receipts", "privacy", "owner_auth", "pairing",
     # Keep the original flat names denied too, including damaged/quarantined copies.
     "permissions.bin", "rules.bin", "folders.bin", "privacy.bin",
     "owner_auth.bin", "owner_auth.reset", "folders.fresh",

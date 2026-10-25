@@ -54,7 +54,7 @@ from agent_host.cli_output import print_error, print_info, print_success
 from agent_host.composition import (
     _build_async_plugins, _build_strict_tool_executor, build_blocked_paths, build_owner_auth_verifier,
 )
-from agent_host.secret_handoff import consume_api_key_from_stdin
+from agent_host.secret_handoff import LaunchSecrets, consume_api_key_from_stdin, consume_launch_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -207,6 +207,7 @@ async def run_server(
     host: str = "127.0.0.1",
     port: int = 8765,
     verbose: bool = False,
+    launch_secrets: LaunchSecrets | None = None,
 ) -> int:
     """Run the IPC server for SwiftUI frontend communication.
     
@@ -374,18 +375,13 @@ async def run_server(
         logger.error("Embedding service initialization failed: %s", e)
         return EXIT_CONFIG_ERROR
 
-    ipc_auth_token = os.environ.get("AI_AGENT_IPC_AUTH_TOKEN", "").strip()
+    # App-managed launches use their private stdin credential. Explicit CLI/test
+    # clients retain the process-owned env path; it never overrides the app token.
+    ipc_auth_token = (launch_secrets.ipc_token if launch_secrets else
+                      os.environ.get("AI_AGENT_IPC_AUTH_TOKEN", "").strip())
     if not ipc_auth_token:
-        if os.environ.get("PYTEST_CURRENT_TEST"):
-            ipc_auth_token = "test-ipc-auth-token"
-            logger.warning(
-                "AI_AGENT_IPC_AUTH_TOKEN missing under pytest; using deterministic test token."
-            )
-        else:
-            logger.error(
-                "Missing required AI_AGENT_IPC_AUTH_TOKEN. Refusing to start unauthenticated IPC server."
-            )
-            return EXIT_CONFIG_ERROR
+        logger.error("Missing private IPC credential. Refusing to start unauthenticated IPC server.")
+        return EXIT_CONFIG_ERROR
 
     # Create IPC server
     server_max_clients = max(1, _safe_env_int("AI_AGENT_IPC_MAX_CLIENTS", 128))
@@ -1018,7 +1014,9 @@ def main(args: list[str] | None = None) -> int:
         Exit code (0 for success, non-zero for errors).
     """
     # A key handed over by the Mac app (stdin) must be in place before .env.
-    consume_api_key_from_stdin()
+    launch_secrets = consume_launch_secrets()
+    if launch_secrets is None:
+        consume_api_key_from_stdin()
     # A-17: the pinned install .env supplies non-security keys only.
     load_dotenv()
     
@@ -1052,6 +1050,7 @@ def main(args: list[str] | None = None) -> int:
                 host=parsed_args.host,
                 port=parsed_args.port,
                 verbose=parsed_args.verbose,
+                launch_secrets=launch_secrets,
             )
         )
     
