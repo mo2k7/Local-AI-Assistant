@@ -32,8 +32,30 @@ enum ShellOutputSelector {
             return Selection(text: String(decoding: bytes[..<end], as: UTF8.self), hasGaps: true,
                              omittedBytes: bytes.count - end)
         }
-        if state.used + state.gaps * state.markerCost > cap {
-            let perLine = (cap - state.gaps * state.markerCost) / max(1, state.selected.count)
+        // Preserve bounded diagnostic/context space before clipping long head/tail
+        // lines. Ordered contexts avoid source-sized selection metadata.
+        let reserveLimit = max(0, cap - state.gaps * state.markerCost - state.selected.count) / 2
+        var reserve = 0
+        var lastContext = -1
+        eachLine(bytes) { i, range in
+            guard reserve < reserveLimit, range.count >= 5 else { return }
+            let line = String(decoding: bytes[range], as: UTF8.self)
+            let nsRange = NSRange(line.startIndex..<line.endIndex, in: line)
+            let isError = error.firstMatch(in: line, range: nsRange) != nil
+            let diagnostic = isError || (warning.firstMatch(in: line, range: nsRange) == nil
+                && location.firstMatch(in: line, range: nsRange) != nil)
+            guard diagnostic else { return }
+            let added = contextLines(bytes, index: i, range: range).filter {
+                $0.0 > lastContext && state.selected[$0.0] == nil
+            }
+            if !added.isEmpty {
+                reserve = min(reserveLimit, reserve + added.reduce(0) { $0 + $1.1.count }
+                    + 2 * state.markerCost)
+            }
+            lastContext = min(n - 1, i + 2)
+        }
+        if state.used + state.gaps * state.markerCost + reserve > cap {
+            let perLine = (cap - state.gaps * state.markerCost - reserve) / max(1, state.selected.count)
             state.used = 0
             for (i, range) in state.selected {
                 let clipped = clip(bytes, range: range, cap: perLine)

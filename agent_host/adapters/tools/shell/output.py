@@ -52,7 +52,8 @@ def _gap(first: int, last: int) -> str:
 def select_for_model(text: str, cap: int = DEFAULT_OUTPUT_LIMIT) -> SelectedOutput:
     """Select only AFTER redaction and section filtering. Counts LF-delimited lines.
 
-    Head/tail have first claim, errors with two context lines next, warnings last.
+    Head/tail remain present; bounded error/context space is reserved before clipping
+    long mandatory lines. Errors get their context next, warnings last.
     Oversized mandatory lines are clipped individually. For a budget too small even
     for one character per mandatory line plus gap markers, only a prefix can fit.
     ``omitted_ranges`` describes completely omitted lines, not partial-line clipping.
@@ -75,8 +76,25 @@ def select_for_model(text: str, cap: int = DEFAULT_OUTPUT_LIMIT) -> SelectedOutp
         return SelectedOutput(prefix, ranges)
     selected = {i: lines[i] for i in mandatory}
     used = sum(map(len, selected.values()))
-    if used + gaps * marker_cost > cap:
-        per_line = (cap - gaps * marker_cost) // len(mandatory)
+    # Long head/tail lines must not consume the diagnostics' entire budget.
+    # Reserve bounded space for non-overlapping error contexts before clipping
+    # mandatory lines. No source-sized index set is needed; contexts arrive in order.
+    reserve = 0
+    reserve_limit = max(0, cap - gaps * marker_cost - len(mandatory)) // 2
+    last_context = -1
+    for i, line in enumerate(lines):
+        if reserve >= reserve_limit:
+            break
+        error = _ERROR.search(line) is not None
+        diagnostic = error or (_WARNING.search(line) is None and _LOCATION.match(line) is not None)
+        if diagnostic:
+            new = [j for j in range(max(0, i - 2, last_context + 1), min(n, i + 3))
+                   if j not in selected]
+            if new:
+                reserve = min(reserve_limit, reserve + sum(len(lines[j]) for j in new) + 2 * marker_cost)
+            last_context = min(n - 1, i + 2)
+    if used + gaps * marker_cost + reserve > cap:
+        per_line = (cap - gaps * marker_cost - reserve) // len(mandatory)
         selected = {i: cap_output(lines[i], per_line) for i in mandatory}
         # Even a tiny per-line budget must not join distinct source lines.
         selected = {i: (s[:-1] + "\n" if lines[i].endswith("\n") and not s.endswith("\n")

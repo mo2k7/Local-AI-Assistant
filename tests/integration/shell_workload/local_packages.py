@@ -25,23 +25,24 @@ def wheel_bytes(name: str, message: str) -> bytes:
     return buffer.getvalue()
 
 
-def make_local_packages(directory: Path) -> Path:
+def make_local_packages(directory: Path, *, prefix: str = "codex") -> Path:
     """A wheel plus an sdist: pip reuses built wheels, not arbitrary --find-links wheels.
 
     The sdist's PEP517 backend needs only stdlib and zero build dependencies. Its wheel
     cache hit proves persistence; the companion wheel proves plain offline installation.
     """
+    wheel_name, cache_name = f"{prefix}_wheel_probe", f"{prefix}_cache_probe"
     wheelhouse = directory / "wheelhouse"
     wheelhouse.mkdir(parents=True)
-    wheelhouse.joinpath("codex_wheel_probe-1.0-py3-none-any.whl").write_bytes(
-        wheel_bytes("codex_wheel_probe", "offline wheel CLI works"))
-    payload = wheel_bytes("codex_cache_probe", "cached wheel CLI works")
+    wheelhouse.joinpath(f"{wheel_name}-1.0-py3-none-any.whl").write_bytes(
+        wheel_bytes(wheel_name, "offline wheel CLI works"))
+    payload = wheel_bytes(cache_name, "cached wheel CLI works")
     backend = textwrap.dedent(f"""\
         from pathlib import Path
 
         def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
             print("BUILDING_LOCAL_CACHE_PROBE")
-            name = "codex_cache_probe-1.0-py3-none-any.whl"
+            name = "{cache_name}-1.0-py3-none-any.whl"
             Path(wheel_directory, name).write_bytes({payload!r})
             return name
 
@@ -52,12 +53,12 @@ def make_local_packages(directory: Path) -> Path:
         "pyproject.toml": '[build-system]\nrequires = []\nbuild-backend = "backend"\n'
                           'backend-path = ["."]\n',
         "backend.py": backend,
-        "PKG-INFO": "Metadata-Version: 2.1\nName: codex-cache-probe\nVersion: 1.0\n",
+        "PKG-INFO": f"Metadata-Version: 2.1\nName: {cache_name.replace('_', '-')}\nVersion: 1.0\n",
     }
-    with tarfile.open(wheelhouse / "codex_cache_probe-1.0.tar.gz", "w:gz") as archive:
+    with tarfile.open(wheelhouse / f"{cache_name}-1.0.tar.gz", "w:gz") as archive:
         for name, text in sources.items():
             data = text.encode()
-            member = tarfile.TarInfo(f"codex_cache_probe-1.0/{name}")
+            member = tarfile.TarInfo(f"{cache_name}-1.0/{name}")
             member.size = len(data)
             member.mode = 0o644
             archive.addfile(member, io.BytesIO(data))

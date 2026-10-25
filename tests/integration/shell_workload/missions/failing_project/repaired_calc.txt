@@ -1,0 +1,9 @@
+"""Candidate repair reviewed and copied by files.propose/files.apply."""
+
+
+def add(a, b):
+    return a + b
+
+
+def multiply(a, b):
+    return a * b

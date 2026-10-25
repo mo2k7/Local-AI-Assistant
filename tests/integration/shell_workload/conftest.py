@@ -55,6 +55,17 @@ class World:
     metrics: dict[str, Any] = field(default_factory=dict)
     capabilities: list[str] = field(default_factory=lambda: ["shell"])
 
+    def restart_backend(self) -> None:
+        # Per-test autouse fixtures replace token/key settings after this package
+        # fixture starts. Reuse this world's stable identity when reconstructing
+        # the server, just as a real restart reuses its persisted token and key.
+        with pytest.MonkeyPatch.context() as identity:
+            identity.setenv("AI_AGENT_IPC_AUTH_TOKEN", TOKEN)
+            identity.setenv("AI_AGENT_IPC_RATE_LIMIT", "100000")
+            identity.setenv("AI_AGENT_ENV", "")
+            identity.setattr("agent_host.memory.keychain._load_from_keychain", lambda: b"w" * 32)
+            self.backend.restart()
+
     def record(self, section: str, key: str, value: Any) -> None:
         """A measured number or observation for the evidence report."""
         self.metrics.setdefault(section, {})[key] = value

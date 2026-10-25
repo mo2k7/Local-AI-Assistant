@@ -47,6 +47,7 @@ def call(**args: Any) -> Reply:
 class ToolCallRecord:
     args: dict[str, Any]
     t_call: float  # when the model's function call left the model (perf_counter)
+    tool_name: str = "shell"
     t_response: float | None = None  # when its function response reached the model
     response: dict[str, Any] | None = None
 
@@ -95,7 +96,7 @@ class ScriptedModel:
         reply = item(last) if callable(item) else item
         if "function_call" in reply:
             record = ToolCallRecord(args=dict(reply["function_call"]["args"]),
-                                    t_call=time.perf_counter())
+                                    t_call=time.perf_counter(), tool_name=reply["function_call"]["name"])
             with cls.lock:
                 cls.records.append(record)
                 cls._open.append(record)
@@ -110,13 +111,14 @@ class ScriptedModel:
         fresh = []
         for part in (contents[-1].parts or []) if contents else []:
             fr = getattr(part, "function_response", None)
-            if fr is not None and fr.name == "shell":
-                fresh.append(dict(fr.response or {}))
+            if fr is not None:
+                fresh.append((fr.name, dict(fr.response or {})))
         cls = type(self)
         with cls.lock:
-            for response in fresh:
-                if cls._open:
-                    record = cls._open.pop(0)
+            for name, response in fresh:
+                index = next((i for i, record in enumerate(cls._open) if record.tool_name == name), None)
+                if index is not None:
+                    record = cls._open.pop(index)
                     record.response, record.t_response = response, now
         return self._next()
 
@@ -195,6 +197,19 @@ class Backend:
             except Exception:
                 pass
         self._thread.join(timeout=20.0)
+
+    def restart(self) -> None:
+        """Stop the real server, then rebuild its composition on the same persisted state."""
+        self.stop()
+        assert not self._thread.is_alive(), "old backend did not stop"
+        assert self.error is None, f"old backend failed: {self.error!r}"
+        assert self.exit_code == 0, f"old backend exited with {self.exit_code}"
+        self.loop = None
+        self.exit_code = None
+        self._holder.latest = None
+        self._thread = threading.Thread(target=self._main, name="shell-workload-backend",
+                                        daemon=True)
+        self.start()
 
     # Internals the assertions read (never mutated by the suite).
     @property

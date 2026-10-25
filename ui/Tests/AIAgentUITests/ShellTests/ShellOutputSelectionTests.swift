@@ -4,6 +4,15 @@ import Testing
 @testable import AIAgentApp
 
 @Suite struct ShellOutputSelectionTests {
+    @Test func longHeadAndTailCannotStarveDiagnosticContext() {
+        var lines = (0..<1_000).map { "progress \($0): " + String(repeating: ".", count: 230) + "\n" }
+        for i in [400, 403] { lines[i] = "broken.c:\(i):5: error: missing_symbol_\(i)\n" }
+        let selected = ShellOutputSelector.select(lines.joined(), byteCap: 30_000)
+        #expect(selected.text.utf8.count <= 30_000)
+        #expect(selected.text.contains("progress 0:") && selected.text.contains("progress 999:"))
+        for i in [400, 403] { #expect(selected.text.contains(lines[(i - 2)...(i + 2)].joined())) }
+    }
+
     @Test func errorsBeyondTheDrawerCapSurviveTheWireBudget() throws {
         var lines = (1...50_000).map { "building object \($0) " + String(repeating: "x", count: 80) + "\n" }
         for i in [4_000, 25_000, 45_000] { lines[i - 1] = "src/part\(i).c:17:3: error: missing declaration\n" }

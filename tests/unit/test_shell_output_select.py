@@ -88,3 +88,14 @@ def test_errors_at_head_tail_boundaries_keep_their_context() -> None:
     selected = select_for_model("".join(lines), 10_000)
     for i in (39, 4_880):
         assert "".join(lines[i - 2:i + 3]) in selected.text
+
+
+def test_long_head_and_tail_cannot_starve_buried_diagnostic_context() -> None:
+    lines = [f"progress {i}: " + "." * 230 + "\n" for i in range(1000)]
+    for index in (400, 403):
+        lines[index] = f"broken.c:{index}:5: error: missing_symbol_{index}\n"
+    selected = select_for_model("".join(lines), 30_000)
+    assert len(selected.text) <= 30_000
+    assert "progress 0:" in selected.text and "progress 999:" in selected.text
+    for index in (400, 403):
+        assert "".join(lines[index - 2:index + 3]) in selected.text

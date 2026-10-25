@@ -404,10 +404,24 @@ Each mission is a scripted multi-step session through the real backend ↔ real 
 7. **Resilience:** backend restart and app disconnect mid-run → honest outcome, then the session
    continues in the right cwd.
 
-- [ ] **Step 1:** Write missions 1–7 (each a test function); run; they fail where features are missing.
-- [ ] **Step 2:** Make them green (fix bugs found — failing unit test first — in the owning module).
-- [ ] **Step 3:** Run the whole suite 3× in a row green; record p50/p95 per mission in
+- [x] **Step 1:** Write missions 1–7 (each a test function); run; they fail where features are missing.
+- [x] **Step 2:** Make them green (fix bugs found — failing unit test first — in the owning module).
+- [x] **Step 3:** Run the whole suite 3× in a row green; record p50/p95 per mission in
   `complex-missions.md` via the report script. Commit.
+
+Task 12 evidence: `codex-evidence/complex-missions.md` records three consecutive
+whole-workload runs, **74 passed / zero failed / zero skipped each**, with zero
+leftover processes and no refused app RPCs. The seven missions first reported six
+failures and one pass. Focused Python and Swift regressions reproduced long
+head/tail lines starving compiler-error context; both selectors now reserve a
+bounded diagnostic budget. All 19 Python selector checks, both driver/report
+checks, and all seven native selector tests pass; mypy and Ruff are clean.
+Driver repairs deliver files-tool proposal responses, respect the existing
+stop-after-apply policy, and restart the real backend with the fixture's stable
+token/key. No production approval, classifier or read-only rule was loosened.
+Mission timings exclude fixture setup and include chat cleanup. Raw failure/green
+logs and all three runs' JSON metrics are retained in the task's ignored scratch
+folder (`task12-*`); the generated report retains the portable evidence.
 
 ## Phase 6 — Owner decisions
 
