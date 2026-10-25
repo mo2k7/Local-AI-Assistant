@@ -39,6 +39,8 @@ def test_audit_parent_shared_blocks_log_and_rotations_only(tmp_path):
     blocked = build_blocked_set(home=home, audit_log_path=home / "audit.log")
     assert blocked.match(str(home / "audit.log"))
     assert blocked.match(str(home / "audit.1761.jsonl"))
+    assert blocked.match(str(home / "audit.1000011-abcd.20261025_120000-fixture.jsonl"))
+    assert blocked.match(str(home / "audit.fixture.pending"))
     assert blocked.match(str(home / "auditor.txt")) is None
 
 

@@ -27,9 +27,10 @@ def test_existing_keys_are_byte_identical(store):
 
 def test_each_purpose_key_is_distinct_and_not_master(store):
     purposes = get_args(KeyPurpose)
-    assert len(purposes) == 9 and "notes-library" in purposes
+    assert len(purposes) == 11
+    assert {"notes-library", "audit-log", "audit-chain"} <= set(purposes)
     keys = {store.purpose_key(purpose) for purpose in purposes}
-    assert len(keys) == 9 and MASTER not in keys
+    assert len(keys) == 11 and MASTER not in keys
     for purpose in purposes:
         assert store.purpose_key(purpose) == hmac.new(
             MASTER, f"{purpose}-key:v1".encode("ascii"), hashlib.sha256,

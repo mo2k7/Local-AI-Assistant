@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import importlib
 import logging
 import os
@@ -46,6 +45,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_host.adapters.tools.shell.allow_store import _normalize
+from agent_host.contracts.types.audit import audit_digest
 from agent_host.adapters.tools.shell.classifier import (
     NETWORK_CARD_TEXT,
     CommandAssessment,
@@ -183,7 +183,7 @@ _SOURCE = "shell"
 
 
 def _sha256(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return audit_digest(text.encode("utf-8", errors="surrogatepass"))
 
 
 def _minutes(seconds: int) -> str:

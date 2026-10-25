@@ -6,6 +6,7 @@ real Swift engine (sandbox-exec). Only the model and the owner are scripted.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -122,6 +123,7 @@ def test_sensitive_paths_never_reach_the_model(world, history, chat) -> None:
     assert leaked(world.model_texts(), SECRETS) == []
     audit = Path(world.backend.config.audit_log_path).read_text()
     assert leaked([audit], SECRETS) == []
+    assert leaked([json.dumps(world.backend.audit_events(event=None))], SECRETS) == []
 
 
 def test_git_writes_get_the_right_card(world, history, chat) -> None:

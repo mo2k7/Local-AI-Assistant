@@ -22,7 +22,9 @@ def test_log_event_redacts_sensitive_payloads(tmp_path: Path) -> None:
         },
     )
 
-    event = json.loads(log_path.read_text(encoding="utf-8").strip())
+    envelope = json.loads(log_path.read_text(encoding="utf-8").strip())
+    assert envelope["format"] == "audit-sealed-v2" and "data" not in envelope
+    [event] = logger.read_events()
     assert event["data"]["api_key"] == "[REDACTED]"
     assert event["data"]["prompt"] == "Bearer [REDACTED]"
     assert event["data"]["safe"] == "ok"

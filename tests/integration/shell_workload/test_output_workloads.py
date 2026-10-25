@@ -211,6 +211,7 @@ def test_secrets_never_reach_model_audit_or_drawer(world, outdir, chat) -> None:
     # the audit log holds hashes and counts only
     audit = Path(world.backend.config.audit_log_path).read_text()
     assert leaked([audit], raw) == []
+    assert leaked([json.dumps(world.backend.audit_events(event=None))], raw) == []
     assert "REDACTED" in texts[1] and "[REDACTED:" in texts[4]
     world.record("secrets", "fake_secrets_checked", len(raw))
     world.record("secrets", "commands", len(turns))
