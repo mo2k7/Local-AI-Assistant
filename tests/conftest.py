@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import json
 import os
+import pwd
 import sys
 from pathlib import Path
 
@@ -77,6 +80,10 @@ def guarded_file_digests(root: Path = REPO_ROOT) -> dict[str, str]:
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
+    # Python 3.13 otherwise lets pytest-asyncio's policy snapshot create an
+    # unused default loop, which AnyIO later replaces without owning its cleanup.
+    # Each test runner must create and close its own loop instead.
+    asyncio.set_event_loop(None)
     session.config.stash[_GUARDED_DIGESTS_KEY] = guarded_file_digests()
 
 
@@ -114,6 +121,44 @@ def isolate_writable_state(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) ->
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
 
     state_dir = tmp_path_factory.mktemp("isolated-state")
+    # Native frameworks must use the same throwaway home as parser processes.
+    # The production worker allowlist preserves these explicit isolation settings.
+    from agent_host.adapters.tools.files import process as file_process
+    from agent_host.adapters.tools.browse_web import render as browser_render
+
+    native_home = state_dir / "native-home"
+    native_home.mkdir()
+    monkeypatch.setenv("CFFIXED_USER_HOME", str(native_home))
+    monkeypatch.setenv("__CFPREFERENCES_AVOID_DAEMON", "1")
+    owner_home = pwd.getpwuid(os.getuid()).pw_dir
+    # realpath of the allowed interpreter needs metadata for its ancestors,
+    # but no directory listing or file contents outside the worktree.
+    ancestors = " ".join(f"(literal {json.dumps(str(p))})" for p in REPO_ROOT.parents)
+    native_home_guard = (
+        f'(deny file* (subpath {json.dumps(owner_home)}))'
+        f'(allow file-read* (subpath {json.dumps(str(REPO_ROOT))}))'
+        f'(allow file-read-metadata {ancestors})'
+        '(deny mach-lookup (global-name "com.apple.securityd"))'
+    )
+    monkeypatch.setattr(
+        file_process, "_NO_NETWORK_PROFILE",
+        '(version 1)(allow default)(deny network*)' + native_home_guard,
+    )
+    original_browser_launcher = browser_render._sandbox_launcher
+
+    def isolated_browser_launcher(directory: Path, executable: str, port: int) -> Path:
+        launcher = original_browser_launcher(directory, executable, port)
+        profile = directory / "network.sb"
+        # Keep the real proxy-only network sandbox and add test-only native home
+        # containment before any browser process can start, even on regression.
+        profile.write_text(
+            profile.read_text() + native_home_guard
+            + '(deny mach-lookup (global-name "com.apple.cfprefsd.agent"))'
+            + '(deny mach-lookup (global-name "com.apple.cfprefsd.daemon"))\n'
+        )
+        return launcher
+
+    monkeypatch.setattr(browser_render, "_sandbox_launcher", isolated_browser_launcher)
     monkeypatch.setattr(
         "agent_host.adapters.tools.files.operation_engine.FileOperationEngine._trash_directory",
         staticmethod(lambda: state_dir / "Trash"),

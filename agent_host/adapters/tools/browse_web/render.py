@@ -241,7 +241,10 @@ async def render_page(
                     environment = {
                         key: value
                         for key, value in os.environ.items()
-                        if key in {"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "USER", "LOGNAME"}
+                        if key in {
+                            "PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "USER", "LOGNAME",
+                            "CFFIXED_USER_HOME", "__CFPREFERENCES_AVOID_DAEMON",
+                        }
                     }
                     browser = await driver.webkit.launch(
                         headless=True,

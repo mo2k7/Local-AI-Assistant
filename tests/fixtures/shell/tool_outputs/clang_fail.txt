@@ -1,0 +1,4 @@
+example.c:1:25: error: use of undeclared identifier 'missing_symbol'
+    1 | int main(void) { return missing_symbol; }
+      |                         ^~~~~~~~~~~~~~
+1 error generated.

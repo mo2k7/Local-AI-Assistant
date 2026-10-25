@@ -90,15 +90,25 @@ final class AXTestWindow {
 
     /// This window's AX element, found by title among the test process's windows.
     func axWindow() -> AXUIElement? {
-        let app = AXUIElementCreateApplication(getpid())
-        var raw: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &raw) == .success,
-              let windows = raw as? [AXUIElement] else { return nil }
-        return windows.first { element in
-            var t: CFTypeRef?
-            AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &t)
-            return (t as? String) == title
-        }
+        // Cold SwiftPM/AppKit accessibility registration can take several seconds.
+        // Pump only this test process's run loop until AX exposes the real fixture;
+        // never activate it or substitute a fake element. Assertions retain their
+        // original traversal budgets after this bounded fixture-readiness wait.
+        let deadline = Date().addingTimeInterval(15)
+        repeat {
+            let app = AXUIElementCreateApplication(getpid())
+            var raw: CFTypeRef?
+            if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &raw) == .success,
+               let windows = raw as? [AXUIElement] {
+                if let found = windows.first(where: { element in
+                    var t: CFTypeRef?
+                    AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &t)
+                    return (t as? String) == title
+                }) { return found }
+            }
+            _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        } while Date() < deadline
+        return nil
     }
 
     func close() { window.orderOut(nil); window.close() }
@@ -289,9 +299,12 @@ struct AXElementMapTests {
         let beta = try #require(map.elements.first { $0.label == "Beta" })
         let betaAX = try #require(registry.resolve(beta.id))
         #expect(axString(betaAX, "AXTitle") == "Beta")
-        // The single-element read (for the executor's pre-check and `after`)
-        // describes an element exactly as the map did.
-        #expect(AXElementMapBuilder.describe(betaAX, id: beta.id) == beta)
+        // A single-element read has the same observed fields. Ancestry comes
+        // only from the full traversal; a fresh read must not invent or copy it.
+        #expect(!beta.ancestry.isEmpty)
+        var singleElement = beta
+        singleElement.ancestry = []
+        #expect(AXElementMapBuilder.describe(betaAX, id: beta.id) == singleElement)
         #expect(registry.resolve(0) == nil)
         #expect(registry.resolve(map.elements.count + 1) == nil)
 

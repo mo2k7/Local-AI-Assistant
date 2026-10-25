@@ -1,0 +1,25 @@
+   Compiling fixture v0.1.0 (/fixture/cargo_test_fail)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.51s
+     Running unittests src/lib.rs (target/debug/deps/fixture-ac38c31a377ce53e)
+
+running 2 tests
+test tests::correct ... ok
+test tests::wrong ... FAILED
+
+failures:
+
+---- tests::wrong stdout ----
+
+thread 'tests::wrong' (15770166) panicked at src/lib.rs:6:18:
+assertion `left == right` failed
+  left: 2
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::wrong
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`

@@ -24,6 +24,7 @@ charset-normalizer = "^3.5.2"
 trafilatura = "^2.3.1"
 playwright = "^1.64.1"
 httpx = ">=0.28.1,<0.29"
+regex = "2026.9.29"
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^9.0.2"
@@ -50,3 +51,9 @@ follow_imports = "skip"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-v --cov=agent_host --cov-report=term-missing"
+# An unsupported monitoring configuration must stop before coverage changes engines.
+filterwarnings = ["error:Can't use core=sysmon:coverage.exceptions.CoverageWarning"]
+
+[tool.coverage.run]
+# Python 3.13 line coverage with lower overhead for the unchanged replay timing budget.
+core = "sysmon"

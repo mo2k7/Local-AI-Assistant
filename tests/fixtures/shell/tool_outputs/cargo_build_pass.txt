@@ -1,0 +1,2 @@
+   Compiling fixture v0.1.0 (/fixture/cargo_build_pass)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.20s

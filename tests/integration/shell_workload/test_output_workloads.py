@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import json
 import random
+import shlex
+import sys
 import time
 from pathlib import Path
 
 import pytest
 
-from tests.integration.shell_workload.workload import leaked, run_one
+from tests.integration.shell_workload.workload import call, leaked, run_one
 from tests.unit.shell_perf_workload import mixed_output
 
 pytestmark = pytest.mark.e2e_shell
@@ -51,9 +53,10 @@ def test_ten_megabytes_of_mixed_ansi_output(world, outdir, chat) -> None:
     response = turn.response
     assert turn.cards == [] and response["exit_code"] == 0
     output = response["output"]
-    assert len(output) <= MODEL_LIMIT and "chars omitted]…" in output
-    assert response["truncated_bytes"] > 8_000_000  # past the engine's 1 MB capture cap
-    assert response["output_truncated_bytes"] > 8_000_000
+    assert len(output) <= MODEL_LIMIT and " omitted] …" in output
+    assert response.get("truncated_bytes", 0) == 0  # raw model capture fits; drawer rolls
+    assert response.get("output_truncated_bytes", 0) == 0  # model capture is independent
+    assert response["output_omitted_bytes"] > 1_000_000
     assert "\x1b" not in output and "\x07" not in output  # control sequences stripped
     # The drawer rolls (84d): every byte is counted, the newest 1 MiB is held after one
     # marker line, and both the held text and what is drawn end at the real end.
@@ -89,10 +92,11 @@ def test_one_300_kb_line(world, outdir, chat) -> None:
     turn = run_one(world.app, chat, "cat bundle.min.js")
     output = turn.response["output"]
     assert turn.response["exit_code"] == 0
-    # Ruling 82c (second addendum): one line longer than the model budget (64 KiB head +
-    # 192 KiB tail) is a partial line at both cut edges, so it is dropped whole and only
-    # the omitted-bytes marker reaches the model; nothing is cut inside a line.
-    assert output.strip() == "[… 300001 bytes omitted …]", output[:200]
+    # Task 6 retains this whole raw line within the 32 MiB budget, redacts it before
+    # selection, then bounds the model's view. Both ends remain available.
+    assert len(output) <= MODEL_LIMIT
+    assert output.startswith(line[:1000]) and output.rstrip().endswith(line[-1000:])
+    assert turn.response.get("output_truncated_bytes", 0) == 0
     drawer = _drawer(world, turn)
     # output_bytes is the total received (84d); under 1 MiB nothing rolls away
     assert drawer["output_bytes"] <= 300_002 and drawer["dropped_bytes"] == 0
@@ -226,3 +230,94 @@ def test_secret_mixed_output_at_scale(world, outdir, chat) -> None:
         assert marker not in out
     assert "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" not in out
     world.record("secrets", "1MB_mixed_round_trip_s", round(elapsed, 3))
+
+
+def test_password_prompt_after_capture_cap_refuses_without_timeout(world, outdir) -> None:
+    """Timing is measured in this sequential real-engine suite, not concurrent Swift tests."""
+    script = outdir / "prompt-after-cap.py"
+    script.write_text(
+        'import sys\n'
+        'sys.stdout.write("noise line\\n" * 110000 + "Password: ")\n'
+        'sys.stdout.flush()\n'
+        'sys.stdin.readline()\n'
+    )
+    chat = world.app.new_chat()
+    run_one(world.app, chat, f"cd {outdir}")
+    turn = run_one(world.app, chat, "python3 prompt-after-cap.py", timeout_s=3,
+                   owner=[("once", False)])
+    result = turn.response
+    assert result.get("refused") == "Interactive prompt detected"
+    assert result["timed_out"] is False
+    assert result["duration_ms"] < 2_000
+
+
+def test_large_build_log_keeps_buried_errors(world, outdir, chat) -> None:
+    lines = [f"building object {i:06d} " + "x" * 80 + "\n" for i in range(200_000)]
+    for i in (25_000, 100_000, 170_000):
+        lines[i] = f"src/part{i}.c:17:3: error: missing declaration\n"
+    (outdir / "large-build.log").write_text("".join(lines))
+    turn = run_one(world.app, chat, "cat large-build.log", timeout=90)
+    output = turn.response["output"]
+    assert turn.response["exit_code"] == 0
+    for i in (25_000, 100_000, 170_000):
+        assert lines[i].strip() in output
+    assert output.startswith("".join(lines[:40]))
+    assert output.endswith("".join(lines[-120:]))
+    assert len(output) <= MODEL_LIMIT
+    assert turn.response.get("output_truncated_bytes", 0) == 0
+    assert turn.response["output_omitted_bytes"] > 15_000_000
+    assert turn.dones[-1]["output_has_gaps"] is True
+    assert len(turn.dones[-1]["output"].encode()) <= 4_000_000
+    world.record("large_output", "20MB_errors_round_trip_ms",
+                 round(turn.records[-1].round_trip_ms, 1))
+
+
+def test_real_pytest_failure_has_structured_diagnostic(world) -> None:
+    project = world.fresh_dir("structured-pytest")
+    (project / "pytest.ini").write_text("[pytest]\n")
+    (project / "test_example.py").write_text(
+        "def test_correct():\n    assert 1 + 1 == 2\n\n"
+        "def test_wrong():\n    assert 1 + 1 == 3\n")
+    chat = world.app.new_chat()
+    assert run_one(world.app, chat, f"cd {shlex.quote(str(project))}").response["ok"]
+    command = ("PYTHONDONTWRITEBYTECODE=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 "
+               f"{shlex.quote(sys.executable)} -m pytest -q --color=no -c pytest.ini")
+    turn = run_one(world.app, chat, command, owner=[("once", False)])
+    result = turn.response
+    assert result["exit_code"] == 1 and result["ok"] is False
+    structured = result["structured"]
+    assert (structured["kind"], structured["passed"], structured["failed"]) == ("pytest", 1, 1)
+    assert structured["errors"] == [{
+        "file": "test_example.py", "line": 5, "column": None,
+        "message": "test_wrong: assert (1 + 1) == 3",
+    }]
+
+
+def test_batch_and_saved_output_paging_through_real_engine(world) -> None:
+    project = world.fresh_dir("batch-output")
+    lines = [f"saved line {i:05d} " + "x" * 45 + "\n" for i in range(6000)]
+    (project / "log.txt").write_text("".join(lines))
+    chat = world.app.new_chat()
+    assert run_one(world.app, chat, f"cd {shlex.quote(str(project))}").response["ok"]
+    commands = ["pwd", "ls", "wc -l log.txt", "head -n 2 log.txt", "tail -n 2 log.txt", "cat log.txt"]
+    batch = world.app.turn(chat, [call(action="run_many", commands=commands)])
+    assert batch.cards == [] and batch.response["ok"] is True
+    assert len(batch.runs) == 6
+    results = batch.response["results"]
+    assert [r["run_id"] for r in results] == [r["run_id"] for r in batch.runs]
+    assert all(r["exit_code"] == 0 for r in results)
+    assert lines[3000] not in results[-1]["output"]
+    page = world.app.turn(chat, [call(action="output", run_id=results[-1]["run_id"],
+                                     offset_line=3000, max_lines=3)])
+    assert page.cards == [] and page.runs == []
+    assert page.response["output"] == "".join(lines[3000:3003])
+    assert page.response["total_lines"] == 6000
+    world.record("batch_output", "six_commands_round_trip_ms", round(batch.records[-1].round_trip_ms, 1))
+
+
+def test_invalid_batch_does_not_echo_command_text_into_backend_log(world, caplog) -> None:
+    secret = "PRIVATE_UNPATTERNED_BATCH_ARGUMENT"
+    turn = world.app.turn(world.app.new_chat(), [call(
+        action="run_many", commands=[f"echo {secret}"] * 9)])
+    assert turn.response["ok"] is False and turn.runs == []
+    assert secret not in "\n".join(record.getMessage() for record in caplog.records)

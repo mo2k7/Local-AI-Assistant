@@ -1,0 +1,36 @@
+Building for debugging...
+[0/7] /fixture/swift_xctest_fail/.build/arm64-apple-macosx/debug/FixturePackageTests.derived/runner.swift
+[1/7] Write sources
+[4/7] Write swift-version-39B54973F684ADAB.txt
+[6/9] Emitting module Fixture
+[7/9] Compiling Fixture add.swift
+[8/11] Emitting module FixtureTests
+sandbox-exec: sandbox_apply: Operation not permitted
+sandbox-exec: sandbox_apply: Operation not permitted
+[9/11] Compiling FixtureTests ExampleTests.swift
+[10/13] Emitting module FixturePackageTests
+[11/13] Compiling FixturePackageTests runner.swift
+[11/13] Write Objects.LinkFileList
+[12/13] Linking FixturePackageTests
+Build complete! (16.19s)
+warning: '--build-system native' has been deprecated and will be removed in a future release; please report an issue at https://github.com/swiftlang/swift-package-manager/issues if you are unable to adopt the default build system.
+Test Suite 'All tests' started at 2026-10-23 20:38:08.721.
+Test Suite 'FixturePackageTests.xctest' started at 2026-10-23 20:38:08.722.
+Test Suite 'ExampleTests' started at 2026-10-23 20:38:08.722.
+Test Case '-[FixtureTests.ExampleTests testCorrect]' started.
+Test Case '-[FixtureTests.ExampleTests testCorrect]' passed (0.000 seconds).
+Test Case '-[FixtureTests.ExampleTests testWrong]' started.
+/fixture/swift_xctest_fail/Tests/FixtureTests/ExampleTests.swift:5: error: -[FixtureTests.ExampleTests testWrong] : XCTAssertEqual failed: ("2") is not equal to ("3")
+Test Case '-[FixtureTests.ExampleTests testWrong]' failed (0.129 seconds).
+Test Suite 'ExampleTests' failed at 2026-10-23 20:38:08.852.
+	 Executed 2 tests, with 1 failure (0 unexpected) in 0.129 (0.130) seconds
+Test Suite 'FixturePackageTests.xctest' failed at 2026-10-23 20:38:08.852.
+	 Executed 2 tests, with 1 failure (0 unexpected) in 0.129 (0.130) seconds
+Test Suite 'All tests' failed at 2026-10-23 20:38:08.852.
+	 Executed 2 tests, with 1 failure (0 unexpected) in 0.129 (0.131) seconds
+◇ Test run started.
+↳ Testing Library Version: 2084
+↳ Target Platform: arm64e-apple-macos14.0
+✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.
+Note: Some test targets reported failures:
+  - FixturePackageTests (XCTest)

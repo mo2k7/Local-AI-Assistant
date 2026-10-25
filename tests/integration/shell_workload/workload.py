@@ -23,6 +23,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -46,6 +47,7 @@ def call(**args: Any) -> Reply:
 class ToolCallRecord:
     args: dict[str, Any]
     t_call: float  # when the model's function call left the model (perf_counter)
+    tool_name: str = "shell"
     t_response: float | None = None  # when its function response reached the model
     response: dict[str, Any] | None = None
 
@@ -94,7 +96,7 @@ class ScriptedModel:
         reply = item(last) if callable(item) else item
         if "function_call" in reply:
             record = ToolCallRecord(args=dict(reply["function_call"]["args"]),
-                                    t_call=time.perf_counter())
+                                    t_call=time.perf_counter(), tool_name=reply["function_call"]["name"])
             with cls.lock:
                 cls.records.append(record)
                 cls._open.append(record)
@@ -109,13 +111,14 @@ class ScriptedModel:
         fresh = []
         for part in (contents[-1].parts or []) if contents else []:
             fr = getattr(part, "function_response", None)
-            if fr is not None and fr.name == "shell":
-                fresh.append(dict(fr.response or {}))
+            if fr is not None:
+                fresh.append((fr.name, dict(fr.response or {})))
         cls = type(self)
         with cls.lock:
-            for response in fresh:
-                if cls._open:
-                    record = cls._open.pop(0)
+            for name, response in fresh:
+                index = next((i for i, record in enumerate(cls._open) if record.tool_name == name), None)
+                if index is not None:
+                    record = cls._open.pop(index)
                     record.response, record.t_response = response, now
         return self._next()
 
@@ -195,6 +198,19 @@ class Backend:
                 pass
         self._thread.join(timeout=20.0)
 
+    def restart(self) -> None:
+        """Stop the real server, then rebuild its composition on the same persisted state."""
+        self.stop()
+        assert not self._thread.is_alive(), "old backend did not stop"
+        assert self.error is None, f"old backend failed: {self.error!r}"
+        assert self.exit_code == 0, f"old backend exited with {self.exit_code}"
+        self.loop = None
+        self.exit_code = None
+        self._holder.latest = None
+        self._thread = threading.Thread(target=self._main, name="shell-workload-backend",
+                                        daemon=True)
+        self.start()
+
     # Internals the assertions read (never mutated by the suite).
     @property
     def orchestrator(self) -> Any:
@@ -270,17 +286,26 @@ class HarnessApp:
 
     def __init__(self, binary: Path, *, port: int, token: str, env: dict[str, str],
                  owner: Owner, log_path: Path) -> None:
+        native_home = env.get("HOME")
+        if not native_home or not Path(native_home).is_absolute():
+            raise ValueError("The shell workload harness requires an explicit absolute HOME")
+        # Foundation does not use HOME alone for its native directories/preferences.
+        native_env = dict(env, CFFIXED_USER_HOME=native_home, __CFPREFERENCES_AVOID_DAEMON="1")
         self.owner = owner
         self.events: list[dict[str, Any]] = []
         self.cond = threading.Condition()
         self._write_lock = threading.Lock()
         self._stderr = open(log_path, "wb")  # noqa: SIM115 - closed in close()
-        self.proc = subprocess.Popen(
-            [str(binary), "--url", f"ws://127.0.0.1:{port}", "--token", token,
-             "--protocol", PROTOCOL_VERSION],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr, env=env,
-            start_new_session=True,
-        )
+        try:
+            self.proc = subprocess.Popen(
+                [str(binary), "--url", f"ws://127.0.0.1:{port}", "--token", token,
+                 "--protocol", PROTOCOL_VERSION],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr, env=native_env,
+                start_new_session=True,
+            )
+        except BaseException:
+            self._stderr.close()
+            raise
         self._reader = threading.Thread(target=self._read, name="harness-reader", daemon=True)
         self._reader.start()
 
@@ -464,18 +489,22 @@ class HarnessApp:
         )
 
     def close(self, timeout: float = 25.0) -> int | None:
-        if self.proc.poll() is None:
-            try:
-                self.op({"op": "quit"})
-            except (BrokenPipeError, OSError):
-                pass
-            try:
-                self.proc.wait(timeout)
-            except subprocess.TimeoutExpired:
-                os.killpg(self.proc.pid, signal.SIGKILL)
-                self.proc.wait(5)
-        self._reader.join(timeout=5)
-        self._stderr.close()
+        with ExitStack() as resources:
+            resources.callback(self._stderr.close)
+            for pipe in (self.proc.stdin, self.proc.stdout):
+                if pipe is not None:
+                    resources.callback(pipe.close)
+            if self.proc.poll() is None:
+                try:
+                    self.op({"op": "quit"})
+                except (BrokenPipeError, OSError):
+                    pass
+                try:
+                    self.proc.wait(timeout)
+                except subprocess.TimeoutExpired:
+                    os.killpg(self.proc.pid, signal.SIGKILL)
+                    self.proc.wait(5)
+            self._reader.join(timeout=5)
         return self.proc.returncode
 
 

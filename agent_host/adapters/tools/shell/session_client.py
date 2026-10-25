@@ -5,9 +5,9 @@ One run: the backend sends ``shell.run`` (a ``system`` lifecycle event, domain
 The backend can send ``shell.stop`` (a run or a background job) and ``shell.end`` (the
 chat ended: kill everything of that session).
 
-The backend keeps nothing shell-stateful but what classification needs (Ruling 56): per
-chat session its owning app connection, the cwd and PATH the app last reported, and the
-background jobs it started. The app is the shell; this client only correlates messages.
+The backend keeps the owning app connection, the cwd/PATH needed for classification
+(Ruling 56), background jobs, and a bounded per-chat cache of filtered/redacted recent
+output. The app owns shell execution; this client correlates messages and snapshots.
 
 Robustness rules:
 
@@ -42,6 +42,9 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from .egress_proxy import ProxyHandle
+from .output_store import OutputStore
+
 logger = logging.getLogger(__name__)
 
 SendFn = Callable[[str, dict[str, Any]], Awaitable[bool]]
@@ -50,7 +53,9 @@ DEFAULT_DONE_GRACE_S = 15.0  # app-side kill (2 s grace) + fresh shell + transpo
 DEFAULT_STOP_WAIT_S = 5.0
 DEFAULT_BACKGROUND_START_S = 30.0
 DEFAULT_MAX_SESSIONS = 32
-DEFAULT_OUTPUT_KEEP_CHARS = 200_000
+# The app bounds its selected wire output to 4 MB UTF-8. Keep that whole string
+# contiguous so section filters and diagnostic selection do not lose its middle.
+DEFAULT_OUTPUT_KEEP_CHARS = 2_000_000
 MAX_JOBS_PER_SESSION = 50
 _MAX_PATH_CHARS = 65_536
 _MAX_CWD_CHARS = 4_096
@@ -132,10 +137,14 @@ class RunOutcome:
     refused: str | None = None
     truncated_bytes: int = 0
     output_truncated_bytes: int = 0  # raw bytes the app left out of ``output``
+    output_has_gaps: bool = False  # selected fragments cannot undergo section filtering
+    output_omitted_bytes: int = 0  # redacted bytes omitted by app-side selection
     streamed_chars: int = 0  # characters of accepted shell.output chunks (count only)
     hint: str | None = None
     background_pid: int | None = None
     log_path: str | None = None
+    log_device: int | None = None
+    log_inode: int | None = None
     error: str | None = None  # the backend could not get a result from the app
     git_quarantined: int = 0  # Ruling 77e: unsafe new .git folders the app moved aside
     # Ruling 82f: a background run whose job had already exited when the app looked for
@@ -150,8 +159,13 @@ class ShellJob:
     started_at: float
     running: bool | None = True
     exit_code: int | None = None
+    signal: int | None = None
+    reported_end: bool = False
+    output_filter: str | None = None
     pid: int | None = None
     log_path: str | None = None
+    log_device: int | None = None
+    log_inode: int | None = None
 
 
 @dataclass
@@ -165,6 +179,8 @@ class ShellSession:
     path: str | None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     jobs: OrderedDict[str, ShellJob] = field(default_factory=OrderedDict)
+    outputs: OutputStore = field(default_factory=OutputStore)
+    egress: dict[str, ProxyHandle] = field(default_factory=dict, repr=False)
     send_control: SendFn | None = None
     last_used: float = field(default_factory=time.monotonic)
     # Ruling 82e: names (never values) of the variables the app's session carries.
@@ -237,6 +253,8 @@ class ShellSessionClient:
             existing.last_used = time.monotonic()
             self._sessions.move_to_end(session_id)
             return existing
+        if existing is not None:
+            self._revoke_proxies(existing)
         fresh = ShellSession(session_id=session_id, client_address=client_address,
                              cwd=self.home, path=self.base_path)
         self._sessions[session_id] = fresh
@@ -265,9 +283,28 @@ class ShellSessionClient:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
+    @staticmethod
+    async def _drain_proxy(proxy: ProxyHandle) -> None:
+        try:
+            await proxy.close()
+        except Exception:
+            # Never log exception text from an object containing proxy credentials.
+            logger.warning("shell egress cleanup failed after capability revocation")
+
+    def _revoke_proxy(self, session: ShellSession, run_id: str) -> None:
+        if (proxy := session.egress.pop(run_id, None)) is not None:
+            proxy.close_now()
+            self._spawn(self._drain_proxy(proxy))
+
+    def _revoke_proxies(self, session: ShellSession) -> None:
+        for run_id in tuple(session.egress):
+            self._revoke_proxy(session, run_id)
+
     async def end_session(self, session_id: str) -> None:
         """The chat ended: fail its waiting runs and tell the app (``shell.end``)."""
         session = self._sessions.pop(session_id, None)
+        if session is not None:
+            self._revoke_proxies(session)
         self._abort_runs(lambda run: run.session_id == session_id,
                          "The chat ended, so its shell was closed.")
         if session is None or session.send_control is None:
@@ -278,7 +315,8 @@ class ShellSessionClient:
         """An app connection closed: its sessions and waiting runs are gone. The app ends
         its shells when it loses the backend, so fresh state on both sides stays in sync."""
         for sid in [s for s, v in self._sessions.items() if v.client_address == client_address]:
-            self._sessions.pop(sid, None)
+            if (session := self._sessions.pop(sid, None)) is not None:
+                self._revoke_proxies(session)
         self._abort_runs(lambda run: run.client_address == client_address,
                          DISCONNECTED_TEXT + ".")
 
@@ -311,12 +349,21 @@ class ShellSessionClient:
         env_overrides: Mapping[str, str] | None = None,
         may_change_env: bool = True,
         run_id: str | None = None,
+        log_read_job_id: str | None = None,
+        egress: ProxyHandle | None = None,
     ) -> RunOutcome:
         """Send one ``shell.run`` and wait for its ``shell.done`` (see the module rules).
 
         ``may_change_env``: the command could have changed the session's PATH, so an app
         that doesn't report ``path`` in ``shell.done`` makes the PATH unknown."""
         run_id = run_id or new_run_id()
+        if self._sessions.get(session.session_id) is not session:
+            # A batch/queued command may still hold the old object after chat end,
+            # disconnect or takeover. It must not recreate a shell on that authority.
+            if egress is not None:
+                await self._drain_proxy(egress)
+            return RunOutcome(run_id, cwd=session.cwd, stopped=True,
+                              error="The chat shell was closed or replaced; the command was not run.")
         session.send_control = send_control
         session.last_used = time.monotonic()
         run = _Run(run_id=run_id, session_id=session.session_id,
@@ -340,7 +387,18 @@ class ShellSessionClient:
             "home": self.home,
             "cwd": session.cwd,
         }
+        if log_read_job_id is not None:
+            payload["log_read_job_id"] = log_read_job_id
+        if egress is not None:
+            session.egress[run_id] = egress
+            payload["network_proxy_port"] = egress.port
+            payload["env_overrides"].update(egress.env())
+        keep_proxy = False
         self._runs[run_id] = run
+        if background:
+            # Register before sending: a very short job can report its final status
+            # immediately after done, before this coroutine resumes.
+            session.jobs[run_id] = ShellJob(command=command, started_at=time.time(), running=None)
         try:
             if not await send_event("run", payload):
                 return RunOutcome(run_id, error=(
@@ -362,9 +420,17 @@ class ShellSessionClient:
             outcome = self._outcome(run, params)
             self._record(session, outcome, command=command, background=background,
                          params=params, may_change_env=may_change_env)
+            job = session.jobs.get(run_id)
+            keep_proxy = (background and job is not None and job.running is True
+                          and not outcome.background_exited and not outcome.stopped
+                          and not outcome.timed_out and outcome.refused is None)
             return outcome
         finally:
             self._runs.pop(run_id, None)
+            if background and (job := session.jobs.get(run_id)) is not None and job.pid is None:
+                session.jobs.pop(run_id, None)
+            if not keep_proxy and (proxy := session.egress.pop(run_id, None)) is not None:
+                await self._drain_proxy(proxy)
 
     async def _await_done(
         self, run: _Run, wait_s: float, client_connected: Callable[[], bool]
@@ -426,10 +492,16 @@ class ShellSessionClient:
             refused=refused,
             truncated_bytes=max(0, _int(params.get("truncated_bytes"), 0) or 0),
             output_truncated_bytes=max(0, _int(params.get("output_truncated_bytes"), 0) or 0),
+            # Absent means a legacy contiguous capture. Any malformed present flag
+            # fails closed; only literal false declares contiguous output.
+            output_has_gaps=params.get("output_has_gaps", False) is not False,
+            output_omitted_bytes=max(0, _int(params.get("output_omitted_bytes"), 0) or 0),
             streamed_chars=run.streamed_chars,
             hint=_text(params.get("hint")),
             background_pid=_int(params.get("background_pid")),
             log_path=_text(params.get("log_path")),
+            log_device=_int(params.get("log_device")),
+            log_inode=_int(params.get("log_inode")),
             git_quarantined=max(0, _int(params.get("git_quarantined"), 0) or 0),
             background_exited=_flag(params.get("background_exited")),
             signal=_int(params.get("signal")),
@@ -451,30 +523,38 @@ class ShellSessionClient:
             session.path = reported_path
         elif may_change_env:
             session.path = None
-        # S4b / Ruling 82f: only a job the app actually found (it has a pid) is recorded;
-        # anything else would be listed as running forever.
+        # Only a job the app actually started (with a pid) is recorded.
         if background and outcome.refused is None and outcome.background_pid is not None:
-            session.jobs[outcome.run_id] = ShellJob(
-                command=command, started_at=time.time(), pid=outcome.background_pid,
-                log_path=outcome.log_path,
-            )
-            while len(session.jobs) > MAX_JOBS_PER_SESSION:
-                session.jobs.popitem(last=False)
+            job = session.jobs.get(outcome.run_id)
+            if job is not None:
+                job.pid, job.log_path = outcome.background_pid, outcome.log_path
+                job.log_device, job.log_inode = outcome.log_device, outcome.log_inode
+                if job.running is None:
+                    job.running = True
+            # Never evict a live job: Stop/chat end must retain ownership of it.
+            ended = [key for key, value in session.jobs.items() if value.running is False]
+            while len(session.jobs) > MAX_JOBS_PER_SESSION and ended:
+                session.jobs.pop(ended.pop(0), None)
 
     # ------------------------------------------------------------------ jobs
 
     def jobs(self, session: ShellSession) -> list[dict[str, Any]]:
-        return [
-            {"job_id": job_id, "command": job.command, "running": job.running,
-             "exit_code": job.exit_code, "started_at": round(job.started_at, 3),
-             "log_path": job.log_path}
-            for job_id, job in session.jobs.items()
-        ]
+        result = []
+        for job_id, job in session.jobs.items():
+            if job.reported_end:
+                continue
+            result.append({"job_id": job_id, "command": job.command, "running": job.running,
+                           "exit_code": job.exit_code, "signal": job.signal,
+                           "started_at": round(job.started_at, 3), "log_path": job.log_path})
+            if job.running is False:
+                job.reported_end = True
+        return result
 
     async def stop_job(self, session: ShellSession, job_id: str, send_control: SendFn) -> bool:
         """Ask the app to stop one of THIS session's background jobs."""
         if job_id not in session.jobs:
             return False
+        self._revoke_proxy(session, job_id)
         return await self._send_quietly(send_control, "stop",
                                         {"run_id": job_id, "session_id": session.session_id})
 
@@ -514,8 +594,15 @@ class ShellSessionClient:
     def handle_app_stop(self, client_address: str, params: Mapping[str, Any]) -> bool:
         """``shell.stop {run_id}`` from the app: the owner pressed Stop in the drawer."""
         run = self._owned_run(client_address, params)
+        revoked = False
+        run_id = params.get("run_id")
+        if isinstance(run_id, str):
+            for session in self._sessions.values():
+                if session.client_address == client_address and run_id in session.egress:
+                    self._revoke_proxy(session, run_id)
+                    revoked = True
         if run is None:
-            return False
+            return revoked
         run.owner_stopped = True
         return True
 
@@ -538,9 +625,15 @@ class ShellSessionClient:
                 continue
             job = session.jobs[run_id]
             seen.add(run_id)
-            job.running = item.get("running") is not False
-            job.exit_code = _int(item.get("exit_code"), job.exit_code)
+            # An ended job cannot be resurrected by a stale running snapshot.
+            if job.running is not False:
+                job.running = item.get("running") is not False
+            if job.running is False:
+                job.exit_code = _int(item.get("exit_code"), job.exit_code)
+                job.signal = _int(item.get("signal"), job.signal)
+                self._revoke_proxy(session, run_id)
         for job_id, job in session.jobs.items():
             if job_id not in seen and job.running:
                 job.running = False
+                self._revoke_proxy(session, job_id)
         return True

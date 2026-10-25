@@ -956,9 +956,9 @@ final class IPCClient: ObservableObject {
     }
 
     /// `shell.jobs {session_id, jobs}`: the session's live background jobs.
-    func sendShellJobs(sessionId: String, runningRunIds: [String]) async throws {
+    func sendShellJobs(sessionId: String, jobs: [BackgroundJobs.Job]) async throws {
         _ = try await sendRPC(method: "shell.jobs", params: Self.anyCodable(
-            ShellWire.jobsParams(sessionId: sessionId, runningRunIds: runningRunIds)))
+            ShellWire.jobsParams(sessionId: sessionId, jobs: jobs)))
     }
 
     private static func anyCodable(_ params: [String: Any]) -> [String: AnyCodable] {

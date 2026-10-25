@@ -1,0 +1,2 @@
+example.py:1:7: F821 Undefined name `undefined_name`
+Found 1 error.

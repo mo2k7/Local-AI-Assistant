@@ -91,6 +91,14 @@ enum SandboxProfile {
         "(" + ci(regexEscape(iCloudDriveFolder)) + "|" + ci(cloudStorageFolder) + "/[^/]+)/"
     }
 
+    /// The fixed cache is not a protected-home grant. This is separate from the
+    /// document carve-out regex: its write allowance requires an app-validated root.
+    static func isInsideToolCache(_ path: String, deniedRoot root: String) -> Bool {
+        guard (root as NSString).lastPathComponent.lowercased() == "library" else { return false }
+        let cache = root.lowercased() + "/caches/com.aiagent.shell"
+        return path.lowercased() == cache || path.lowercased().hasPrefix(cache + "/")
+    }
+
     /// Ruling 84a (final rule): a path whose last component is `HEAD` (ASCII, any case) ...
     static var headNameSource: String { "/" + ci("HEAD") + "$" }
 
@@ -393,7 +401,7 @@ enum SandboxProfile {
     static func make(writeRoots: [URL], deniedWrites: [URL], extraWritePaths: [URL], allowNetwork: Bool,
                      allowOpen: Bool = false, tempDirectory: URL? = nil, ttyPath: String? = nil,
                      hardDeniedWrites: [URL] = [], gitCreation: URL? = nil,
-                     gitConfigWrites: [URL] = []) -> String {
+                     gitConfigWrites: [URL] = [], toolCacheRoot: URL? = nil, networkProxyPort: Int? = nil) -> String {
         var lines = ["(version 1)", "(allow default)", "(deny file-write*)"]
 
         var allowed: [String] = []
@@ -417,6 +425,37 @@ enum SandboxProfile {
         // checks (already resolved), so a symlink can't dodge it.
         let denied = deniedWrites.flatMap { denyFilters($0, carveOuts: true) } + Self.otherAutorunRegexSources.map { "(regex \(quote($0)))" }
         let gitBlanket = "(regex \(quote(Self.gitBlanketSource)))"
+        func cacheWork() {
+            // The app validates this fixed root before every run. Re-allow only its contents
+            // after the Library deny, retaining the existing git/direnv rules. A malformed or
+            // redirected root fails closed rather than issuing a broader filesystem allow.
+            if let cache = toolCacheRoot {
+                // NSString.standardizingPath strips /private from existing /private/var
+                // paths on macOS. Compare the already-canonical, fixed spelling directly.
+                let exact = cache.path
+                let expected = deniedWrites.filter { $0.lastPathComponent == "Library" }.compactMap {
+                    canonicalPath($0.deletingLastPathComponent().path).map { $0 + "/" + ShellToolCaches.relativePath }
+                }
+                if expected.contains(exact), canonicalPath(cache.path) == exact {
+                    let cacheAreas = allowFilters(cache, directory: true)
+                    lines.append("(allow file-write* " + cacheAreas.joined(separator: " ") + ")")
+                    let autorun = Self.otherAutorunRegexSources.map { "(regex \(quote($0)))" }
+                    func denyCache(_ filters: [String]) {
+                        lines.append("(deny file-write* (require-all (require-any " + cacheAreas.joined(separator: " ")
+                                     + ") (require-any " + filters.joined(separator: " ") + ")))")
+                    }
+                    denyCache(autorun + [gitBlanket])
+                    if let allow = Self.gitAllowRule(areas: cacheAreas) { lines.append(allow) }
+                    denyCache(autorun + Self.gitInnerDenyFilters)
+                    if let info = Self.gitObjectsInfoRule(areas: cacheAreas) { lines.append(info) }
+                    denyCache(autorun + Self.gitSecondDenyFilters)
+                    // A command may populate the cache, not chmod, rename, or replace its root.
+                    lines.append("(deny file-write* " + allowFilters(cache, directory: false).joined(separator: " ") + ")")
+                } else {
+                    lines.append("(deny process-exec)")
+                }
+            }
+        }
         // Ruling 77j: then ONLY the allowlist inside a `.git` (objects, refs, logs, index,
         // HEAD, merge/rebase state, …), and only inside writable folders; then the home
         // and auto-run denies again (so the allowlist never reaches into `~/.ssh` …) and
@@ -427,6 +466,7 @@ enum SandboxProfile {
             lines.append("(deny file-write* " + (denied + Self.gitInnerDenyFilters).joined(separator: " ") + ")")
             if let info = Self.gitObjectsInfoRule(areas: areas) { lines.append(info) }
             lines.append("(deny file-write* " + (denied + Self.gitSecondDenyFilters).joined(separator: " ") + ")")
+            cacheWork() // Re-open only this cache after each Library deny, before explicit git grants.
         }
         gitWork(in: areas)
 
@@ -549,7 +589,7 @@ enum SandboxProfile {
         // submission out of reach by default — later rules win in SBPL.
         lines.append("(deny mach-lookup)")
         var machGlobal = Self.baseMachServices
-        if allowNetwork { machGlobal += Self.networkMachServices }
+        if allowNetwork && networkProxyPort == nil { machGlobal += Self.networkMachServices }
         if allowOpen { machGlobal += Self.launchServicesMachServices }
         var machAllow = machGlobal.map { "(global-name \(quote($0)))" }
         if allowOpen { machAllow.append("(global-name-regex \(quote(Self.launchServicesMachRegex)))") }
@@ -559,7 +599,12 @@ enum SandboxProfile {
         // narrow binding or accepting to loopback: its `(local ip "localhost:*")` filter also
         // matches a bind to 0.0.0.0 and a connection arriving on a LAN address (probed with
         // sandbox-exec), so a network run's profile leaves the network open, as before.
-        if !allowNetwork { lines.append("(deny network*)") }
+        if let port = networkProxyPort {
+            lines.append("(deny network*)")
+            if allowNetwork && (1...65535).contains(port) {
+                lines.append("(allow network-outbound (remote ip \"localhost:\(port)\"))")
+            }
+        } else if !allowNetwork { lines.append("(deny network*)") }
         return lines.joined(separator: "\n") + "\n"
     }
 
@@ -643,6 +688,7 @@ enum SandboxProfile {
             for root in Set([canonicalPath(denied.path), lexical(denied.path)].compactMap { $0 }) {
                 let r = root.lowercased()
                 if isInsideLibraryCarveOut(path, deniedRoot: r) { continue }     // Ruling 84c
+                if isInsideToolCache(path, deniedRoot: r) { continue }
                 if path == r || path.hasPrefix(r + "/") { return true }
             }
         }

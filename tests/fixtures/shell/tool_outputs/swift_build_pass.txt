@@ -1,0 +1,11 @@
+Building for debugging...
+[0/6] Write sources
+[1/6] Write Fixture-entitlement.plist
+[2/6] Write swift-version-39B54973F684ADAB.txt
+[4/8] Emitting module Fixture
+[5/8] Compiling Fixture main.swift
+[5/8] Write Objects.LinkFileList
+[6/8] Linking Fixture
+[7/8] Applying Fixture
+Build complete! (0.78s)
+warning: '--build-system native' has been deprecated and will be removed in a future release; please report an issue at https://github.com/swiftlang/swift-package-manager/issues if you are unable to adopt the default build system.

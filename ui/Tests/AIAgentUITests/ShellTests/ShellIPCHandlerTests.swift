@@ -249,7 +249,7 @@ struct ShellIPCHandlerTests {
         }
     }
 
-    /// The allowlist is exactly the backend's `_GIT_HARDENING_ENV` keys.
+    /// The allowlist is exactly the backend's git hardening plus bound proxy keys.
     @Test func envOverrideAllowlistMatchesTheBackend() throws {
         let classifier = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -264,7 +264,17 @@ struct ShellIPCHandlerTests {
             Range($0.range(at: 1), in: text).map { String(text[$0]) }
         })
         #expect(!keys.isEmpty)
-        #expect(keys == ShellRunPayload.allowedEnvOverrides)
+        let proxySource = try String(contentsOf: classifier.deletingLastPathComponent()
+            .appendingPathComponent("egress_proxy.py"), encoding: .utf8)
+        let proxyStart = try #require(proxySource.range(of: "PROXY_ENV_KEYS = ("))
+        let proxyBody = try #require(proxySource[proxyStart.upperBound...].split(separator: ")", maxSplits: 1).first)
+        let proxyText = String(proxyBody)
+        let proxyRegex = try NSRegularExpression(pattern: "\"([A-Za-z_]+)\"")
+        let proxyKeys = Set(proxyRegex.matches(in: proxyText, range: NSRange(proxyText.startIndex..., in: proxyText)).compactMap {
+            Range($0.range(at: 1), in: proxyText).map { String(proxyText[$0]) }
+        })
+        #expect(proxyKeys == ShellNetworkScope.keys)
+        #expect(keys.union(proxyKeys) == ShellRunPayload.allowedEnvOverrides)
     }
 
     // MARK: Background jobs → shell.jobs; stop kills the job
@@ -292,6 +302,12 @@ struct ShellIPCHandlerTests {
             #expect(await processGone(pid_t(pid)))
             #expect(await eventually { h.noRunningJobs() })
             #expect(await eventually { h.shell.jobs.isEmpty })
+            if case .finished(let outcome) = h.shell.run(id: "bg1")?.phase {
+                #expect(outcome.stopped && (outcome.signal == SIGTERM || outcome.signal == SIGKILL))
+                let item = TerminalCommandItem(run: try #require(h.shell.run(id: "bg1")))
+                #expect(item.status == .stopped)
+                #expect(TerminalStatusText(item, now: Date()).pill.contains("signal"))
+            } else { Issue.record("Stopped service row still running") }
             #expect(h.backend.dones(runId: "bg1").count == 1)
         }
     }
@@ -313,6 +329,7 @@ struct ShellIPCHandlerTests {
         try await withBridge { h in
             h.run("bg2", "sleep 1; exit 4", background: true)
             _ = try await h.done("bg2")
+            #expect(h.shell.run(id: "bg2")?.isRunning == true)
             #expect(await eventually { (h.lastJobs()?.count ?? 0) == 1 })
             #expect(await eventually(10) { h.noRunningJobs() })
             // Ruling 82f: the ended job is reported once with its exit code.
@@ -320,6 +337,9 @@ struct ShellIPCHandlerTests {
                 .first { $0["running"] as? Bool == false }
             #expect(ended?["run_id"] as? String == "bg2" && ended?["exit_code"] as? Int == 4, "\(String(describing: ended))")
             #expect(await eventually { h.shell.jobs.isEmpty })
+            if case .finished(let outcome) = h.shell.run(id: "bg2")?.phase {
+                #expect(outcome.exitCode == 4)
+            } else { Issue.record("Background row never received its actual exit") }
         }
     }
 
@@ -525,14 +545,16 @@ struct ShellIPCHandlerTests {
         }
     }
 
-    @Test func outputPastTheCapIsTruncatedForTheModel() async throws {
+    @Test func modelCaptureContinuesPastTheDrawerCap() async throws {
         try await withBridge { h in
             h.run("t1", "yes aaaaaaaa | head -c 3000000")
             let done = try await h.done("t1", within: 40)
             let truncated = try #require(done["output_truncated_bytes"] as? Int)
-            #expect(truncated > 1_000_000)
-            #expect((done["truncated_bytes"] as? Int ?? 0) > 1_000_000)
-            #expect(((done["output"] as? String)?.utf8.count ?? 0) <= 1_100_000)
+            #expect(truncated == 0)
+            #expect(done["truncated_bytes"] as? Int == 0) // the drawer keeps rolling
+            let output = try #require(done["output"] as? String)
+            #expect(output.utf8.count == 3_000_000)
+            #expect(done["output_has_gaps"] == nil)
         }
     }
 

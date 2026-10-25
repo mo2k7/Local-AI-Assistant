@@ -41,6 +41,7 @@ struct ShellRunOutcome: Equatable, Sendable {
     let refused: String?
     /// Bytes the engine dropped past its own output cap (never sent to the app).
     let truncatedBytes: Int
+    var signal: Int32? = nil
 }
 
 /// One shell tool run, as the drawer shows it.
@@ -199,6 +200,7 @@ struct ShellRun: Identifiable, Equatable, Sendable {
         let duration = formatDuration(ms: outcome.durationMs)
         if outcome.timedOut { return "Timed out · \(duration)" }
         if outcome.stopped { return "Stopped · \(duration)" }
+        if let signal = outcome.signal { return "Signal \(signal) · \(duration)" }
         if let code = outcome.exitCode { return "Exit \(code) · \(duration)" }
         return "Finished · \(duration)"
     }
@@ -370,11 +372,11 @@ final class ShellState: ObservableObject {
     func runFinished(
         runId: String, exitCode: Int32?, durationMs: Int, cwd: String = "",
         timedOut: Bool = false, stopped: Bool = false, refused: String? = nil,
-        truncatedBytes: Int = 0
+        truncatedBytes: Int = 0, signal: Int32? = nil
     ) {
         finish(runId, ShellRunOutcome(
             exitCode: exitCode, durationMs: durationMs, cwd: cwd, timedOut: timedOut,
-            stopped: stopped, refused: refused, truncatedBytes: truncatedBytes))
+            stopped: stopped, refused: refused, truncatedBytes: truncatedBytes, signal: signal))
     }
 
     /// The engine's current background jobs. Replaces the list (an equal list changes nothing).

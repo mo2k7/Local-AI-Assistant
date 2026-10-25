@@ -416,6 +416,10 @@ class MemoryManager:
         self._require_session_exists(session_id)
         return self.store.list_notes(session_id, limit=limit)
 
+    def reorder_notes(self, session_id: str, note_ids: list[str]) -> bool:
+        self._require_session_exists(session_id)
+        return self.store.reorder_notes(session_id, note_ids)
+
     def get_or_create_session_pad(self, session_id: str) -> dict[str, object]:
         self._require_session_exists(session_id)
         return self.store.get_or_create_session_pad(session_id)
@@ -442,6 +446,12 @@ class MemoryManager:
     def delete_note(self, session_id: str, note_id: str) -> bool:
         self._require_session_exists(session_id)
         return self.store.delete_note(session_id, note_id)
+
+    def append_note(
+        self, session_id: str, note_id: str, *, content: str,
+    ) -> dict[str, object] | None:
+        self._require_session_exists(session_id)
+        return self.store.append_note(session_id, note_id, content=content)
 
     # Note images
     def create_note_image(

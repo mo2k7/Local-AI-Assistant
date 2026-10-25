@@ -11,7 +11,7 @@ from agent_host.adapters.tools.files.info import file_info
 from agent_host.adapters.tools.files.process import run_bounded
 from agent_host.contracts.types.errors import AdapterError
 from agent_host.adapters.tools.files.io import open_regular
-from agent_host.adapters.tools.files.read.common import MAX_BYTES, unavailable
+from agent_host.adapters.tools.files.read.common import IMAGE_TYPES, MAX_BYTES, unavailable
 from agent_host.adapters.tools.files.read.text import read_text
 
 TEXT_TYPES = frozenset({
@@ -20,10 +20,9 @@ TEXT_TYPES = frozenset({
     "java", "css", "sql", "ini", "cfg", "env", "tex", "rst", "srt", "vtt",
 })
 PARSER_TYPES = frozenset({
-    "pdf", "docx", "xlsx", "pptx", "pages", "numbers", "key", "png", "jpg", "jpeg",
-    "heic", "tiff", "tif", "bmp", "webp", "gif", "zip", "tar", "gz", "tgz", "bz2", "xz",
+    "pdf", "docx", "xlsx", "pptx", "pages", "numbers", "key", "zip", "tar", "gz", "tgz", "bz2", "xz",
     "rtf", "rtfd", "html", "htm", "doc", "odt", "webarchive",
-})
+}) | IMAGE_TYPES
 
 
 def read_file(path: Path, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -42,11 +41,13 @@ def read_file(path: Path, arguments: dict[str, Any]) -> dict[str, Any]:
                 result = read_text(stream, arguments)
             elif kind in PARSER_TYPES:
                 try:
+                    # A cold Vision OCR worker must compile its local model cache.
                     output = run_bounded(
                         [sys.executable, "-m", "agent_host.adapters.tools.files.read.worker",
                          str(stream.fileno()), kind],
                         payload=json.dumps(arguments).encode(), pass_fds=(stream.fileno(),),
-                        timeout=15, max_output=4 * 1024**2, memory_mb=512,
+                        timeout=90 if kind in IMAGE_TYPES else 15,
+                        max_output=4 * 1024**2, memory_mb=512,
                         cwd=str(Path(__file__).parents[5]), isolate=True,
                     )
                     result = json.loads(output)

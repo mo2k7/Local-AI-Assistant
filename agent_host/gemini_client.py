@@ -9,6 +9,7 @@ Uses the new `google.genai` Client API which allows per-request model selection.
 
 import asyncio
 import logging
+import math
 import os
 import re
 import time
@@ -18,9 +19,6 @@ from google import genai
 from google.genai import types
 from google.genai import errors as genai_errors
 
-logger = logging.getLogger(__name__)
-
-
 # Canonical definitions in contracts/types/errors.py; re-exported for backward compat.
 from agent_host.contracts.types.errors import (  # noqa: F401
     GeminiClientError,
@@ -28,6 +26,8 @@ from agent_host.contracts.types.errors import (  # noqa: F401
     GeminiRateLimitError,
     GeminiServerError,
 )
+
+logger = logging.getLogger(__name__)
 
 # Names ``GeminiClient._resolve_thinking_level`` understands (anything else maps to HIGH).
 _THINKING_LEVEL_NAMES = frozenset({"minimal", "low", "medium", "high"})
@@ -91,7 +91,7 @@ class GeminiClient:
 
     @staticmethod
     def _resolve_http_timeout_seconds() -> Optional[float]:
-        """Resolve SDK HTTP timeout from environment."""
+        """Resolve seconds; reject invalid explicit configuration before SDK setup."""
         timeout_source = "AI_AGENT_GEMINI_HTTP_TIMEOUT_SECONDS"
         raw_timeout = os.environ.get(timeout_source, "").strip()
         if not raw_timeout:
@@ -102,19 +102,14 @@ class GeminiClient:
         try:
             timeout_seconds = float(raw_timeout)
         except (TypeError, ValueError):
-            logger.warning(
-                "Ignoring invalid %s value %r for Gemini HTTP timeout",
-                timeout_source,
-                raw_timeout,
+            raise GeminiClientError(
+                f"{timeout_source} must be a finite positive number of seconds"
+            ) from None
+        if (not math.isfinite(timeout_seconds) or timeout_seconds <= 0
+                or not math.isfinite(timeout_seconds * 1000)):
+            raise GeminiClientError(
+                f"{timeout_source} must be finite, positive, and representable in milliseconds"
             )
-            return None
-        if timeout_seconds <= 0:
-            logger.warning(
-                "Ignoring non-positive %s value %r for Gemini HTTP timeout",
-                timeout_source,
-                raw_timeout,
-            )
-            return None
         return timeout_seconds
     
     def __init__(
@@ -167,7 +162,9 @@ class GeminiClient:
         self.vertex_location = vertex_location.strip() if vertex_location else "us-central1"
         self.http_timeout_seconds = self._resolve_http_timeout_seconds()
         http_options = (
-            types.HttpOptions(timeout=self.http_timeout_seconds)
+            # The SDK accepts integer milliseconds, while our configuration is
+            # seconds. Round up so sub-millisecond positive settings stay finite.
+            types.HttpOptions(timeout=math.ceil(self.http_timeout_seconds * 1000))
             if self.http_timeout_seconds is not None
             else None
         )
@@ -995,32 +992,33 @@ class GeminiClient:
         # Guard: the Gemini SDK .text property raises ValueError when the
         # response contains non-text parts (e.g. function_call only).
         try:
-            if hasattr(response, 'text') and response.text:
-                result["text"] = response.text
-                logger.debug(f"Parsed text response: {len(response.text)} chars")
+            response_text = getattr(response, "text", None)
+            if response_text:
+                result["text"] = response_text
+                logger.debug(f"Parsed text response: {len(response_text)} chars")
         except (ValueError, AttributeError):
             pass
 
-        # Fallback: extract text from candidates when .text property is unavailable
-        if result["text"] is None:
-            try:
-                candidates = getattr(response, 'candidates', None) or []
-                if candidates:
-                    content = getattr(candidates[0], 'content', None)
-                    result["model_content"] = self._coerce_model_content(content)
-                    if content:
-                        parts = getattr(content, 'parts', None) or []
-                        text_parts: list[str] = [
-                            text
-                            for part in parts
-                            if isinstance(text := getattr(part, 'text', None), str) and text
-                        ]
-                        if text_parts:
-                            joined_text = "".join(text_parts)
-                            result["text"] = joined_text
-                            logger.debug(f"Parsed text from candidates: {len(joined_text)} chars")
-            except (ValueError, AttributeError, IndexError):
-                pass
+        # Continuation requires the complete model turn, including signed tool
+        # parts, regardless of whether the same turn also includes visible text.
+        try:
+            candidates = getattr(response, 'candidates', None) or []
+            if candidates:
+                content = getattr(candidates[0], 'content', None)
+                result["model_content"] = self._coerce_model_content(content)
+                if result["text"] is None and content:
+                    parts = getattr(content, 'parts', None) or []
+                    text_parts: list[str] = [
+                        text
+                        for part in parts
+                        if isinstance(text := getattr(part, 'text', None), str) and text
+                    ]
+                    if text_parts:
+                        joined_text = "".join(text_parts)
+                        result["text"] = joined_text
+                        logger.debug(f"Parsed text from candidates: {len(joined_text)} chars")
+        except (ValueError, AttributeError, IndexError):
+            pass
         
         if result["text"] is None and result["function_call"] is None:
             logger.warning("Empty response from Gemini API")

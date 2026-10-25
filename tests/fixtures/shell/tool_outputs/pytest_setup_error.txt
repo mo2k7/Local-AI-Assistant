@@ -1,0 +1,13 @@
+E                                                                        [100%]
+==================================== ERRORS ====================================
+__________________________ ERROR at setup of test_use __________________________
+
+    @pytest.fixture
+    def broken():
+>       raise RuntimeError('fixture setup failed')
+E       RuntimeError: fixture setup failed
+
+test_example.py:5: RuntimeError
+=========================== short test summary info ============================
+ERROR test_example.py::test_use - RuntimeError: fixture setup failed
+1 error in 0.01s

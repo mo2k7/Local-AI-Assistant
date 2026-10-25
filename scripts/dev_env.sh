@@ -28,11 +28,15 @@ RUN_DIR="${AI_AGENT_RUN_DIR:-${ARTIFACT_ROOT}/${SAFE_RUN_ID}}"
 BACKEND_HOST="${AI_AGENT_BACKEND_HOST:-127.0.0.1}"
 BACKEND_PORT="${AI_AGENT_BACKEND_PORT:-8765}"
 BACKEND_URL="${AI_AGENT_BACKEND_URL:-ws://${BACKEND_HOST}:${BACKEND_PORT}}"
+# Derive ownership here: an inherited value may belong to a different checkout.
+# run_frontend forwards this identity to the app and its backend.
+AI_AGENT_CHECKOUT_ID="$(printf '%s' "${PROJECT_ROOT}" | shasum -a 256 | awk '{print $1}')"
 # Swift build output and toolchain caches live outside the checkout: it sits in
 # iCloud Drive, which syncs and offloads the thousands of files a build writes
 # (slow deletes, and reads that block until iCloud re-downloads the file).
 LOCAL_CACHE_ROOT="${AI_AGENT_LOCAL_CACHE_ROOT:-${HOME}/Library/Caches/com.aiagent.AIAgentApp}"
-SWIFT_BUILD_DIR="${AI_AGENT_SWIFT_BUILD_DIR:-${LOCAL_CACHE_ROOT}/swift-build}"
+CHECKOUT_CACHE_ROOT="${LOCAL_CACHE_ROOT}/checkouts/${AI_AGENT_CHECKOUT_ID}"
+SWIFT_BUILD_DIR="${AI_AGENT_SWIFT_BUILD_DIR:-${CHECKOUT_CACHE_ROOT}/swift-build}"
 
 mkdir -p "${RUN_DIR}"
 
@@ -44,12 +48,14 @@ if [[ -d "${PROJECT_ROOT}/.venv/bin" ]]; then
 fi
 
 export AI_AGENT_RUN_ID="${SAFE_RUN_ID}"
+export AI_AGENT_CHECKOUT_ID
 export AI_AGENT_RUN_DIR="${RUN_DIR}"
 export AI_AGENT_BACKEND_HOST="${BACKEND_HOST}"
 export AI_AGENT_BACKEND_PORT="${BACKEND_PORT}"
 export AI_AGENT_BACKEND_URL="${BACKEND_URL}"
 export AI_AGENT_ARTIFACT_DIR="${RUN_DIR}"
 export AI_AGENT_LOCAL_CACHE_ROOT="${LOCAL_CACHE_ROOT}"
+export AI_AGENT_CHECKOUT_CACHE_ROOT="${CHECKOUT_CACHE_ROOT}"
 export AI_AGENT_SWIFT_BUILD_DIR="${SWIFT_BUILD_DIR}"
 export AI_AGENT_DEBUG_JSON_LOGS="${AI_AGENT_DEBUG_JSON_LOGS:-0}"
 export AI_AGENT_DEBUG_PROTOCOL_TRACE="${AI_AGENT_DEBUG_PROTOCOL_TRACE:-0}"

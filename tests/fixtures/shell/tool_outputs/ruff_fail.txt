@@ -1,0 +1,8 @@
+F821 Undefined name `undefined_name`
+ --> example.py:1:7
+  |
+1 | print(undefined_name)
+  |       ^^^^^^^^^^^^^^
+  |
+
+Found 1 error.

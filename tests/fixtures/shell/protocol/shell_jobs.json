@@ -1,0 +1,17 @@
+{
+  "session_id": "chat-1",
+  "jobs": [
+    {
+      "run_id": "a",
+      "running": true,
+      "exit_code": null,
+      "signal": null
+    },
+    {
+      "run_id": "b",
+      "running": false,
+      "exit_code": 3,
+      "signal": null
+    }
+  ]
+}

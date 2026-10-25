@@ -1,0 +1,1 @@
+xcrun: error: couldn't create cache file '/var/folders/n5/tv_w_zb52gz329ln2100xynh0000gn/T/xcrun_db-NVBA9eer' (errno=Operation not permitted)

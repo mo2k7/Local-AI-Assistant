@@ -100,8 +100,11 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   `rm -rf .venv .venv.nosync && python3.13 -m venv .venv.nosync && ln -s .venv.nosync .venv && poetry install`
   (or delete both and let `start_latest_app.sh` rebuild it).
 - The app build (`start_latest_app.sh`/`run_frontend.sh`) writes to
-  `~/Library/Caches/com.aiagent.AIAgentApp/swift-build`, not `ui/.build`. It is incremental;
-  `--clean` wipes it, and a failed incremental build is retried once from clean.
+  `~/Library/Caches/com.aiagent.AIAgentApp/checkouts/<checkout-id>/swift-build`, not `ui/.build`.
+  The default app bundle and toolchain cache are also checkout-specific. `AI_AGENT_LOCAL_CACHE_ROOT`
+  changes the cache base; `AI_AGENT_SWIFT_BUILD_DIR` and `AI_AGENT_APP_BUNDLE` explicitly override
+  the build and assembled-bundle paths. The build is incremental; `--clean` wipes it, and a failed
+  incremental build is retried once from clean.
 - The launch script assembles `AIAgent.app` itself (`scripts/run_frontend.sh`): SwiftPM resource bundles go in
   `Contents/Resources` (the generated `Bundle.module` has no build-dir fallback on current toolchains, so anywhere
   else traps the app on first use), and `Info.plist` is generated from `ui/AIAgentUI/App/Info.plist`. The script

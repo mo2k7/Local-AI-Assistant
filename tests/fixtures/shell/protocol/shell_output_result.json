@@ -1,0 +1,8 @@
+{
+  "ok": true,
+  "run_id": "shell-example",
+  "output": "two\nthree\n",
+  "total_lines": 4,
+  "offset_line": 1,
+  "next_offset_line": 3
+}

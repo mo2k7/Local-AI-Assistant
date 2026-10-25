@@ -33,6 +33,7 @@ struct ShellSessionFixRoundTests {
                                    outputCap: Int = 1_048_576) -> ShellSession {
         ShellSession(sessionId: "priv-\(UUID().uuidString.prefix(8))", allowedRoots: [fx.home], home: fx.home,
                      path: ShellFixture.path, tempRoot: fx.tempRoot, graceSeconds: graceSeconds, outputCap: outputCap,
+                     modelCaptureCap: outputCap,
                      privilegedProgram: program)
     }
 

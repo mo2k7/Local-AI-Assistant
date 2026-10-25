@@ -181,6 +181,42 @@ async def test_read_only_runs_without_card(h: Harness):
 
 
 @pytest.mark.asyncio
+async def test_structured_diagnostics_are_redacted_and_never_from_drawer(h: Harness):
+    secret = "ghp_" + "aB0123456789" * 4
+    h.app.output = f"example.py:2:3: error: rejected {secret}\n"
+    h.app.stream = "drawer.py:99:1: error: drawer-only-secret\n"
+    h.app.done = {"exit_code": 1}
+    result = await h.run("mypy example.py")
+    structured = result["structured"]
+    assert structured["kind"] == "mypy"
+    assert structured["errors"][0]["file"] == "example.py"
+    assert "[REDACTED:" in structured["errors"][0]["message"]
+    assert secret not in json.dumps(result)
+    assert "drawer-only-secret" not in json.dumps(result)
+
+
+@pytest.mark.asyncio
+async def test_parser_receives_exact_final_model_text(h: Harness, monkeypatch):
+    from agent_host.adapters.tools.shell import plugin
+
+    seen = []
+    monkeypatch.setattr(plugin, "parse_tool_output", lambda *args: seen.append(args))
+    h.app.output = "boring line\n" * 10_000 + "x.c:1:1: error: missing symbol\n"
+    h.app.done = {"exit_code": 1}
+    result = await h.run("clang x.c")
+    assert seen == [("clang x.c", result["output"], 1)]
+    assert len(result["output"]) <= 30_000
+
+
+@pytest.mark.asyncio
+async def test_no_structured_result_for_missing_done_output(h: Harness):
+    h.app.output = "test_example.py:1: error: not trustworthy\n"
+    h.app.done = {"output": None, "exit_code": 1}
+    result = await h.run("pytest")
+    assert "structured" not in result
+
+
+@pytest.mark.asyncio
 async def test_risky_asks_once(h: Harness):
     await h.run("rm notes.txt")
     assert len(h.approver.requests) == 1
@@ -972,11 +1008,44 @@ async def test_large_done_output_near_the_caps(h: Harness, size: int):
     assert out.endswith("last [REDACTED:openai_api_key]\n")
     assert _ANTHROPIC not in out and _OPENAI not in out and _ESC not in out
     if len(strip_controls(h.app.output)) > 30_000:  # the model cap counts stripped text
-        assert "chars omitted]…" in out
+        assert " omitted] …" in out
     if size > 1_000_000:
         assert result["output_truncated_bytes"] == 7_340
     else:
         assert "output_truncated_bytes" not in result
+
+
+@pytest.mark.asyncio
+async def test_model_keeps_diagnostics_after_the_old_backend_bound(h: Harness):
+    h.app.output = "building ordinary object\n" * 30_000
+    h.app.output += "src/critical.c:17:3: error: buried failure\n"
+    h.app.output += "building ordinary object\n" * 30_000
+    h.app.stream = "drawer is not the source\n"
+    result = await h.run("cat build.log")
+    assert "src/critical.c:17:3: error: buried failure" in result["output"]
+    assert len(result["output"]) <= 30_000
+    assert "drawer is not the source" not in result["output"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gaps", [True, None, "false", 0, 1, []])
+async def test_git_section_filter_withholds_noncontiguous_wire_output(h: Harness, gaps):
+    # An omitted diff header must never make a sensitive body look like ordinary text.
+    h.app.output = "… [lines 41–900 omitted] …\n+private medical history\n"
+    h.app.done = {"output_has_gaps": gaps}
+    result = await h.run("git diff")
+    assert "private medical history" not in result["output"]
+    assert "withheld" in result["output"].lower()
+
+
+@pytest.mark.asyncio
+async def test_large_contiguous_git_output_is_filtered_before_selection(h: Harness):
+    h.app.output = ('diff --git a/ordinary.txt b/ordinary.txt\n' + '+ordinary\n' * 60_000
+                    + 'diff --git a/.env b/.env\n+PRIVATE_UNPATTERNED_VALUE\n')
+    h.app.done = {"output_has_gaps": False}
+    result = await h.run("git diff")
+    assert "PRIVATE_UNPATTERNED_VALUE" not in result["output"]
+    assert result["sensitive_sections_omitted"] == 1
 
 
 @pytest.mark.asyncio
@@ -1028,3 +1097,153 @@ def test_schema_description_says_when_exported_variables_carry_over():
         "inside the command, e.g. `source .venv/bin/activate && pip install …`)."
     ) in description
     assert "`cd` and exported variables carry over" not in description
+
+# Host-scoped egress has no silent whole-network fallback when explicitly enabled.
+@pytest.fixture
+def scoped_proxies(monkeypatch):
+    from agent_host.adapters.tools.shell.egress_proxy import EgressProxy
+    monkeypatch.setenv("AI_AGENT_SHELL_HOST_SCOPED_NETWORK", "1")
+    handles = []
+    original = EgressProxy.start
+
+    async def start(self, hosts, *, run_id):
+        handle = await original(self, hosts, run_id=run_id)
+        handles.append((hosts, handle))
+        return handle
+
+    monkeypatch.setattr(EgressProxy, "start", start)
+    return handles
+
+
+@pytest.mark.asyncio
+async def test_scoped_flag_off_preserves_existing_wire_and_card(h, scoped_proxies, monkeypatch):
+    monkeypatch.delenv("AI_AGENT_SHELL_HOST_SCOPED_NETWORK")
+    assert (await h.run("curl https://example.com"))["ok"]
+    assert not scoped_proxies
+    assert "network_proxy_port" not in h.app.runs[0]
+    assert "other devices" in str(h.approver.requests)
+
+
+@pytest.mark.asyncio
+async def test_scoped_network_card_hosts_wire_binding_lifetime_and_audit(h, scoped_proxies):
+    assert (await h.run("pip download example"))["ok"]
+    assert len(scoped_proxies) == 1
+    hosts, handle = scoped_proxies[0]
+    assert hosts == frozenset({"pypi.org", "files.pythonhosted.org"})
+    card = str(h.approver.requests)
+    assert all(host in card for host in hosts)
+    assert "other devices" not in card
+    assert h.app.runs[0]["network_proxy_port"] == handle.port
+    assert h.app.runs[0]["env_overrides"] == handle.env()
+    assert handle.closed and not handle._proxy._tasks
+    assert handle.url not in str(h.audit) and "aia-proxy-" not in str(h.audit)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["ssh example.com", "git fetch", "curl $TARGET"])
+async def test_scoped_unknown_hosts_fail_closed_before_card(h, scoped_proxies, command):
+    result = await h.run(command)
+    assert not result["ok"]
+    assert "host" in result["summary"].lower()
+    assert not h.app.runs and not h.approver.requests and not scoped_proxies
+
+
+@pytest.mark.asyncio
+async def test_scoped_deny_does_not_start_proxy(h, scoped_proxies):
+    h.approver.decisions = ["deny"]
+    assert not (await h.run("curl https://example.com"))["ok"]
+    assert not scoped_proxies and not h.app.runs
+
+
+@pytest.mark.asyncio
+async def test_scoped_proxy_start_failure_has_no_broad_retry(h, monkeypatch):
+    from agent_host.adapters.tools.shell.egress_proxy import EgressProxy
+    monkeypatch.setenv("AI_AGENT_SHELL_HOST_SCOPED_NETWORK", "1")
+
+    async def fail(*args, **kwargs):
+        raise OSError("listener unavailable")
+
+    monkeypatch.setattr(EgressProxy, "start", fail)
+    result = await h.run("curl https://example.com")
+    assert not result["ok"] and "proxy" in result["summary"]
+    assert not h.app.runs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", ["stop", "app_stop", "end", "disconnect", "takeover", "exited", "missing"])
+async def test_scoped_background_proxy_owned_until_job_or_session_ends(h, scoped_proxies, end):
+    h.app.done.update(background_pid=123, log_path=str(h.home / "job.log"))
+    result = await h.run("curl https://example.com", background=True)
+    assert result["ok"]
+    _, handle = scoped_proxies[0]
+    session = h.client.existing_session("chat-1")
+    assert not handle.closed
+    if end == "stop":
+        await h.client.stop_job(session, handle.run_id, h.app.send_control)
+    elif end == "app_stop":
+        assert h.client.handle_app_stop(ADDR, {"run_id": handle.run_id})
+    elif end == "end":
+        await h.client.end_session("chat-1")
+    elif end == "disconnect":
+        h.client.forget_client(ADDR)
+    elif end == "takeover":
+        h.client.session("chat-1", "new-app")
+    else:
+        jobs = [{"run_id": handle.run_id, "running": False, "exit_code": 0}] if end == "exited" else []
+        assert h.client.handle_jobs(ADDR, {"session_id": "chat-1", "jobs": jobs})
+    assert handle.closed  # synchronous revocation, before asynchronous drain
+    await asyncio.gather(*h.client._tasks)
+    assert not handle._proxy._tasks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["cancel", "send_failed", "quick_exit"])
+async def test_scoped_proxy_cleanup_when_run_never_becomes_live_job(h, scoped_proxies, mode):
+    if mode == "quick_exit":
+        h.app.done.update(background_pid=123, background_exited=True)
+        await h.run("curl https://example.com", background=True)
+    else:
+        started = asyncio.Event()
+
+        async def send(action, payload):
+            started.set()
+            return mode != "send_failed"
+
+        task = asyncio.create_task(h.call({"action": "run", "command": "curl https://example.com"}, send_event=send))
+        await asyncio.wait_for(started.wait(), 2)
+        if mode == "cancel":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            assert not (await task)["ok"]
+    assert scoped_proxies[0][1].closed
+    assert not scoped_proxies[0][1]._proxy._tasks
+
+@pytest.mark.asyncio
+async def test_scoped_app_stop_revokes_foreground_proxy_immediately_and_checks_owner(h, scoped_proxies):
+    started = asyncio.Event()
+    sent = []
+
+    async def send(action, payload):
+        sent.append(payload)
+        started.set()
+        return True
+
+    task = asyncio.create_task(h.call({"action": "run", "command": "curl https://example.com"}, send_event=send))
+    await asyncio.wait_for(started.wait(), 2)
+    handle = scoped_proxies[0][1]
+    try:
+        assert not h.client.handle_app_stop("different-app", {"run_id": handle.run_id})
+        assert not handle.closed
+        assert h.client.handle_app_stop(ADDR, {"run_id": handle.run_id})
+        assert handle.closed
+        h.client.handle_done(ADDR, {"run_id": handle.run_id, "exit_code": 143, "stopped": True, "output": ""})
+        assert (await task)["stopped"]
+        await asyncio.gather(*h.client._tasks)
+    finally:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        await handle.close()

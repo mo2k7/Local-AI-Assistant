@@ -50,6 +50,7 @@ from agent_host.adapters.tools.shell.classifier import (
     NETWORK_CARD_TEXT,
     CommandAssessment,
     classify,
+    infer_network_hosts,
 )
 from agent_host.adapters.tools.shell.command_text import (
     command_text_problem,
@@ -68,11 +69,15 @@ from agent_host.adapters.tools.shell.command_parts import (
     simple_commands,
     sudo_argv,
 )
-from agent_host.adapters.tools.shell.output import DEFAULT_OUTPUT_LIMIT, cap_output
+from agent_host.adapters.tools.shell import jobs as job_logs
+from agent_host.adapters.tools.shell.output import DEFAULT_OUTPUT_LIMIT, cap_output, select_for_model
 from agent_host.adapters.tools.shell.program_paths import programs_from_writable_dirs
 from agent_host.adapters.tools.shell.redact import redact
+from agent_host.adapters.tools.shell.result_parsers import parse_tool_output
+from agent_host.adapters.tools.shell.egress_proxy import EgressProxy
 from agent_host.adapters.tools.shell.session_client import (
     DISCONNECTED_TEXT,
+    MAX_JOBS_PER_SESSION,
     CollectedOutput,
     RunOutcome,
     ShellSession,
@@ -162,6 +167,10 @@ OUTPUT_WITHHELD = (
     "[output withheld: the filter that hides sensitive files from this git command's "
     "output isn't available]"
 )
+OUTPUT_GAPPED_WITHHELD = (
+    "[output withheld: the app omitted parts of this output, so sensitive file sections "
+    "cannot be identified safely; request a narrower git diff or log]"
+)
 _SOURCE = "shell"
 
 
@@ -214,6 +223,7 @@ class _Plan:
     privileged_argv: tuple[str, ...] = ()
     # Ruling 77f: a single `git init`/`git clone` run as argv (no shell) with a .git grant.
     git_argv: tuple[str, ...] = ()
+    network_hosts: frozenset[str] | None = None
     git_network: bool = False  # the git_argv run needs the network (an https clone)
     allow_open: bool = False
     card_free: bool = False  # read-only + confident with nothing else needing a card
@@ -253,11 +263,21 @@ class ShellPlugin:
         return {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["run", "jobs", "stop"]},
+                "action": {"type": "string", "enum": ["run", "run_many", "output", "jobs", "logs", "stop"]},
                 "command": {"type": "string"},
                 "timeout_s": {"type": "integer"},
                 "background": {"type": "boolean"},
+                "ready_pattern": {"type": "string", "minLength": 1, "maxLength": 200},
+                "ready_timeout_s": {"type": "integer", "minimum": 1, "maximum": 120},
+                "tail_lines": {"type": "integer", "minimum": 1, "maximum": 500},
+                "since_offset": {"type": "integer", "minimum": 0},
                 "job_id": {"type": "string"},
+                "commands": {"type": "array", "minItems": 1, "maxItems": 8,
+                             "items": {"type": "string", "minLength": 1, "maxLength": 8000}},
+                "run_id": {"type": "string", "minLength": 1, "maxLength": 200},
+                "offset_line": {"type": "integer", "minimum": 0},
+                "max_lines": {"type": "integer", "minimum": 1, "maximum": 2000},
+                "grep": {"type": "string", "maxLength": 2000},
             },
             "required": ["action"],
         }
@@ -307,11 +327,17 @@ class ShellPlugin:
             action = arguments.get("action", "run")
             if action == "run":
                 return Success(await self._run(arguments, ctx))
+            if action == "run_many":
+                return Success(await self._run_many(arguments, ctx))
+            if action == "output":
+                return Success(await self._output(arguments, ctx))
+            if action == "logs":
+                return Success(await self._logs(arguments, ctx))
             if action == "jobs":
                 return Success(self._jobs(ctx))
             if action == "stop":
                 return Success(await self._stop(arguments, ctx))
-            return Success(_failure("action must be one of: run, jobs, stop."))
+            return Success(_failure("action must be one of: run, run_many, output, jobs, logs, stop."))
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -370,123 +396,347 @@ class ShellPlugin:
             return _failure(f"No background job {job_id!r} in this chat (see action=jobs).")
         return {"ok": True, "output": f"Stop sent for job {job_id}.", "summary": "Stop sent"}
 
+    async def _read_job_log(self, session: ShellSession, job_id: str, ctx: Any) -> tuple[str | None, str]:
+        assert self._client is not None
+        job = session.jobs.get(job_id)
+        if job is None or not job.log_path or not os.path.isabs(job.log_path):
+            return None, "No readable log for that job in this chat."
+        try:
+            command = job_logs.pinned_read_command(job.log_path, job.log_device, job.log_inode)
+        except ValueError as exc:
+            return None, str(exc)
+        run_id = new_run_id()
+        if not self._audit_decision(ctx, command, None, "job_log_read", None, run_id=run_id):
+            return None, AUDIT_FAILED_TEXT
+        outcome = await self._client.run(
+            session, command=command, timeout_s=5, background=False, run_id=run_id,
+            send_event=ctx.send_event, send_control=ctx.send_control,
+            client_connected=ctx.client_connected, may_change_env=False,
+            log_read_job_id=job_id,
+        )
+        self._audit_done(command, outcome)
+        if (outcome.error or outcome.refused or outcome.stopped or outcome.timed_out
+                or outcome.exit_code != 0 or outcome.output is None):
+            return None, "The job log could not be read safely through the shell."
+        if outcome.output_has_gaps or outcome.output_truncated_bytes or outcome.output.overflowed:
+            return None, "The log exceeds the complete capture limit; safe continuous paging is unavailable."
+        _, _, text = self._model_output(outcome.output, job.output_filter)
+        return text, "The job log could not be filtered safely." if text is None else ""
+
+    async def _logs(self, arguments: Mapping[str, Any], ctx: Any) -> dict[str, Any]:
+        job_id = arguments.get("job_id")
+        if not isinstance(job_id, str) or not 1 <= len(job_id) <= 200:
+            return _failure("logs needs a job_id from this chat.")
+        tail, offset = arguments.get("tail_lines", 100), arguments.get("since_offset")
+        try:
+            job_logs.page("", tail, offset)  # Validate before reading anything.
+        except ValueError as exc:
+            return _failure(str(exc))
+        session = self._session(ctx)
+        async with session.lock:
+            text, error = await self._read_job_log(session, job_id, ctx)
+        if text is None:
+            return _failure(error)
+        job = session.jobs.get(job_id)
+        return {"ok": True, "job_id": job_id, "summary": "Redacted job log",
+                **job_logs.page(text, tail, offset, live=job is not None and job.running is not False)}
+
+    async def _wait_ready(self, session: ShellSession, job_id: str, pattern: Any,
+                          timeout: int, result: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        assert self._client is not None
+        deadline = asyncio.get_running_loop().time() + timeout
+        result["ready"] = False
+        try:
+            while True:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    result["summary"] = "Background job not ready yet; readiness wait expired."
+                    return result
+                try:
+                    async with asyncio.timeout(remaining):
+                        text, error = await self._read_job_log(session, job_id, ctx)
+                except TimeoutError:
+                    result["summary"] = "Background job not ready yet; readiness wait expired."
+                    return result
+                if text is None:
+                    result.update(ok=False, summary=error, output=error)
+                    return result
+                result["output"] = select_for_model(job_logs.page(text, 100, None)["output"], MODEL_OUTPUT_LIMIT).text
+                job = session.jobs.get(job_id)
+                if job is None or self._client.existing_session(session.session_id) is not session:
+                    result.update(ok=False, stopped=True, summary="The chat shell was closed or replaced.")
+                    return result
+                if job.running is False:
+                    signal = self._signal_name(RunOutcome(
+                        job_id, signal=job.signal, background_exited=True))
+                    ending = signal or f"exit {job.exit_code}"
+                    result.update(ok=False, exit_code=job.exit_code,
+                                  summary=f"Background job exited before ready ({ending}).")
+                    if signal is not None:
+                        result["signal"] = signal
+                    return result
+                try:
+                    ready = await asyncio.to_thread(job_logs.matches, pattern, text)
+                except TimeoutError:
+                    result.update(ok=False, summary="Readiness pattern exceeded its CPU limit; job remains tracked.")
+                    return result
+                if ready:
+                    result.update(ready=True, summary="Background job is ready.")
+                    return result
+                await asyncio.sleep(min(0.1, max(0, deadline - asyncio.get_running_loop().time())))
+        except asyncio.CancelledError:
+            await self._client.stop_job(session, job_id, ctx.send_control)
+            raise
+
+    async def _output(self, arguments: Mapping[str, Any], ctx: Any) -> dict[str, Any]:
+        run_id = arguments.get("run_id")
+        if not isinstance(run_id, str) or not 1 <= len(run_id) <= 200:
+            return _failure("output needs the run_id from a command in this chat.")
+        offset = arguments.get("offset_line", 0)
+        maximum = arguments.get("max_lines", 200)
+        try:
+            text, total = await asyncio.to_thread(
+                self._session(ctx).outputs.get, run_id, offset_line=offset,
+                max_lines=maximum, grep=arguments.get("grep"),
+            )
+        except ValueError as exc:
+            return _failure(str(exc), run_id=run_id)
+        except KeyError:
+            return _failure("Output is not available in this chat: the run is unknown, "
+                            "was evicted, or returned no safe output. The last 20 runs are kept.",
+                            run_id=run_id)
+        returned = text.count("\n") + int(bool(text) and not text.endswith("\n"))
+        return {"ok": True, "run_id": run_id, "output": text, "total_lines": total,
+                "offset_line": offset, "next_offset_line": min(total, offset + returned),
+                "summary": f"{returned} saved output line(s); {total} available"}
+
+    def _batch_preflight(self, commands: list[str], session: ShellSession,
+                         ctx: Any) -> tuple[int, str] | None:
+        """No side effects. Prefix classification accounts for preceding cd commands
+        and their possible failure paths; prefixes are never sent to the engine."""
+        assert self._home is not None
+        prefix: list[str] = []
+        for index, command in enumerate(commands):
+            prefix.append(command)
+            try:
+                for candidate in dict.fromkeys((command, "\n".join(prefix))):
+                    assessment = self._classify(candidate, cwd=Path(session.cwd),
+                                                allowed_roots=self._roots, home=self._home)
+                    plan = self._plan(candidate, assessment, session, ctx,
+                                      timeout_s=DEFAULT_TIMEOUT_S, background=False)
+                    if isinstance(plan, str):
+                        return index, plan
+                    if not plan.card_free:
+                        return index, "; ".join(plan.reasons) or "not confidently read-only"
+            except Exception:
+                return index, "could not be analysed safely"
+        return None
+
+    async def _run_many(self, arguments: Mapping[str, Any], ctx: Any) -> dict[str, Any]:
+        raw = arguments.get("commands")
+        if (not isinstance(raw, list) or not 1 <= len(raw) <= 8
+                or any(not isinstance(c, str) or not _normalize(c) or len(c) > 8000 for c in raw)):
+            return _failure("run_many needs 1–8 non-empty commands, each at most 8000 characters.")
+        for index, value in enumerate(raw):
+            problem = command_text_problem(normalise_newlines(value))
+            if problem is None and leaves_background_processes(value):
+                problem = BACKGROUND_IDIOM_TEXT
+            if problem is not None:
+                self._audit_decision(ctx, value, None, "batch_refused", None)
+                return _failure(f"Batch not run: command {index + 1}: {problem}")
+        commands = [_normalize(normalise_newlines(c)) for c in raw]
+        if CAP_SHELL not in ctx.client_capabilities:
+            return _failure(NO_ENGINE_TEXT)
+        session = self._session(ctx)
+        results: list[dict[str, Any]] = []
+        async with session.lock:
+            refused = await asyncio.to_thread(self._batch_preflight, commands, session, ctx)
+            if refused is not None:
+                index, reason = refused
+                self._audit_decision(ctx, commands[index], None, "batch_refused", None)
+                return _failure(f"Batch not run: command {index + 1} "
+                                f"({_app_text(commands[index])}) needs approval or is not "
+                                f"confidently read-only: {_app_text(reason)}.")
+            stopped = False
+            for command in commands:
+                run_id = new_run_id()
+                if stopped:
+                    self._audit_decision(ctx, command, None, "batch_stopped", None, run_id=run_id)
+                    result = _failure("Not run: the batch was stopped or lost a safe execution state.",
+                                      run_id=run_id)
+                else:
+                    result = await self._run_locked({"command": command}, ctx, session,
+                                                    run_id=run_id, read_only=True)
+                    result.setdefault("run_id", run_id)
+                    stopped = bool(result.get("stopped") or result.get("timed_out")
+                                   or result.get("error") or result.get("refused")
+                                   or result.get("exit_code") is None)
+                results.append(result)
+        ok = all(result["ok"] for result in results)
+        return {"ok": ok, "results": results, "output": f"{len(results)} command results, in order.",
+                "summary": f"Batch: {sum(bool(r['ok']) for r in results)}/{len(results)} succeeded"}
+
     async def _run(self, arguments: Mapping[str, Any], ctx: Any) -> dict[str, Any]:
+        session = self._session(ctx)
+        run_id = new_run_id()
+        async with session.lock:
+            result = await self._run_locked(arguments, ctx, session, run_id=run_id)
+        result.setdefault("run_id", run_id)
+        return result
+
+    async def _run_locked(
+        self, arguments: Mapping[str, Any], ctx: Any, session: ShellSession,
+        *, run_id: str, read_only: bool = False,
+    ) -> dict[str, Any]:
         assert self._client is not None and self._home is not None
         raw = arguments.get("command")
         if not isinstance(raw, str) or not _normalize(raw):
             return _failure("run needs a non-empty command.")
         # Ruling 82a: CRLF → LF, then the shared character rule, before any card.
-        command = _normalize(normalise_newlines(raw))
-        text_problem = command_text_problem(command)
+        normalised = normalise_newlines(raw)
+        text_problem = command_text_problem(normalised)
+        command = _normalize(normalised)
         timeout_s = arguments.get("timeout_s", DEFAULT_TIMEOUT_S)
         if (isinstance(timeout_s, bool) or not isinstance(timeout_s, int)
                 or not 1 <= timeout_s <= MAX_TIMEOUT_S):
             return _failure(f"timeout_s must be a whole number from 1 to {MAX_TIMEOUT_S}.")
         background = arguments.get("background", False) is True
+        try:
+            ready_pattern, ready_timeout = job_logs.readiness(arguments)
+        except ValueError as exc:
+            return _failure(str(exc))
+        if background and sum(job.running is not False for job in session.jobs.values()) >= MAX_JOBS_PER_SESSION:
+            return _failure("This chat already has 50 live background jobs; stop one before starting another.")
         if CAP_SHELL not in ctx.client_capabilities:
-            self._audit_decision(ctx, command, None, "no_engine", None)
+            self._audit_decision(ctx, command, None, "no_engine", None, run_id=run_id)
             return _failure(NO_ENGINE_TEXT)
         if text_problem is None and not background and leaves_background_processes(command):
             text_problem = BACKGROUND_IDIOM_TEXT
         if text_problem is not None:
-            self._audit_decision(ctx, command, None, "refused", None)
+            self._audit_decision(ctx, command, None, "refused", None, run_id=run_id)
             return _failure(text_problem, refused=text_problem)
 
-        session = self._session(ctx)
-        async with session.lock:
-            try:
-                assessment = await asyncio.to_thread(
-                    self._classify, command, cwd=Path(session.cwd),
-                    allowed_roots=self._roots, home=self._home,
-                )
-            except Exception as exc:
-                logger.warning("shell classifier failed: %s", exc)
-                self._audit_decision(ctx, command, None, "classifier_error", None)
-                return _failure("The command couldn't be analysed, so it was not run.")
-            # Repo and PATH lookups touch the filesystem: off the event loop too.
-            plan_or_refusal = await asyncio.to_thread(
-                self._plan, command, assessment, session, ctx,
-                timeout_s=timeout_s, background=background,
+        try:
+            assessment = await asyncio.to_thread(
+                self._classify, command, cwd=Path(session.cwd),
+                allowed_roots=self._roots, home=self._home,
             )
-            if isinstance(plan_or_refusal, str):
-                self._audit_decision(ctx, command, assessment, "refused", None)
-                return _failure(plan_or_refusal, refused=plan_or_refusal)
-            plan = plan_or_refusal
-            if ctx.execution_mode == ExecutionMode.PLAN and not plan.card_free:
-                why = "; ".join(plan.reasons) or "it isn't read-only"
-                self._audit_decision(ctx, command, assessment, "plan_mode_blocked", plan)
-                return _failure(PLAN_MODE_TEXT.format(why=why))
+        except Exception as exc:
+            logger.warning("shell classifier failed: %s", exc)
+            self._audit_decision(ctx, command, None, "classifier_error", None, run_id=run_id)
+            return _failure("The command couldn't be analysed, so it was not run.")
+        # Repo and PATH lookups touch the filesystem: off the event loop too.
+        plan_or_refusal = await asyncio.to_thread(
+            self._plan, command, assessment, session, ctx,
+            timeout_s=timeout_s, background=background,
+        )
+        if isinstance(plan_or_refusal, str):
+            self._audit_decision(ctx, command, assessment, "refused", None, run_id=run_id)
+            return _failure(plan_or_refusal, refused=plan_or_refusal)
+        plan = plan_or_refusal
+        if read_only and not plan.card_free:
+            self._audit_decision(ctx, command, assessment, "batch_revalidation_refused", plan,
+                                 run_id=run_id)
+            return _failure("Batch command was not run: it is no longer confidently read-only "
+                            "without approval.")
+        if ctx.execution_mode == ExecutionMode.PLAN and not plan.card_free:
+            why = "; ".join(plan.reasons) or "it isn't read-only"
+            self._audit_decision(ctx, command, assessment, "plan_mode_blocked", plan, run_id=run_id)
+            return _failure(PLAN_MODE_TEXT.format(why=why))
 
-            denied = self._denied.get(str(ctx.request_id), set())
-            if command in denied and not plan.card_free:
-                # Ruling 76c: no second card for a command the owner just said no to.
-                self._audit_decision(ctx, command, assessment, "sticky_deny", plan,
-                                     background=background, timeout_s=timeout_s)
-                return _failure(STICKY_DENY_TEXT)
-            decision, carded = await self._approve(plan, ctx, timeout_s=timeout_s)
-            run_id = new_run_id()
-            audited = self._audit_decision(ctx, command, assessment, decision, plan,
-                                           run_id=run_id, background=background,
-                                           timeout_s=timeout_s)
-            if decision == "timeout":
-                # Ruling 82d: unanswered is not "no"; never sticky.
-                return _failure(APPROVAL_TIMEOUT_TEXT)
-            if decision == "undelivered":
-                # Ruling 82d addendum: a card that couldn't be shown is not "no"; never sticky.
-                return _failure(APPROVAL_UNDELIVERED_TEXT)
-            if decision != "deny" and not audited:
-                # Audit before act fails closed: nothing runs without its record.
-                return _failure(AUDIT_FAILED_TEXT)
-            if decision == "deny":
-                if carded:
-                    self._remember_denied(str(ctx.request_id), command)
-                return _failure(DENIED_TEXT)
-            if decision == "always" and not plan.never_always and self._allow_store is not None:
-                try:
-                    self._allow_store.add(command)
-                except Exception as exc:  # the run was approved; only "always" is lost
-                    logger.warning("shell allow store not updated: %s", exc)
-
-            # An owner-approved run has its own limit (timeout_s, up to 30 min), so it
-            # doesn't count toward the prompt timeout; a card-less run does.
+        denied = self._denied.get(str(ctx.request_id), set())
+        if command in denied and not plan.card_free:
+            # Ruling 76c: no second card for a command the owner just said no to.
+            self._audit_decision(ctx, command, assessment, "sticky_deny", plan,
+                                 run_id=run_id, background=background, timeout_s=timeout_s)
+            return _failure(STICKY_DENY_TEXT)
+        decision, carded = await self._approve(plan, ctx, timeout_s=timeout_s)
+        audited = self._audit_decision(ctx, command, assessment, decision, plan,
+                                       run_id=run_id, background=background,
+                                       timeout_s=timeout_s)
+        if decision == "timeout":
+            # Ruling 82d: unanswered is not "no"; never sticky.
+            return _failure(APPROVAL_TIMEOUT_TEXT)
+        if decision == "undelivered":
+            # Ruling 82d addendum: a card that couldn't be shown is not "no"; never sticky.
+            return _failure(APPROVAL_UNDELIVERED_TEXT)
+        if decision != "deny" and not audited:
+            # Audit before act fails closed: nothing runs without its record.
+            return _failure(AUDIT_FAILED_TEXT)
+        if decision == "deny":
+            if carded:
+                self._remember_denied(str(ctx.request_id), command)
+            return _failure(DENIED_TEXT)
+        if decision == "always" and not plan.never_always and self._allow_store is not None:
             try:
-                with (ctx.timeout_exempt() if carded else contextlib.nullcontext()):
-                    outcome = await self._client.run(
-                        session,
-                        run_id=run_id,
-                        command=plan.executed,
-                        timeout_s=timeout_s,
-                        background=background,
-                        send_event=ctx.send_event,
-                        send_control=ctx.send_control,
-                        client_connected=ctx.client_connected,
-                        extra_write_paths=plan.extra_write_paths,
-                        # A local git_argv clone needs no network (Ruling 77f).
-                        allow_network=plan.git_network if plan.git_argv else assessment.network,
-                        allow_open=plan.allow_open,
-                        privileged_argv=plan.privileged_argv,
-                        git_argv=plan.git_argv,
-                        env_overrides=(dict(assessment.env_overrides)
-                                       if assessment.hardened_command and not plan.privileged_argv
-                                       else {}),
-                        may_change_env=not assessment.read_only,
-                    )
-            except asyncio.CancelledError:
-                # M1 / Ruling 76f: the prompt went away mid-run (owner Stop, prompt timeout,
-                # disconnect): a best-effort done record, then the cancel goes on.
-                connected = True
-                with contextlib.suppress(Exception):
-                    connected = bool(ctx.client_connected())
-                self._audit_done(command, RunOutcome(run_id),
-                                 outcome_name="cancelled" if connected else "disconnected")
-                raise
-            self._audit_done(command, outcome)
-            result = self._result(outcome, self._assessment_filter(assessment),
-                                  background=background)
-            if plan.elevated and outcome.error is None and outcome.refused is None:
-                result["hint"] = (result["hint"] + "\n" + CLEAN_ENV_NOTE) if result.get("hint") \
-                    else CLEAN_ENV_NOTE
-            return result
+                self._allow_store.add(command)
+            except Exception as exc:  # the run was approved; only "always" is lost
+                logger.warning("shell allow store not updated: %s", exc)
+
+        proxy = None
+        if plan.network_hosts is not None:
+            try:
+                proxy = await EgressProxy().start(plan.network_hosts, run_id=run_id)
+            except Exception:
+                # No exception text/credential in audit or model output. Never broaden egress.
+                outcome = RunOutcome(run_id, error="The scoped network proxy could not start; nothing was run.")
+                self._audit_done(command, outcome)
+                return _failure(outcome.error or "The scoped network proxy could not start.")
+
+        # An owner-approved run has its own limit (timeout_s, up to 30 min), so it
+        # doesn't count toward the prompt timeout; a card-less run does.
+        try:
+            with (ctx.timeout_exempt() if carded else contextlib.nullcontext()):
+                outcome = await self._client.run(
+                    session,
+                    run_id=run_id,
+                    command=plan.executed,
+                    timeout_s=timeout_s,
+                    background=background,
+                    send_event=ctx.send_event,
+                    send_control=ctx.send_control,
+                    client_connected=ctx.client_connected,
+                    extra_write_paths=plan.extra_write_paths,
+                    # A local git_argv clone needs no network (Ruling 77f).
+                    allow_network=plan.git_network if plan.git_argv else assessment.network,
+                    allow_open=plan.allow_open,
+                    privileged_argv=plan.privileged_argv,
+                    git_argv=plan.git_argv,
+                    env_overrides=(dict(assessment.env_overrides)
+                                   if assessment.hardened_command and not plan.privileged_argv
+                                   else {}),
+                    may_change_env=not assessment.read_only,
+                    egress=proxy,
+                )
+        except asyncio.CancelledError:
+            # M1 / Ruling 76f: the prompt went away mid-run (owner Stop, prompt timeout,
+            # disconnect): a best-effort done record, then the cancel goes on.
+            connected = True
+            with contextlib.suppress(Exception):
+                connected = bool(ctx.client_connected())
+            self._audit_done(command, RunOutcome(run_id),
+                             outcome_name="cancelled" if connected else "disconnected")
+            raise
+        if proxy is not None and proxy.blocked:
+            from dataclasses import replace
+            outcome = replace(outcome, hint="The host-scoped proxy refused a destination or exceeded its "
+                              "connection/request/byte budget. Only the approved hosts and public IPs "
+                              "are reachable; there is no whole-network retry.")
+        self._audit_done(command, outcome)
+        result = self._result(outcome, self._assessment_filter(assessment),
+                              background=background, command=command, session=session)
+        if plan.elevated and outcome.error is None and outcome.refused is None:
+            result["hint"] = (result["hint"] + "\n" + CLEAN_ENV_NOTE) if result.get("hint") \
+                else CLEAN_ENV_NOTE
+        job = session.jobs.get(run_id)
+        if background and job is not None:
+            job.output_filter = self._assessment_filter(assessment)
+        if background and ready_pattern is not None:
+            result["ready"] = False
+        if background and ready_pattern is not None and result["ok"]:
+            with ctx.timeout_exempt():
+                return await self._wait_ready(session, run_id, ready_pattern, ready_timeout, result, ctx)
+        return result
 
     # ------------------------------------------------------------------ planning
 
@@ -603,6 +853,16 @@ class ShellPlugin:
             not assessment.offers_always or assessment.sudo or bool(plan.extra_write_paths)
             or plan.allow_open or bool(flagged) or path_unknown or background
         )
+        network = plan.git_network if plan.git_argv else assessment.network
+        if network and os.environ.get("AI_AGENT_SHELL_HOST_SCOPED_NETWORK", "").lower() in {"1", "true", "yes"}:
+            hosts = infer_network_hosts(command)
+            if hosts is None or plan.privileged_argv or plan.allow_open:
+                return ("Host-scoped network is enabled, but this command's destination hosts cannot be "
+                        "determined safely. Nothing was run; there is no whole-network fallback.")
+            plan.network_hosts = hosts
+            plan.reasons = [r for r in plan.reasons if NETWORK_CARD_TEXT not in r]
+            plan.reasons.append("network access only through an authenticated proxy to: " + ", ".join(sorted(hosts))
+                                + "; private addresses and direct connections stay blocked")
         return plan
 
     async def _approve(self, plan: _Plan, ctx: Any, *, timeout_s: int) -> tuple[str, bool]:
@@ -664,10 +924,11 @@ class ShellPlugin:
 
     def _model_output(
         self, output: CollectedOutput, filter_name: str | None
-    ) -> tuple[str, int | None]:
+    ) -> tuple[str, int | None, str | None]:
         """``shell.done.output`` → filter (Ruling 59) → ``redact`` (which strips control
-        sequences first, Rulings 62h/62i) → cap, keeping head and tail when it overflowed
-        the per-run bound.
+        sequences first, Rulings 62h/62i) → error-preserving selection. Oversized
+        legacy payloads retain the safe prefix/independent-ends overflow behavior.
+        Returns (display text, omitted sections, safe text for per-chat retention).
 
         The app already stripped and redacted this text once; both run again here so a
         miss on either side alone never reaches the model."""
@@ -678,24 +939,27 @@ class ShellPlugin:
         if filter_name is not None:
             fn = self._filter_fn(filter_name)
             if fn is None:
-                return OUTPUT_WITHHELD, None
+                return OUTPUT_WITHHELD, None, None
             # Section filtering needs the start of every section: after an overflow only
             # the head (a true prefix of the output) is filtered and shown.
             try:
                 filtered, omitted = fn(head)
             except Exception as exc:
                 logger.warning("shell output filter %s failed: %s", filter_name, exc)
-                return OUTPUT_WITHHELD, None
+                return OUTPUT_WITHHELD, None, None
             if not isinstance(filtered, str):
-                return OUTPUT_WITHHELD, None
+                return OUTPUT_WITHHELD, None, None
             count = omitted if isinstance(omitted, int) and not isinstance(omitted, bool) else 0
             if not overflowed:
-                return cap_output(redact(filtered), limit), count
+                retained = redact(filtered)
+                return select_for_model(retained, limit).text, count, retained
             note = (f"\n…[output cut here: {output.total_chars - len(output.head)} more "
                     "characters not shown]…")
-            return cap_output(redact(filtered), limit - len(note)) + note, count
+            safe = cap_output(redact(filtered), limit - len(note)) + note
+            return safe, count, safe
         if not overflowed:
-            return cap_output(redact(head), limit), None
+            retained = redact(head)
+            return select_for_model(retained, limit).text, None, retained
         # The middle was dropped as it arrived. Redact each kept end on its own; a secret
         # cut at a buffer edge lies far outside the part shown (the buffers are larger).
         marker_room = len(f"\n…[{output.total_chars} chars omitted]…\n")
@@ -704,15 +968,23 @@ class ShellPlugin:
         tail_text = redact(output.tail)
         tail = tail_text[len(tail_text) - keep:] if keep else ""
         omitted_chars = max(0, output.total_chars - len(head) - len(tail))
-        return head + f"\n…[{omitted_chars} chars omitted]…\n" + tail, None
+        safe = head + f"\n…[{omitted_chars} chars omitted]…\n" + tail
+        return safe, None, safe
 
     def _result(
-        self, outcome: RunOutcome, filter_name: str | None, *, background: bool
+        self, outcome: RunOutcome, filter_name: str | None, *, background: bool,
+        command: str = "", session: ShellSession | None = None,
     ) -> dict[str, Any]:
         if outcome.output is None:
-            text, sections = self._no_output_text(outcome), None
+            text, sections, retained = self._no_output_text(outcome), None, None
+        elif filter_name is not None and outcome.output_has_gaps:
+            # A selected body may have lost the diff header that identifies it as
+            # sensitive. Never treat those fragments as a complete section stream.
+            text, sections, retained = OUTPUT_GAPPED_WITHHELD, None, None
         else:
-            text, sections = self._model_output(outcome.output, filter_name)
+            text, sections, retained = self._model_output(outcome.output, filter_name)
+        if session is not None and retained is not None:
+            session.outputs.put(outcome.run_id, retained)
         no_job = (background and outcome.error is None and outcome.refused is None
                   and not outcome.stopped and outcome.background_pid is None)
         if no_job:
@@ -721,12 +993,14 @@ class ShellPlugin:
             text = (BACKGROUND_EXITED_TEXT.format(code=code) + text
                     if outcome.background_exited else BACKGROUND_NO_JOB_TEXT)
         if background:
-            ok = outcome.error is None and outcome.refused is None and not no_job
+            ok = (outcome.error is None and outcome.refused is None and not no_job
+                  and not outcome.stopped and not outcome.timed_out)
         else:
             ok = (outcome.error is None and outcome.refused is None and not outcome.timed_out
                   and not outcome.stopped and outcome.exit_code == 0)
         result: dict[str, Any] = {
             "ok": ok,
+            "run_id": outcome.run_id,
             "exit_code": outcome.exit_code,
             "duration_ms": outcome.duration_ms,
             "cwd": outcome.cwd,
@@ -735,6 +1009,11 @@ class ShellPlugin:
             "stopped": outcome.stopped,
             "summary": self._summary(outcome, background=background),
         }
+        if (not background and outcome.output is not None and outcome.refused is None
+                and text not in {OUTPUT_WITHHELD, OUTPUT_GAPPED_WITHHELD}):
+            structured = parse_tool_output(command, text, outcome.exit_code)
+            if structured is not None:
+                result["structured"] = structured
         if outcome.refused is not None:
             result["refused"] = _app_text(outcome.refused)
         if outcome.error is not None:
@@ -746,6 +1025,8 @@ class ShellPlugin:
             result["truncated_bytes"] = outcome.truncated_bytes
         if outcome.output_truncated_bytes:
             result["output_truncated_bytes"] = outcome.output_truncated_bytes
+        if outcome.output_omitted_bytes:
+            result["output_omitted_bytes"] = outcome.output_omitted_bytes
         if outcome.hint:
             result["hint"] = _app_text(outcome.hint)
         if sections is not None:
@@ -761,7 +1042,7 @@ class ShellPlugin:
     @staticmethod
     def _signal_name(outcome: RunOutcome) -> str | None:
         """Ruling 76g: the signal that ended a timed-out or stopped run, by name."""
-        if outcome.signal is None or not (outcome.timed_out or outcome.stopped):
+        if outcome.signal is None or not (outcome.timed_out or outcome.stopped or outcome.background_exited):
             return None
         try:
             return _signal.Signals(outcome.signal).name

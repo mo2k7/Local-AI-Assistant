@@ -1475,7 +1475,7 @@
     ]
   },
   "home_protected": {
-    "comment": "Rulings 83e and 84c (+ addendum): home paths a write is protected for (the classifier's _is_protected_home; the app's SandboxProfile.isProtected): top-level home dot entries and ~/Library, EXCEPT inside ~/Library/Mobile Documents/com~apple~CloudDocs (iCloud Drive) and inside one provider's folder ~/Library/CloudStorage/<provider>/ (iCloud Drive and file providers hold the owner's documents and nothing there runs automatically). Those folders themselves, and the app containers beside iCloud Drive in Mobile Documents, stay protected. The .git, sensitive-name and PEM rules still apply inside them.",
+    "comment": "Rulings 83e and 84c (+ addendum): home paths a write is protected for (the classifier's _is_protected_home; the app's SandboxProfile.isProtected): top-level home dot entries and ~/Library, EXCEPT inside ~/Library/Mobile Documents/com~apple~CloudDocs (iCloud Drive) and inside one provider's folder ~/Library/CloudStorage/<provider>/ (iCloud Drive and file providers hold the owner's documents and nothing there runs automatically). Those folders themselves, and the app containers beside iCloud Drive in Mobile Documents, stay protected. The .git, sensitive-name and PEM rules still apply inside them. Task 10 additionally makes exactly ~/Library/Caches/com.aiagent.shell an ordinary writable cache (validated and created 0700 by the app); git/direnv/HEAD rules still apply, and the cache root entry cannot be replaced.",
     "protected": [
       "{home}/.zshrc",
       "{home}/.ssh/config",
@@ -1485,6 +1485,8 @@
       "{home}/Library/CloudStorage",
       "{home}/library/mobile documents",
       "{home}/Library/Keychains/login.keychain-db",
+      "{home}/Library/Caches",
+      "{home}/Library/Caches/com.aiagent.shell-other/x",
       "{home}/Library/Mobile Documents/com~apple~CloudDocs",
       "{home}/Library/Mobile Documents/x.txt",
       "{home}/Library/Mobile Documents/iCloud~com~example~app/Documents/x.txt",
@@ -1493,6 +1495,9 @@
       "{home}/Library/CloudStorage/x.txt"
     ],
     "allowed": [
+      "{home}/Library/Caches/com.aiagent.shell",
+      "{home}/Library/Caches/com.aiagent.shell/pip/x",
+      "{home}/LIBRARY/CACHES/COM.AIAGENT.SHELL/pip/x",
       "{home}/Library/Mobile Documents/com~apple~CloudDocs/report.docx",
       "{home}/Library/CloudStorage/Dropbox/notes.txt",
       "{home}/LIBRARY/Mobile Documents/com~apple~CloudDocs/x",
