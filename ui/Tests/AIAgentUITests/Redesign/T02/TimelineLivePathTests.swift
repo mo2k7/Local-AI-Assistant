@@ -46,6 +46,19 @@ struct TimelineLivePathTests {
         return out
     }
 
+    @Test func providerThoughtBubbleHasNoCopyOrSelectableText() throws {
+        let source = try Self.source("Views/Timeline/TimelineNodeViews.swift")
+        let start = try #require(source.range(of: "struct TimelineThinkingContent: View {"))
+        let end = try #require(source.range(of: "struct TimelineToolContent: View {"))
+        let bubble = String(source[start.lowerBound..<end.lowerBound])
+        #expect(bubble.contains(".textSelection(.disabled)"))
+        #expect(!bubble.contains(".textSelection(.enabled)"))
+        #expect(!bubble.contains(".contextMenu"))
+        #expect(!bubble.contains("NSPasteboard"))
+        #expect(!bubble.contains("UIPasteboard"))
+        #expect(bubble.contains("Model reasoning summary"))
+    }
+
     @Test func noFixtureIsReachableFromTheLivePanel() throws {
         for path in Self.livePaths {
             let release = try Self.releaseSource(path)

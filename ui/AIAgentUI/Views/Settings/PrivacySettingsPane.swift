@@ -123,10 +123,6 @@ struct PrivacySettingsPane: View {
         return "This removes \(noun) from this Mac, with their messages, notes and memories. The audit log is kept: it can’t be deleted from the app."
     }
 
-    private var memoryModeBinding: Binding<SessionMemoryMode> {
-        Binding(get: { appState.memoryMode }, set: { appState.setMemoryMode($0) })
-    }
-
     private var browseRestrictionProfileBinding: Binding<BrowseRestrictionProfile> {
         Binding(get: { appState.browseRestrictionProfile }, set: { appState.setBrowseRestrictionProfile($0) })
     }
@@ -181,14 +177,27 @@ struct PrivacySettingsPane: View {
 
     private var memorySection: some View {
         SettingsGroup(title: "Memory and History") {
-            SettingsFormRow(label: "Memory", sub: appState.memoryMode.description) {
-                SegmentedPill(selection: memoryModeBinding, segments: [
-                    .init(SessionMemoryMode.off, title: "Off"),
-                    .init(SessionMemoryMode.ephemeral, title: "This Session"),
-                    .init(SessionMemoryMode.on, title: "Always"),
-                ])
-                .fixedSize()
-                .accessibilityLabel("Memory")
+            SettingsFormRow(label: "Keep this conversation", sub: "Automatically save messages and action results, including interrupted work.") {
+                Toggle("Keep this conversation", isOn: Binding(
+                    get: { appState.memoryMode.keepsConversation },
+                    set: { appState.setMemoryMode(appState.memoryMode.retainingConversation($0)) }
+                ))
+                .labelsHidden()
+                .accessibilityIdentifier("settings.memory.keepConversation")
+            }
+            SettingsRowDivider()
+            SettingsFormRow(label: "Remember across conversations", sub: "Save and recall relevant memories in other chats. Recalled text is sent to your selected model.") {
+                Toggle("Remember across conversations", isOn: Binding(
+                    get: { appState.memoryMode.remembersAcrossConversations },
+                    set: { appState.setMemoryMode(appState.memoryMode.rememberingAcrossConversations($0)) }
+                ))
+                .labelsHidden()
+                .accessibilityIdentifier("settings.memory.acrossConversations")
+            }
+            SettingsRowDivider()
+            SettingsFormRow(label: "This chat", sub: appState.memoryMode.description) {
+                Text(appState.memoryMode.displayName)
+
             }
             SettingsRowDivider()
             SettingsFormRow(label: "Saved memories", sub: "What it remembers in this chat") {

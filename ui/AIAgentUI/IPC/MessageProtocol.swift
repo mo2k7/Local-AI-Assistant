@@ -48,6 +48,8 @@ struct PromptRequest: Encodable {
         let streamingAnimation: String?
         let browseProfile: String?
         let deepThink: Bool?
+        // This UI can display the separate, ephemeral summary channel.
+        let thoughtSummaries: Bool = true
         let correlationId: String?
 
         enum CodingKeys: String, CodingKey {
@@ -62,6 +64,7 @@ struct PromptRequest: Encodable {
             case streamingAnimation = "stream_animation"
             case browseProfile = "browse_profile"
             case deepThink = "deep_think"
+            case thoughtSummaries = "thought_summaries"
             case correlationId = "correlation_id"
         }
     }
@@ -195,6 +198,7 @@ struct VersionRequest: Encodable {
 enum IPCMessageType: String, Decodable {
     case status
     case stream
+    case thought
     case toolCall = "tool_call"
     case result
     case error
@@ -229,6 +233,19 @@ struct StreamResponse: Decodable {
     let type: String
     let delta: String
     let done: Bool
+}
+
+/// Provider-exposed reasoning summary. Kept out of answer accumulators and persistence.
+struct ThoughtSummaryResponse: Decodable {
+    let jsonrpc: String
+    let id: String
+    let type: String
+    let thought: Summary
+
+    struct Summary: Decodable {
+        let text: String
+        let done: Bool
+    }
 }
 
 /// Tool call notification from the backend
@@ -450,6 +467,13 @@ enum IPCMessageParser {
                 return .failure(.decodeFailure(type: "stream", detail: error.localizedDescription))
             }
             
+        case .thought:
+            do {
+                return .success(.thought(try decoder.decode(ThoughtSummaryResponse.self, from: data)))
+            } catch {
+                return .failure(.decodeFailure(type: "thought", detail: error.localizedDescription))
+            }
+
         case .toolCall:
             do {
                 let response = try decoder.decode(ToolCallResponse.self, from: data)
@@ -489,6 +513,7 @@ enum IPCMessageParser {
 enum IPCParsedMessage {
     case status(StatusResponse)
     case stream(StreamResponse)
+    case thought(ThoughtSummaryResponse)
     case toolCall(ToolCallResponse)
     case result(ResultResponse)
     case error(ResultResponse)

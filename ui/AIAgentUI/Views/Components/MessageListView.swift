@@ -50,6 +50,8 @@ struct MessageListView: View {
     let ledger: TimelineRunLedger
     var reconnectAndRetry: @MainActor (String) -> Void = { _ in }
     var runAgain: @MainActor (String) -> Void = { _ in }
+    var stopResponse: (@MainActor () -> Void)? = nil
+    var stopAndRetry: (@MainActor (String) -> Void)? = nil
     /// T13 wiring (all optional; nil hides the control).
     var editInSettings: (@MainActor (String) -> Void)? = nil
     var showLog: (@MainActor () -> Void)? = nil
@@ -226,6 +228,8 @@ struct MessageListView: View {
             approvalResponder: approvalResponder,
             reconnectAndRetry: reconnectAndRetry,
             runAgain: runAgain,
+            stopResponse: stopResponse,
+            stopAndRetry: stopAndRetry,
             editInSettings: editInSettings,
             showLog: showLog,
             reviewPlan: reviewPlan,
@@ -287,10 +291,13 @@ struct MessageListView: View {
     }
 
     private func scheduleScrollToBottom(animated: Bool) {
-        pendingScrollTask?.cancel()
+        // One scroll per display frame. Do not cancel/restart a pending frame
+        // for every token, which can starve scrolling or produce stale jumps.
+        guard pendingScrollTask == nil else { return }
         pendingScrollTask = Task { @MainActor in
-            await Task.yield()
-            scrollToBottom(animated: animated)
+            try? await Task.sleep(nanoseconds: 16_666_667)
+            guard !Task.isCancelled else { return }
+            if isPinnedToBottom { scrollToBottom(animated: animated) }
             pendingScrollTask = nil
         }
     }
@@ -299,6 +306,7 @@ struct MessageListView: View {
         pendingScrollTask?.cancel()
         pendingScrollTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 80_000_000)
+            guard !Task.isCancelled else { return }
             scrollToBottom(animated: false)
             hasPerformedInitialLayoutScroll = true
             pendingScrollTask = nil
@@ -338,6 +346,7 @@ struct MessageListView: View {
         pendingScrollTask?.cancel()
         pendingScrollTask = Task { @MainActor in
             await Task.yield()
+            guard !Task.isCancelled else { return }
             scrollProxy?.scrollTo(rowID, anchor: .top)
             pendingTopAnchorID = nil
             pendingTopAnchorBaseID = nil

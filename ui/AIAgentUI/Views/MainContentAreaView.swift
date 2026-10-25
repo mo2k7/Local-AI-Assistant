@@ -75,6 +75,13 @@ struct MainContentAreaView: View {
                     runAgain: { prompt in
                         if chatState.currentInput.isEmpty { chatState.currentInput = prompt }
                     },
+                    stopResponse: { Task { @MainActor in await appState.cancel() } },
+                    stopAndRetry: { prompt in
+                        Task { @MainActor in
+                            await appState.cancel()
+                            if chatState.currentInput.isEmpty { chatState.currentInput = prompt }
+                        }
+                    },
                     editInSettings: { ruleID in AppNavigation.shared.editInSettings(ruleID: ruleID) },
                     showLog: { AppNavigation.shared.showLog() },
                     reviewPlan: { call in

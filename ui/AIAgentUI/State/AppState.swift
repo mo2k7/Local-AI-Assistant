@@ -17,25 +17,36 @@ enum SessionMemoryMode: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    var keepsConversation: Bool { self != .off }
+    var remembersAcrossConversations: Bool { self == .on }
+
+    func retainingConversation(_ enabled: Bool) -> SessionMemoryMode {
+        enabled ? (self == .on ? .on : .ephemeral) : .off
+    }
+
+    func rememberingAcrossConversations(_ enabled: Bool) -> SessionMemoryMode {
+        enabled ? .on : (self == .off ? .off : .ephemeral)
+    }
+
     var displayName: String {
         switch self {
         case .on:
-            return "Persistent"
+            return "Across conversations"
         case .off:
-            return "Off"
+            return "Temporary"
         case .ephemeral:
-            return "Ephemeral"
+            return "This conversation"
         }
     }
 
     var description: String {
         switch self {
         case .on:
-            return "Encrypted local memory + cross-session semantic retrieval."
+            return "This conversation saves automatically. Relevant saved memories can be used in other chats."
         case .off:
-            return "Semantic memory is disabled for new prompts."
+            return "New messages stay in this running conversation only. Existing saved history is not deleted."
         case .ephemeral:
-            return "Semantic memory is kept only while the app is running."
+            return "This conversation saves automatically and survives restart. Cross-chat memory is off."
         }
     }
 }
@@ -292,7 +303,7 @@ private struct PersistedSessionSummary: Codable, Sendable {
     }
 }
 
-private struct PersistedConversationMessage: Codable, Sendable {
+struct PersistedConversationMessage: Codable, Sendable {
     let id: UUID
     let backendMessageId: String?
     let role: String
@@ -325,7 +336,7 @@ private struct PersistedConversationMessage: Codable, Sendable {
     }
 }
 
-private struct PersistedConversationWindow: Codable, Sendable {
+struct PersistedConversationWindow: Codable, Sendable {
     let sessionId: String
     let messages: [PersistedConversationMessage]
     let hasOlder: Bool
@@ -449,6 +460,9 @@ final class AppState: ObservableObject {
     @Published var memoryMode: SessionMemoryMode = .on {
         didSet {
             guard memoryMode != oldValue else { return }
+            if memoryMode == .off, let streamingMessageId {
+                nonRetainedMessageIDs.insert(streamingMessageId)
+            }
             UserDefaults.standard.set(memoryMode.rawValue, forKey: Self.memoryModeKey)
             backendLogs.append("[MEMORY] Mode set to '\(memoryMode.rawValue)'")
             if backendLogs.count > 100 {
@@ -535,7 +549,16 @@ final class AppState: ObservableObject {
     @Published var activeSessionTitle: String = "New Session"
 
     /// Available sessions retrieved from backend storage
-    @Published var sessions: [SessionListItem] = []
+    @Published var sessions: [SessionListItem] = [] {
+        didSet {
+            let removedIDs = Set(oldValue.map(\.sessionId)).subtracting(sessions.map(\.sessionId))
+            guard !removedIDs.isEmpty else { return }
+            // Initial restore has no prior IDs. Confirmed deletions and realtime
+            // removals must promptly discard their cached conversation snapshots.
+            bootstrapPersistDirty = true
+            flushSessionBootstrapPersistence()
+        }
+    }
 
     /// Whether message history is currently loading for the active session
     @Published private(set) var isSessionHistoryLoading: Bool = false
@@ -782,6 +805,8 @@ final class AppState: ObservableObject {
     private var lastLifecycleSeq: Int = 0
     private var lastKnownStoreVersion: Int = 0
     private var cachedConversationWindows: [String: PersistedConversationWindow] = [:]
+    /// Temporary rows stay excluded even if retention is enabled later in the same chat.
+    private var nonRetainedMessageIDs: Set<UUID> = []
     private let realtimePollIntervalNanoseconds: UInt64 = 30_000_000_000
     private let realtimeRefreshDebounceNanoseconds: UInt64 = 200_000_000
 
@@ -920,11 +945,24 @@ final class AppState: ObservableObject {
         }
         
         ipcClient.onStreamUpdate = { [weak self] delta, text, isDone in
-            self?.runEventStream?.ingest(.stream(delta: delta, done: isDone))
+            guard let self, let rowID = self.resolveStreamingRow()?.id else { return }
+            self.runEventStream?.ingest(.stream(delta: delta, done: isDone))
             Task { @MainActor [weak self] in
-                self?.streamingText = text
-                await self?.queueStreamingUpdate(delta: delta, fullText: text, isDone: isDone)
+                guard let self, self.resolveStreamingRow(expectedID: rowID) != nil else { return }
+                if text.utf8.count >= self.streamingText.utf8.count { self.streamingText = text }
+                await self.queueStreamingUpdate(rowID: rowID, delta: delta, fullText: text, isDone: isDone)
             }
+        }
+
+        ipcClient.onThoughtSummary = { [weak self] text, done in
+            guard let self, let row = self.resolveStreamingRow() else { return }
+            let recorder = TimelineRunRecorder.shared
+            if recorder.ledger.record(for: row.id) == nil {
+                recorder.observe(TimelineLive.liveSnapshot(
+                    chat: ChatState.shared, app: self, isConnected: self.isConnected
+                ))
+            }
+            recorder.recordThoughtSummary(rowID: row.id, delta: text, done: done)
         }
         
         ipcClient.onToolCall = { [weak self] toolCall in
@@ -940,6 +978,7 @@ final class AppState: ObservableObject {
         }
         
         ipcClient.onError = { [weak self] error in
+            self?.preserveReceivedPartialAnswer()
             self?.runEventStream?.ingest(.failure(message: error))
             if self?.isCancellationMessage(error) == true {
                 self?.handleCancellationCompletion()
@@ -3779,13 +3818,12 @@ final class AppState: ObservableObject {
         let sessionId = activeSessionId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !sessionId.isEmpty else { return }
 
-        let persistedMessages = messageRows.compactMap { row -> PersistedConversationMessage? in
-            let trimmed = row.content.trimmingCharacters(in: .whitespacesAndNewlines)
-            if row.isStreaming && trimmed.isEmpty {
-                return nil
-            }
-            return PersistedConversationMessage(from: row)
-        }
+        let persistedMessages = Self.retainedConversationMessages(
+            rows: messageRows,
+            previous: cachedConversationWindows[sessionId]?.messages ?? [],
+            mode: memoryMode,
+            excludedIDs: &nonRetainedMessageIDs
+        )
 
         if persistedMessages.isEmpty {
             cachedConversationWindows.removeValue(forKey: sessionId)
@@ -3803,9 +3841,44 @@ final class AppState: ObservableObject {
         )
     }
 
+    static func retainedConversationMessages(
+        rows: [MessageRowModel],
+        previous: [PersistedConversationMessage],
+        mode: SessionMemoryMode,
+        excludedIDs: inout Set<UUID>
+    ) -> [PersistedConversationMessage] {
+        guard mode.keepsConversation else {
+            // Freeze the previously retained history; do not copy any new text.
+            // Include empty streaming placeholders so later chunks stay private.
+            excludedIDs.formUnion(rows.map(\.id))
+            return previous
+        }
+        let priorByID = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+        return rows.compactMap { row in
+            if excludedIDs.contains(row.id) {
+                return priorByID[row.id]
+            }
+            if row.isStreaming && row.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return nil
+            }
+            return PersistedConversationMessage(from: row)
+        }
+    }
+
+    static func retainedConversationWindows(
+        _ windows: [PersistedConversationWindow],
+        sessionIDs: Set<String>
+    ) -> [PersistedConversationWindow] {
+        windows.filter { sessionIDs.contains($0.sessionId) }
+    }
+
     private func updateCachedStreamingMessageSnapshot(for row: MessageRowModel) {
         let sessionId = activeSessionId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !sessionId.isEmpty else { return }
+        if memoryMode == .off {
+            nonRetainedMessageIDs.insert(row.id)
+        }
+        guard !nonRetainedMessageIDs.contains(row.id) else { return }
 
         guard var cachedWindow = cachedConversationWindows[sessionId] else {
             updateCachedConversationWindowForActiveSession()
@@ -3858,12 +3931,17 @@ final class AppState: ObservableObject {
         bootstrapPersistTask = nil
         guard bootstrapPersistDirty || !cachedConversationWindows.isEmpty || !sessions.isEmpty else { return }
         bootstrapPersistDirty = false
+        let retainedWindows = Self.retainedConversationWindows(
+            Array(cachedConversationWindows.values), sessionIDs: Set(sessions.map(\.sessionId))
+        )
+        cachedConversationWindows = Dictionary(
+            retainedWindows.map { ($0.sessionId, $0) }, uniquingKeysWith: { _, new in new }
+        )
         let state = PersistedSessionBootstrapState(
             sessions: sessions.map(PersistedSessionSummary.init),
             activeSessionId: activeSessionId,
             activeSessionTitle: activeSessionTitle,
-            windows: cachedConversationWindows
-                .values
+            windows: retainedWindows
                 .sorted(by: { $0.updatedAt > $1.updatedAt })
                 .prefix(Self.maxPersistedConversationWindows)
                 .map { $0 }
@@ -3874,12 +3952,12 @@ final class AppState: ObservableObject {
         Task.detached(priority: .utility) {
             do {
                 let data = try JSONEncoder().encode(state)
-                let shouldCommit = await MainActor.run { [weak self] in
-                    guard let self else { return false }
-                    return self.bootstrapPersistSequence == sequence
+                await MainActor.run { [weak self] in
+                    guard let self, self.bootstrapPersistSequence == sequence else { return }
+                    // Check and commit together so an older async snapshot cannot
+                    // overwrite a newer privacy-filtered snapshot between actor hops.
+                    UserDefaults.standard.set(data, forKey: persistKey)
                 }
-                guard shouldCommit else { return }
-                UserDefaults.standard.set(data, forKey: persistKey)
             } catch {
                 DebugLogger.log("session_bootstrap_persist_failed", fields: ["error": error.localizedDescription])
             }
@@ -3899,7 +3977,9 @@ final class AppState: ObservableObject {
             }
 
             cachedConversationWindows = Dictionary(
-                uniqueKeysWithValues: decoded.windows.map { ($0.sessionId, $0) }
+                Self.retainedConversationWindows(
+                    decoded.windows, sessionIDs: Set(restoredSessions.map(\.sessionId))
+                ).map { ($0.sessionId, $0) }, uniquingKeysWith: { _, new in new }
             )
 
             let restoredActiveSessionId = activeSessionId.isEmpty ? decoded.activeSessionId : activeSessionId
@@ -4175,9 +4255,8 @@ final class AppState: ObservableObject {
         }
     }
     
-    private func queueStreamingUpdate(delta: String, fullText: String, isDone: Bool) async {
-        guard let row = resolveStreamingRow() else { return }
-        let rowID = row.id
+    private func queueStreamingUpdate(rowID: UUID, delta: String, fullText: String, isDone: Bool) async {
+        guard resolveStreamingRow(expectedID: rowID) != nil else { return }
         await streamingRenderCoordinator.enqueue(
             rowID: rowID,
             delta: delta,
@@ -4205,7 +4284,7 @@ final class AppState: ObservableObject {
     ) {
         guard let row = resolveStreamingRow(expectedID: rowID) else { return }
         if let finalText {
-            row.replaceContent(finalText)
+            row.replaceStreamingSnapshot(finalText)
         } else {
             row.appendContent(delta)
         }
@@ -4221,6 +4300,9 @@ final class AppState: ObservableObject {
         guard let row = resolveStreamingRow() else {
             return
         }
+        let completedRowID = row.id
+        let coordinator = streamingRenderCoordinator
+        defer { Task { await coordinator.discard(rowID: completedRowID) } }
 
         if removeIfEmpty,
            row.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -4266,6 +4348,7 @@ final class AppState: ObservableObject {
     }
 
     private func handleCancellationCompletion() {
+        preserveReceivedPartialAnswer()
         isCancellationInFlight = false
         lastError = nil
         requestTimeoutNotice = nil
@@ -4289,6 +4372,13 @@ final class AppState: ObservableObject {
         let normalized = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return normalized.contains("request cancelled by user")
             || normalized.contains("request canceled by user")
+    }
+
+    /// A terminal event can arrive before the next render frame. Preserve the
+    /// authoritative received snapshot before invalidating the streaming row.
+    private func preserveReceivedPartialAnswer() {
+        guard let row = resolveStreamingRow(), !ipcClient.streamingText.isEmpty else { return }
+        row.replaceContent(ipcClient.streamingText)
     }
 
     private func resetDisconnectedUIState() {

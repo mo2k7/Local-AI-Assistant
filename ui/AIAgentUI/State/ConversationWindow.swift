@@ -69,6 +69,12 @@ final class MessageRowModel: ObservableObject, Identifiable {
         content = text
     }
 
+    /// Nonterminal cumulative snapshots arrive asynchronously between frames.
+    func replaceStreamingSnapshot(_ text: String) {
+        guard isStreaming, text.utf8.count >= content.utf8.count else { return }
+        replaceContent(text)
+    }
+
     func appendContent(_ delta: String) {
         guard !delta.isEmpty else { return }
         content.append(delta)
@@ -82,6 +88,7 @@ actor StreamingRenderCoordinator {
     private let heavyPendingCharacterThreshold: Int
     private let saturatedPendingCharacterThreshold: Int
     private var pendingByRowID: [UUID: PendingUpdate] = [:]
+    private var highestSnapshotBytesByRowID: [UUID: Int] = [:]
     private var flushTask: Task<Void, Never>?
     private var scheduledFlushIntervalNanoseconds: UInt64?
     /// Waits out one frame. Tests inject a gate they release by hand, so coalescing is
@@ -96,9 +103,9 @@ actor StreamingRenderCoordinator {
     }
 
     init(
-        frameIntervalNanoseconds: UInt64 = 33_000_000,
-        heavyFrameIntervalNanoseconds: UInt64 = 66_000_000,
-        saturatedFrameIntervalNanoseconds: UInt64 = 100_000_000,
+        frameIntervalNanoseconds: UInt64 = 16_666_667,
+        heavyFrameIntervalNanoseconds: UInt64 = 33_333_334,
+        saturatedFrameIntervalNanoseconds: UInt64 = 50_000_000,
         heavyPendingCharacterThreshold: Int = 1_200,
         saturatedPendingCharacterThreshold: Int = 4_000,
         sleep: @escaping @Sendable (UInt64) async -> Void = { try? await Task.sleep(nanoseconds: $0) }
@@ -121,14 +128,29 @@ actor StreamingRenderCoordinator {
         isDone: Bool,
         apply: @escaping @MainActor (String, String?, Bool) -> Void
     ) {
+        var acceptedText = finalText
+        var acceptedDelta = delta
+        if let finalText {
+            let count = finalText.utf8.count
+            if count < (highestSnapshotBytesByRowID[rowID] ?? 0) {
+                guard isDone else { return }
+                // A stale terminal snapshot can finish a row, but cannot replace
+                // the newer text already rendered during a previous frame.
+                acceptedText = nil
+                acceptedDelta = ""
+            } else {
+                highestSnapshotBytesByRowID[rowID] = count
+            }
+        }
         var pending = pendingByRowID[rowID] ?? PendingUpdate(apply: apply)
-        pending.delta.append(delta)
-        // Keep the LONGEST snapshot seen. The server's accumulated text grows
+        pending.delta.append(acceptedDelta)
+        // Keep the longest UTF-8 snapshot seen (including combining scalar growth).
+        // The server's accumulated text grows
         // monotonically, so longest == newest; this makes streaming robust to
         // out-of-order delivery from the upstream async Task hops — a stale,
         // shorter snapshot can never clobber a newer, longer one. (H-8)
-        if let finalText, finalText.count >= (pending.finalText?.count ?? 0) {
-            pending.finalText = finalText
+        if let acceptedText, acceptedText.utf8.count >= (pending.finalText?.utf8.count ?? 0) {
+            pending.finalText = acceptedText
         }
         pending.isDone = pending.isDone || isDone
         pendingByRowID[rowID] = pending
@@ -140,11 +162,23 @@ actor StreamingRenderCoordinator {
         }
     }
 
+    /// Release one completed request without clearing a newer request's frame.
+    func discard(rowID: UUID) {
+        pendingByRowID.removeValue(forKey: rowID)
+        highestSnapshotBytesByRowID.removeValue(forKey: rowID)
+        if pendingByRowID.isEmpty {
+            flushTask?.cancel()
+            flushTask = nil
+            scheduledFlushIntervalNanoseconds = nil
+        }
+    }
+
     func cancelAll() {
         flushTask?.cancel()
         flushTask = nil
         scheduledFlushIntervalNanoseconds = nil
         pendingByRowID.removeAll()
+        highestSnapshotBytesByRowID.removeAll()
     }
 
     private func scheduleFlush(after intervalNanoseconds: UInt64) {
