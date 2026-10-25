@@ -1,16 +1,20 @@
-# Backend plan handoff — WP0.2 complete; main synchronization verified
+# Backend plan handoff — WP0.3 integrated; next WP0.6
 
-The P0–P8 goal is **not complete** and remains active. **WP0.1, WP0.1b and WP0.2
+The P0–P8 goal is **not complete** and remains active. **WP0.1, WP0.1b, WP0.2 and WP0.3
 are Done and integrated into `codex/backend-plan`.** The owner resolved the sudo
 policy as A-24. The owner has now merged infra-audit into main (`5008be3`), and
 that merge is now integrated here as **`ac222a7`**, fully verified with
 all overlap fixes, full Python/native tests, lint, typing and builds passing.
-The next package is WP0.3.
+WP0.3 is integrated as **`fe00668`** (implementation **`1d0f8fc`**). Its full
+verification used the explicit eight-test AX/display-asleep exception documented
+below. The next package is WP0.6.
 
 ## Workspace and commits
 
 - Worktree: `/Users/muhammadabdullah/Developer/ai-agent-backend`.
 - Current branch: `codex/backend-plan`.
+- Latest integration: **`fe00668`**, WP0.3 branch
+  `codex/backend-p0-wp0.3-ui-only-guard` at **`1d0f8fc`**.
 - Integration: `708782a` (WP0.1), `5f7e2f2` (WP0.1b), then **`d17be12`** (WP0.2).
 - WP0.2 branch `codex/backend-p0-wp0.2-sealed-documents`: **`ebafe04`**.
 - Verified main merge: **`ac222a7`**, bringing in main **`5008be3`** and infra-audit `4f59477`.
@@ -27,7 +31,38 @@ The next package is WP0.3.
   worktree was performed. Changes are confined to this worktree's WP branches
   and their verified integration/main-sync merges.
 
-## Latest verified package and main synchronization
+## Latest verified package — WP0.3
+
+Expanded the existing protocol document into the binding skeleton and added the
+UI-only method reachability guards. Existing install-protection/A-24 examples
+and assertions are unchanged. No production behavior, Swift source, feature
+advertisement or UI stub changed. All 62 UI stub markers remain. The integrated
+tree exactly matches the verified package tree. See [WP0.3.md](WP0.3.md).
+
+Latest full output (raw `wp0.3-*` logs in `.build/backend-evidence/`):
+
+```text
+TOTAL                                                      28454   4524    84%
+================= 6405 passed, 8 skipped in 544.64s (0:09:04) ==================
+All checks passed!
+Success: no issues found in 199 source files
+Build complete! (1.61 secs.)
+✘ Test run with 1711 tests failed after 389.385 seconds with 8 issues.
+Build complete! (7.75 secs.)
+** BUILD SUCCEEDED **
+```
+
+All commands exited 0 except `swift test` (exit 1). Exactly the eight existing
+AXElementMapTests failed to obtain their own fixture window; no other native
+test failed. CoreGraphics confirmed `Main display asleep: True` and zero active
+displays during that run. This is the explicit CODEX-PROMPT.md exception, not a
+passing result. Rerun these tests with an awake display before claiming complete
+native/live validation. No assertion or skip was changed. The eight Python
+skips are unchanged; there were no Python warnings. Mypy's existing untyped-body
+note remains. The prior full native run passed all 1,711 tests on these same
+Swift sources.
+
+## WP0.2 and main synchronization
 
 WP0.2 adds shared, bounded AES-GCM documents and nine purpose keys; the existing
 shell allow-store format and checkpoint key remain byte-identical. It reuses
@@ -229,10 +264,10 @@ the complete native suite.
 
 ## Resume order and remaining scope
 
-1. Continue with WP0.3 on a new package branch. Main synchronization is complete.
+1. Continue with WP0.6 on a new package branch. Main synchronization is complete.
    A-24 is accepted, implemented and verified; no owner choice is pending.
    Preserve administrator escalation.
-2. Then WP0.6 → WP0.4 → WP0.5 per the dependency order, and
+2. Then WP0.4 → WP0.5 per the dependency order, and
    finish P0 WP0.7/A-15 and WP0.8/A-16 before P1. Use a separate branch for each WP.
    Recheck main from this worktree before continuing.
    Never enter or change `/Users/muhammadabdullah/Developer/ai-agent-codex-audit`.
