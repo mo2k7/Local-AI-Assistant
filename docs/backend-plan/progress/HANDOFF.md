@@ -1,19 +1,22 @@
-# Backend plan handoff — WP0.3 integrated; next WP0.6
+# Backend plan handoff — WP0.6 integrated; next WP0.4
 
-The P0–P8 goal is **not complete** and remains active. **WP0.1, WP0.1b, WP0.2 and WP0.3
+The P0–P8 goal is **not complete** and remains active. **WP0.1, WP0.1b, WP0.2, WP0.3 and WP0.6
 are Done and integrated into `codex/backend-plan`.** The owner resolved the sudo
 policy as A-24. The owner has now merged infra-audit into main (`5008be3`), and
 that merge is now integrated here as **`ac222a7`**, fully verified with
 all overlap fixes, full Python/native tests, lint, typing and builds passing.
-WP0.3 is integrated as **`fe00668`** (implementation **`1d0f8fc`**). Its full
-verification used the explicit eight-test AX/display-asleep exception documented
-below. The next package is WP0.6.
+WP0.3 is integrated as **`fe00668`** (implementation **`1d0f8fc`**), followed by
+WP0.6 as **`fa3a06e`** (implementation **`0ff63a6`**). Both packages used the
+explicit eight-test AX/display-asleep exception documented below. The next
+package is WP0.4.
 
 ## Workspace and commits
 
 - Worktree: `/Users/muhammadabdullah/Developer/ai-agent-backend`.
 - Current branch: `codex/backend-plan`.
-- Latest integration: **`fe00668`**, WP0.3 branch
+- Latest integration: **`fa3a06e`**, WP0.6 branch
+  `codex/backend-p0-wp0.6-swift-foundations` at **`0ff63a6`**.
+- Prior integration: **`fe00668`**, WP0.3 branch
   `codex/backend-p0-wp0.3-ui-only-guard` at **`1d0f8fc`**.
 - Integration: `708782a` (WP0.1), `5f7e2f2` (WP0.1b), then **`d17be12`** (WP0.2).
 - WP0.2 branch `codex/backend-p0-wp0.2-sealed-documents`: **`ebafe04`**.
@@ -31,7 +34,44 @@ below. The next package is WP0.6.
   worktree was performed. Changes are confined to this worktree's WP branches
   and their verified integration/main-sync merges.
 
-## Latest verified package — WP0.3
+## Latest verified package — WP0.6
+
+Reused WP0.1's authenticated feature set and disconnect clearing. Added the two
+AppState accessors and `IPCRequestError.refused(reason:message:data:)`, preserving
+all structured data and the original message. Missing/non-string reasons keep
+legacy behavior. The required feature set is byte-identical; no feature, handler
+or stub was added/removed. Tests use the real client/parser with a loopback fake.
+The integrated tree exactly matches the verified package. See [WP0.6.md](WP0.6.md).
+
+Latest full output (raw `wp0.6-*` logs in `.build/backend-evidence/`):
+
+```text
+TOTAL                                                      28454   4524    84%
+================= 6405 passed, 8 skipped in 547.21s (0:09:07) ==================
+All checks passed!
+Success: no issues found in 199 source files
+Build complete! (2.56 secs.)
+✘ Test run with 1722 tests failed after 389.060 seconds with 8 issues.
+Build complete! (91.87 secs.)
+** BUILD SUCCEEDED **
+```
+
+All commands exited 0 except full native tests (exit 1). Its only issues are the
+eight existing AXElementMapTests fixture-window failures. CoreGraphics again
+confirmed the main display asleep and zero active displays during that run.
+The explicit exception applies; those tests must be rerun with an awake display
+before a complete native/live validation claim. No skips/assertions were changed.
+The 11 new native tests and all other native tests passed. Focused compatibility
+verification passed 72 tests; protocol, lint and typing passed. No Python warning;
+the eight Python skips are unchanged. All 62 UI stub markers remain.
+
+WP0.4 read-only preflight is saved at `.build/backend-evidence/wp0.4-preflight.md`.
+In particular, preserve the newer parent-bound IPC sender/strict task ownership.
+The actual outbox is `core/reliability.py:OutboundMessageQueue`; it currently
+persists full payloads, but no restart replay consumer was found. A-18 applies
+in WP0.4. Storage helpers must cross a contract port, not a core-to-memory import.
+
+## WP0.3
 
 Expanded the existing protocol document into the binding skeleton and added the
 UI-only method reachability guards. Existing install-protection/A-24 examples
@@ -264,10 +304,10 @@ the complete native suite.
 
 ## Resume order and remaining scope
 
-1. Continue with WP0.6 on a new package branch. Main synchronization is complete.
+1. Continue with WP0.4 on a new package branch. Main synchronization is complete.
    A-24 is accepted, implemented and verified; no owner choice is pending.
    Preserve administrator escalation.
-2. Then WP0.4 → WP0.5 per the dependency order, and
+2. Then WP0.5 per the dependency order, and
    finish P0 WP0.7/A-15 and WP0.8/A-16 before P1. Use a separate branch for each WP.
    Recheck main from this worktree before continuing.
    Never enter or change `/Users/muhammadabdullah/Developer/ai-agent-codex-audit`.
