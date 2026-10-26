@@ -59,7 +59,11 @@ Alpine `initramfs-virt`, `rdinit=/bin/sh`.
 | 3 | 0.185 s | 0.484 s | 0.951 s |
 
 Guest: `Linux 6.6.134-0-virt aarch64`, 2 CPUs, uid 0. "Shell ran" includes a 0.2 s send delay.
-Not yet measured: M1/macOS 14, container lane start inside the VM, VirtioFS throughput.
+
+Lane primitive inside that VM: 20 sequential `unshare -p -f -m -u -i true` runs fit inside one
+10 ms tick of `/proc/uptime` (0.66 → 0.67 s), so well under 1 ms each; a shell in a new PID
+namespace reports PID 1. These are bare namespaces; cgroup limits and an overlay root will add cost.
+Not yet measured: M1/macOS 14, full container lanes (cgroups + overlay), VirtioFS throughput.
 
 ## Next (in order)
 
