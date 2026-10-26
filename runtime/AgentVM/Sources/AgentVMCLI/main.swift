@@ -52,6 +52,13 @@ Task {
             print("granted folder in lane:", shared.output.split(separator: "\n").joined(separator: " | "))
         }
 
+        let probe = try await machine.run(
+            "echo uid=$(id -u); cat /dev/hvc0 </dev/null >/dev/null 2>&1 && echo CONSOLE-OPEN || echo CONSOLE-DENIED; "
+            + "touch /tmp/x && echo TMP-OK; ls /proc | grep -c '^[0-9]'", lane: 1 % machine.laneCount, timeout: 10)
+        print("unprivileged lane:", probe.output.split(separator: "\n").joined(separator: " | "))
+        let root = try await machine.run("echo uid=$(id -u)", lane: 0, privileged: true)
+        print("privileged lane:", root.output.trimmingCharacters(in: .whitespacesAndNewlines))
+
         await machine.stop()
         print("stopped")
         exit(0)

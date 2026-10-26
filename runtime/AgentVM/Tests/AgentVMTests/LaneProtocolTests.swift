@@ -30,13 +30,22 @@ func anotherCommandsMarkerDoesNotEndThisOne() {
 @Test
 func quotingSurvivesSingleQuotes() {
     #expect(LaneProtocol.shellQuote("it's") == "'it'\\''s'")
-    #expect(LaneProtocol.frame("echo 'a'", nonce: "z").contains("sh -c 'echo '\\''a'\\'''"))
+    #expect(LaneProtocol.frame("echo 'a'", nonce: "z").contains("'echo '\\''a'\\'''"))
+    #expect(LaneProtocol.frame("echo 'a'", nonce: "z", isolate: false).contains("sh -c 'echo '\\''a'\\'''"))
 }
 
 @Test
 func framesIsolateByDefault() {
     #expect(LaneProtocol.frame("true", nonce: "q").contains("unshare -p -f -m -u -i --mount-proc"))
     #expect(!LaneProtocol.frame("true", nonce: "q", isolate: false).contains("unshare"))
+}
+
+@Test
+func ordinaryLanesDropRootAndPrivilegedOnesKeepIt() {
+    let plain = LaneProtocol.frame("id", nonce: "q")
+    #expect(plain.contains("su -s /bin/sh lane") && plain.contains("lanetmp /tmp"))
+    #expect(!LaneProtocol.frame("id", nonce: "q", privileged: true).contains("su -s"))
+    #expect(LaneProtocol.bootstrap(lanes: 2, nonce: "b").contains("chmod 600 /dev/hvc*"))
 }
 
 @Test

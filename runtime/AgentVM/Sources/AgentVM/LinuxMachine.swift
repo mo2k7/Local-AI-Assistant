@@ -192,14 +192,14 @@ public final class LinuxMachine: @unchecked Sendable {
 
     /// Runs `command` in `lane` (root inside the guest, isolated namespaces by default).
     public func run(_ command: String, lane: Int, timeout: Double = 60,
-                    isolate: Bool = true) async throws -> CommandResult {
+                    isolate: Bool = true, privileged: Bool = false) async throws -> CommandResult {
         guard vm != nil else { throw AgentVMError.notRunning }
         guard lanes.indices.contains(lane) else { throw AgentVMError.laneOutOfRange(lane) }
         let nonce = LaneProtocol.newNonce()
         let started = Date()
         do {
             let (output, code) = try await lanes[lane].exchange(
-                LaneProtocol.frame(command, nonce: nonce, isolate: isolate),
+                LaneProtocol.frame(command, nonce: nonce, isolate: isolate, privileged: privileged),
                 nonce: nonce, timeout: timeout)
             return CommandResult(exitCode: code, output: output,
                                  seconds: Date().timeIntervalSince(started))

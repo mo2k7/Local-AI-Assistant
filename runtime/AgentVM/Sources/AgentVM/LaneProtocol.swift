@@ -23,11 +23,24 @@ public enum LaneProtocol {
     }
 
     /// The line typed into the lane's shell. `isolate` runs the command in fresh PID,
-    /// mount, UTS and IPC namespaces with its own /proc (the lane primitive).
-    public static func frame(_ command: String, nonce: String, isolate: Bool = true) -> String {
-        let body = isolate
-            ? "unshare -p -f -m -u -i --mount-proc sh -c \(shellQuote(command))"
-            : "sh -c \(shellQuote(command))"
+    /// mount, UTS and IPC namespaces with its own /proc and a private /tmp (the lane
+    /// primitive), as the unprivileged `lane` user: it can't open the root-only consoles,
+    /// so it can't read another lane's input or learn a nonce. `privileged` keeps guest
+    /// root for package installs, which the scheduler's environment lock serializes.
+    public static func frame(_ command: String, nonce: String, isolate: Bool = true,
+                             privileged: Bool = false) -> String {
+        let body: String
+        if !isolate {
+            body = "sh -c \(shellQuote(command))"
+        } else if privileged {
+            body = "unshare -p -f -m -u -i --mount-proc sh -c \(shellQuote(command))"
+        } else {
+            // $0 carries the command, so it is quoted exactly once.
+            let drop = "mount -t tmpfs -o mode=1777,size=512m lanetmp /tmp && "
+                + "exec su -s /bin/sh lane -c \"$0\""
+            body = "unshare -p -f -m -u -i --mount-proc sh -c \(shellQuote(drop)) "
+                + shellQuote(command)
+        }
         return "printf '%s%s\\n' '__AIA_' 'BEGIN_\(nonce)'; \(body) </dev/null 2>&1; "
             + "printf '%s%s %d\\n' '__AIA_' 'END_\(nonce)' $?\n"
     }
@@ -53,6 +66,12 @@ public enum LaneProtocol {
             + "mount -t proc proc /proc 2>/dev/null; mount -t devtmpfs dev /dev 2>/dev/null; "
             + "mount -t sysfs sys /sys 2>/dev/null; modprobe virtiofs 2>/dev/null; "
             + "modprobe overlay 2>/dev/null; "
+            // Unprivileged lane user; consoles readable and writable by root only.
+            + "grep -q '^lane:' /etc/passwd || { echo 'lane:x:1000:1000:lane:/tmp:/bin/sh' >> /etc/passwd; "
+            + "echo 'lane:x:1000:' >> /etc/group; }; chmod 600 /dev/hvc* 2>/dev/null; "
+            // The initramfs ships its directories root-only; lanes need to run programs.
+            + "chmod 755 / /bin /sbin /usr /usr/bin /usr/sbin /lib /etc 2>/dev/null; "
+            + "chmod 1777 /tmp; mkdir -p /mac; chmod 755 /mac; "
         // Granted folders appear at /mac/<tag>. Tags are validated by isValidShareTag.
         for tag in shares where isValidShareTag(tag) {
             script += "mkdir -p /mac/\(tag); mount -t virtiofs \(readOnlyShares ? "-o ro " : "")"
