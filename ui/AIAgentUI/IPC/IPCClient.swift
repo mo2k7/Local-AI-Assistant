@@ -340,6 +340,8 @@ final class IPCClient: ObservableObject {
     /// Whether currently streaming a response
     @Published private(set) var isStreaming: Bool = false
     /// Optional features of this authenticated backend; empty while disconnected.
+    @Published private(set) var lastResultUsage: ResultUsage?
+
     @Published private(set) var backendFeatures: Set<String> = []
 
     func supports(_ feature: String) -> Bool { backendFeatures.contains(feature) }
@@ -509,6 +511,14 @@ final class IPCClient: ObservableObject {
                 MainActor.assumeIsolated { self?.handleToolCall(event.value, requestId: requestId) }
             }
         }
+        socketManager.dispatcher.onResultUsage = { [weak self] requestId, usage in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, self.currentRequestId == requestId else { return }
+                    self.lastResultUsage = self.supports("result.usage") ? usage : nil
+                }
+            }
+        }
         socketManager.dispatcher.onComplete = { [weak self] requestId, content in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self?.handleComplete(requestId: requestId, content: content) }
@@ -638,6 +648,7 @@ final class IPCClient: ObservableObject {
         lastDeliveredStatusSignature = nil
         let requestId = UUID().uuidString
         currentRequestId = requestId
+        lastResultUsage = nil
         requestStartTimes[requestId] = Date()
         DebugLogger.log(
             "prompt_send",

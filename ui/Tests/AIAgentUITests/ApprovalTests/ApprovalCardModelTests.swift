@@ -349,3 +349,35 @@ private func approvalSource(_ file: String = "ApprovalCardView.swift") throws ->
     #expect(ApprovalRouting.route(for: call("shell", approval, status: .executing)) == .none)
     #expect(ApprovalRouting.route(for: call("request_permission", status: .success)) == .none)
 }
+
+@Test @MainActor func desktopHostDenialOverridesOwnerAllow() async {
+    let (model, _, _) = makeModel()
+    model.choose(.once)
+    await model.settled()
+    model.hostResolved(.deny)
+    #expect(model.resolvedDecision == .deny)
+    #expect(ApprovalCardPresentation(model: model).headline == "Denied by host")
+}
+
+@Test @MainActor func desktopLegacyOwnerAnswersStayOwnerAnswersAcrossSurfaces() async {
+    for choice in [ApprovalChoice.once, .deny] {
+        let stream = RunEventStream()
+        let base = FakeResponder()
+        let responder = ReportingApprovalResponder(base: base) {
+            stream.approvalAnswered(id: $0, decision: $1)
+        }
+        let registry = ApprovalCardRegistry(makeAuthenticator: { FakeAuth() })
+        let (prototype, _, _) = makeModel()
+        let firstSurface = registry.model(for: prototype.request, responder: responder)
+        let secondSurface = registry.model(for: prototype.request, responder: responder)
+        let router = RunEventRouter(registry: registry)
+        firstSurface.choose(choice)
+        await firstSurface.settled()
+        stream.finish()
+        for await event in stream.events { router.handle(event) }
+        #expect(firstSurface === secondSurface)
+        #expect(firstSurface.phase == .answered(choice))
+        #expect(ApprovalCardPresentation(model: secondSurface).headline != "Denied by host")
+        #expect(base.sent.count == 1)
+    }
+}

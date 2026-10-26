@@ -19,7 +19,10 @@ enum RunEvent: Sendable, Equatable {
     case stepUpdated(StepNode)
     case toolOutput(stepID: String, chunk: String)
     case needsApproval(ApprovalRequest)
+    /// Effective resolution confirmed by the host.
     case approvalResolved(String, ApprovalDecision)
+    /// An optimistic owner answer sent to a legacy backend, not host confirmation.
+    case approvalAnswered(String, ApprovalDecision)
     case needsAccess(NeedsAccess, reason: String)
     case planReady(planID: UUID, changeCount: Int)
     case computerUse(ComputerUseEvent)

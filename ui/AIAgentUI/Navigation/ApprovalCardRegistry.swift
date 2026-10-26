@@ -54,12 +54,9 @@ final class ApprovalCardRegistry {
     }
 
     /// The host reports how an approval ended (`RunEvent.approvalResolved`). A card the owner
-    /// already answered ignores it (`ApprovalCardModel.hostResolved`).
+    /// already answered accepts the host's effective resolution.
     func hostResolved(_ approvalID: String, _ decision: ApprovalDecision) {
         guard let model = models[approvalID] else { return }
-        // The owner's own answer is reported as soon as `tool.confirm` went out; the card is
-        // then still finishing its send and records the answer itself.
-        if model.phase == .sending, decision != .timedOut { return }
         model.hostResolved(decision)
     }
 

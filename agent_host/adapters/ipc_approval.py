@@ -74,7 +74,7 @@ class IPCApprovalPort:
         self._clock = clock if clock is not None else _Clock()
         self._timeout_exempt, self._audit, self._outcome_sink = timeout_exempt, audit, outcome_sink
         self._audit_record = audit_record
-        self._deliveries: set[asyncio.Task[bool]] = set()
+        self._deliveries: set[asyncio.Task[Any]] = set()
 
     def requester(self, *, client: Any, request_id: str) -> ApprovalRequester:
         # Owned by this prompt's requester, not a process-global request-id registry.
@@ -104,7 +104,7 @@ class IPCApprovalPort:
         def delivery_valid() -> bool:
             return delivery_live and not future.approval_expired and approval_id in self._pending
 
-        def delivery_finished(task: asyncio.Task[bool]) -> None:
+        def delivery_finished(task: asyncio.Task[Any]) -> None:
             self._deliveries.discard(task)
             if not task.cancelled():
                 task.exception()
@@ -200,13 +200,29 @@ class IPCApprovalPort:
                     require_in_flight=False)
             except Exception as exc:
                 logger.warning("approval resolution send failed: %s", type(exc).__name__)
+        # A cancelled card delivery may still own durable storage and the per-request
+        # lock. Resolution attempts cannot turn that storage lifetime into owner wait.
+        # Both operations stay in one bounded registry until they actually settle.
+        async def attempt_resolution() -> None:
+            if len(self._deliveries) >= 256:
+                logger.warning("approval resolution delivery capacity exhausted")
+                return
+            emission = asyncio.create_task(emit())
+            self._deliveries.add(emission)
+            emission.add_done_callback(delivery_finished)
+            try:
+                await asyncio.wait({emission}, timeout=min(1.0, self._timeout_s))
+            finally:
+                if not emission.done():
+                    emission.cancel()
+
         if cancelled is not None:
             try:
-                await asyncio.shield(asyncio.create_task(emit()))
+                await asyncio.shield(asyncio.create_task(attempt_resolution()))
             except asyncio.CancelledError:
                 pass
             raise cancelled
-        await emit()
+        await attempt_resolution()
         # Preserve Ruling 82d's caller distinctions (timeouts are never sticky denials).
         if outcome.decision == "timedOut":
             return APPROVAL_TIMEOUT

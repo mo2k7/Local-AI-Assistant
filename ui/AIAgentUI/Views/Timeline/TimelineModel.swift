@@ -273,6 +273,7 @@ struct TimelineRunRecord: Equatable, Sendable {
     var edited: Bool = false
     var thinkingStartedAt: Date?
     var thinkingEndedAt: Date?
+    var usage: ResultUsage?
     var thoughtSummary = ""
     var thoughtSummaryIsRunning = false
     var tools: [RecordedToolCall] = []
@@ -297,6 +298,7 @@ struct TimelineLiveSnapshot: Equatable, Sendable {
     var mode: ExecutionMode
     var deepThink: Bool
     var attachmentCount: Int
+    var usage: ResultUsage? = nil
 }
 
 /// Records each run as this session sees it, keyed by the run's assistant row id.
@@ -380,6 +382,7 @@ struct TimelineRunLedger: Equatable, Sendable {
 
     private mutating func end(_ rowID: UUID, live: TimelineLiveSnapshot, now: Date) {
         guard var record = records[rowID], record.endedAt == nil else { return }
+        record.usage = live.usage
         record.endedAt = now
         record.thoughtSummaryIsRunning = false
         if record.thinkingStartedAt != nil, record.thinkingEndedAt == nil { record.thinkingEndedAt = now }
@@ -509,6 +512,7 @@ enum TimelineItemKind: Equatable, Sendable {
 struct TimelineItem: Identifiable, Equatable, Sendable {
     let id: String
     let kind: TimelineItemKind
+    var usage: ResultUsage? = nil
 }
 
 struct TimelineUserMessage: Equatable, Sendable {
@@ -642,7 +646,7 @@ enum TimelineBuilder {
             case .finished:
                 items.append(TimelineItem(
                     id: runID + "-end",
-                    kind: .endDone(duration: ended.timeIntervalSince(record.startedAt))))
+                    kind: .endDone(duration: ended.timeIntervalSince(record.startedAt)), usage: record.usage))
             case .stoppedByYou:
                 items.append(TimelineItem(
                     id: runID + "-end", kind: .endStopped(nothingChanged: !record.hasCompletedTool)))

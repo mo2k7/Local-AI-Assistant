@@ -248,7 +248,7 @@ struct TimelineItemRow: View {
             // Drawn by `body` (the row follows the card model).
             EmptyView()
         case .endDone(let duration):
-            TimelineEndDoneContent(duration: duration, receipt: environment.receiptForRun(environment.runRowID))
+            TimelineEndDoneContent(duration: duration, usage: item.usage, receipt: environment.receiptForRun(environment.runRowID))
         case .endStopped(let nothingChanged):
             TimelineEndNoteContent(label: TimelineCopy.stoppedByYou,
                                    text: nothingChanged ? TimelineCopy.stoppedNothingChanged : nil)
@@ -1137,6 +1137,7 @@ struct TimelineApprovalLiveRow: View {
 
 struct TimelineEndDoneContent: View {
     let duration: TimeInterval?
+    var usage: ResultUsage? = nil
     var receipt: TaskReceipt? = nil
 
     var body: some View {
@@ -1146,6 +1147,9 @@ struct TimelineEndDoneContent: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Theme.fg1)
                     .padding(.vertical, 3)
+            }
+            if let line = usage?.timelineLine {
+                Text(verbatim: line).font(.system(size: 11)).foregroundStyle(Theme.fg2)
             }
             TimelineReceiptSlot(receipt: receipt)
         }

@@ -223,8 +223,18 @@ struct RunEventMapper: Sendable {
     /// `expires_at_ms` (BACKEND.md R1) when the host sends it; nil otherwise.
     static func deadline(from value: ArgumentValue?) -> Date? {
         switch value {
-        case .int(let ms)?: return Date(timeIntervalSince1970: Double(ms) / 1000)
-        case .double(let ms)? where ms.isFinite: return Date(timeIntervalSince1970: ms / 1000)
+        case .int(let ms)? where ms > 0: return Date(timeIntervalSince1970: Double(ms) / 1000)
+        case .double(let ms)? where ms.isFinite && ms > 0: return Date(timeIntervalSince1970: ms / 1000)
+        default: return nil
+        }
+    }
+
+    static func hostApprovalDecision(_ value: String) -> ApprovalDecision? {
+        switch value {
+        case "once": return .allowOnce
+        case "always": return .alwaysAllow
+        case "deny", "disconnected", "undelivered": return .deny
+        case "timedOut": return .timedOut
         default: return nil
         }
     }
@@ -324,7 +334,7 @@ final class RunEventStream {
     /// The host sends nothing when a card is answered, so whoever sent `tool.confirm`
     /// reports the owner's answer here. Never call this with `.timedOut` from the UI.
     func approvalAnswered(id: String, decision: ApprovalDecision) {
-        continuation.yield(.approvalResolved(id, decision))
+        continuation.yield(.approvalAnswered(id, decision))
     }
 
     /// Ends the stream (the run's view went away).

@@ -210,6 +210,7 @@ final class MessageDispatcher: @unchecked Sendable {
     var onToolCall: ((ToolCall, String) -> Void)? // toolCall, requestId
     
     /// Handler for completion
+    var onResultUsage: ((String, ResultUsage?) -> Void)?
     var onComplete: ((String, String?) -> Void)? // requestId, finalContent
     
     /// Handler for errors
@@ -297,6 +298,7 @@ final class MessageDispatcher: @unchecked Sendable {
             let payload = error.data?.mapValues { $0.value }
             onError?(response.id, error.message, error.code, payload)
         } else if let result = response.result {
+            onResultUsage?(response.id, result.usage)
             onComplete?(response.id, result.content)
         }
         removeAccumulator(for: response.id)
