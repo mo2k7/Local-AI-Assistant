@@ -1,4 +1,5 @@
 #if os(macOS)
+import Foundation
 import Testing
 @testable import AIAgentApp
 
@@ -14,6 +15,20 @@ struct DesktopSettingsEntryPointTests {
         #expect(app.contains("CommandGroup(replacing: .appSettings)"))
         #expect(app.contains("AgentWindowController.shared.showSettings(appState: appState)"))
         #expect(app.contains(".keyboardShortcut(\",\", modifiers: .command)"))
+    }
+
+    @Test func noStandaloneSettingsSceneOrLegacyWindowCallersRemain() throws {
+        let app = try IntegrationSource.read("App/AIAgentUIApp.swift")
+        #expect(app.range(of: #"(?m)^\s*Settings\s*\{"#, options: .regularExpression) == nil)
+        #expect(!app.contains("struct SettingsSceneView"))
+        for path in IntegrationSource.allSwiftFiles() {
+            let source = try IntegrationSource.read(path)
+            for obsolete in [".openSettingsWindow(", ".showSettingsWindow",
+                             "settingsWindowDeepLink", "showPreferencesWindow:",
+                             "showSettingsWindow:"] {
+                #expect(!source.contains(obsolete), "Legacy Settings window route in \(path): \(obsolete)")
+            }
+        }
     }
 
     @Test func workspaceIsRevealedBeforeGuardedInlineSettings() throws {

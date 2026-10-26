@@ -24,12 +24,11 @@ struct EditInSettingsDeepLinkTests {
         #expect(link.pane == .withoutAsking)
         #expect(link.scrollTarget == SettingsAnchor.rule(rule.id))
 
-        // From a window other than the panel it opens the Settings window instead.
-        var opened = false
-        navigation.showSettingsWindow = { opened = true }
-        navigation.editInSettings(ruleID: rule.id.uuidString, inWindow: true)
-        #expect(opened)
-        #expect(navigation.settingsWindowDeepLink == .rule(rule.id))
+        // A subsequent entry updates the same inline destination to its exact rule.
+        let nextRule = UUID()
+        navigation.editInSettings(ruleID: nextRule.uuidString)
+        #expect(navigation.isInlineSettingsPresented)
+        #expect(navigation.inlineSettingsDeepLink == .rule(nextRule))
 
         // Anything that isn't a rule id goes nowhere.
         let other = AppNavigation()
@@ -90,8 +89,9 @@ struct EditInSettingsDeepLinkTests {
         #expect(content.contains("editInSettings: { ruleID in AppNavigation.shared.editInSettings(ruleID: ruleID) }"))
         let panel = try IntegrationSource.read("Views/MainPanelView.swift")
         #expect(panel.contains("deepLink: $navigation.inlineSettingsDeepLink"))
-        let app = try IntegrationSource.read("App/AIAgentUIApp.swift")
-        #expect(app.contains("deepLink: $navigation.settingsWindowDeepLink"))
+        let navigation = try IntegrationSource.read("Navigation/AppNavigation.swift")
+        #expect(!navigation.contains("settingsWindowDeepLink"))
+        #expect(!navigation.contains("openSettingsWindow"))
     }
 }
 
