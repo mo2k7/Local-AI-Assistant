@@ -65,6 +65,20 @@ Lane primitive inside that VM: 20 sequential `unshare -p -f -m -u -i true` runs 
 namespace reports PID 1. These are bare namespaces; cgroup limits and an overlay root will add cost.
 Not yet measured: M1/macOS 14, full container lanes (cgroups + overlay), VirtioFS throughput.
 
+## Status update (2026-10-26 evening, main 42194bc)
+
+- **VM connected permanently for "safe now" runs** (owner's choice): the backend marks
+  `auto_read_only` runs of Linux-portable programs `vm: true`; the app runs them in the
+  agent's VM (4 lanes, folders read-only at host paths, owner uid, same redaction; Stop
+  and timeouts interrupt the lane). Everything else stays on the sandboxed host engine.
+- **Guest image**: Alpine 3.20 + python3, node, git, ripgrep, bash, coreutils, make, jq,
+  curl, ssh (64 MB), built reproducibly with pinned hashes; installed at
+  `~/Library/Application Support/AIAgent/agentvm`.
+- **Lanes hardened**: unprivileged lane user, root-only consoles, private /tmp, PID
+  isolation. Verified in the VM.
+- **Tests**: the full suite went from 45 failures to green (fixtures outside the install
+  folder, the WebKit test-sandbox guard, Codex's IPC/harness fixes, benchmark re-pin).
+
 ## Next (in order)
 
 1. **Phase A rest:** parallel `files` read/find/info through the sensitive-read card path; several
