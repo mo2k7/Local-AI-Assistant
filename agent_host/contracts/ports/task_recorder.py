@@ -1,0 +1,39 @@
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from contextlib import AbstractContextManager
+from typing import Protocol
+
+from agent_host.contracts.types.receipts import (
+    ApprovalEntry, CommandEntry, CommandUpdate, CreatedEntry, FileOpEntry, ProblemCode, UndoActor,
+)
+
+class TaskRecorder(Protocol):
+    """Thread-safe, non-blocking sink for host facts about one task (D-04, P2-D1).
+
+    Every method may be called from the event loop or from a worker thread. None of them
+    raises: a failure is logged and the receipt is marked degraded. Entries for an unknown
+    task_id are dropped with a warning.
+    """
+
+    def reserve_undo_slot(self, task_id: str) -> bool: ...        # False after 2,000
+    def count_planned(self, task_id: str, count: int) -> None: ...
+    def count_failed_call(self, task_id: str) -> None: ...
+    def record_file_ops(self, task_id: str, entries: Sequence[FileOpEntry]) -> None: ...
+    def record_command(self, task_id: str, entry: CommandEntry) -> None: ...
+    def finish_command(self, task_id: str, run_id: str, update: CommandUpdate) -> None: ...
+    def record_approval(self, task_id: str, entry: ApprovalEntry) -> None: ...
+    def record_created(self, task_id: str, entry: CreatedEntry) -> None: ...
+    def record_problem(self, task_id: str, code: ProblemCode, *, path: str | None = None,
+                       count: int = 1) -> None: ...
+    def mark_undone(self, task_id: str, op_id: str, *, by: UndoActor, at_ms: int,
+                    trashed_to: str | None) -> None: ...
+    def current_step(self, task_id: str) -> int: ...
+    def writer(self, task_id: str) -> AbstractContextManager[None]: ...
+
+class TaskEvents(Protocol):
+    """Request-scoped events of one task (P2-D13). Event loop only. TaskJournal implements it;
+    TaskContext.events points at it. Adds task_id, allocates task_seq, never raises."""
+
+    async def emit(self, task_id: str, domain: str, action: str,
+                   payload: Mapping[str, object], *, require_in_flight: bool) -> bool: ...
