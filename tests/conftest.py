@@ -171,8 +171,15 @@ def isolate_writable_state(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) ->
         profile = directory / "network.sb"
         # Keep the real proxy-only network sandbox and add test-only native home
         # containment before any browser process can start, even on regression.
+        # The guard denies the owner's home, but WebKit itself lives in the owner's
+        # Playwright cache: keep exactly that install folder readable (later rules win).
+        browser_dir = Path(executable).resolve().parent
+        browser_ancestors = " ".join(
+            f"(literal {json.dumps(str(p))})" for p in browser_dir.parents)
         profile.write_text(
             profile.read_text() + native_home_guard
+            + f'(allow file-read* (subpath {json.dumps(str(browser_dir))}))'
+            + f'(allow file-read-metadata {browser_ancestors})'
             + '(deny mach-lookup (global-name "com.apple.cfprefsd.agent"))'
             + '(deny mach-lookup (global-name "com.apple.cfprefsd.daemon"))\n'
         )
