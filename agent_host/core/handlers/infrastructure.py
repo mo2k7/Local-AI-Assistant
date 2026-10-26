@@ -176,6 +176,7 @@ class InfrastructureHandlers:
         # A task cancelled before its coroutine enters cannot run the
         # orchestrator's cancellation handler. The host owns that terminal reply.
         self._started_prompt_tasks: set[asyncio.Task[Any]] = set()
+        self._prompt_admissions: dict[str, int] = {}
         self._cancelled_prompt_requests = cancelled_prompt_requests
         self._client_prompt_index = client_prompt_index
         self._pending_tool_confirmations = pending_tool_confirmations
@@ -225,6 +226,16 @@ class InfrastructureHandlers:
         # Background computer.start sessions → owning client address.
         self._computer_start_tasks: dict[asyncio.Task[Any], str] = {}
 
+    MAX_ACTIVE_PROMPTS = 8
+    MAX_CLIENT_PROMPTS = 2
+
+    def _release_prompt_admission(self, address: str) -> None:
+        remaining = self._prompt_admissions.get(address, 0) - 1
+        if remaining > 0:
+            self._prompt_admissions[address] = remaining
+        else:
+            self._prompt_admissions.pop(address, None)
+
     def set_nlp_preload_task(self, task: asyncio.Task[None] | None) -> None:
         """Set the NLP preload task reference (created after handler construction)."""
         self._plan_mode_nlp_preload_task = task
@@ -249,7 +260,18 @@ class InfrastructureHandlers:
             request_id=request_id,
             method=request.method,
         )
+        admitted = False
+        transferred = False
         try:
+            count = self._prompt_admissions.get(client.address, 0)
+            if (count >= self.MAX_CLIENT_PROMPTS
+                    or sum(self._prompt_admissions.values()) >= self.MAX_ACTIVE_PROMPTS):
+                await client.send(reason_error(request_id, "busy",
+                                               "Too many active prompts; retry later.").to_bytes())
+                return
+            # Claim before the first await, including preparation and DB work.
+            self._prompt_admissions[client.address] = count + 1
+            admitted = True
             prompt_raw = request.params.get("prompt")
             model = request.params.get("model")
             raw_session_id = request.params.get("session_id")
@@ -619,6 +641,13 @@ class InfrastructureHandlers:
                         message=str(timeout_data["user_message"]),
                         data=timeout_data,
                     )
+                finally:
+                    # Retire counters only after the orchestrator (including its
+                    # cancellation terminal sends) and host timeout error finish.
+                    # Alternate bridge implementations may omit this extension.
+                    release = getattr(ipc_bridge, "release_request_state", None)
+                    if callable(release):
+                        await release(request_id)
 
             task = asyncio.create_task(_run_prompt_with_timeout())
             self._runtime.track_prompt_task(
@@ -632,8 +661,14 @@ class InfrastructureHandlers:
                 correlation_id=correlation_id,
             )
             task.add_done_callback(self._started_prompt_tasks.discard)
+            # A pre-entry cancelled task never executes its coroutine finally.
+            # The done callback owns admission through actual final cleanup.
+            task.add_done_callback(lambda _: self._release_prompt_admission(client.address))
+            transferred = True
             task_start_gate.set()
         finally:
+            if admitted and not transferred:
+                self._release_prompt_admission(client.address)
             reset_request_context(context_tokens)
 
     # ------------------------------------------------------------------
@@ -1646,11 +1681,33 @@ class InfrastructureHandlers:
             self._stop_computer_use(client_address=address, disconnected=True)
         else:
             self._deny_task_approvals(address)
-        for session_task, owner in list(self._computer_start_tasks.items()):
-            if owner == address and not session_task.done():
+        session_tasks = [task for task, owner in self._computer_start_tasks.items()
+                         if owner == address]
+        for session_task in session_tasks:
+            if not session_task.done():
                 session_task.cancel()
         cancelled = self._runtime.cancel_requests_for_client(address)
+        # Standalone reverse operations may not belong to a prompt task. Settle
+        # only this connection's futures before awaiting any task cleanup.
+        for table, denied_value in (
+            (self._pending_tool_confirmations, False),
+            (self._pending_screen_captures, None),
+        ):
+            for key, (owner, future) in list(table.items()):
+                if owner == address:
+                    table.pop(key, None)
+                    if not future.done():
+                        future.set_result(denied_value)
+        for key, (owner, future) in list(self._pending_tool_proxies.items()):
+            if owner == address:
+                self._pending_tool_proxies.pop(key, None)
+                if not future.done():
+                    future.cancel()
         self._device_registry.pop(disconnected_client.address, None)
+        if session_tasks:
+            await asyncio.gather(*session_tasks, return_exceptions=True)
+        for session_task in session_tasks:
+            self._computer_start_tasks.pop(session_task, None)
         if cancelled > 0:
             logger.info(
                 "Cancelled %s in-flight request(s) after client disconnect: %s",
