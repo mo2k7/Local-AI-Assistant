@@ -104,3 +104,19 @@ async def test_wrong_client_still_refused_before_auth_is_read():
     await infra.handle_tool_confirm(request, client)
     assert not future.done() and responses == {} and verifier.calls == []
     assert "same client" in json.loads(client.sent[0])["error"]["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finished", [False, True])
+async def test_stale_t0_card_reports_machine_readable_expired(finished):
+    infra, request, future, responses = pending(Verifier(verified=True))
+    if finished:
+        future.set_result(False)
+    else:
+        infra._pending_tool_confirmations.clear()
+    client = _Client()
+    await infra.handle_tool_confirm(request, client)
+    error = json.loads(client.sent[0])["error"]
+    assert error["code"] == -32010
+    assert error["data"]["reason"] == "expired"
+    assert not responses

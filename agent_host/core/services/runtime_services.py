@@ -338,16 +338,20 @@ class RuntimeServices:
         self._active_prompt_tasks[request_id] = task
         self._client_prompt_index.setdefault(client.address, set()).add(request_id)
         if self._lifecycle is not None:
-            lifecycle = self._lifecycle
+            registration_lifecycle = self._lifecycle
             previous = self._lifecycle_tails.get(request_id)
 
             async def initialize() -> None:
                 if previous is not None:
                     await asyncio.shield(previous)
                 def start() -> None:
-                    lifecycle.start(request_id, session_id=session_id, method=method,
-                                    prompt_hash=prompt_hash, correlation_id=correlation_id)
-                    lifecycle.transition(request_id, RequestState.RUNNING, phase="prompt")
+                    registration_lifecycle.start(
+                        request_id, session_id=session_id, method=method,
+                        prompt_hash=prompt_hash, correlation_id=correlation_id,
+                    )
+                    registration_lifecycle.transition(
+                        request_id, RequestState.RUNNING, phase="prompt",
+                    )
                 await self._worker_lanes["db"].run(start)
 
             registration = asyncio.create_task(initialize(), name="request-lifecycle-start")

@@ -819,6 +819,13 @@ class InfrastructureHandlers:
             return
 
         pending = self._pending_tool_confirmations.get(target_request_id)
+        if (target_request_id.startswith("approval-")
+                and (pending is None or (pending[0] == client.address and pending[1].done()))):
+            await client.send(ErrorMessage.create(
+                request.id, -32010, "Approval has expired", data={"reason": "expired"},
+            ).to_bytes())
+            await client.send(StatusUpdate.complete(request.id).to_bytes())
+            return
         if pending is None:
             await client.send(
                 ErrorMessage.invalid_request(
