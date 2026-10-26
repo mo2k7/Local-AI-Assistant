@@ -108,9 +108,11 @@ final class AgentWindowController: NSObject, NSWindowDelegate {
     }
 
     /// Reuse the single task surface, and never cover its pending approval with Settings.
-    func showSettings(appState: AppState = .shared) {
+    func showSettings(appState: AppState = .shared, link: SettingsDeepLink? = nil) {
         show(tab: .timeline, appState: appState)
-        DesktopWorkspacePolicy.openSettings(model: model, navigation: .shared)
+        if DesktopWorkspacePolicy.openSettings(model: model, navigation: .shared) {
+            AppNavigation.shared.inlineSettingsDeepLink = link
+        }
     }
 
     func bringForward() {
