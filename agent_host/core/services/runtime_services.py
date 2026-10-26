@@ -429,9 +429,33 @@ class RuntimeServices:
             await asyncio.shield(registration)
 
     async def wait_lifecycle_cleanup(self) -> None:
-        """Shutdown/test barrier for all owned lifecycle persistence."""
+        """Join owned persistence without spinning or cancelling it with the waiter.
+
+        A completed registration may remain the tail when no finish callback was
+        installed. Retire completed snapshots by identity; callbacks/new requests
+        may replace a tail while this barrier yields and must remain owned.
+        """
+        failure: BaseException | None = None
         while self._lifecycle_tails:
-            await asyncio.gather(*tuple(self._lifecycle_tails.values()))
+            snapshot = tuple(self._lifecycle_tails.items())
+            pending = [task for _, task in snapshot if not task.done()]
+            if pending:
+                # wait() cancellation affects only this waiter, never the owned
+                # persistence jobs. gather() would cancel them during shutdown.
+                await asyncio.wait(pending)
+            for request_id, task in snapshot:
+                if not task.done():
+                    continue
+                if self._lifecycle_tails.get(request_id) is task:
+                    self._lifecycle_tails.pop(request_id, None)
+                error = asyncio.CancelledError() if task.cancelled() else task.exception()
+                if failure is None and error is not None:
+                    failure = error
+            # gather(already-done tasks) may complete synchronously on Python3.13.
+            # Let queued finish/pop callbacks and replacement tails run once.
+            await asyncio.sleep(0)
+        if failure is not None:
+            raise failure
 
     # ------------------------------------------------------------------
     # Client-scoped cancellation
