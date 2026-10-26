@@ -246,3 +246,34 @@ No new Swift file, IPC method, advertised feature or stub removal was introduced
 pairing package is still **not Done and not integrated**. At this checkpoint the goal tracker
 reports `usageLimited`; no verification command is still running. The lifecycle question,
 remaining review items and full verification must be resolved on resume.
+
+## Follow-up after main sync (2026-10-26)
+
+The verified main sync (`a691733`; see `MAIN-SYNC-2026-10-26.md`) was merged into
+this partial pairing branch. Protocol traces retain metadata only, hash opaque
+identifiers, bound JSON parsing to 64 KiB, and safely encode unpaired surrogates.
+The trace regressions ran before the fix (`wp0.7-trace-red.log`, exit 1), then
+the trace/boundary/ephemeral and IPC runtime suites passed (exit 0):
+
+```text
+======================= 3 failed, 13 deselected in 0.54s =======================
+============================== 44 passed in 1.59s ==============================
+============================== 23 passed in 7.82s ==============================
+```
+
+The TLS helper now includes IPv6 loopback SANs, handles the macOS LibreSSL SAN
+format, and replaces an invalid or mismatched certificate/key pair. Tests used
+temporary keys and certificates, fake interface and Tailscale discovery, and a
+local socket-pair TLS handshake; no owner Keychain or network services were used.
+The two test-first runs and final focused suite produced:
+
+```text
+2 failed in 1.11s
+3 failed, 3 deselected in 1.66s
+6 passed in 3.29s
+```
+
+The iPhone remote endpoint and certificate trust paths need additional security
+work and verification. PA-25 remains unanswered, so listener lifecycle and
+restoration are unresolved. This package remains incomplete and has not received
+its full verification or been integrated into `codex/backend-plan`.
