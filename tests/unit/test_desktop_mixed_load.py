@@ -134,6 +134,9 @@ async def test_mixed_overload_controls_and_recovery(tmp_path, cycle):
                    'control_p99_ms': round(percentile(latencies, .99), 3),
                    'loop_lag_samples': len(lag),
                    'loop_lag_p99_ms': round(percentile(lag, .99), 3)}
+        metrics['control_target_met'] = (metrics['control_p95_ms'] < 100
+                                         and metrics['control_p99_ms'] < 250)
+        metrics['loop_target_met'] = metrics['loop_lag_p99_ms'] < 50
         print('DESKTOP_MIXED_LOAD_METRICS=' + json.dumps(metrics, sort_keys=True))
         assert metrics['control_p99_ms'] < 250
         # Record loop lag honestly, including startup/cold imports. This is a
