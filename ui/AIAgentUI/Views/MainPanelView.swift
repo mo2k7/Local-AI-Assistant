@@ -235,6 +235,7 @@ struct MainPanelView: View {
         #if os(macOS)
         .onChange(of: hasPendingDecision, initial: true) { _, pending in
             guard pending else { return }
+            PlanReviewWindowController.shared.revealPendingDecision()
             navigation.palette.close()
             navigation.isInlineSettingsPresented = false
             navigation.isLogPresented = false

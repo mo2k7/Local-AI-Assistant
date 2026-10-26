@@ -15,10 +15,11 @@ import SwiftUI
 
 /// The window T13 presents from "Review Plan" (1100 × 720 ideal).
 struct PlanReviewWindow: View {
+    static let allowsDecisions = false
     @ObservedObject var model: PlanReviewModel
 
     var body: some View {
-        PlanReviewView(model: model)
+        PlanReviewView(model: model, allowsDecisions: Self.allowsDecisions)
             .frame(minWidth: PlanReviewMetrics.minWidth, idealWidth: PlanReviewMetrics.windowWidth,
                    minHeight: PlanReviewMetrics.minHeight, idealHeight: PlanReviewMetrics.windowHeight)
     }
@@ -29,6 +30,7 @@ struct PlanReviewView: View {
     /// Draws the prototype's three window dots (previews and renders). The app window has
     /// the system's own; the space is kept either way.
     var showsWindowControls = false
+    var allowsDecisions = true
 
     @ReducedMotion private var reduceMotion
 
@@ -56,7 +58,27 @@ struct PlanReviewView: View {
                 }
                 .frame(maxHeight: .infinity)
                 PlanReviewHairline()
-                PlanReviewFooter(model: model)
+                if allowsDecisions {
+                    PlanReviewFooter(model: model)
+                } else {
+                    HStack(spacing: 12) {
+                        Label("Review details here. Approvals stay in the task timeline.", systemImage: "info.circle")
+                            .font(Theme.Fonts.body)
+                            .foregroundStyle(Theme.fg2)
+                        Spacer()
+                        Button("Back to Task") {
+                            model.onClose?()
+                            #if os(macOS)
+                            if DesktopTaskPresentation.shared.surface == .workspace {
+                                AgentWindowController.shared.bringForward()
+                            } else {
+                                FloatingPanelController.shared.show()
+                            }
+                            #endif
+                        }
+                    }
+                    .padding(14)
+                }
             }
             // The scrim's `backdrop-filter: blur(3px)` (anatomy:524): the window behind a sheet
             // is unreadable, so only the sheet speaks.
@@ -69,7 +91,7 @@ struct PlanReviewView: View {
         }
         .font(Theme.Fonts.body)
         .foregroundStyle(Theme.fg1)
-        .glassShell(radius: Theme.Radius.window, depth: .base)
+        .background(Theme.panelBackground)
         .animation(Motion.resolved(Motion.rise, reduceMotion: reduceMotion), value: model.banner)
         .animation(Motion.resolved(Motion.reducedFade, reduceMotion: reduceMotion), value: model.sheet)
         .onAppear { model.loadDiskInfo() }
