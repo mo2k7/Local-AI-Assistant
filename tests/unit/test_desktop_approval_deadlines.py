@@ -167,3 +167,22 @@ async def test_prompt_total_approval_wait_never_exceeds_fifteen_minutes():
     assert [c['tool']['arguments']['timeout_ms'] for c in bridge.cards] == [600_000, 300_000]
     assert await ask(request()) == 'timeout'
     assert len(bridge.cards) == 2
+
+
+@pytest.mark.asyncio
+async def test_async_audit_is_awaited_before_resolution_and_owner_answer_returns():
+    bridge = Bridge()
+    entered, release = asyncio.Event(), asyncio.Event()
+    async def audit_record(event, data):
+        entered.set()
+        await release.wait()
+        bridge.order.append('audit')
+    pending, responses = {}, {}
+    p = IPCApprovalPort(bridge, pending, responses, audit_record=audit_record)
+    task = asyncio.create_task(p.requester(client=Client(), request_id='r')(request()))
+    await answer(pending, responses, 'once')
+    await entered.wait()
+    assert not task.done() and not bridge.events
+    release.set()
+    assert await task == 'once'
+    assert bridge.order == ['card', 'audit', 'event']

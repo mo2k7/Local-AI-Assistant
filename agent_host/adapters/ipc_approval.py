@@ -17,7 +17,7 @@ from agent_host.contracts.ports.clock import Clock
 from agent_host.contracts.ports.audit import AuditPort
 import logging
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, cast
 
 from agent_host.contracts.types.approval import (
@@ -62,6 +62,7 @@ class IPCApprovalPort:
                  timeout_s: float = APPROVAL_TIMEOUT_DEFAULT_S, clock: Clock | None = None,
                  timeout_exempt: Callable[[], AbstractContextManager] = contextlib.nullcontext,
                  audit: AuditPort | None = None,
+                 audit_record: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
                  outcome_sink: ApprovalOutcomeSink | None = None) -> None:
         if not math.isfinite(timeout_s) or timeout_s <= 0:
             raise ValueError("approval timeout must be finite and positive")
@@ -70,6 +71,7 @@ class IPCApprovalPort:
         self._timeout_s = timeout_s
         self._clock = clock if clock is not None else _Clock()
         self._timeout_exempt, self._audit, self._outcome_sink = timeout_exempt, audit, outcome_sink
+        self._audit_record = audit_record
 
     def requester(self, *, client: Any, request_id: str) -> ApprovalRequester:
         # Owned by this prompt's requester, not a process-global request-id registry.
@@ -138,9 +140,15 @@ class IPCApprovalPort:
         outcome = ApprovalOutcome(approval_id, request_id, approval.tool, decision, via,
                                   bool(answer and answer[1] and decision in ("once", "always")),
                                   self._clock.wall_ms(), waited, timeout_ms)
-        if self._audit is not None:
+        if self._audit is not None or self._audit_record is not None:
             try:
-                self._audit.log_event("approval_resolved", outcome.to_audit(risk=approval.risk))
+                if self._audit_record is not None:
+                    await self._audit_record("approval_resolved", outcome.to_audit(risk=approval.risk))
+                elif self._audit is not None:
+                    self._audit.log_event("approval_resolved", outcome.to_audit(risk=approval.risk))
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+                outcome = replace(outcome, decision="deny", via="host", owner_authenticated=False)
             except Exception as exc:
                 logger.warning("approval audit failed: %s", type(exc).__name__)
                 if outcome.decision in ("once", "always"):
