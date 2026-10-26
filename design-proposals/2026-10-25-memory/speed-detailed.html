@@ -1,0 +1,55 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Response experience — detailed choices</title><style>
+*{box-sizing:border-box}body{margin:0;background:#edf1f5;color:#202f43;font:16px/1.55 -apple-system,BlinkMacSystemFont,sans-serif}main{max-width:900px;margin:45px auto;padding:0 24px}h1{font-size:39px;line-height:1.13;letter-spacing:-1.2px;max-width:650px;margin:15px 0}p{color:#586879;max-width:690px}.badge{display:inline-block;background:#e0eeea;color:#176a69;padding:4px 11px;border-radius:6px;font-size:12px}fieldset{border:0;margin:30px 0;padding:0}legend{font-size:21px;font-weight:650;margin-bottom:6px}.hint{font-size:13px;margin:0 0 15px}.options{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}label{display:block;background:white;border:1px solid #d0dbe5;border-radius:12px;padding:18px;cursor:pointer}label:has(input:checked){border:2px solid #3f62c9;padding:17px;background:#f6f8ff}input{accent-color:#3f62c9;width:17px;height:17px}strong{display:block;margin:8px 0;font-size:15px}small{display:block;color:#586879;font-size:12px}.recommended{color:#176a69;font-size:11px;margin-bottom:7px;min-height:17px}button{background:#202f43;color:white;border:0;border-radius:9px;padding:13px 25px;font:inherit;cursor:pointer}button:focus-visible,input:focus-visible{outline:3px solid #3f62c9;outline-offset:5px}.footer{background:#e1e9f1;padding:20px 22px;border-radius:12px;font-size:13px;margin-top:25px}.footer p{margin:0}#feedback{font-weight:600;color:#176a69;margin:15px 0;min-height:25px}#summary{white-space:pre-wrap;font:13px/1.6 inherit}.quiet{font-size:12px;color:#586879}@media(max-width:650px){.options{grid-template-columns:1fr}h1{font-size:31px}main{margin:25px auto}fieldset{margin:26px 0}}
+</style></head><body><main><span class="badge">Speed · quality · streaming · thoughts</span><h1>Choose the response experience.</h1><p>Your thought-bubble rule is fixed: visible during thinking, no copying or text selection. The first page did not reliably record its submission, so this replaces it and saves selections as you go.</p><form id="choices">
+<fieldset><legend>1. Everyday questions with Deep Think off</legend><p class="hint">Which trade-off should be the default?</p><div class="options">
+<label><input required type="radio" name="reasoning" value="fast"><strong>Fastest supported reasoning</strong><small>Minimize model thinking; use Deep Think for harder questions.</small></label>
+<label><input required type="radio" name="reasoning" value="balanced"><strong>Balanced reasoning</strong><small>Allow modest reasoning for better accuracy, accepting a longer first response.</small></label>
+<label><input required type="radio" name="reasoning" value="unchanged"><strong>Keep model reasoning unchanged</strong><small>Only remove app delays and stream output sooner.</small></label>
+</div></fieldset>
+<fieldset><legend>2. Complex tasks with Deep Think off</legend><p class="hint">For debugging, planning, or multi-step work:</p><div class="options">
+<label><input required type="radio" name="quality" value="explicit"><strong>Keep my setting</strong><small>Honor Deep Think exactly. Show a suggestion if more reasoning would help.</small></label>
+<label><input required type="radio" name="quality" value="adaptive"><strong>Allow automatic extra reasoning</strong><small>Use more reasoning for difficult tasks and visibly label the change.</small></label>
+<label><input required type="radio" name="quality" value="quality"><strong>Prefer quality for complex tasks</strong><small>Accept several extra seconds when correctness needs more reasoning.</small></label>
+</div></fieldset>
+<fieldset><legend>3. Which model should respond?</legend><p class="hint">Model choice remains visible.</p><div class="options">
+<label><input required type="radio" name="model" value="selected"><strong>Always my selected model</strong><small>Optimize it without switching models.</small></label>
+<label><input required type="radio" name="model" value="explicit-fast"><strong>Add a Fast model selector</strong><small>I explicitly choose the model for Fast mode.</small></label>
+<label><input required type="radio" name="model" value="discuss"><strong>Discuss model choices first</strong><small>Do not change model selection yet.</small></label>
+</div></fieldset>
+<fieldset><legend>4. How should answer text arrive?</legend><p class="hint">This is generated answer text, not the thought bubble.</p><div class="options">
+<label><input required type="radio" name="stream" value="immediate"><strong>As soon as it arrives</strong><small>Render each incoming chunk without an artificial reveal delay.</small></label>
+<label><input required type="radio" name="stream" value="smooth"><strong>Smooth short batches</strong><small>Group chunks for roughly 50–100 ms to reduce visual jitter.</small></label>
+<label><input required type="radio" name="stream" value="paragraph"><strong>Complete paragraphs</strong><small>Wait for readable sections, accepting slower first text.</small></label>
+</div></fieldset>
+<fieldset><legend>5. How much should the thought bubble show?</legend><p class="hint">Fixed: visible while thinking, no Copy button, no text selection. Only provider-supplied summaries; never fabricated thinking.</p><div class="options">
+<label><input required type="radio" name="thought_detail" value="compact"><strong>Compact live summary</strong><small>Show the latest brief summary; expand to inspect available details.</small></label>
+<label><input required type="radio" name="thought_detail" value="expanded"><strong>Expanded while thinking</strong><small>Show available summary text as it arrives.</small></label>
+<label><input required type="radio" name="thought_detail" value="status"><strong>Status until a summary exists</strong><small>Show a neutral Thinking status until the provider actually supplies a summary.</small></label>
+</div></fieldset>
+<fieldset><legend>6. What happens to the bubble when the answer starts?</legend><p class="hint">Copying stays disabled in every state.</p><div class="options">
+<label><input required type="radio" name="thought_finish" value="collapse"><strong>Collapse but keep it</strong><small>Leave a small expandable Thought for… row.</small></label>
+<label><input required type="radio" name="thought_finish" value="hide"><strong>Hide it after completion</strong><small>Keep the answer visually dominant.</small></label>
+<label><input required type="radio" name="thought_finish" value="stay"><strong>Keep the summary expanded</strong><small>Retain the visible summary next to the answer.</small></label>
+</div></fieldset>
+<fieldset><legend>7. If the model takes longer than expected</legend><p class="hint">What feedback is useful while waiting?</p><div class="options">
+<label><input required type="radio" name="slow" value="elapsed"><strong>Honest stage and elapsed time</strong><small>Show Connecting, Thinking, or Receiving with actual elapsed time.</small></label>
+<label><input required type="radio" name="slow" value="quiet"><strong>Quiet activity indicator</strong><small>Avoid timers; show a subtle working indicator.</small></label>
+<label><input required type="radio" name="slow" value="controls"><strong>Stage, timer and retry controls</strong><small>After a delay, show Stop and an explicit retry option; never auto-retry paid work.</small></label>
+</div></fieldset>
+<fieldset><legend>8. If a stream breaks halfway through</legend><p class="hint">The response must be marked incomplete.</p><div class="options">
+<label><input required type="radio" name="interruption" value="keep"><strong>Keep partial text and offer Retry</strong><small>Preserve useful output and let me decide whether to retry.</small></label>
+<label><input required type="radio" name="interruption" value="resume"><strong>Offer Continue from partial answer</strong><small>Use a new explicit request with the partial answer as context.</small></label>
+<label><input required type="radio" name="interruption" value="clear"><strong>Hide partial text behind a disclosure</strong><small>Show the error first; partial text remains available to inspect.</small></label>
+</div></fieldset>
+<fieldset><legend>9. Which speed measure matters most?</legend><p class="hint">These are priorities, not promises about provider latency.</p><div class="options">
+<label><input required type="radio" name="success" value="first"><strong>First meaningful text</strong><small>Prioritize useful visible content as early as possible.</small></label>
+<label><input required type="radio" name="success" value="total"><strong>Finished high-quality answer</strong><small>Prioritize total task completion and correctness.</small></label>
+<label><input required type="radio" name="success" value="both"><strong>Both, measured separately</strong><small>Report first text and completion times for simple and complex prompts.</small></label>
+</div></fieldset>
+<button type="submit" id="save">Save these decisions</button><p class="quiet">No answers are preselected. Memory work continues independently.</p><div id="feedback" role="status"></div><pre id="summary"></pre></form></main><script>
+const form=document.getElementById('choices'), storageKey='ai-agent-speed-detailed-v1';
+try{const saved=JSON.parse(localStorage.getItem(storageKey)||'{}');for(const [key,value]of Object.entries(saved)){const input=Array.from(form.elements).find(el=>el.name===key&&el.value===value);if(input)input.checked=true}}catch{}
+function answers(){return Object.fromEntries(new FormData(form))}
+form.addEventListener('change',()=>{const a=answers();localStorage.setItem(storageKey,JSON.stringify(a));if(window.brainstorm)window.brainstorm.send({type:'speed-draft',choice:'speed-draft:'+JSON.stringify(a)});document.getElementById('feedback').textContent=Object.keys(a).length+' of 9 answered'});
+form.addEventListener('submit',e=>{e.preventDefault();if(!form.reportValidity())return;const a=answers();localStorage.setItem(storageKey,JSON.stringify(a));document.getElementById('summary').textContent=JSON.stringify(a,null,2);if(window.brainstorm){window.brainstorm.send({type:'speed-submit',choice:'speed-detailed:'+JSON.stringify(a)});document.getElementById('feedback').textContent='Submitted. Your choices remain saved on this page.'}else{document.getElementById('feedback').textContent='Saved in this browser. Paste the summary into chat if the local connection is unavailable.'}});
+</script></body></html>

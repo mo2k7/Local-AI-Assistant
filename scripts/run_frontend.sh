@@ -217,6 +217,10 @@ xattr -cr "${APP_BUNDLE}" 2>/dev/null || true
 # resource bundles MUST be signed before the outer app (codesign won't recurse
 # into them without --deep, and --deep can't handle these flat bundles).
 if SIGN_IDENTITY="$(_resolve_sign_identity)"; then
+  if [[ "${SIGN_IDENTITY}" == "-" ]]; then
+    echo "[frontend] FATAL: a stable signing identity is required; ad-hoc signing resets saved credential access." >&2
+    exit 1
+  fi
   _sign_ok=1
   for _nb in "${APP_BUNDLE}"/Contents/Resources/*.bundle; do
     [[ -d "${_nb}" ]] || continue
@@ -226,25 +230,20 @@ if SIGN_IDENTITY="$(_resolve_sign_identity)"; then
       "${APP_BUNDLE}" >>"${LOG_FILE}" 2>&1 && [[ "${_sign_ok}" -eq 1 ]]; then
     echo "[frontend] Signed app bundle with '${SIGN_IDENTITY}' (id=${SIGN_BUNDLE_ID})"
   else
-    echo "[frontend] WARN: app-bundle signing had issues (see ${LOG_FILE}); TCC grants may not apply" >&2
+    echo "[frontend] FATAL: stable app signing failed (see ${LOG_FILE}); refusing to launch with a changed identity." >&2
+    exit 1
   fi
-  # A REVOKED certificate still shows as "valid" in `security find-identity`
-  # (that check is offline), but macOS treats anything signed with it as
-  # malware and moves the app to the Trash on launch. Detect that and fall
-  # back to an ad-hoc signature so the app at least opens.
-  if spctl -a -t exec -vv "${APP_BUNDLE}" 2>&1 | grep -q "CERT_REVOKED"; then
-    echo "[frontend] ✗ Signing certificate '${SIGN_IDENTITY}' is REVOKED — macOS would block the app as malware." >&2
-    echo "[frontend]   Re-signing ad-hoc so it launches (Screen Recording / Accessibility grants will NOT persist)." >&2
-    echo "[frontend]   Fix: create a new Apple Development cert (Xcode → Settings → Accounts → Manage" >&2
-    echo "[frontend]   Certificates → +), delete the revoked one from Keychain Access, or set AI_AGENT_SIGN_IDENTITY." >&2
-    for _nb in "${APP_BUNDLE}"/Contents/Resources/*.bundle; do
-      [[ -d "${_nb}" ]] || continue
-      codesign --force --sign - "${_nb}" >>"${LOG_FILE}" 2>&1 || true
-    done
-    codesign --force --identifier "${SIGN_BUNDLE_ID}" --sign - "${APP_BUNDLE}" >>"${LOG_FILE}" 2>&1 || true
+  # Refuse a revoked certificate instead of changing identity and invalidating
+  # Keychain/TCC grants. Ordinary unsigned-development assessment failures are
+  # separate from an explicit cached certificate revocation verdict.
+  SIGN_ASSESSMENT="$(spctl -a -t exec -vv "${APP_BUNDLE}" 2>&1 || true)"
+  if [[ "${SIGN_ASSESSMENT}" == *CERT_REVOKED* ]]; then
+    echo "[frontend] FATAL: signing certificate '${SIGN_IDENTITY}' is revoked; choose a valid stable identity." >&2
+    exit 1
   fi
 else
-  echo "[frontend] WARN: no code-signing identity found; TCC grants will not persist across rebuilds" >&2
+  echo "[frontend] FATAL: no stable code-signing identity found. Set AI_AGENT_SIGN_IDENTITY to an existing code-signing identity." >&2
+  exit 1
 fi
 
 # Verify the assembled app before launching it, so a packaging mistake fails here
@@ -259,8 +258,9 @@ if [[ -z "$(find "${RES_BUNDLE}" -name secrets.json -type f 2>/dev/null | head -
   echo "[frontend] ✗ secrets.json is missing from ${RES_BUNDLE} — the shell's redactor can't load its patterns." >&2
   exit 1
 fi
-if ! codesign --verify --strict "${APP_BUNDLE}" >>"${LOG_FILE}" 2>&1; then
-  echo "[frontend] WARN: codesign --verify failed for ${APP_BUNDLE} (see ${LOG_FILE}); TCC grants may not apply" >&2
+if ! codesign --verify --deep --strict "${APP_BUNDLE}" >>"${LOG_FILE}" 2>&1; then
+  echo "[frontend] FATAL: signature verification failed for ${APP_BUNDLE} (see ${LOG_FILE})." >&2
+  exit 1
 fi
 echo "[frontend] App bundle verified (resources in Contents/Resources, Info.plist from the app's source plist)"
 if [[ "${ASSEMBLE_ONLY}" -eq 1 ]]; then

@@ -10,7 +10,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import json
 import logging
+import threading
 import time
 from typing import Any, Callable, Optional
 
@@ -29,6 +31,7 @@ from agent_host.core.services.prompt_service import (
     _format_exception_message,
     _format_tool_execution_output,
 )
+from agent_host.core.services.response_delivery import AnswerDeliveryBuffer, needs_live_web_audit
 from agent_host.contracts.types.errors import (
     GeminiAPIError,
     GeminiRateLimitError,
@@ -41,7 +44,9 @@ from agent_host.contracts.types.ipc_messages import (
     ErrorMessage,
     ResultMessage,
     StatusUpdate,
+    StreamChunk,
     SystemMessage,
+    ThoughtSummary,
     ToolCallNotification,
     ToolCallStatus,
 )
@@ -548,8 +553,47 @@ class PromptOrchestrator:
             method=request.method,
             browse_profile=browse_profile,
         )
+        provider_cancel = threading.Event()
+        ephemeral_delivery = False
+        request_retention: object | None = None
 
         try:
+            if not self._ipc_bridge.bind_request_session(request_id, session_id):
+                return
+            # Capture before any to_thread dispatch. A delayed worker must hold
+            # the same revocable lease after request cleanup removes active state.
+            request_retention = self._memory_manager.begin_request(
+                session_id=session_id, memory_mode=memory_mode, request_id=str(request_id),
+            )
+
+            async def _sync_delivery_retention() -> None:
+                nonlocal ephemeral_delivery
+                if ephemeral_delivery:
+                    return
+                session = await self._run_blocking(
+                    label="db.delivery_retention", timeout_seconds=self._db_timeout_seconds,
+                    func=self._memory_manager.get_session, args=(session_id,), kwargs={},
+                    request_id=request_id, method=request.method,
+                )
+                if memory_mode == MemoryMode.OFF or (
+                    session is not None and session.memory_mode == MemoryMode.OFF
+                ):
+                    ephemeral_delivery = self._ipc_bridge.mark_request_ephemeral(request_id)
+
+            async def _save_progress(event_id: str, content: str) -> None:
+                await self._run_blocking(
+                    label="db.record_progress",
+                    timeout_seconds=self._db_timeout_seconds,
+                    func=self._memory_manager.record_progress,
+                    args=(),
+                    kwargs={"session_id": session_id, "memory_mode": memory_mode,
+                            "request_id": str(request_id), "event_id": event_id,
+                            "content": content, "request_retention": request_retention},
+                    request_id=request_id, method=request.method,
+                )
+
+            await _sync_delivery_retention()
+            await _save_progress("request", prompt)
             plan_mode_auto_execute = False
 
             async def _send_mode_status(detail: str) -> None:
@@ -576,10 +620,10 @@ class PromptOrchestrator:
             # Log the model selection for debugging
             if model:
                 logger.info(f"Model Selection Debug: Using frontend-specified model '{model}'")
-                logger.info(f"Received prompt with model '{model}': {prompt[:100]}...")
+                logger.info("Received prompt with model '%s': prompt_chars=%s", model, len(prompt))
             else:
                 logger.info("Model Selection Debug: No model specified, using client default")
-                logger.info(f"Received prompt (default model): {prompt[:100]}...")
+                logger.info("Received prompt (default model): prompt_chars=%s", len(prompt))
             logger.info(
                 (
                     "Prompt context: session_id=%s memory_mode=%s execution_mode=%s verbosity=%s deep_think=%s "
@@ -743,6 +787,7 @@ class PromptOrchestrator:
                                 if self._ipc_bridge.is_request_in_flight(request_id) and self._ipc_bridge.client_is_connected(client):
                                     streamer = self._server.create_streaming_handler(client, request_id)
                                     await streamer.stream_words(clarification_text)
+                                await _sync_delivery_retention()
                                 await self._ipc_bridge.send_request_message(
                                     client=client,
                                     request_id=request_id,
@@ -761,6 +806,8 @@ class PromptOrchestrator:
                                             "user_prompt": prompt,
                                             "assistant_response": clarification_text,
                                             "model_name": model or self._config.model_name,
+                                            "request_id": str(request_id),
+                                            "request_retention": request_retention,
                                         },
                                         request_id=request_id,
                                         method=request.method,
@@ -840,6 +887,7 @@ class PromptOrchestrator:
                         if self._ipc_bridge.is_request_in_flight(request_id) and self._ipc_bridge.client_is_connected(client):
                             streamer = self._server.create_streaming_handler(client, request_id)
                             await streamer.stream_words(clarification_text)
+                        await _sync_delivery_retention()
                         await self._ipc_bridge.send_request_message(
                             client=client,
                             request_id=request_id,
@@ -858,6 +906,8 @@ class PromptOrchestrator:
                                     "user_prompt": prompt,
                                     "assistant_response": clarification_text,
                                     "model_name": model or self._config.model_name,
+                                    "request_id": str(request_id),
+                                    "request_retention": request_retention,
                                 },
                                 request_id=request_id,
                                 method=request.method,
@@ -973,6 +1023,7 @@ class PromptOrchestrator:
             last_non_terminal_result: tuple[str, dict[str, object]] | None = None
             browse_web_called_this_turn = False
             live_web_audit_used = False
+            web_audit_required = needs_live_web_audit(resolved_user_prompt)
             # A reviewed file-operation plan is still required before applying changes.
             plan_mode_plan_produced = False
             plan_mode_discovery_calls = 0
@@ -1020,6 +1071,65 @@ class PromptOrchestrator:
                 if status_msg:
                     await _send_mode_status(status_msg)
 
+                provider_cancel = threading.Event()
+                delivery = AnswerDeliveryBuffer()
+                thought_chars = 0
+                stream_started = False
+                answer_chars = 0
+                allow_answer_deltas = execution_mode != ExecutionMode.PLAN and (
+                    not browse_web_available or not web_audit_required
+                    or browse_web_called_this_turn or live_web_audit_used
+                )
+                event_loop = asyncio.get_running_loop()
+                provider_send = self._ipc_bridge.bind_request_sender(
+                    client=client, request_id=request_id, require_in_flight=True,
+                )
+
+                async def _deliver_provider_chunk(kind: str, delta: str) -> None:
+                    nonlocal thought_chars, stream_started, answer_chars
+                    if (provider_cancel.is_set()
+                            or not self._ipc_bridge.client_is_connected(client)):
+                        return
+                    if kind == "thought_summary" and request.params.get("thought_summaries") is True:
+                        remaining = 16000 - thought_chars
+                        if remaining <= 0:
+                            return
+                        excerpt = delta[:remaining]
+                        thought_chars += len(excerpt)
+                        payload = ThoughtSummary.chunk(request_id, excerpt).to_bytes()
+                    elif kind == "answer" and allow_answer_deltas:
+                        answer_chars += len(delta)
+                        if answer_chars > 200000:
+                            raise RuntimeError("Response exceeded the supported streaming size")
+                        visible = delivery.push(delta)
+                        if not visible:
+                            return
+                        if not stream_started:
+                            if thought_chars:
+                                await provider_send(ThoughtSummary.chunk(request_id, "", done=True).to_bytes())
+                            if not await provider_send(StatusUpdate.streaming(request_id).to_bytes()):
+                                provider_cancel.set()
+                                return
+                            stream_started = True
+                        payload = StreamChunk.chunk(request_id, visible).to_bytes()
+                    else:
+                        return
+                    if not await provider_send(payload):
+                        provider_cancel.set()
+
+                def _provider_chunk(kind: str, delta: str) -> None:
+                    if provider_cancel.is_set():
+                        return
+                    pending = asyncio.run_coroutine_threadsafe(
+                        _deliver_provider_chunk(kind, delta), event_loop,
+                    )
+                    try:
+                        pending.result(timeout=5)
+                    except BaseException:
+                        provider_cancel.set()
+                        pending.cancel()
+                        raise
+
                 if chain_depth == 1:
                     response = await self._run_blocking(
                         label="model.generate_content",
@@ -1032,6 +1142,8 @@ class PromptOrchestrator:
                             "system_instruction": system_instruction,
                             "model": model,
                             "deep_think": deep_think,
+                            "stream_callback": _provider_chunk,
+                            "cancellation": provider_cancel,
                         },
                         request_id=request_id,
                         method=request.method,
@@ -1053,11 +1165,21 @@ class PromptOrchestrator:
                             "system_instruction": system_instruction,
                             "model": model,
                             "deep_think": deep_think,
+                            "stream_callback": _provider_chunk,
+                            "cancellation": provider_cancel,
                         },
                         request_id=request_id,
                         method=request.method,
                     )
 
+                provider_cancel.set()
+                await _sync_delivery_retention()
+                if thought_chars:
+                    await self._ipc_bridge.send_request_message(
+                        client=client, request_id=request_id,
+                        payload=ThoughtSummary.chunk(request_id, "", done=True).to_bytes(),
+                        require_in_flight=True,
+                    )
                 if not self._ipc_bridge.is_request_in_flight(request_id):
                     logger.info("Skipping late model response for inactive request: %s", request_id)
                     return
@@ -1076,6 +1198,7 @@ class PromptOrchestrator:
                         can_retry_with_continuation = callable(continuation_callable)
                         if (
                             browse_web_available
+                            and web_audit_required
                             and not browse_web_called_this_turn
                             and not live_web_audit_used
                             and can_retry_with_continuation
@@ -1280,15 +1403,18 @@ class PromptOrchestrator:
                                     continue
                         text = _decorate_mode_result(text)
                         await mode_handler.post_generation_hook(response_text=text)
-                        await _send_mode_status("Drafting response...")
+                        if not stream_started:
+                            await _send_mode_status("Drafting response...")
                         if self._ipc_bridge.is_request_in_flight(request_id) and self._ipc_bridge.client_is_connected(client):
-                            streamer = self._server.create_streaming_handler(client, request_id)
-                            await streamer.stream_words(text)
+                            if not stream_started:
+                                streamer = self._server.create_streaming_handler(client, request_id)
+                                await streamer.stream_words(text)
                         result_tool_calls: list[dict[str, object]] | None = None
                         if last_non_terminal_result is not None:
                             _, prior_tool_call_payload = last_non_terminal_result
                             if prior_tool_call_payload:
                                 result_tool_calls = [prior_tool_call_payload]
+                        await _sync_delivery_retention()
                         await self._ipc_bridge.send_request_message(
                             client=client,
                             request_id=request_id,
@@ -1374,6 +1500,8 @@ class PromptOrchestrator:
                                         "user_prompt": prompt,
                                         "assistant_response": failure_text,
                                         "model_name": model or self._config.model_name,
+                                        "request_id": str(request_id),
+                                        "request_retention": request_retention,
                                     },
                                     request_id=request_id,
                                     method=request.method,
@@ -1392,6 +1520,7 @@ class PromptOrchestrator:
                         if self._ipc_bridge.is_request_in_flight(request_id) and self._ipc_bridge.client_is_connected(client):
                             streamer = self._server.create_streaming_handler(client, request_id)
                             await streamer.stream_words(fallback_text)
+                        await _sync_delivery_retention()
                         await self._ipc_bridge.send_request_message(
                             client=client,
                             request_id=request_id,
@@ -1443,6 +1572,8 @@ class PromptOrchestrator:
                                 "user_prompt": prompt,
                                 "assistant_response": rejection,
                                 "model_name": model or self._config.model_name,
+                                "request_id": str(request_id),
+                                "request_retention": request_retention,
                             },
                             request_id=request_id,
                             method=request.method,
@@ -1818,6 +1949,8 @@ class PromptOrchestrator:
                                     "user_prompt": prompt,
                                     "assistant_response": timeout_text,
                                     "model_name": model or self._config.model_name,
+                                    "request_id": str(request_id),
+                                    "request_retention": request_retention,
                                 },
                                 request_id=request_id,
                                 method=request.method,
@@ -1857,6 +1990,8 @@ class PromptOrchestrator:
                                     "user_prompt": prompt,
                                     "assistant_response": denied_text,
                                     "model_name": model or self._config.model_name,
+                                    "request_id": str(request_id),
+                                    "request_retention": request_retention,
                                 },
                                 request_id=request_id,
                                 method=request.method,
@@ -1914,6 +2049,10 @@ class PromptOrchestrator:
                     else:
                         execution = _screen_result.value
 
+                    await _save_progress(
+                        f"tool:{chain_depth}",
+                        f"read_screen: ok={bool(execution.get('ok'))}; image not retained in memory",
+                    )
                     # Build function response + optional image part
                     conversation_history.append(model_content)
                     _fn_response = types.Part.from_function_response(
@@ -2001,6 +2140,21 @@ class PromptOrchestrator:
                     except Exception as exc:
                         logger.error("shell failed (request %s): %s", request_id, exc)
                         _shell_execution = {"ok": False, "output": f"shell failed: {exc}"}
+                    await _save_progress(
+                        f"tool:{chain_depth}",
+                        f"shell: ok={bool(_shell_execution.get('ok'))}; "
+                        # Outputless actions still need identifiable evidence.
+                        # This is requested intent, not a claim that every item
+                        # in a batch ran. MemoryPort redacts and bounds it before
+                        # encrypted persistence; it never enters the audit log.
+                        "requested=" + json.dumps({
+                            key: tool_call.arguments[key]
+                            for key in ("action", "command", "commands", "cwd", "job_id", "run_id")
+                            if key in tool_call.arguments
+                        }, ensure_ascii=False)
+                        + f"; cwd={_shell_execution.get('cwd', '')}; "
+                        + f"output={_shell_execution.get('output', '')}",
+                    )
                     # The card preview is the backend's summary, never the command output.
                     _shell_summary = str(
                         _shell_execution.pop("summary", "") or _shell_execution.get("output", "")
@@ -2128,6 +2282,11 @@ class PromptOrchestrator:
                                     "again for this request; tell the user what went wrong."
                                 )
 
+                    await _save_progress(
+                        f"tool:{chain_depth}",
+                        f"computer_use: ok={bool(_cu_execution.get('ok'))}; "
+                        f"{_cu_execution.get('output', '')}",
+                    )
                     conversation_history.append(model_content)
                     conversation_history.append(
                         types.Content(
@@ -2227,6 +2386,11 @@ class PromptOrchestrator:
                         except Exception as e:
                             logger.error(f"Failed to record manual teacher note completion: {e}")
 
+                    await _save_progress(
+                        f"tool:{chain_depth}",
+                        f"{tool_call.name}: ok={bool(note_execution.get('ok'))}; "
+                        f"{note_execution.get('output', '')}",
+                    )
                     # Feed result back into conversation
                     conversation_history.append(model_content)
                     conversation_history.append(
@@ -2481,6 +2645,10 @@ class PromptOrchestrator:
                                 require_in_flight=True,
                             )
 
+                await _save_progress(
+                    f"tool:{chain_depth}",
+                    f"{tool_call.name}: ok={bool(execution.get('ok'))}; {execution_content}",
+                )
                 tool_call_payload: dict[str, object] = (
                     {
                         "name": tool_call.name,
@@ -2491,6 +2659,7 @@ class PromptOrchestrator:
                 )
                 if plan_mode_result_override is not None:
                     await mode_handler.post_generation_hook(response_text=plan_mode_result_override)
+                    await _sync_delivery_retention()
                     await self._ipc_bridge.send_request_message(
                         client=client,
                         request_id=request_id,
@@ -2506,6 +2675,7 @@ class PromptOrchestrator:
                 if (tool_call.name in self._destructive_tool_names
                         or (tool_call.name == "files" and tool_call.arguments.get("action") == "apply")):
                     await mode_handler.post_generation_hook(response_text=execution_content)
+                    await _sync_delivery_retention()
                     await self._ipc_bridge.send_request_message(
                         client=client,
                         request_id=request_id,
@@ -2559,6 +2729,7 @@ class PromptOrchestrator:
                         )
                     final_assistant_response = _decorate_mode_result(final_assistant_response)
                     await mode_handler.post_generation_hook(response_text=final_assistant_response)
+                    await _sync_delivery_retention()
                     await self._ipc_bridge.send_request_message(
                         client=client,
                         request_id=request_id,
@@ -2576,6 +2747,7 @@ class PromptOrchestrator:
                     )
                     final_assistant_response = _decorate_mode_result(final_assistant_response)
                     await mode_handler.post_generation_hook(response_text=final_assistant_response)
+                    await _sync_delivery_retention()
                     await self._ipc_bridge.send_request_message(
                         client=client,
                         request_id=request_id,
@@ -2595,6 +2767,8 @@ class PromptOrchestrator:
                         "user_prompt": prompt,
                         "assistant_response": final_assistant_response,
                         "model_name": model or self._config.model_name,
+                        "request_id": str(request_id),
+                        "request_retention": request_retention,
                     },
                     request_id=request_id,
                     method=request.method,
@@ -2679,4 +2853,15 @@ class PromptOrchestrator:
                 require_in_flight=True,
             )
         finally:
+            provider_cancel.set()
+            try:
+                # Release the request's in-memory retention latch on every exit,
+                # including cancellation before a final assistant turn is saved.
+                if request_retention is not None:
+                    await asyncio.shield(_save_progress("request_closed", ""))
+            except asyncio.CancelledError:
+                # The shielded cleanup still runs if cancellation is repeated.
+                pass
+            except Exception:
+                logger.warning("Memory request cleanup failed: request_id=%s", request_id)
             reset_request_context(context_tokens)

@@ -101,13 +101,25 @@ struct ApprovalWiringTests {
     @Test func appStateAttachesTheRunEventStreamAndReportsAnswers() throws {
         let state = try IntegrationSource.read("State/AppState.swift")
         for ingest in ["self.runEventStream?.ingest(.status(status))",
-                       "self?.runEventStream?.ingest(.stream(delta: delta, done: isDone))",
+                       "self.runEventStream?.ingest(.stream(delta: delta, done: isDone))",
                        "self?.runEventStream?.ingest(.toolCall(toolCall))",
                        "self?.runEventStream?.ingest(.result(content: content))",
                        "self?.runEventStream?.ingest(.failure(message: error))",
                        "self?.runEventStream?.approvalAnswered(id: approvalId, decision: decision)"] {
             #expect(state.contains(ingest), "\(ingest)")
         }
+        // Capture the active row and report the event synchronously, before a
+        // queued UI task can run after a different request has become active.
+        let streamStart = try #require(state.range(of: "ipcClient.onStreamUpdate ="))
+        let streamEnd = try #require(state.range(of: "ipcClient.onThoughtSummary ="))
+        let streamCallback = String(state[streamStart.lowerBound..<streamEnd.lowerBound])
+        let capture = try #require(streamCallback.range(of:
+            "guard let self, let rowID = self.resolveStreamingRow()?.id else { return }"))
+        let ingest = try #require(streamCallback.range(of:
+            "self.runEventStream?.ingest(.stream(delta: delta, done: isDone))"))
+        let queuedTask = try #require(streamCallback.range(of: "Task { @MainActor [weak self] in"))
+        #expect(capture.lowerBound < ingest.lowerBound)
+        #expect(ingest.lowerBound < queuedTask.lowerBound)
         // Nothing in the app reports a timeout as the owner's answer.
         for path in IntegrationSource.allSwiftFiles() {
             let text = try IntegrationSource.read(path)

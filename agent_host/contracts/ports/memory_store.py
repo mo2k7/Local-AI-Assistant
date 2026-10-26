@@ -39,6 +39,17 @@ class MemoryPort(Protocol):
 
     # -- Prompt context --
 
+    def begin_request(
+        self, *, session_id: str, memory_mode: Any, request_id: str,
+    ) -> object:
+        """Return an opaque RAM-only retention lease before dispatching workers.
+
+        Pass the lease to every write and to request_closed. Workers retain its
+        revocation even if they start after the request's active map is cleaned.
+        This method must not perform storage or network I/O.
+        """
+        ...
+
     def prepare_prompt_context(
         self,
         *,
@@ -49,6 +60,18 @@ class MemoryPort(Protocol):
         """Prepare augmented prompt with memory context."""
         ...
 
+    def record_progress(
+        self, *, session_id: str, memory_mode: Any, request_id: str,
+        event_id: str, content: str, request_retention: object | None = None,
+    ) -> None:
+        """Save redacted, bounded input or action evidence under the retention policy.
+
+        ``begin_request`` starts the request's retention scope. The reserved
+        ``request_closed`` event revokes/releases that scope on every lifecycle exit;
+        it carries no content and must never create a durable checkpoint.
+        """
+        ...
+
     def record_interaction(
         self,
         *,
@@ -57,6 +80,8 @@ class MemoryPort(Protocol):
         user_prompt: str,
         assistant_response: str,
         model_name: str,
+        request_id: str | None = None,
+        request_retention: object | None = None,
     ) -> None:
         """Record a completed interaction turn."""
         ...

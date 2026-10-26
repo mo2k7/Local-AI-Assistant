@@ -11,6 +11,7 @@ import logging
 from typing import Any
 
 from agent_host.contracts.types.errors import AdapterError
+from agent_host.contracts.ports.llm_provider import CancellationSignal, StreamCallback
 from agent_host.gemini_client import (
     GeminiAPIError,
     GeminiClientError,
@@ -39,7 +40,17 @@ class GeminiAdapter:
         temperature: float | None = None,
         max_output_tokens: int | None = None,
         thinking_config: dict[str, Any] | None = None,
+        deep_think: bool = False,
+        stream_callback: StreamCallback | None = None,
+        cancellation: CancellationSignal | None = None,
     ) -> Any:
+        delivery: dict[str, Any] = {}
+        if deep_think:
+            delivery["deep_think"] = True
+        if stream_callback is not None:
+            delivery["stream_callback"] = stream_callback
+        if cancellation is not None:
+            delivery["cancellation"] = cancellation
         try:
             return self._client.send_prompt_with_tools(
                 prompt,
@@ -49,6 +60,7 @@ class GeminiAdapter:
                 temperature=temperature,
                 max_output_tokens=max_output_tokens,
                 thinking_config=thinking_config,
+                **delivery,
             )
         except _PASSTHROUGH:
             raise
@@ -70,7 +82,17 @@ class GeminiAdapter:
         temperature: float | None = None,
         max_output_tokens: int | None = None,
         thinking_config: dict[str, Any] | None = None,
+        deep_think: bool = False,
+        stream_callback: StreamCallback | None = None,
+        cancellation: CancellationSignal | None = None,
     ) -> Any:
+        delivery: dict[str, Any] = {}
+        if deep_think:
+            delivery["deep_think"] = True
+        if stream_callback is not None:
+            delivery["stream_callback"] = stream_callback
+        if cancellation is not None:
+            delivery["cancellation"] = cancellation
         try:
             return self._client.send_continuation(
                 contents,
@@ -80,6 +102,7 @@ class GeminiAdapter:
                 temperature=temperature,
                 max_output_tokens=max_output_tokens,
                 thinking_config=thinking_config,
+                **delivery,
             )
         except _PASSTHROUGH:
             raise

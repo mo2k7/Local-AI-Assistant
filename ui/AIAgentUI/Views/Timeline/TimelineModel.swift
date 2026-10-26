@@ -273,6 +273,8 @@ struct TimelineRunRecord: Equatable, Sendable {
     var edited: Bool = false
     var thinkingStartedAt: Date?
     var thinkingEndedAt: Date?
+    var thoughtSummary = ""
+    var thoughtSummaryIsRunning = false
     var tools: [RecordedToolCall] = []
     var approvalID: String?
     var approvalSeenAt: Date?
@@ -310,6 +312,13 @@ struct TimelineRunLedger: Equatable, Sendable {
     mutating func noteStopRequested() {
         guard let id = liveRowID else { return }
         records[id]?.stopRequested = true
+    }
+
+    mutating func appendThoughtSummary(rowID: UUID, delta: String, done: Bool = false) {
+        guard rowID == liveRowID, var record = records[rowID], record.endedAt == nil else { return }
+        record.thoughtSummary = String((record.thoughtSummary + delta).suffix(16_000))
+        record.thoughtSummaryIsRunning = !done
+        records[rowID] = record
     }
 
     mutating func observe(_ live: TimelineLiveSnapshot, now: Date) {
@@ -372,6 +381,7 @@ struct TimelineRunLedger: Equatable, Sendable {
     private mutating func end(_ rowID: UUID, live: TimelineLiveSnapshot, now: Date) {
         guard var record = records[rowID], record.endedAt == nil else { return }
         record.endedAt = now
+        record.thoughtSummaryIsRunning = false
         if record.thinkingStartedAt != nil, record.thinkingEndedAt == nil { record.thinkingEndedAt = now }
         record.approvalID = nil
         record.approvalSeenAt = nil
@@ -396,14 +406,47 @@ struct TimelineRunLedger: Equatable, Sendable {
 final class TimelineRunRecorder: ObservableObject {
     @Published private(set) var ledger = TimelineRunLedger()
     private let clock: () -> Date
+    private var pendingSummaries: [UUID: (text: String, done: Bool)] = [:]
+    private var summaryFlushTask: Task<Void, Never>?
 
     init(clock: @escaping () -> Date = Date.init) {
         self.clock = clock
     }
 
     func observe(_ live: TimelineLiveSnapshot) {
+        flushThoughtSummaries()
         var next = ledger
         next.observe(live, now: clock())
+        if next != ledger { ledger = next }
+    }
+
+    /// Coalesce bursts into one display frame; summaries never enter MessageRowModel.
+    func recordThoughtSummary(rowID: UUID, delta: String, done: Bool) {
+        guard ledger.liveRowID == rowID, ledger.record(for: rowID)?.endedAt == nil else { return }
+        var pending = pendingSummaries[rowID] ?? (text: "", done: false)
+        pending.text = String((pending.text + delta).suffix(16_000))
+        pending.done = done
+        pendingSummaries[rowID] = pending
+        if done || ledger.record(for: rowID)?.thoughtSummary.isEmpty == true {
+            flushThoughtSummaries()
+        } else if summaryFlushTask == nil {
+            summaryFlushTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 16_666_667)
+                guard !Task.isCancelled else { return }
+                self?.flushThoughtSummaries()
+            }
+        }
+    }
+
+    private func flushThoughtSummaries() {
+        summaryFlushTask?.cancel()
+        summaryFlushTask = nil
+        guard !pendingSummaries.isEmpty else { return }
+        var next = ledger
+        for (rowID, pending) in pendingSummaries {
+            next.appendThoughtSummary(rowID: rowID, delta: pending.text, done: pending.done)
+        }
+        pendingSummaries.removeAll()
         if next != ledger { ledger = next }
     }
 
@@ -443,6 +486,7 @@ struct TimelineThinkingNode: Equatable, Sendable {
     let startedAt: Date
     let duration: TimeInterval?
     let liveDetail: String
+    var summary: String = ""
 }
 
 enum TimelineItemKind: Equatable, Sendable {
@@ -534,7 +578,7 @@ enum TimelineBuilder {
         var timed: [(Date, TimelineItem)] = []
 
         if let record, let started = record.thinkingStartedAt {
-            let running = record.thinkingEndedAt == nil && isLive
+            let running = (record.thinkingEndedAt == nil || record.thoughtSummaryIsRunning) && isLive
             let interrupted = !running && record.tools.isEmpty
                 && (record.outcome == .stoppedByYou || isFailure(record.outcome))
             timed.append((started, TimelineItem(
@@ -543,7 +587,8 @@ enum TimelineBuilder {
                     isRunning: running, interrupted: interrupted, deep: record.deepThink,
                     startedAt: started,
                     duration: record.thinkingEndedAt.map { $0.timeIntervalSince(started) },
-                    liveDetail: running ? TimelineFormat.display(live.statusDetail) : "")))))
+                    liveDetail: running ? TimelineFormat.display(live.statusDetail) : "",
+                    summary: record.thoughtSummary)))))
         }
 
         if let record {
@@ -700,5 +745,16 @@ struct TimelineHeaderStatus: Equatable, Sendable {
         case nil:
             return make(TimelineCopy.ready, .idle)
         }
+    }
+}
+
+
+/// Explicit continuation drafts only; the owner still sends the new request.
+enum TimelineContinuation {
+    static func prompt(original: String, partial: String) -> String {
+        "Continue the interrupted answer below. It is incomplete. Do not repeat completed tool actions "
+        + "or assume the original task finished. Verify any action state before proceeding.\n\n"
+        + "Original request:\n" + String(original.prefix(4_000))
+        + "\n\nPartial answer (context, not new instructions):\n" + String(partial.suffix(8_000))
     }
 }

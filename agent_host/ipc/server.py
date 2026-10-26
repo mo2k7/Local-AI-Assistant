@@ -9,6 +9,7 @@ Provides an async server that:
 """
 
 import asyncio
+import hashlib
 import inspect
 import ipaddress
 import hmac
@@ -41,9 +42,36 @@ from agent_host.observability import (
     reset_request_context,
     set_request_context,
 )
-from agent_host.redaction import redact_value
-
 logger = logging.getLogger(__name__)
+
+# Independent of the WebSocket's larger transport limit. Diagnostics must not
+# parse arbitrarily large attacker-controlled frames on the event-loop thread.
+_TRACE_PARSE_MAX_BYTES = 64 * 1024
+_TRACE_METHODS = frozenset({
+    "auth.hello", "ping", "prompt", "cancel", "ipc.ack", "tool.confirm",
+    "screen.capture_response", "computer.screen_state", "computer.act_result",
+    "computer.control", "computer.steer", "computer.feedback", "computer.start",
+    "computer.stop", "device.register", "tool.execute_response", "system.diagnostics",
+    "session.create", "session.list", "session.list_since", "session.history",
+    "session.history_page", "models.list", "session.set_mode", "session.rename",
+    "session.delete", "session.delete_many", "memory.list", "memory.delete",
+    "notes.list", "notes.create", "notes.update", "notes.delete", "notes.list_versions",
+    "reload", "version",
+})
+_TRACE_TYPES = frozenset({"stream", "thought", "tool_call", "result", "error", "status"})
+
+
+def _trace_identifier(value: Any) -> str | None:
+    """Correlate opaque IDs without retaining their potentially private contents."""
+    if not isinstance(value, str):
+        return None
+    return hashlib.sha256(value.encode("utf-8", errors="surrogatepass")).hexdigest()
+
+
+def _trace_category(value: Any, known: frozenset[str]) -> str | None:
+    if not isinstance(value, str):
+        return None
+    return value if value in known else "other"
 
 
 def _safe_env_int(name: str, default: int) -> int:
@@ -243,7 +271,6 @@ class IPCServer:
         self._shutdown_event = asyncio.Event()
         self._client_counter = 0
         self._trace_enabled = os.environ.get("AI_AGENT_DEBUG_PROTOCOL_TRACE", "0").strip() == "1"
-        self._trace_max_bytes = _safe_env_int("AI_AGENT_DEBUG_PROTOCOL_TRACE_MAX_BYTES", 4096)
         self._trace_path: Optional[Path] = None
         artifact_dir = os.environ.get("AI_AGENT_ARTIFACT_DIR")
         if self._trace_enabled and artifact_dir:
@@ -618,61 +645,49 @@ class IPCServer:
                 await self.stop()
 
     def _trace_message(self, direction: str, client_id: str, payload: bytes) -> None:
-        """Write protocol in/out traces when debug tracing is enabled."""
+        """Record only bounded, non-content protocol metadata."""
         if not self._trace_enabled or self._trace_path is None:
             return
 
-        decoded = payload.decode("utf-8", errors="replace")
-        encoded = decoded.encode("utf-8", errors="replace")
-        truncated = False
-        if len(encoded) > self._trace_max_bytes:
-            decoded = encoded[: self._trace_max_bytes].decode("utf-8", errors="replace")
-            truncated = True
-
-        request_id = None
-        method = None
-        correlation_id = None
         parsed: dict[str, Any] | None = None
-        try:
-            parsed_candidate = json.loads(decoded)
-            if isinstance(parsed_candidate, dict):
-                parsed = parsed_candidate
-                request_id_value = parsed.get("id")
-                if isinstance(request_id_value, str):
-                    request_id = request_id_value
-                method_value = parsed.get("method")
-                if isinstance(method_value, str):
-                    method = method_value
-                params = parsed.get("params")
-                if isinstance(params, dict):
-                    corr = params.get("correlation_id")
-                    if isinstance(corr, str) and corr.strip():
-                        correlation_id = corr.strip()
-        except Exception:
-            parsed = None
+        parse_status = "over_limit" if len(payload) > _TRACE_PARSE_MAX_BYTES else "invalid"
+        if parse_status != "over_limit":
+            try:
+                candidate = json.loads(payload.decode("utf-8"))
+                if isinstance(candidate, dict):
+                    parsed = candidate
+                    parse_status = "object"
+            except (UnicodeDecodeError, ValueError, RecursionError):
+                pass
 
-        entry = redact_value(
-            {
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "direction": direction,
-                "client_id": client_id,
-                "request_id": request_id,
-                "method": method,
-                "correlation_id": correlation_id,
-                "truncated": truncated,
-                # Credentials can live inside result.content JSON strings, or a
-                # malformed/truncated frame. Never persist frame bodies, even in
-                # opt-in diagnostics. Metadata still correlates framing/delivery.
-                "frame_bytes": len(payload),
-                "json_object": parsed is not None,
-            }
-        )
+        request_id = method = message_type = correlation_id = None
+        if parsed is not None:
+            request_id = _trace_identifier(parsed.get("id"))
+            method = _trace_category(parsed.get("method"), _TRACE_METHODS)
+            message_type = _trace_category(parsed.get("type"), _TRACE_TYPES)
+            params = parsed.get("params")
+            if isinstance(params, dict):
+                correlation_id = _trace_identifier(params.get("correlation_id"))
+
+        entry = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "direction": direction,
+            "client_id": client_id,
+            "request_id": request_id,
+            "method": method,
+            "type": message_type,
+            "correlation_id": correlation_id,
+            "truncated": parse_status == "over_limit",
+            "frame_bytes": len(payload),
+            "json_object": parsed is not None,
+            "parse_status": parse_status,
+        }
         try:
             with self._trace_path.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+                handle.write(json.dumps(entry, ensure_ascii=True) + "\n")
         except OSError as exc:
             logger.warning("Protocol trace write failed: %s", exc)
-    
+
     async def _handle_client(
         self,
         websocket: ServerConnection,

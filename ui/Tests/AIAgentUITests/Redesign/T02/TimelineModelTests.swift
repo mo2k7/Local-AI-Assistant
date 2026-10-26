@@ -25,6 +25,108 @@ struct TimelineModelTests {
                              isStreaming: streaming, toolCall: toolCall)]
     }
 
+    @Test func thoughtSummariesRemainSeparateAndRejectLateUpdates() {
+        var ledger = TimelineRunLedger()
+        ledger.observe(live(.thinking), now: t0)
+        ledger.appendThoughtSummary(rowID: rowID, delta: "Check the assumptions. ")
+        ledger.appendThoughtSummary(rowID: rowID, delta: "Compare both options.")
+        #expect(ledger.record(for: rowID)?.thoughtSummary == "Check the assumptions. Compare both options.")
+        ledger.observe(live(.complete, streaming: false), now: t0.addingTimeInterval(2))
+        ledger.appendThoughtSummary(rowID: rowID, delta: "LATE")
+        #expect(ledger.record(for: rowID)?.thoughtSummary.contains("LATE") == false)
+        let runs = TimelineBuilder.build(rows: rows(streaming: false, reply: "Answer only"),
+                                         ledger: ledger, live: TimelineLiveContext(), now: t0)
+        guard case .thinking(let thinking) = runs[0].items[0].kind else {
+            Issue.record("Expected a separate thinking item"); return
+        }
+        #expect(thinking.summary == "Check the assumptions. Compare both options.")
+        #expect(!thinking.isRunning)
+        #expect(runs[0].items.contains { if case .text(let id, _) = $0.kind { return id == rowID }; return false })
+    }
+
+    @Test func thoughtSummaryStorageIsBounded() {
+        var ledger = TimelineRunLedger()
+        ledger.observe(live(.thinking), now: t0)
+        ledger.appendThoughtSummary(rowID: rowID, delta: String(repeating: "a", count: 20_000))
+        #expect(ledger.record(for: rowID)?.thoughtSummary.count == 16_000)
+    }
+
+    @Test func thoughtPresentationFormatsMarkdownWithoutInteractiveLinks() {
+        let rendered = TimelineThoughtPresentation.formatted(
+            "**Checking launch details.** Read [the checklist](https://example.invalid/checklist)."
+        )
+        #expect(String(rendered.characters) == "Checking launch details. Read the checklist.")
+        #expect(rendered.runs.contains {
+            $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true
+        })
+        #expect(rendered.runs.allSatisfy { $0.link == nil })
+    }
+
+    @Test func thoughtPresentationEscapesControlsAndBoundsRenderedText() {
+        let rendered = TimelineThoughtPresentation.formatted(
+            "**Heading**\u{202E}\n" + String(repeating: "\u{2066}", count: 20_000)
+        )
+        let text = String(rendered.characters)
+        #expect(text.hasPrefix("Heading"))
+        #expect(!text.contains("**"))
+        #expect(!text.unicodeScalars.contains { $0.value == 0x202E || $0.value == 0x2066 })
+        #expect(text.count <= 16_000)
+    }
+
+    @Test func thoughtPresentationPreviewGrowsWithoutMovingItsBeginning() {
+        let start = "Checking the chosen launch day. "
+        let grown = start + String(repeating: "More detail. ", count: 100)
+        let first = TimelineThoughtPresentation.stablePreview(previous: "", incoming: start)
+        let second = TimelineThoughtPresentation.stablePreview(previous: first, incoming: grown)
+        #expect(first == start)
+        #expect(second == String(grown.prefix(600)))
+        #expect(TimelineThoughtPresentation.stablePreview(
+            previous: second, incoming: String(grown.dropFirst(100)) + " newest detail"
+        ) == second)
+        #expect(TimelineThoughtPresentation.stablePreview(previous: first, incoming: "Checking") == first)
+    }
+
+    @Test func thoughtPresentationPreviewAcceptsCombiningScalarGrowth() {
+        #expect(TimelineThoughtPresentation.stablePreview(previous: "e", incoming: "e\u{0301}") == "e\u{0301}")
+        let fullPreview = String(repeating: "a", count: 599) + "e"
+        #expect(TimelineThoughtPresentation.stablePreview(
+            previous: fullPreview, incoming: fullPreview + "\u{0301} more text"
+        ) == fullPreview + "\u{0301}")
+    }
+
+    @Test func thoughtPresentationEscapesControlsDecodedByMarkdown() {
+        let rendered = TimelineThoughtPresentation.formatted("**Title** &#x202E; &#x2066;")
+        let scalars = String(rendered.characters).unicodeScalars
+        #expect(!scalars.contains { $0.value == 0x202E || $0.value == 0x2066 })
+        #expect(rendered.runs.contains {
+            $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true
+        })
+    }
+
+    @Test func thoughtPresentationExpandedHeightFitsShortTextAndCapsLongText() {
+        #expect(TimelineThoughtPresentation.expandedHeight(for: 15) == 15)
+        #expect(TimelineThoughtPresentation.expandedHeight(for: 45.2) == 46)
+        #expect(TimelineThoughtPresentation.expandedHeight(for: 900) == 180)
+        #expect(TimelineThoughtPresentation.expandedHeight(for: 0) == 0)
+    }
+
+    @Test func thoughtPresentationUsesOneActivityAnimation() {
+        let node = TimelineThinkingNode(isRunning: true, interrupted: false, deep: false,
+                                       startedAt: t0, duration: nil, liveDetail: "")
+        let look = TimelineNodeLook(.thinking(node))
+        #expect(look.halo == nil)
+        guard case .icon = look.glyph else {
+            Issue.record("The underline must be the only thinking animation"); return
+        }
+    }
+
+    @Test func continuePromptLabelsPartialAnswerAndDoesNotClaimCompletion() {
+        let prompt = TimelineContinuation.prompt(original: "Build a report", partial: "The first finding")
+        #expect(prompt.contains("incomplete"))
+        #expect(prompt.contains("The first finding"))
+        #expect(prompt.contains("Do not repeat completed tool actions"))
+    }
+
     // MARK: Ledger
 
     @Test func aNewStreamingRowStartsARunWithItsSettings() {

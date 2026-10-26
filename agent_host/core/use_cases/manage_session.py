@@ -348,6 +348,10 @@ class SessionUseCases:
             )
             return
 
+        if mode == MemoryMode.OFF:
+            # Tighten before awaiting persistence so an executing tool cannot
+            # journal its result while this privacy change is being written.
+            self._ipc.tighten_session_retention(session_id)
         try:
             updated = await self._run_blocking(
                 label="db.set_session_mode",
@@ -367,6 +371,9 @@ class SessionUseCases:
             )
             return
 
+        if mode == MemoryMode.OFF:
+            # Also cover prompt owners that bound while the DB write awaited.
+            self._ipc.tighten_session_retention(session_id)
         payload = self._ipc.session_payload(updated)
         await client.send(ResultMessage.create(request.id, json.dumps(payload)).to_bytes())
         await self._ipc.broadcast_session_event(action="updated", session=payload)

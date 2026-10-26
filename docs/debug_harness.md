@@ -55,7 +55,9 @@ Each run writes to `artifacts/<run-id>/`:
 - `backend.log`: backend output + structured JSON logs
 - `frontend.log`: frontend stdout/stderr + debug logs
 - `system.log`: macOS unified logs (`log stream`)
-- `protocol_trace.jsonl`: redacted inbound/outbound JSON-RPC trace (when enabled)
+- `protocol_trace.jsonl`: metadata-only inbound/outbound JSON-RPC trace (when enabled).
+  Request and correlation identifiers are hashed; message content is never recorded.
+  Frames over 64 KiB are counted without parsing their metadata.
 - `stress_events.jsonl`: per-operation stress events
 - `stress_report.json`: summary and first failing sequence
 - `replay_*.json`: captured replay sequence (on failure)

@@ -1,4 +1,4 @@
-"""Unit tests for the EmbeddingService (Gemini text-embedding-004 wrapper)."""
+"""Unit tests for the maintained Gemini embedding service."""
 
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ class TestEmbedSingle:
         client.models.embed_content.assert_called_once_with(
             model=MODEL,
             contents=["hello world"],
-            config={"task_type": TASK_QUERY},
+            config={"task_type": TASK_QUERY, "output_dimensionality": DIMENSION},
         )
 
     def test_returns_none_on_api_error(self):
@@ -251,3 +251,12 @@ class TestEmbedBatch:
 
         with pytest.raises(ValueError, match="non-empty"):
             svc.embed_batch(["", "real text", "  "])
+
+
+def test_embedding_model_is_supported_and_dimension_is_explicit():
+    client = _make_genai_client(_make_embedding_response([[0.1] * DIMENSION]))
+    service = EmbeddingService(client)
+    service.embed("Current embedding model probe")
+    kwargs = client.models.embed_content.call_args.kwargs
+    assert kwargs["model"] == "gemini-embedding-001"
+    assert kwargs["config"]["output_dimensionality"] == DIMENSION

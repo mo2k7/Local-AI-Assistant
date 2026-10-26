@@ -203,6 +203,9 @@ final class MessageDispatcher: @unchecked Sendable {
     /// Handler for streaming text updates
     var onStreamingUpdate: ((String, String, String, Bool) -> Void)? // requestId, delta, text, isDone
     
+    /// Ephemeral provider summaries, never part of the answer accumulator.
+    var onThoughtSummary: ((String, String, Bool) -> Void)? // requestId, delta, done
+
     /// Handler for tool call updates
     var onToolCall: ((ToolCall, String) -> Void)? // toolCall, requestId
     
@@ -228,6 +231,9 @@ final class MessageDispatcher: @unchecked Sendable {
         case .stream(let response):
             handleStream(response)
             
+        case .thought(let response):
+            onThoughtSummary?(response.id, response.thought.text, response.thought.done)
+
         case .toolCall(let response):
             do {
                 let toolCall = try response.toToolCall()

@@ -519,6 +519,14 @@ _NAMED_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
 #: braille blank (U+2800) and the combining grapheme joiner (U+034F).
 _FILLERS = frozenset(chr(code) for code in (0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800, 0x034F))
 _MARK_CATEGORIES = frozenset({"Mn", "Me"})
+_REMOVED_CATEGORIES = _INVISIBLE_CATEGORIES | _MARK_CATEGORIES
+# ASCII has no compatibility, confusable, filler or combining-mark transforms.
+# Whitespace must become a boundary before the other control characters disappear.
+_ASCII_SKELETON = {
+    code: " " if chr(code).isspace() else None
+    for code in range(128)
+    if chr(code).isspace() or unicodedata.category(chr(code)) in _REMOVED_CATEGORIES
+}
 #: Typographic punctuation folded before matching: curly apostrophes, the ellipsis.
 _PUNCTUATION = str.maketrans({0x2019: "'", 0x2018: "'", 0x2026: " "})
 #: Cyrillic and Greek letters that look like Latin ones (word matching only).
@@ -579,18 +587,21 @@ _WHY_TOO_LONG = "Content too long to check " + chr(0x2014) + " review it yoursel
 
 def _skeleton(text: str, *, split: bool) -> str:
     """The one choke point: every word / pattern rule input passes through here."""
-    text = unicodedata.normalize("NFKD", text.translate(_PUNCTUATION))
-    kept: list[str] = []
-    for ch in text:
-        if ch.isspace():
-            kept.append(" ")
-        elif ch in _FILLERS:
-            continue
-        elif unicodedata.category(ch) in _INVISIBLE_CATEGORIES | _MARK_CATEGORIES:
-            continue
-        else:
-            kept.append(ch)
-    text = unicodedata.normalize("NFKC", "".join(kept).translate(_CONFUSABLES))
+    if text.isascii():
+        text = text.translate(_ASCII_SKELETON)
+    else:
+        text = unicodedata.normalize("NFKD", text.translate(_PUNCTUATION))
+        kept: list[str] = []
+        for ch in text:
+            if ch.isspace():
+                kept.append(" ")
+            elif ch in _FILLERS:
+                continue
+            elif unicodedata.category(ch) in _REMOVED_CATEGORIES:
+                continue
+            else:
+                kept.append(ch)
+        text = unicodedata.normalize("NFKC", "".join(kept).translate(_CONFUSABLES))
     if split:
         text = _CAMEL_BOUNDARY.sub(" ", text).translate(_IDENTIFIER_SEPARATORS)
     return " ".join(text.lower().split())

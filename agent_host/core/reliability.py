@@ -390,6 +390,7 @@ class OutboundMessageRecord:
     attempts: int = 0
     acked_at: float | None = None
     last_error: str = ""
+    durable: bool = True
 
 
 class OutboundMessageQueue:
@@ -402,6 +403,7 @@ class OutboundMessageQueue:
     """
 
     _CRITICAL_TYPES = {"result", "error", "tool_call"}
+    _VOLATILE_TYPES = {"stream", "thought"}
 
     def __init__(self, journal: OutboxJournal, *, max_pending: int = 2000) -> None:
         if isinstance(max_pending, bool) or not isinstance(max_pending, int) or max_pending < 1:
@@ -430,7 +432,7 @@ class OutboundMessageQueue:
             message_id=record.message_id, request_id=record.request_id,
             message_type=record.payload["type"], sequence=record.sequence,
             created_at=record.created_at, attempts=record.attempts,
-        ) for record in pending.values())
+        ) for record in pending.values() if record.durable)
 
     def _next_sequence(self, request_id: str) -> int:
         current = self._sequences.get(request_id, 0) + 1
@@ -456,6 +458,7 @@ class OutboundMessageQueue:
         request_id: str,
         client_address: str,
         payload_bytes: bytes,
+        durable: bool = True,
     ) -> tuple[bytes, OutboundMessageRecord]:
         try:
             payload = json.loads(payload_bytes.decode("utf-8"))
@@ -463,6 +466,9 @@ class OutboundMessageQueue:
             raise TransportError(f"Outbound payload is not valid JSON: {exc}") from exc
         if not isinstance(payload, dict):
             raise TransportError("Outbound payload must be a JSON object")
+        # Live text and provider summaries are presentation, not a replay log.
+        # This rule is enforced here even when a caller forgets its transport policy.
+        durable = durable and str(payload.get("type", "")) not in self._VOLATILE_TYPES
         with self._lock:
             sequence = self._next_sequence(request_id)
             message_id = str(uuid.uuid4())
@@ -473,6 +479,7 @@ class OutboundMessageQueue:
                 "sequence": sequence,
                 "ack_required": self._ack_required(payload),
                 "queued_at": time.time(),
+                "ephemeral": not durable,
             })
             payload["meta"] = metadata
             record = OutboundMessageRecord(
@@ -483,6 +490,7 @@ class OutboundMessageQueue:
                 payload=payload,
                 ack_required=bool(metadata["ack_required"]),
                 created_at=float(metadata["queued_at"]),
+                durable=durable,
             )
             if record.ack_required:
                 if len(self._pending) >= self._max_pending:
@@ -491,9 +499,10 @@ class OutboundMessageQueue:
                 pending[message_id] = OutboundMessageRecord(
                     message_id=message_id, request_id=request_id, client_address="",
                     sequence=sequence, payload={"type": payload["type"]}, ack_required=True,
-                    created_at=record.created_at,
+                    created_at=record.created_at, durable=durable,
                 )
-                self._journal.save(self._snapshot(pending))
+                if durable:
+                    self._journal.save(self._snapshot(pending))
                 self._pending = pending
         return (json.dumps(payload, sort_keys=True).encode("utf-8") + b"\n", record)
 
@@ -512,11 +521,13 @@ class OutboundMessageQueue:
 
     def ack(self, message_id: str) -> bool:
         with self._lock:
-            if message_id not in self._pending:
+            record = self._pending.get(message_id)
+            if record is None:
                 return False
             pending = dict(self._pending)
             pending.pop(message_id)
-            self._journal.save(self._snapshot(pending))
+            if record.durable:
+                self._journal.save(self._snapshot(pending))
             self._pending = pending
             return True
 

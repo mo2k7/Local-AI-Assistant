@@ -37,6 +37,10 @@ struct TimelineEnvironment {
     var approvalResponder: (any ApprovalResponding)?
     var reconnectAndRetry: @MainActor (_ prompt: String) -> Void = { _ in }
     var runAgain: @MainActor (_ prompt: String) -> Void = { _ in }
+    var stopResponse: (@MainActor () -> Void)?
+    var stopAndRetry: (@MainActor (String) -> Void)?
+    var runPrompt = ""
+    var partialAnswer = ""
     /// Previews only: tool items shown expanded.
     var expandedItemIDs: Set<String> = []
     /// The approval card's "Edit in Settings › Without Asking" (rule id). Nil hides it.
@@ -59,6 +63,14 @@ struct TimelineRunView: View {
     private var runEnvironment: TimelineEnvironment {
         var copy = environment
         copy.runRowID = run.user?.rowID
+        copy.runPrompt = run.user?.text ?? ""
+        if run.items.contains(where: { if case .endError = $0.kind { return true }; return false }) {
+            for item in run.items {
+                if case .text(let rowID, _) = item.kind {
+                    copy.partialAnswer = environment.rowLookup(rowID)?.content ?? ""
+                }
+            }
+        }
         return copy
     }
 
@@ -219,7 +231,9 @@ struct TimelineItemRow: View {
     private var content: some View {
         switch item.kind {
         case .thinking(let node):
-            TimelineThinkingContent(node: node)
+            TimelineThinkingContent(
+                node: node, stop: environment.stopResponse,
+                retry: environment.stopAndRetry.map { action in { action(environment.runPrompt) } })
         case .tool(let node):
             TimelineToolContent(node: node, stepIndex: stepIndex,
                                 startsExpanded: environment.expandedItemIDs.contains(item.id),
@@ -324,8 +338,8 @@ struct TimelineNodeLook: Equatable {
         switch kind {
         case .thinking(let node):
             if node.isRunning {
-                self.init(glyph: .dots(.thinking), tone: Theme.statusThinking,
-                          stroke: Theme.statusThinking.tint(50), halo: .thinking, pops: false)
+                self.init(glyph: .icon(.spark, size: 12, weight: .medium), tone: Theme.statusThinking,
+                          stroke: Theme.statusThinking.tint(50), pops: false)
             } else {
                 self.init(glyph: .icon(.brain, size: 12, weight: .medium), tone: Theme.fg2)
             }
@@ -542,30 +556,215 @@ struct TimelineLiveTimer: View {
 
 // MARK: - Item content
 
-struct TimelineThinkingContent: View {
-    let node: TimelineThinkingNode
+/// Bounded, noninteractive presentation of provider-supplied summaries. These
+/// values are view state only and never become answer or conversation content.
+enum TimelineThoughtPresentation {
+    static func formatted(_ summary: String) -> AttributedString {
+        // Escape controls before Markdown parsing, then cap again: one invisible
+        // scalar can expand into several visible characters during sanitization.
+        let source = String(TimelineFormat.block(
+            String(summary.prefix(16_000)), maxLines: 160, maxChars: 16_000
+        ).prefix(16_000))
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace
+        )
+        let parsed = (try? AttributedString(markdown: source, options: options)) ?? AttributedString(source)
+        var rendered = AttributedString("")
+        var remaining = 16_000
+        for run in parsed.runs {
+            guard remaining > 0 else { break }
+            // Markdown can decode entities into controls after the first pass.
+            // Rebuild with visible text and inline styles only: no link, image,
+            // attachment or other provider-supplied interactive attributes.
+            let visible = String(ApprovalDisplayText.visible(
+                String(parsed[run.range].characters)
+            ).prefix(remaining))
+            var part = AttributedString(visible)
+            part.inlinePresentationIntent = run.inlinePresentationIntent
+            rendered += part
+            remaining -= visible.count
+        }
+        return rendered
+    }
+
+    static func stablePreview(previous: String, incoming: String) -> String {
+        let retained = String(previous.prefix(600))
+        // Compare bytes: a combining scalar may extend the previous last
+        // grapheme, including the final character of a full preview.
+        guard incoming.utf8.starts(with: retained.utf8) else { return retained }
+        return String(incoming.prefix(600))
+    }
+
+    static func expandedHeight(for contentHeight: CGFloat) -> CGFloat {
+        guard contentHeight.isFinite else { return contentHeight > 0 ? 180 : 0 }
+        return min(180, max(0, ceil(contentHeight)))
+    }
+}
+
+/// Measures the actual formatted text, then gives the scroll view just that
+/// height (up to 180pt). No GeometryReader/state feedback or fixed empty panel.
+private struct TimelineThoughtSummaryLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count == 2 else { return .zero }
+        let width = max(0, proposal.width ?? subviews[0].sizeThatFits(.unspecified).width)
+        let content = subviews[0].sizeThatFits(ProposedViewSize(width: width, height: nil))
+        return CGSize(width: width, height: TimelineThoughtPresentation.expandedHeight(for: content.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 2 else { return }
+        subviews[0].place(at: bounds.origin, anchor: .topLeading,
+                          proposal: ProposedViewSize(width: bounds.width, height: nil))
+        subviews[1].place(at: bounds.origin, anchor: .topLeading,
+                          proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+    }
+}
+
+/// The selected 100pt underline moves independently from summary layout. Its
+/// fixed canvas is the only looping thinking effect; Reduce Motion is still.
+private struct TimelineThoughtWaveUnderline: View {
+    let isActive: Bool
+    @ReducedMotion private var reduceMotion
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        SwiftUI.TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isActive || reduceMotion)) { context in
+            let moving = isActive && !reduceMotion
+            let phase = moving
+                ? context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.15) / 1.15
+                : 0
+            Canvas { context, size in
+                var path = Path()
+                for step in 0...100 {
+                    let x = size.width * CGFloat(step) / 100
+                    let angle = (Double(x) + phase * 50) / 25 * 2 * .pi
+                    let y = size.height / 2 + (moving ? CGFloat(sin(angle)) * 2.75 : 0)
+                    let point = CGPoint(x: x, y: y)
+                    if step == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                }
+                context.stroke(path, with: .color(Theme.statusThinking),
+                               style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+            }
+        }
+        .frame(width: 100, height: 9)
+        .mask(LinearGradient(stops: [
+            .init(color: .clear, location: 0), .init(color: .white, location: 0.15),
+            .init(color: .white, location: 0.85), .init(color: .clear, location: 1)
+        ], startPoint: .leading, endPoint: .trailing))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+struct TimelineThinkingContent: View {
+    let node: TimelineThinkingNode
+    var stop: (@MainActor () -> Void)? = nil
+    var retry: (@MainActor () -> Void)? = nil
+    @State private var expanded = false
+    @State private var previewSource = ""
+    @State private var previewText = AttributedString("")
+    @State private var expandedText = AttributedString("")
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(verbatim: label)
-                    .font(.system(size: 13))
+                if node.summary.isEmpty {
+                    Text(verbatim: label).font(.system(size: 13))
+                } else {
+                    Button {
+                        if !expanded { expandedText = TimelineThoughtPresentation.formatted(node.summary) }
+                        expanded.toggle()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(verbatim: label).font(.system(size: 13))
+                            Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 9, weight: .semibold))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(expanded ? "Collapse reasoning summary" : "Expand reasoning summary")
+                }
                 if node.isRunning {
                     TimelineLiveTimer(start: node.startedAt)
                         .font(.system(size: 11).monospacedDigit().monospaced())
+                        .frame(width: 56, alignment: .leading)
                 }
             }
             .foregroundStyle(Theme.fg2)
             .padding(.vertical, 3)
 
+            if node.isRunning {
+                TimelineThoughtWaveUnderline(isActive: node.isRunning)
+            }
             if node.isRunning, !node.liveDetail.isEmpty {
                 Text(verbatim: node.liveDetail)
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.fg2)
                     .lineLimit(2)
             }
+            if !node.summary.isEmpty, node.isRunning || expanded {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Model reasoning summary")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(Theme.fg3)
+                    if expanded {
+                        TimelineThoughtSummaryLayout {
+                            expandedSummaryText.hidden().accessibilityHidden(true)
+                            ScrollView {
+                                expandedSummaryText.frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .scrollBounceBehavior(.basedOnSize)
+                        }
+                    } else {
+                        Text(previewText)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.fg2)
+                            .lineLimit(2)
+                            .frame(height: 34, alignment: .topLeading)
+                            .textSelection(.disabled)
+                    }
+                }
+                .padding(.top, 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .environment(\.openURL, OpenURLAction { _ in .discarded })
+                .accessibilityIdentifier("timeline.thoughtSummary")
+            }
+            if node.isRunning, stop != nil || retry != nil {
+                SwiftUI.TimelineView(.periodic(from: node.startedAt, by: 1)) { context in
+                    if context.date.timeIntervalSince(node.startedAt) >= 12 {
+                        HStack(spacing: 12) {
+                            if let stop { Button("Stop", action: stop) }
+                            if let retry {
+                                Button("Stop & retry", action: retry)
+                                    .help("Stop this request and prepare a retry in the composer. Send it when ready.")
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.accent)
+                    }
+                }
+            }
         }
-        .accessibilityElement(children: .combine)
+        .textSelection(.disabled)
+        .transaction { $0.animation = nil }
+        .onChange(of: node.summary, initial: true) { _, summary in
+            let nextPreview = TimelineThoughtPresentation.stablePreview(previous: previewSource, incoming: summary)
+            if nextPreview != previewSource {
+                previewSource = nextPreview
+                previewText = TimelineThoughtPresentation.formatted(TimelineFormat.display(nextPreview, limit: 600))
+            }
+            if expanded { expandedText = TimelineThoughtPresentation.formatted(summary) }
+        }
+        .onChange(of: node.isRunning) { _, running in if !running { expanded = false } }
+        .accessibilityElement(children: .contain)
+    }
+
+    private var expandedSummaryText: some View {
+        Text(expandedText)
+            .font(.system(size: 12))
+            .foregroundStyle(Theme.fg2)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.disabled)
     }
 
     private var label: String {
@@ -1012,6 +1211,11 @@ struct TimelineEndErrorContent: View {
                         .foregroundStyle(Theme.fg2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if !environment.partialAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text("The response above is incomplete.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.fg2)
+                }
                 HStack(spacing: 6) {
                     Button {
                         if connectionLost { environment.reconnectAndRetry(prompt) } else { environment.runAgain(prompt) }
@@ -1028,6 +1232,19 @@ struct TimelineEndErrorContent: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(prompt.isEmpty && !connectionLost)
+
+                    if !environment.partialAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Button("Continue answer") {
+                            let draft = TimelineContinuation.prompt(original: prompt, partial: environment.partialAnswer)
+                            if connectionLost { environment.reconnectAndRetry(draft) }
+                            else { environment.runAgain(draft) }
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                        .accessibilityIdentifier("timeline.continueAnswer")
+                        .help("Prepare a continuation in the composer. Send it when ready.")
+                    }
 
                     // The app's backend log (read only, `BackendLogView`).
                     if let showLog = environment.showLog {

@@ -320,3 +320,34 @@ func streamingParserIsThreadSafeUnderConcurrentProcessAndReset() async {
     }
     #expect(Bool(true))
 }
+
+@Test
+func thoughtSummaryUsesASeparateChannelFromAnswerText() throws {
+    let dispatcher = MessageDispatcher()
+    let parser = StreamingParser()
+    var thoughts: [(String, String, Bool)] = []
+    var answers: [String] = []
+    dispatcher.onThoughtSummary = { thoughts.append(($0, $1, $2)) }
+    dispatcher.onStreamingUpdate = { _, _, text, _ in answers.append(text) }
+    parser.onMessageReceived = { dispatcher.dispatch($0) }
+    parser.processString(#"{"jsonrpc":"2.0","id":"r","type":"thought","thought":{"text":"Checking the assumptions.","done":false}}"# + "\n")
+    parser.processString(#"{"jsonrpc":"2.0","id":"r","type":"stream","delta":"The answer.","done":false}"# + "\n")
+    parser.processString(#"{"jsonrpc":"2.0","id":"r","type":"thought","thought":{"text":"","done":true}}"# + "\n")
+    #expect(thoughts.count == 2)
+    #expect(thoughts.first?.0 == "r")
+    #expect(thoughts.first?.1 == "Checking the assumptions.")
+    #expect(thoughts.last?.2 == true)
+    #expect(answers == ["The answer."])
+}
+
+@Test
+func malformedThoughtSummaryCannotBecomeAnAnswer() {
+    let parser = StreamingParser()
+    var received = 0
+    var errors = 0
+    parser.onMessageReceived = { _ in received += 1 }
+    parser.onError = { _ in errors += 1 }
+    parser.processString(#"{"jsonrpc":"2.0","id":"r","type":"thought","thought":{"text":42,"done":false}}"# + "\n")
+    #expect(received == 0)
+    #expect(errors == 1)
+}

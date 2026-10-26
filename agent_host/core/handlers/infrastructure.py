@@ -627,7 +627,8 @@ class InfrastructureHandlers:
                 task,
                 session_id=session_id,
                 method=request.method,
-                prompt_hash=hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+                prompt_hash=("" if memory_mode == MemoryMode.OFF
+                             else hashlib.sha256(prompt.encode("utf-8")).hexdigest()),
                 correlation_id=correlation_id,
             )
             task.add_done_callback(self._started_prompt_tasks.discard)

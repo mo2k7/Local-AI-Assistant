@@ -1122,7 +1122,9 @@ struct ResponseBubble: View {
     }
 
     private var effectiveStreamingStyle: StreamingAnimationStyle {
-        guard animationsEnabled else { return .minimalMotion }
+        // The live timeline exposes provider text immediately; reveal masks and
+        // per-token effects add latency and make line wrapping visibly jump.
+        guard presentation != .timeline, animationsEnabled else { return .minimalMotion }
         return streamingAnimationStyle
     }
 

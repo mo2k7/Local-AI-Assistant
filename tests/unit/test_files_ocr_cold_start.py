@@ -39,7 +39,9 @@ def test_cold_accurate_ocr_and_next_worker_both_return_actual_fixture_text():
         result = plugin.execute({"action": "read", "path": str(FIXTURE)})
         timings.append(time.monotonic() - started)
         assert isinstance(result, Success)
-        assert result.value["text"].strip() == "READER SAMPLE"
+        assert result.value["text"].strip() == "READER SAMPLE", (
+            result.value, {"worker_seconds": timings[-1]},
+        )
         assert "message" not in result.value
     assert timings[0] < 95
     assert timings[1] < 15, "A new worker should reuse the on-device compilation cache"

@@ -151,6 +151,21 @@ Extra `data` fields by reason:
   replay implementation must use the `outbox` purpose key. This file is ACK bookkeeping,
   separate from the append-only audit log. It is bounded to 2,000 pending critical records;
   capacity or unsafe/oversized storage fails closed rather than discarding pending ACKs.
+- With the outbox enabled, `meta.ephemeral` identifies a message that must not be durably
+  tracked. Answer `stream` chunks and provider `thought` summaries always carry
+  `ephemeral: true`, even for a retained conversation. When the owner has made a request
+  private, its owner-bound deliveries use the ephemeral policy. A critical ephemeral result,
+  error, tool call or terminal status may still require an ACK: its type and ACK metadata
+  are held in bounded memory until acknowledgement, never in the journal or a restart
+  replay. Outbox `queued_at` is a Unix-seconds number; it is not an epoch-millisecond
+  `*_ms` field.
+- `thought.text` is a provider-supplied summary and, like streamed answer text, is untrusted
+  presentation content. It is distinct from the host's trusted status and approvals; it
+  cannot authorize an action. These messages use the existing prompt/stream transport and
+  do not add a lifecycle-event domain or a new advertised feature. The host emits summaries
+  only when the prompt's `thought_summaries` parameter is the JSON literal `true` and the
+  provider supplies text, capped at 16,000 characters per model-call iteration. A
+  `thought.done` marker signals a summary boundary, not completion of the request.
 
 These examples specify the envelopes. P2 and P3 define the final event payloads; P0 adds
 no event producer or feature flag.
@@ -167,6 +182,34 @@ no event producer or feature flag.
 {"jsonrpc": "2.0", "id": "req-42", "type": "system",
  "system": {"event": "lifecycle", "domain": "task", "action": "started",
             "payload": {"task_seq": 1}}}
+```
+
+The following examples show a fresh outbox for each request. `message_id` and `queued_at`
+are illustrative generated values. The last example is a prompt result whose `content` is
+plain answer text; redesign RPC results use the JSON-encoded content described in §0. The
+content is sent to the client, and the in-memory ACK entry retains its message type and
+metadata only.
+
+<!-- example: envelope.stream -->
+```json
+{"jsonrpc": "2.0", "id": "req-stream", "type": "stream", "delta": "Hello", "done": false,
+ "meta": {"message_id": "00000000-0000-4000-8000-000000000001", "request_id": "req-stream",
+          "sequence": 1, "ack_required": false, "queued_at": 1700000000.0, "ephemeral": true}}
+```
+
+<!-- example: envelope.thought -->
+```json
+{"jsonrpc": "2.0", "id": "req-thought", "type": "thought",
+ "thought": {"text": "Checking the requirements.", "done": false},
+ "meta": {"message_id": "00000000-0000-4000-8000-000000000001", "request_id": "req-thought",
+          "sequence": 1, "ack_required": false, "queued_at": 1700000000.0, "ephemeral": true}}
+```
+
+<!-- example: envelope.ephemeral_result -->
+```json
+{"jsonrpc": "2.0", "id": "req-private", "type": "result", "result": {"content": "Completed."},
+ "meta": {"message_id": "00000000-0000-4000-8000-000000000001", "request_id": "req-private",
+          "sequence": 1, "ack_required": true, "queued_at": 1700000000.0, "ephemeral": true}}
 ```
 
 | Domain | Action | Scope | Phase | Payload |

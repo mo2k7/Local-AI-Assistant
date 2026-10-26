@@ -4,13 +4,19 @@ import json
 import re
 from pathlib import Path
 from typing import Any
+from uuid import UUID
+
+import pytest
 
 from agent_host.adapters.ipc_approval import _decide
 from agent_host.adapters.tools.shell.plugin import ADMIN_COMMAND_REASON
 from agent_host.contracts.types.approval import ApprovalRequest
 from agent_host.contracts.types.computer_shell import ComputerShellContext
 from agent_host.contracts.types.ipc_errors import REASON_CODES, reason_error
-from agent_host.contracts.types.ipc_messages import BROADCAST_DOMAINS, REQUEST_DOMAINS, SystemMessage
+from agent_host.contracts.types.ipc_messages import (
+    BROADCAST_DOMAINS, REQUEST_DOMAINS, ResultMessage, StreamChunk, SystemMessage, ThoughtSummary,
+)
+from agent_host.core.reliability import OutboundMessageQueue
 from tests.regression.test_ui_only_methods_unreachable import UI_ONLY_METHODS, is_ui_only
 
 DOC = Path(__file__).resolve().parents[2] / "docs/redesign-protocol.md"
@@ -82,6 +88,62 @@ def test_envelope_examples_match_helpers():
     assert examples["envelope.request_scoped"] == json.loads(SystemMessage.task_event(
         "req-42", domain="task", action="started", task_seq=1,
     ).to_json())
+
+
+@pytest.mark.parametrize(
+    "name,message,durable,ack_required",
+    [
+        ("envelope.stream", StreamChunk.chunk("req-stream", "Hello"), True, False),
+        ("envelope.thought", ThoughtSummary.chunk("req-thought", "Checking the requirements."),
+         True, False),
+        ("envelope.ephemeral_result", ResultMessage.create("req-private", "Completed."),
+         False, True),
+    ],
+)
+def test_volatile_wire_examples_match_real_delivery_without_journal_writes(
+    name, message, durable, ack_required,
+):
+    class RecordingJournal:
+        def __init__(self):
+            self.writes = []
+
+        def load(self):
+            return ()
+
+        def save(self, entries):
+            self.writes.append(entries)
+
+    journal = RecordingJournal()
+    queue = OutboundMessageQueue(journal)
+    payload, record = queue.prepare_payload(
+        request_id=message.id, client_address="fixture", payload_bytes=message.to_bytes(),
+        durable=durable,
+    )
+    actual = json.loads(payload)
+    example = doc_examples()[name]
+    assert UUID(actual["meta"]["message_id"]).version == 4
+    assert UUID(example["meta"]["message_id"]).version == 4
+    assert record.message_id == actual["meta"]["message_id"]
+    queued_at = actual["meta"]["queued_at"]
+    assert isinstance(queued_at, (int, float)) and not isinstance(queued_at, bool) and queued_at > 0
+    # IDs and timestamps are generated at delivery; every other wire field
+    # must match the illustrative example exactly.
+    actual["meta"]["message_id"] = example["meta"]["message_id"]
+    actual["meta"]["queued_at"] = example["meta"]["queued_at"]
+    assert actual == example
+    assert record.durable is False
+    assert record.ack_required is ack_required
+    assert journal.writes == []
+
+    pending = queue.pending_critical(older_than_seconds=0)
+    if ack_required:
+        assert len(pending) == 1 and pending[0]["payload"] == {"type": "result"}
+        assert "Completed." not in json.dumps(pending)
+        assert queue.ack(record.message_id)
+        assert queue.pending_critical(older_than_seconds=0) == []
+        assert journal.writes == []
+    else:
+        assert pending == []
 
 
 def test_owner_auth_example_verifies_under_asserted_mode():
