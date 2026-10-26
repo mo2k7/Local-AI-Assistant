@@ -36,7 +36,7 @@ struct DesktopWorkspaceViewport<Content: View>: View {
                        alignment: .topLeading)
                 .clipped()
                 #if DEBUG && os(macOS)
-                .background(DesktopViewportGeometryProbe())
+                .background(DesktopViewportGeometryProbe(targetSize: viewport.size))
                 #endif
         }
     }
@@ -45,10 +45,26 @@ struct DesktopWorkspaceViewport<Content: View>: View {
 #if DEBUG && os(macOS)
 /// Geometry only; never logs session identifiers, text, paths or user content.
 private struct DesktopViewportGeometryProbe: NSViewRepresentable {
+    let targetSize: CGSize
     func makeNSView(context: Context) -> ProbeView { ProbeView() }
-    func updateNSView(_ view: ProbeView, context: Context) { view.report() }
+    func updateNSView(_ view: ProbeView, context: Context) {
+        view.targetSize = targetSize
+        view.hasAnimation = context.transaction.animation == nil ? 0 : 1
+        view.animationsDisabled = context.transaction.disablesAnimations ? 1 : 0
+        // Keep only bounded numeric parameters from SwiftUI's animation description.
+        // No arbitrary description text or user content enters the diagnostic.
+        let description = String(describing: context.transaction.animation).prefix(512)
+        view.transactionAnimationNumbers = description
+            .components(separatedBy: CharacterSet(charactersIn: "0123456789.+-eE").inverted)
+            .compactMap(Double.init).prefix(16).map { String($0) }.joined(separator: ",")
+        view.report()
+    }
 
     final class ProbeView: NSView {
+        var targetSize: CGSize = .zero
+        var hasAnimation = 0
+        var animationsDisabled = 0
+        var transactionAnimationNumbers = ""
         private var lastGeometry = ""
         private var reportsRemaining = 64
         private let diagnosticsEnabled = ProcessInfo.processInfo.environment[
@@ -60,7 +76,9 @@ private struct DesktopViewportGeometryProbe: NSViewRepresentable {
             guard diagnosticsEnabled, reportsRemaining > 0, let window else { return }
             let geometry = "viewport=\(NSStringFromRect(convert(bounds, to: nil))) "
                 + "host=\(NSStringFromRect(window.contentView?.bounds ?? .zero)) "
-                + "contentLayout=\(NSStringFromRect(window.contentLayoutRect))"
+                + "contentLayout=\(NSStringFromRect(window.contentLayoutRect)) "
+                + "target=\(NSStringFromSize(targetSize)) animation=\(hasAnimation) "
+                + "disabled=\(animationsDisabled) animationNumbers=[\(transactionAnimationNumbers)]"
             guard geometry != lastGeometry else { return }
             lastGeometry = geometry
             reportsRemaining -= 1
