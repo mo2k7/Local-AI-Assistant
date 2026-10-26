@@ -3,7 +3,7 @@
 //  AIAgentUI
 //
 //  Redesign T13 (integration). Where the surfaces send the owner next: the ⌘K palette,
-//  Settings at a pane / tool / rule (the panel's inline overlay or the Settings window),
+//  Settings at a pane / tool / rule in the inline overlay,
 //  the full window's Timeline / Terminal tabs, the receipt window, the plan review window
 //  and the log. Views ask for a destination here; the windows that answer are set up by
 //  `AppDelegate` (Window/*), so this file has no AppKit window code of its own.
@@ -28,8 +28,6 @@ final class AppNavigation: ObservableObject {
     @Published var isInlineSettingsPresented = false
     /// Where the overlay opens; consumed (set back to nil) once Settings handled it.
     @Published var inlineSettingsDeepLink: SettingsDeepLink?
-    /// Where the Settings window (`Settings {}` scene) opens; consumed once handled.
-    @Published var settingsWindowDeepLink: SettingsDeepLink?
 
     // MARK: Log
 
@@ -42,15 +40,6 @@ final class AppNavigation: ObservableObject {
     var openFullWindowHandler: (@MainActor (TerminalWindowTab) -> Void)?
     /// Opens the receipt window: a receipt, or Task History when nil.
     var openReceiptWindowHandler: (@MainActor (TaskReceipt?) -> Void)?
-    /// Opens Settings' own window (the `Settings {}` scene).
-    var showSettingsWindow: @MainActor () -> Void = {
-        #if os(macOS)
-        NSApp.activate(ignoringOtherApps: true)
-        if !NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) {
-            NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
-        }
-        #endif
-    }
 
     init() {}
 
@@ -63,19 +52,12 @@ final class AppNavigation: ObservableObject {
         isInlineSettingsPresented = true
     }
 
-    /// Settings at `link`, in the Settings window (from a window other than the panel:
-    /// setup, the full window, the plan review window).
-    func openSettingsWindow(_ link: SettingsDeepLink? = nil) {
-        settingsWindowDeepLink = link
-        showSettingsWindow()
-    }
-
     /// The approval card's "Edit in Settings" (T05). `ruleID` is the Without Asking rule id
     /// (`LivePermissionBackend.rule(forShellCommand:).id.uuidString`): Settings lands on
     /// Allowed Without Asking, scrolls to the rule and pulses it (T11).
-    func editInSettings(ruleID: String, inWindow: Bool = false) {
+    func editInSettings(ruleID: String) {
         guard let link = Self.deepLink(forRuleID: ruleID) else { return }
-        if inWindow { openSettingsWindow(link) } else { openInlineSettings(link) }
+        openInlineSettings(link)
     }
 
     /// The deep link for a rule id the card hands over; nil when it isn't a rule id.

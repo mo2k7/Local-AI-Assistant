@@ -194,7 +194,7 @@ struct DesktopWorkspaceView: View {
             TerminalPanelView(state: .shared, chat: chat,
                 approvalResponder: appState.approvalResponder, executionMode: appState.executionMode,
                 sessionId: appState.activeSessionId,
-                onOpenShellRules: { AppNavigation.shared.openSettingsWindow(.pane(.withoutAsking)) })
+                onOpenShellRules: { AgentWindowController.shared.showSettings(link: .pane(.withoutAsking)) })
         }
     }
 }
