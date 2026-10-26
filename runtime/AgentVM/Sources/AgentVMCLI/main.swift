@@ -12,6 +12,8 @@ guard args.count >= 3 else {
 var config = LinuxMachine.Configuration(kernel: URL(fileURLWithPath: args[1]),
                                         initialRamdisk: URL(fileURLWithPath: args[2]))
 config.laneCount = args.count > 3 ? max(1, Int(args[3]) ?? 4) : 4
+let sharePath = ProcessInfo.processInfo.environment["AGENTVM_SHARE"]
+if let sharePath { config.sharedFolders = ["work": URL(fileURLWithPath: sharePath)] }
 let machine = LinuxMachine(config)
 
 Task {
@@ -42,6 +44,13 @@ Task {
 
         let isolated = try await machine.run("echo pid=$$; ls /proc | grep -c '^[0-9]'", lane: 0)
         print("isolated lane sees:", isolated.output.split(separator: "\n").joined(separator: " | "))
+
+        if sharePath != nil {
+            let shared = try await machine.run(
+                "ls /mac/work; touch /mac/work/agent-wrote-this 2>/dev/null && echo WROTE || echo WRITE-REFUSED",
+                lane: 2 % machine.laneCount)
+            print("granted folder in lane:", shared.output.split(separator: "\n").joined(separator: " | "))
+        }
 
         await machine.stop()
         print("stopped")

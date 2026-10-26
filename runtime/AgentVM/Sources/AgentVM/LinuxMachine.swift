@@ -175,7 +175,10 @@ public final class LinuxMachine: @unchecked Sendable {
         guard answered else { throw AgentVMError.timedOut(lane: 0, seconds: timeout) }
         let nonce = LaneProtocol.newNonce()
         _ = try await lanes[0].exchange(
-            LaneProtocol.bootstrap(lanes: lanes.count, nonce: nonce), nonce: nonce,
+            LaneProtocol.bootstrap(lanes: lanes.count, nonce: nonce,
+                                   shares: configuration.sharedFolders.keys.sorted(),
+                                   readOnlyShares: configuration.readOnlyShares),
+            nonce: nonce,
             timeout: max(1, timeout - Date().timeIntervalSince(started)))
         for index in 1..<lanes.count {
             var ready = false

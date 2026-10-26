@@ -82,6 +82,14 @@ Not yet measured: M1/macOS 14, full container lanes (cgroups + overlay), VirtioF
 
 ## Known gaps
 
+- **Must fix before AgentVM is wired to the app (security review, 2026-10-26):** lanes are
+  root in one guest and share `/dev`, so code in one lane can read another lane's console
+  (`/dev/hvcN`), steal its nonce and interfere. Fix: authenticated per-lane vsock channels
+  with a per-lane secret, and user-namespace lanes with a private `/dev`. (A tmpfs `/dev`
+  alone is not enough: root in a lane can remount devtmpfs.)
+- Guest kernel: `virtiofs` and `overlay` load from the stock Alpine initramfs; `btrfs`/`ext4`
+  don't, so the persistent root needs a custom guest image.
+
 - Harm guards on shell text are pattern checks, not proof: a script can disguise a send.
 - Full Access leaves uploads (for example `curl` to a website) unguarded by owner decision.
 - Ticket extraction can miss a `mac` call; a missed call has no ticket, so the bridge refuses it.

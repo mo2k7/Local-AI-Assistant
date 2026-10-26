@@ -46,10 +46,11 @@ _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _UNMODELED = re.compile(r"<<|<\(|>\(|\\\r?\n")
 _MAC_WORD = re.compile(r"\bmac\b")
 BUILTINS = {"open", "clipboard", "notify", "screen", "port"}
-# An allowlist, not a denylist: only inert document types a viewer shows.
+# An allowlist, not a denylist: only inert document types a viewer shows. No active
+# content (HTML, SVG, Office macros); those open only as a Full Access host command.
 _VIEWABLE = frozenset({
     "pdf", "png", "jpg", "jpeg", "gif", "heic", "webp", "tiff", "bmp", "txt", "md", "csv",
-    "tsv", "json", "log", "html", "htm", "mp4", "mov", "m4a", "mp3", "wav",
+    "tsv", "json", "log", "mp4", "mov", "m4a", "mp3", "wav",
 })
 # A strict absolute web URL: host, optional port, no whitespace or control characters.
 _WEB_URL = re.compile(r"^https?://[A-Za-z0-9.-]+(?::\d{1,5})?(?:[/?#][^\s\x00-\x1f\x7f]*)?$")

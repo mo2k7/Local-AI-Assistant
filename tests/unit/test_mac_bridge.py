@@ -189,7 +189,7 @@ def test_open_and_clipboard_cannot_escape_below_full_access(argv: list[str]) -> 
     assert route(F, argv, is_read_only=ro, inspect_path=inspect).route is BridgeRoute.HOST
 
 
-@pytest.mark.parametrize("argv", [["open", "dist/index.html"], ["open", "https://example.com"],
+@pytest.mark.parametrize("argv", [["open", "dist/report.pdf"], ["open", "https://example.com"],
                                   ["open", "/mac/site/report.pdf"], ["clipboard"]])
 def test_safe_host_actions_allowed_in_edit(argv: list[str]) -> None:
     decision = route(E, argv, is_read_only=ro, inspect_path=inspect)
@@ -198,7 +198,7 @@ def test_safe_host_actions_allowed_in_edit(argv: list[str]) -> None:
 
 @pytest.mark.parametrize(
     ("target", "kind"),
-    [("https://example.com/a?b=1", OpenKind.WEB_PAGE), ("dist/index.html", OpenKind.VIEW_COPY),
+    [("https://example.com/a?b=1", OpenKind.WEB_PAGE), ("dist/report.pdf", OpenKind.VIEW_COPY),
      ("/mac/site/report.pdf", OpenKind.VIEW_COPY), ("/mac/site/", OpenKind.REVEAL)],
 )
 def test_safe_open_plans(target: str, kind: OpenKind) -> None:
@@ -209,7 +209,7 @@ def test_safe_open_plans(target: str, kind: OpenKind) -> None:
 @pytest.mark.parametrize(
     "target",
     ["/mac/site/link/report.pdf", "/mac/site/tool.bin.txt", "/mac/site/Evil.app/",
-     "/mac/site/archive.zip", "/mac/site/noextension", "https://exa mple.com", "http://",
+     "/mac/site/archive.zip", "/mac/site/noextension", "dist/index.html", "x.svg", "https://exa mple.com", "http://",
      "https://example.com/\x07", "javascript:alert(1)", "//evil.example/x"],
 )
 def test_unsafe_open_targets_are_host_commands(target: str) -> None:

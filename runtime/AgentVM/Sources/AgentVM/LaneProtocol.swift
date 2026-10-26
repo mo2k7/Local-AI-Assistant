@@ -46,14 +46,27 @@ public enum LaneProtocol {
 
     /// Guest setup typed into lane 0 once: tools, /proc, /dev, then a shell on every
     /// other console port so each lane runs commands independently and in parallel.
-    public static func bootstrap(lanes: Int, nonce: String) -> String {
+    public static func bootstrap(lanes: Int, nonce: String, shares: [String] = [],
+                                 readOnlyShares: Bool = true) -> String {
         var script = "printf '%s%s\\n' '__AIA_' 'BEGIN_\(nonce)'; "
-            + "/bin/busybox --install -s 2>/dev/null; mkdir -p /proc /dev /tmp; "
+            + "/bin/busybox --install -s 2>/dev/null; mkdir -p /proc /dev /tmp /sys; "
             + "mount -t proc proc /proc 2>/dev/null; mount -t devtmpfs dev /dev 2>/dev/null; "
+            + "mount -t sysfs sys /sys 2>/dev/null; modprobe virtiofs 2>/dev/null; "
+            + "modprobe overlay 2>/dev/null; "
+        // Granted folders appear at /mac/<tag>. Tags are validated by isValidShareTag.
+        for tag in shares where isValidShareTag(tag) {
+            script += "mkdir -p /mac/\(tag); mount -t virtiofs \(readOnlyShares ? "-o ro " : "")"
+                + "\(tag) /mac/\(tag); "
+        }
         for lane in 1..<max(1, lanes) {
             script += "setsid sh -c 'exec sh -i </dev/hvc\(lane) >/dev/hvc\(lane) 2>&1' & "
         }
         return script + "printf '%s%s 0\\n' '__AIA_' 'END_\(nonce)'\n"
+    }
+
+    /// Share tags become guest paths and mount arguments: letters, digits, '-' and '_' only.
+    public static func isValidShareTag(_ tag: String) -> Bool {
+        !tag.isEmpty && tag.count <= 36 && tag.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
     }
 
     /// A harmless framed no-op: safe to type again and again until a shell answers.
