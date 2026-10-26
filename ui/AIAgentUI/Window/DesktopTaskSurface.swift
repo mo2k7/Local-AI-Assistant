@@ -1,5 +1,28 @@
-#if os(macOS)
 import SwiftUI
+
+/// The container owns workspace dimensions; only the capture panel requests a panel size.
+struct DesktopTaskLayout: ViewModifier {
+    enum Presentation { case compactPanel, workspace }
+    let presentation: Presentation
+
+    @ViewBuilder func body(content: Content) -> some View {
+        switch presentation {
+        case .workspace:
+            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .compactPanel:
+            content.frame(
+                minWidth: Theme.Size.panelMinWidth,
+                idealWidth: Theme.Size.panelIdealWidth,
+                maxWidth: .infinity,
+                minHeight: Theme.Size.panelMinHeight,
+                idealHeight: Theme.Size.panelIdealHeight,
+                maxHeight: .infinity
+            )
+        }
+    }
+}
+
+#if os(macOS)
 
 /// Only the selected native surface instantiates the task view. The session, draft,
 /// attachments and approval registry remain owned by the existing shared stores.
@@ -35,7 +58,8 @@ struct DesktopTaskSurface: View {
 
     var body: some View {
         if presentation.surface == surface {
-            MainPanelView(appState: appState)
+            MainPanelView(appState: appState,
+                presentation: surface == .workspace ? .workspace : .compactPanel)
         }
     }
 }
