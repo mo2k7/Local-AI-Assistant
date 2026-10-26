@@ -36,44 +36,46 @@ code{font:500 12px var(--mono);background:var(--neutral);padding:1px 5px;border-
 header h1{font:700 28px/1.15 var(--sans);letter-spacing:-.4px;margin:6px 0 8px}
 header p{color:var(--fg-2);margin:0;max-width:720px}
 .caps{font:700 10.5px/1 var(--sans);letter-spacing:.5px;text-transform:uppercase}
-.tag{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px;border-radius:11px;font:600 11px/1 var(--sans);background:var(--neutral);color:var(--fg-2)}
+.tag{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px;border-radius:11px;font:600 11px/1 var(--sans);background:var(--neutral);color:var(--fg-2);white-space:nowrap}
 .tag.blue{background:color-mix(in srgb,var(--blue) 14%,transparent);color:color-mix(in srgb,var(--blue) 72%,var(--fg-1))}
-.tag.green{background:color-mix(in srgb,var(--green) 15%,transparent);color:color-mix(in srgb,var(--green) 60%,var(--fg-1))}
 .tag.purple{background:color-mix(in srgb,var(--purple) 14%,transparent);color:color-mix(in srgb,var(--purple) 72%,var(--fg-1))}
-.btn{appearance:none;border:0;height:30px;padding:0 14px;border-radius:8px;font:600 12.5px/1 var(--sans);background:var(--neutral);color:var(--fg-1);cursor:pointer;display:inline-flex;align-items:center;gap:6px;transition:transform .12s ease,background .2s ease}
+.btn{appearance:none;border:0;height:30px;padding:0 14px;border-radius:8px;font:600 12.5px/1 var(--sans);background:var(--neutral);color:var(--fg-1);cursor:pointer;display:inline-flex;align-items:center;gap:6px;transition:transform .12s ease,background .2s ease;white-space:nowrap}
 .btn:hover{background:color-mix(in srgb,var(--fg-1) 11%,transparent)}
 .btn:active{transform:scale(.97)}
 .btn.primary{background:var(--blue);color:#fff}
 .btn.primary:hover{background:color-mix(in srgb,var(--blue) 88%,#000)}
-.bar{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--page) 82%,transparent);backdrop-filter:blur(20px) saturate(180%);border-bottom:.5px solid var(--stroke);margin:0 -20px 18px;padding:10px 20px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.bar{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--page) 82%,transparent);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border-bottom:.5px solid var(--stroke);margin:16px -20px 18px;padding:10px 20px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .bar .count{font:600 13px/1 var(--sans)}
 .bar .sp{flex:1}
-.feature{background:var(--card);border:.5px solid var(--stroke);border-radius:14px;padding:18px;margin:14px 0;box-shadow:var(--shadow);opacity:0;transform:translateY(8px);animation:rise .45s cubic-bezier(.2,.8,.2,1) forwards}
-@keyframes rise{to{opacity:1;transform:none}}
+.feature{background:var(--card);border:.5px solid var(--stroke);border-radius:14px;padding:18px;margin:14px 0;box-shadow:var(--shadow);transition:opacity .25s ease}
+/* Entrance motion is opt-in, so a card can never be left invisible. */
+.feature.enter{animation:rise .45s cubic-bezier(.2,.8,.2,1) both}
+@keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 .feature.skipped{opacity:.55}
 .fhead{display:flex;align-items:flex-start;gap:12px}
 .num{width:30px;height:30px;border-radius:15px;display:grid;place-items:center;font:700 13px/1 var(--sans);flex:none;background:color-mix(in srgb,var(--blue) 14%,transparent);color:color-mix(in srgb,var(--blue) 75%,var(--fg-1))}
 .fhead h2{font:700 17px/1.25 var(--sans);margin:2px 0 3px}
 .fhead p{margin:0;color:var(--fg-2);font-size:13.5px}
 .fhead .meta{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
-.opts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:14px}
-.opt{position:relative;border-radius:11px;border:1px solid var(--stroke-2);background:var(--input);padding:12px 12px 12px;cursor:pointer;transition:border-color .2s ease,box-shadow .25s ease,transform .15s ease;outline:none}
+.opts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:16px}
+.opt{position:relative;border-radius:11px;border:1px solid var(--stroke-2);background:var(--input);padding:12px;cursor:pointer;transition:border-color .2s ease,box-shadow .25s ease,transform .15s ease;outline:none;text-align:left;font:inherit;color:inherit;width:100%}
 .opt:hover{transform:translateY(-1px);box-shadow:var(--shadow-up)}
 .opt:focus-visible{box-shadow:0 0 0 3px color-mix(in srgb,var(--blue) 35%,transparent)}
 .opt.on{border-color:var(--blue);box-shadow:0 0 0 1px var(--blue),var(--shadow-up)}
 .opt .lbl{font:700 13.5px/1.25 var(--sans);display:flex;gap:6px;align-items:center;margin-bottom:5px}
-.opt .desc{font:500 12.5px/1.45 var(--sans);color:var(--fg-2)}
-.opt .rec{position:absolute;top:-9px;right:10px}
+.opt .desc{display:block;font:500 12.5px/1.45 var(--sans);color:var(--fg-2)}
+.opt .rec{position:absolute;top:-10px;right:10px}
 .opt.skip .lbl{color:var(--fg-2)}
 .radio{width:15px;height:15px;border-radius:50%;border:1.5px solid var(--fg-3);flex:none;display:grid;place-items:center;transition:border-color .2s ease}
+.radio::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--blue);transform:scale(0);transition:transform .25s cubic-bezier(.3,1.6,.5,1)}
 .opt.on .radio{border-color:var(--blue)}
-.opt.on .radio::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--blue);animation:pop .25s cubic-bezier(.3,1.6,.5,1)}
-@keyframes pop{from{transform:scale(0)}to{transform:scale(1)}}
+.opt.on .radio::after{transform:scale(1)}
 .extras{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;align-items:center}
-.extras .x{display:inline-flex;align-items:center;gap:7px;padding:7px 11px;border-radius:9px;border:1px solid var(--stroke-2);background:var(--input);cursor:pointer;font:600 12.5px/1.2 var(--sans);transition:all .2s ease;user-select:none}
-.extras .x small{font-weight:500;color:var(--fg-2)}
-.extras .x.on{border-color:var(--green);background:color-mix(in srgb,var(--green) 10%,var(--input))}
-.check{width:14px;height:14px;border-radius:4px;border:1.5px solid var(--fg-3);display:grid;place-items:center;flex:none;font-size:10px;color:#fff;transition:all .2s ease}
+.x{display:inline-flex;align-items:center;gap:7px;padding:7px 11px;border-radius:9px;border:1px solid var(--stroke-2);background:var(--input);cursor:pointer;font:600 12.5px/1.2 var(--sans);color:inherit;transition:border-color .2s ease,background .2s ease;user-select:none;text-align:left}
+.x small{font-weight:500;color:var(--fg-2)}
+.x.on{border-color:var(--green);background:color-mix(in srgb,var(--green) 10%,var(--input))}
+.x:focus-visible{outline:none;box-shadow:0 0 0 3px color-mix(in srgb,var(--green) 35%,transparent)}
+.check{width:14px;height:14px;border-radius:4px;border:1.5px solid var(--fg-3);display:grid;place-items:center;flex:none;font-size:10px;line-height:1;color:#fff;transition:background .2s ease,border-color .2s ease}
 .x.on .check{background:var(--green);border-color:var(--green)}
 .builds{margin-top:10px;font:500 12px/1.4 var(--sans);color:var(--fg-3)}
 section.block{margin-top:40px}
@@ -84,19 +86,20 @@ section.block>p{color:var(--fg-2);margin:0 0 12px}
 .sess h3{margin:6px 0 8px;font:700 15px/1.25 var(--sans)}
 .sess ul{margin:0;padding-left:16px;color:var(--fg-2);font-size:12.5px}
 .sess li{margin:4px 0;transition:opacity .3s ease}
-.sess li.off{opacity:.35;text-decoration:line-through}
+.sess li.off{opacity:.4;text-decoration:line-through}
 .sess .foot{margin-top:10px;display:flex;gap:6px;flex-wrap:wrap}
 .prompt{margin-top:12px;background:var(--card);border:.5px solid var(--stroke);border-radius:12px;overflow:hidden}
-.prompt summary{cursor:pointer;padding:12px 14px;font:600 13.5px/1.2 var(--sans);display:flex;align-items:center;gap:8px;list-style:none}
-.prompt summary::-webkit-details-marker{display:none}
-.prompt pre{margin:0;padding:14px;border-top:.5px solid var(--stroke);font:500 11.5px/1.55 var(--mono);white-space:pre-wrap;max-height:420px;overflow:auto;background:color-mix(in srgb,var(--fg-1) 3%,transparent)}
-.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(20px);opacity:0;background:var(--fg-1);color:var(--page);padding:10px 16px;border-radius:10px;font:600 13px/1 var(--sans);transition:all .3s cubic-bezier(.2,.8,.2,1);pointer-events:none;z-index:20}
+.prompt .phead{padding:10px 14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.prompt .phead .ttl{font:600 13.5px/1.2 var(--sans);flex:1;min-width:160px}
+.prompt pre{margin:0;padding:14px;border-top:.5px solid var(--stroke);font:500 11.5px/1.55 var(--mono);white-space:pre-wrap;word-break:break-word;max-height:420px;overflow:auto;background:color-mix(in srgb,var(--fg-1) 3%,transparent)}
+.prompt pre[hidden]{display:none}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(20px);opacity:0;background:var(--fg-1);color:var(--page);padding:10px 16px;border-radius:10px;font:600 13px/1 var(--sans);transition:opacity .3s ease,transform .3s cubic-bezier(.2,.8,.2,1);pointer-events:none;z-index:20}
 .toast.show{opacity:1;transform:translateX(-50%)}
 .src{font-size:12.5px;color:var(--fg-2)}
 .src li{margin:3px 0}
 @media (max-width:900px){.opts{grid-template-columns:repeat(2,minmax(0,1fr))}.sessions{grid-template-columns:1fr 1fr}}
-@media (max-width:560px){.opts,.sessions{grid-template-columns:1fr}.fhead .meta{display:none}}
-@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.feature{opacity:1;transform:none}}
+@media (max-width:560px){.opts,.sessions{grid-template-columns:1fr}.fhead .meta{display:none}.opt .rec{top:-9px}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
@@ -104,7 +107,7 @@ section.block>p{color:var(--fg-2);margin:0 0 12px}
 <header>
   <span class="tag purple caps">Pick your features · 26 Oct 2026</span>
   <h1>Power features for heavy multi-agent use (and studying)</h1>
-  <p>Eight features. For each, pick <strong>one option</strong> (or Skip) and any extras. Recommended picks are preselected. The build plan and the prompts at the bottom update from your picks. Copy a prompt into a fresh Claude session to build it.</p>
+  <p>Eight features. For each, pick <strong>one option</strong> (or Skip) and any extras. Recommended picks are preselected. The build plan and the prompts at the bottom update as you pick. Copy a prompt into a fresh Claude session to build it.</p>
 </header>
 
 <div class="bar">
@@ -141,7 +144,7 @@ section.block>p{color:var(--fg-2);margin:0 0 12px}
   </ul>
 </section>
 </div>
-<div class="toast" id="toast">Copied</div>
+<div class="toast" id="toast" role="status" aria-live="polite">Copied</div>
 
 <script>
 (function(){
@@ -235,122 +238,164 @@ section.block>p{color:var(--fg-2);margin:0 0 12px}
       {id:'export', label:'Export run report', desc:'Markdown or PDF'},
       {id:'compare', label:'Compare two runs', desc:'side-by-side diff of results'}]}
   ];
+  var SKIP = {id:'skip', label:'Skip', desc:'Don’t build this now.'};
 
+  // ── State ──────────────────────────────────────────────────────────────────
   var picks = {}, extras = {};
   function defaults(){
     picks = {}; extras = {};
-    FEATURES.forEach(function(f){ picks[f.id] = f.options.filter(function(o){return o.rec;})[0].id; extras[f.id] = []; });
+    FEATURES.forEach(function(f){ picks[f.id] = f.options.filter(function(o){ return o.rec; })[0].id; extras[f.id] = []; });
   }
   function save(){ try{ localStorage.setItem('pf-picks', JSON.stringify({picks:picks, extras:extras})); }catch(e){} }
   function load(){
     defaults();
     try{
-      var raw = localStorage.getItem('pf-picks'); if(!raw) return;
-      var d = JSON.parse(raw);
+      var d = JSON.parse(localStorage.getItem('pf-picks') || 'null');
+      if(!d) return;
       FEATURES.forEach(function(f){
-        if(d.picks && (d.picks[f.id] === 'skip' || f.options.some(function(o){return o.id === d.picks[f.id];}))) picks[f.id] = d.picks[f.id];
-        if(d.extras && Array.isArray(d.extras[f.id])) extras[f.id] = d.extras[f.id].filter(function(x){return f.extras.some(function(e){return e.id === x;});});
+        var p = d.picks && d.picks[f.id];
+        if(p === 'skip' || f.options.some(function(o){ return o.id === p; })) picks[f.id] = p;
+        if(d.extras && Array.isArray(d.extras[f.id])){
+          extras[f.id] = d.extras[f.id].filter(function(x){ return f.extras.some(function(e){ return e.id === x; }); });
+        }
       });
     }catch(e){}
   }
 
-  function el(tag, cls, html){ var n = document.createElement(tag); if(cls) n.className = cls; if(html !== undefined) n.innerHTML = html; return n; }
   function esc(s){ return String(s).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
 
-  function renderFeatures(){
-    var root = document.getElementById('features'); root.innerHTML = '';
+  // ── Feature cards: built once, then updated in place ─────────────────────
+  function buildFeatures(){
+    var root = document.getElementById('features');
+    var animate = !matchMedia('(prefers-reduced-motion: reduce)').matches;
     FEATURES.forEach(function(f, i){
-      var card = el('article', 'feature' + (picks[f.id] === 'skip' ? ' skipped' : ''));
-      // Entrance motion on first load only; later re-renders must not replay it.
-      if(firstRender){ card.style.animationDelay = (i * 45) + 'ms'; }
-      else { card.style.animation = 'none'; card.style.opacity = ''; card.style.transform = 'none'; }
+      var card = document.createElement('article');
+      card.className = 'feature' + (animate ? ' enter' : '');
+      card.id = 'feature-' + f.id;
+      if(animate){
+        card.style.animationDelay = (i * 45) + 'ms';
+        card.addEventListener('animationend', function(){ card.classList.remove('enter'); card.style.animationDelay = ''; }, {once:true});
+      }
       card.innerHTML = '<div class="fhead"><div class="num">' + (i + 1) + '</div><div><h2>' + esc(f.title) + '</h2><p>' + esc(f.what) +
         '</p></div><div class="meta"><span class="tag">Session ' + f.session + '</span></div></div>';
-      var opts = el('div', 'opts');
-      f.options.concat([{id:'skip', label:'Skip', desc:'Don’t build this now.'}]).forEach(function(o){
-        var b = el('div', 'opt' + (picks[f.id] === o.id ? ' on' : '') + (o.id === 'skip' ? ' skip' : ''));
-        b.setAttribute('data-key', f.id + ':' + o.id);
-        b.setAttribute('role', 'radio'); b.setAttribute('tabindex', '0'); b.setAttribute('aria-checked', picks[f.id] === o.id ? 'true' : 'false');
-        b.innerHTML = (o.rec ? '<span class="tag blue rec">Recommended</span>' : '') + '<div class="lbl"><span class="radio"></span>' + esc(o.label) + '</div><div class="desc">' + esc(o.desc) + '</div>';
-        var choose = function(){ picks[f.id] = o.id; save(); renderAll(); };
-        b.addEventListener('click', choose);
-        b.addEventListener('keydown', function(e){ if(e.key === 'Enter' || e.key === ' '){ e.preventDefault(); choose(); } });
+
+      var opts = document.createElement('div');
+      opts.className = 'opts';
+      opts.setAttribute('role', 'radiogroup');
+      opts.setAttribute('aria-label', f.title);
+      f.options.concat([SKIP]).forEach(function(o){
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'opt' + (o.id === 'skip' ? ' skip' : '');
+        b.setAttribute('role', 'radio');
+        b.dataset.feature = f.id;
+        b.dataset.option = o.id;
+        b.innerHTML = (o.rec ? '<span class="tag blue rec">Recommended</span>' : '') +
+          '<span class="lbl"><span class="radio"></span>' + esc(o.label) + '</span><span class="desc">' + esc(o.desc) + '</span>';
+        b.addEventListener('click', function(){ picks[f.id] = o.id; save(); update(); });
         opts.appendChild(b);
       });
       card.appendChild(opts);
-      var ex = el('div', 'extras', '<span class="caps" style="color:var(--fg-3);margin-right:2px">Extras</span>');
+
+      var ex = document.createElement('div');
+      ex.className = 'extras';
+      ex.innerHTML = '<span class="caps" style="color:var(--fg-3);margin-right:2px">Extras</span>';
       f.extras.forEach(function(x){
-        var on = extras[f.id].indexOf(x.id) >= 0;
-        var chip = el('span', 'x' + (on ? ' on' : ''), '<span class="check">' + (on ? '✓' : '') + '</span>' + esc(x.label) + (x.desc ? ' <small>' + esc(x.desc) + '</small>' : ''));
-        chip.setAttribute('data-key', f.id + '+' + x.id);
-        chip.setAttribute('role', 'checkbox'); chip.setAttribute('tabindex', '0'); chip.setAttribute('aria-checked', on ? 'true' : 'false');
-        var toggle = function(){
+        var chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'x';
+        chip.setAttribute('role', 'checkbox');
+        chip.dataset.feature = f.id;
+        chip.dataset.extra = x.id;
+        chip.innerHTML = '<span class="check"></span>' + esc(x.label) + (x.desc ? ' <small>' + esc(x.desc) + '</small>' : '');
+        chip.addEventListener('click', function(){
           var list = extras[f.id], k = list.indexOf(x.id);
           if(k >= 0) list.splice(k, 1); else list.push(x.id);
-          save(); renderAll();
-        };
-        chip.addEventListener('click', toggle);
-        chip.addEventListener('keydown', function(e){ if(e.key === 'Enter' || e.key === ' '){ e.preventDefault(); toggle(); } });
+          save(); update();
+        });
         ex.appendChild(chip);
       });
       card.appendChild(ex);
-      card.appendChild(el('div', 'builds', esc(f.builds)));
+
+      var b2 = document.createElement('div');
+      b2.className = 'builds';
+      b2.textContent = f.builds;
+      card.appendChild(b2);
       root.appendChild(card);
     });
   }
 
+  function updateFeatures(){
+    FEATURES.forEach(function(f){
+      var card = document.getElementById('feature-' + f.id);
+      card.classList.toggle('skipped', picks[f.id] === 'skip');
+      card.querySelectorAll('.opt').forEach(function(b){
+        var on = b.dataset.option === picks[f.id];
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-checked', on ? 'true' : 'false');
+      });
+      card.querySelectorAll('.x').forEach(function(c){
+        var on = extras[f.id].indexOf(c.dataset.extra) >= 0;
+        c.classList.toggle('on', on);
+        c.setAttribute('aria-checked', on ? 'true' : 'false');
+        c.querySelector('.check').textContent = on ? '✓' : '';
+      });
+    });
+  }
+
+  // ── Text for picks and prompts ──────────────────────────────────────────────
   function chosen(f){ return f.options.filter(function(o){ return o.id === picks[f.id]; })[0]; }
-  function extraLabels(f){ return f.extras.filter(function(x){ return extras[f.id].indexOf(x.id) >= 0; }).map(function(x){ return x.label + (x.desc ? ' (' + x.desc + ')' : ''); }); }
+  function extraLabels(f){
+    return f.extras.filter(function(x){ return extras[f.id].indexOf(x.id) >= 0; })
+      .map(function(x){ return x.label + (x.desc ? ' (' + x.desc + ')' : ''); });
+  }
   function pickLine(f){
     var o = chosen(f);
     if(!o) return f.title + ': SKIPPED';
     var ex = extraLabels(f);
     return f.title + ': ' + o.label + ' — ' + o.desc + (ex.length ? ' Extras: ' + ex.join('; ') + '.' : '');
   }
-  function picksText(sessionFilter){
-    return FEATURES.filter(function(f){ return !sessionFilter || f.session === sessionFilter; })
-      .map(function(f, i){ return '- ' + pickLine(f); }).join('\n');
+  function picksText(session){
+    return FEATURES.filter(function(f){ return !session || f.session === session; })
+      .map(function(f){ return '- ' + pickLine(f); }).join('\n');
   }
 
   var SESSIONS = [
-    {n:1, title:'Multi-agent core, live steering, rich chat', items:function(){
-      var t = [];
-      t.push({f:'teams', text:'Agent runs as first-class objects: many concurrent runs, each with its own workspace, scheduler and lanes'});
-      t.push({f:'teams', text:'Run APIs: list, stream, stop, budget (feeds the board/panes)'});
-      t.push({f:'steer', text:'Steering protocol: steer at next step, interrupt, queue, pinned rules, checkpoints'});
-      t.push({f:'chat', text:'Streaming Markdown + LaTeX renderer in chat, notes and documents'});
-      return t; }, est:'~1 full session'},
-    {n:2, title:'Skills, study mode, background agents', items:function(){
+    {n:1, title:'Multi-agent core, live steering, rich chat', est:'~1 full session', items:function(){
+      return [
+        {f:'teams', text:'Agent runs as first-class objects: many concurrent runs, each with its own workspace, scheduler and lanes'},
+        {f:'teams', text:'Run APIs: list, stream, stop, budget (feeds the board/panes)'},
+        {f:'steer', text:'Steering protocol: steer at next step, interrupt, queue, pinned rules, checkpoints'},
+        {f:'chat', text:'Streaming Markdown + LaTeX renderer in chat, notes and documents'}]; }},
+    {n:2, title:'Skills, study mode, background agents', est:'~1 full session', items:function(){
       return [
         {f:'skills', text:'Skill format, loader with load-on-demand, routing entry, import and export'},
         {f:'study', text:'Study workspace engine: FSRS scheduler, card and quiz generation from documents, LaTeX notes'},
-        {f:'background', text:'Background runs, routines and triggers scheduler, unified Inbox, notifications'}]; }, est:'~1 full session'},
-    {n:3, title:'Adaptive workspace, mission control, orchestration', items:function(){
+        {f:'background', text:'Background runs, routines and triggers scheduler, unified Inbox, notifications'}]; }},
+    {n:3, title:'Adaptive workspace, mission control, orchestration', est:'~0.5–1 session', items:function(){
       var t = [
         {f:'adaptive', text:'Task classifier → workspace layout intents; safe panel spec (fixed native components)'},
         {f:'mission', text:'Mission control data: per-run cost, files, approvals; replay from the task journal'}];
       if(picks.teams === 'lead') t.push({f:'teams', text:'Lead + workers orchestration (split, delegate, merge)'});
-      if(extras.teams.indexOf('bestofn') >= 0) t.push({f:'teams', text:'Best-of-N runs with side-by-side comparison'});
-      return t; }, est:'~0.5–1 session'},
-    {n:4, title:'Desktop UI redesign for multi-agent use', items:function(){
+      if(picks.teams !== 'skip' && extras.teams.indexOf('bestofn') >= 0) t.push({f:'teams', text:'Best-of-N runs with side-by-side comparison'});
+      return t; }},
+    {n:4, title:'Desktop UI redesign for multi-agent use', est:'UI session (prompt below)', items:function(){
       return [
         {f:null, text:'Rebuild sessions as Workspaces → Runs; board / panes / lead view'},
         {f:null, text:'Steering composer, Inbox, Mission control, Study workspace, Skills library'},
-        {f:null, text:'Adaptive layouts with signature motion; light/dark; Reduce Motion'}]; }, est:'UI session (prompt below)'}
+        {f:null, text:'Adaptive layouts with signature motion; light/dark; Reduce Motion'}]; }}
   ];
 
-  function renderSessions(){
-    var root = document.getElementById('sessions'); root.innerHTML = '';
-    SESSIONS.forEach(function(s){
-      var box = el('div', 'sess');
+  function updateSessions(){
+    var root = document.getElementById('sessions');
+    root.innerHTML = SESSIONS.map(function(s){
       var lis = s.items().map(function(it){
         var off = it.f && picks[it.f] === 'skip';
-        return '<li class="' + (off ? 'off' : '') + '">' + esc(it.text) + '</li>';
+        return '<li' + (off ? ' class="off"' : '') + '>' + esc(it.text) + '</li>';
       }).join('');
-      box.innerHTML = '<span class="tag ' + (s.n === 4 ? 'purple' : 'blue') + ' caps">Session ' + s.n + '</span><h3>' + esc(s.title) + '</h3><ul>' + lis +
-        '</ul><div class="foot"><span class="tag">' + esc(s.est) + '</span></div>';
-      root.appendChild(box);
-    });
+      return '<div class="sess"><span class="tag ' + (s.n === 4 ? 'purple' : 'blue') + ' caps">Session ' + s.n + '</span><h3>' + esc(s.title) +
+        '</h3><ul>' + lis + '</ul><div class="foot"><span class="tag">' + esc(s.est) + '</span></div></div>';
+    }).join('');
   }
 
   var COMMON_RULES = [
@@ -364,7 +409,8 @@ section.block>p{color:var(--fg-2);margin:0 0 12px}
 
   function sessionPrompt(n){
     var s = SESSIONS[n - 1];
-    var items = s.items().filter(function(it){ return !it.f || picks[it.f] !== 'skip'; }).map(function(it){ return '  - ' + it.text; }).join('\n');
+    var items = s.items().filter(function(it){ return !it.f || picks[it.f] !== 'skip'; })
+      .map(function(it){ return '  - ' + it.text; }).join('\n');
     return 'You are implementing Session ' + n + ' of the AI Agent power-features roadmap, alone, fast and to a very high quality bar.\n' +
       'Project: /Users/muhammadabdullah/Developer/Personal AI Agent (macOS SwiftUI app in ui/, Python backend in agent_host/).\n\n' +
       'Read first: CLAUDE.md; docs/superpowers/plans/2026-10-26-power-features-sessions.md (the Session ' + n + ' brief: scope, interfaces, tests, acceptance); ' +
@@ -410,68 +456,97 @@ picksText(0)
     ].join('\n');
   }
 
-  function renderPrompts(){
-    var root = document.getElementById('promptList'); root.innerHTML = '';
+  function promptFor(n){ return n === 4 ? uiPrompt() : sessionPrompt(n); }
+
+  // Prompt boxes: built once (open/closed state survives every pick), text updated in place.
+  function buildPrompts(){
+    var root = document.getElementById('promptList');
     [1, 2, 3, 4].forEach(function(n){
-      var text = n === 4 ? uiPrompt() : sessionPrompt(n);
-      var d = el('details', 'prompt');
-      if(n === 4) d.open = true;
-      d.innerHTML = '<summary><span class="tag ' + (n === 4 ? 'purple' : 'blue') + ' caps">Session ' + n + '</span>' + esc(SESSIONS[n - 1].title) +
-        '<span style="margin-left:auto"></span></summary><pre></pre>';
-      d.querySelector('pre').textContent = text;
-      var btn = el('button', 'btn' + (n === 4 ? ' primary' : ''), 'Copy prompt');
-      btn.type = 'button';
-      btn.addEventListener('click', function(e){ e.preventDefault(); copy(text, 'Session ' + n + ' prompt copied'); });
-      d.querySelector('summary').appendChild(btn);
-      root.appendChild(d);
+      var box = document.createElement('div');
+      box.className = 'prompt';
+      box.innerHTML = '<div class="phead"><span class="tag ' + (n === 4 ? 'purple' : 'blue') + ' caps">Session ' + n + '</span>' +
+        '<span class="ttl">' + esc(SESSIONS[n - 1].title) + '</span></div><pre id="prompt-' + n + '"' + (n === 4 ? '' : ' hidden') + '></pre>';
+      var head = box.querySelector('.phead');
+      var pre = box.querySelector('pre');
+      var toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'btn';
+      var syncLabel = function(){ toggle.textContent = pre.hidden ? 'Show' : 'Hide'; toggle.setAttribute('aria-expanded', pre.hidden ? 'false' : 'true'); };
+      toggle.addEventListener('click', function(){ pre.hidden = !pre.hidden; syncLabel(); });
+      syncLabel();
+      var copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'btn' + (n === 4 ? ' primary' : '');
+      copyBtn.textContent = 'Copy prompt';
+      copyBtn.addEventListener('click', function(){ copy(promptFor(n), 'Session ' + n + ' prompt copied'); });
+      head.appendChild(toggle);
+      head.appendChild(copyBtn);
+      root.appendChild(box);
     });
   }
+  function updatePrompts(){
+    [1, 2, 3, 4].forEach(function(n){ document.getElementById('prompt-' + n).textContent = promptFor(n); });
+  }
 
-  function renderCount(){
+  function updateCount(){
     var on = FEATURES.filter(function(f){ return picks[f.id] !== 'skip'; }).length;
     var ex = FEATURES.reduce(function(a, f){ return a + extras[f.id].length; }, 0);
     document.getElementById('count').textContent = on + ' of 8 features · ' + ex + ' extra' + (ex === 1 ? '' : 's');
   }
 
-  var firstRender = true;
-  function renderAll(){
-    var active = document.activeElement && document.activeElement.getAttribute && document.activeElement.getAttribute('data-key');
-    renderFeatures(); renderSessions(); renderPrompts(); renderCount();
-    firstRender = false;
-    if(active){ var again = document.querySelector('[data-key="' + active + '"]'); if(again) again.focus({preventScroll:true}); }
-  }
+  function update(){ updateFeatures(); updateSessions(); updatePrompts(); updateCount(); }
 
+  // ── Copy + toast ───────────────────────────────────────────────────────────
   var toastTimer;
   function toast(msg){
-    var t = document.getElementById('toast'); t.textContent = msg; t.classList.add('show');
-    clearTimeout(toastTimer); toastTimer = setTimeout(function(){ t.classList.remove('show'); }, 1600);
+    var t = document.getElementById('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function(){ t.classList.remove('show'); }, 1600);
+  }
+  function fallbackCopy(text){
+    var ta = document.createElement('textarea');
+    ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.top = '-1000px';
+    document.body.appendChild(ta); ta.select();
+    var ok = false;
+    try{ ok = document.execCommand('copy'); }catch(e){}
+    document.body.removeChild(ta);
+    return ok;
   }
   function copy(text, msg){
-    var done = function(){ toast(msg || 'Copied'); };
-    if(navigator.clipboard && navigator.clipboard.writeText){
-      navigator.clipboard.writeText(text).then(done, function(){ fallback(text); done(); });
-    } else { fallback(text); done(); }
-  }
-  function fallback(text){
-    var ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
-    document.body.appendChild(ta); ta.select(); try{ document.execCommand('copy'); }catch(e){} document.body.removeChild(ta);
+    if(navigator.clipboard && window.isSecureContext){
+      navigator.clipboard.writeText(text).then(function(){ toast(msg); },
+        function(){ toast(fallbackCopy(text) ? msg : 'Copy failed — select the text and press ⌘C'); });
+    } else {
+      toast(fallbackCopy(text) ? msg : 'Copy failed — select the text and press ⌘C');
+    }
   }
 
   document.getElementById('copyPicks').addEventListener('click', function(){
     copy('# Power features — my picks\n' + picksText(0), 'Your picks are copied — paste them to Claude');
   });
-  document.getElementById('reset').addEventListener('click', function(){ defaults(); save(); renderAll(); toast('Reset to recommended'); });
+  document.getElementById('reset').addEventListener('click', function(){ defaults(); save(); update(); toast('Reset to recommended'); });
 
+  // ── Theme ──────────────────────────────────────────────────────────────────
   var rootEl = document.documentElement, themeBtn = document.getElementById('theme');
   function sys(){ return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'; }
   function cur(){ return rootEl.getAttribute('data-theme') || sys(); }
   function label(){ themeBtn.textContent = cur() === 'dark' ? 'Light Mode' : 'Dark Mode'; }
-  try{ var st = localStorage.getItem('pf-theme'); if(st) rootEl.setAttribute('data-theme', st); }catch(e){}
-  themeBtn.addEventListener('click', function(){ var n = cur() === 'dark' ? 'light' : 'dark'; rootEl.setAttribute('data-theme', n); try{ localStorage.setItem('pf-theme', n); }catch(e){} label(); });
+  try{ var st = localStorage.getItem('pf-theme'); if(st === 'dark' || st === 'light') rootEl.setAttribute('data-theme', st); }catch(e){}
+  themeBtn.addEventListener('click', function(){
+    var n = cur() === 'dark' ? 'light' : 'dark';
+    rootEl.setAttribute('data-theme', n);
+    try{ localStorage.setItem('pf-theme', n); }catch(e){}
+    label();
+  });
   label();
 
+  // ── Start ──────────────────────────────────────────────────────────────────
   load();
-  renderAll();
+  buildFeatures();
+  buildPrompts();
+  update();
 })();
 </script>
 </body>
