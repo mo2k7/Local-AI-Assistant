@@ -618,7 +618,18 @@ class InfrastructureHandlers:
                 try:
                     registration = getattr(self._runtime, "wait_prompt_registration", None)
                     if callable(registration):
-                        await registration(request_id)
+                        try:
+                            await registration(request_id)
+                        except Exception as exc:
+                            logger.warning("Prompt registration failed (%s)", type(exc).__name__,
+                                           extra={"request_id": request_id})
+                            await ipc_bridge.send_request_error(
+                                client=client, request_id=request_id,
+                                code=ErrorMessage.INTERNAL_ERROR,
+                                message="The request could not start. Please try again.",
+                                data={"reason": "request_setup_failed", "phase": "registration"},
+                            )
+                            return
                     # Ruling 112: a computer-use session inside this prompt is exempt.
                     await run_with_prompt_timeout(
                         orchestrator.process_prompt(
@@ -846,6 +857,13 @@ class InfrastructureHandlers:
             )
             await client.send(StatusUpdate.complete(request.id).to_bytes())
             return
+        if (target_request_id.startswith("approval-")
+                and getattr(pending_future, "approval_expired", False) is True):
+            await client.send(ErrorMessage.create(
+                request.id, -32010, "Approval has expired", data={"reason": "expired"},
+            ).to_bytes())
+            await client.send(StatusUpdate.complete(request.id).to_bytes())
+            return
         guard_scopes: dict[str, str] = getattr(self, "_computer_guard_scopes", {})
         if target_request_id in guard_scopes:
             # A guard card (protocol C9): scope "once" (default) or "task".
@@ -868,6 +886,13 @@ class InfrastructureHandlers:
             owner_authenticated = self._verify_owner_auth(
                 "tool.confirm", request.params, str(client.address),
             )
+            if (target_request_id.startswith("approval-")
+                    and getattr(pending_future, "approval_expired", False) is True):
+                await client.send(ErrorMessage.create(
+                    request.id, -32010, "Approval has expired", data={"reason": "expired"},
+                ).to_bytes())
+                await client.send(StatusUpdate.complete(request.id).to_bytes())
+                return
             if decision not in ("once", "always", "deny"):
                 await client.send(
                     ErrorMessage.invalid_request(
@@ -984,10 +1009,15 @@ class InfrastructureHandlers:
         )
         return delivered is not False
 
-    def _computer_audit(self, record: dict) -> None:
+    async def _computer_audit(self, record: dict) -> None:
         """``Auditor`` for the live session: free text is hashed, screenshots never kept."""
         event, data = _live_audit_record(record, include_text=self._audit_include_prompt())
-        self._audit_logger.log_event(event, data)
+        await self._runtime.run_blocking_with_timeout(
+            label="db.computer_audit", timeout_seconds=self._db_timeout_seconds,
+            func=self._audit_logger.log_event, args=(event, data),
+            request_id=str(getattr(self, "_computer_request_id", "computer")),
+            method="computer.audit",
+        )
 
     def _computer_owner_error(self, client: Any) -> str | None:
         """Why ``client`` may not drive the running session (``None`` if it may)."""

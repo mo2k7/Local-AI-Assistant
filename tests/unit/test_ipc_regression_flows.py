@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager, suppress
@@ -226,6 +227,53 @@ async def _read_result_for_request(
         if message.get("type") == "result":
             return message
     raise AssertionError(f"Timed out waiting for result message {request_id}")
+
+
+async def _read_results_for_requests(
+    reader, request_ids: set[str], *, timeout_seconds: float = 5.0,
+) -> dict[str, dict[str, object]]:
+    """Demultiplex concurrent replies; another id's result must never be discarded."""
+    results: dict[str, dict[str, object]] = {}
+    async with asyncio.timeout(timeout_seconds):
+        while set(results) != request_ids:
+            line = await reader.readline()
+            assert line, f"Connection closed with missing results: {request_ids - set(results)}"
+            message = json.loads(line.decode("utf-8"))
+            request_id = message.get("id")
+            if request_id not in request_ids:
+                continue
+            assert message.get("type") != "error", message
+            if message.get("type") == "result":
+                assert request_id not in results, "Duplicate result for concurrent RPC"
+                results[request_id] = message
+    return results
+
+
+async def _read_prompt_outcomes(reader, request_ids: set[str]) -> tuple[set[str], set[str]]:
+    """Accepted prompts finish; explicit busy errors are terminal retry outcomes."""
+    results: set[str] = set()
+    completed: set[str] = set()
+    busy: set[str] = set()
+    async with asyncio.timeout(8):
+        while completed | busy != request_ids:
+            line = await reader.readline()
+            assert line, "Connection closed before every prompt had an outcome"
+            message = json.loads(line.decode("utf-8"))
+            request_id = message.get("id")
+            if request_id not in request_ids:
+                continue
+            if message.get("type") == "error":
+                assert message["error"].get("data", {}).get("reason") == "busy", message
+                assert request_id not in results and request_id not in completed
+                busy.add(request_id)
+            elif message.get("type") == "result":
+                assert request_id not in results and request_id not in busy
+                results.add(request_id)
+            elif message.get("type") == "status" and message.get("status") == "complete":
+                assert request_id in results and request_id not in completed
+                completed.add(request_id)
+    assert completed == results
+    return completed, busy
 
 
 async def _create_session_via_socket(
@@ -514,7 +562,20 @@ async def test_malformed_prompt_params_type_returns_invalid_request(
 async def test_rapid_session_switching_keeps_histories_isolated(
     monkeypatch, tmp_path: Path
 ) -> None:
-    """Back-to-back prompts across sessions should preserve per-session transcript boundaries."""
+    """Concurrent out-of-order history replies preserve per-session transcript boundaries."""
+    from agent_host.core.use_cases.manage_session import SessionUseCases
+
+    original_history = SessionUseCases.handle_history
+    history_b_sent = asyncio.Event()
+
+    async def reverse_history(self, request, client):
+        if request.id == "req-history-a":
+            await history_b_sent.wait()
+        await original_history(self, request, client)
+        if request.id == "req-history-b":
+            history_b_sent.set()
+
+    monkeypatch.setattr(SessionUseCases, "handle_history", reverse_history)
 
     class _FastGeminiClient:
         def __init__(self, **_kwargs: object) -> None:
@@ -599,8 +660,9 @@ async def test_rapid_session_switching_keeps_histories_isolated(
             },
         )
 
-        history_a_msg = await _read_result_for_request(reader, "req-history-a")
-        history_b_msg = await _read_result_for_request(reader, "req-history-b")
+        histories = await _read_results_for_requests(reader, {"req-history-a", "req-history-b"})
+        assert list(histories) == ["req-history-b", "req-history-a"]
+        history_a_msg, history_b_msg = histories["req-history-a"], histories["req-history-b"]
 
         history_a = json.loads(str(history_a_msg["result"]["content"]))
         history_b = json.loads(str(history_b_msg["result"]["content"]))
@@ -784,56 +846,76 @@ async def test_invalid_utf8_payload_returns_parse_error(monkeypatch, tmp_path: P
 
 @pytest.mark.anyio
 async def test_rapid_repeated_sends_complete_all_requests(monkeypatch, tmp_path: Path) -> None:
-    """Rapid prompt submissions with unique ids should each reach result + complete."""
+    """Burst overflow is explicitly busy; bounded retries eventually complete every prompt."""
+    release = threading.Event()
+    provider_calls: list[str] = []
 
     class _FastGeminiClient:
         def __init__(self, **_kwargs: object) -> None:
             pass
 
-        def send_prompt_with_tools(self, **_kwargs: object) -> dict[str, str]:
+        def send_prompt_with_tools(self, **kwargs: object) -> dict[str, str]:
+            provider_calls.append(str(kwargs.get("prompt", "")))
+            release.wait(2)
             return {"text": "ok"}
 
-    async with _running_server(monkeypatch, tmp_path, _FastGeminiClient) as (reader, writer, _):
-        session_id = await _create_session_via_socket(reader, writer)
-        request_ids = [f"req-rapid-{index}" for index in range(12)]
-        for request_id in request_ids:
-            await _send_request(
-                writer,
-                {
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "method": "prompt",
-                    "params": {
-                        "prompt": request_id,
-                        "model": "gemini-3-flash-preview",
-                        "session_id": session_id,
-                    },
-                },
-            )
+        def send_continuation(self, **_kwargs: object) -> dict[str, str]:
+            return {"text": "ok"}
 
-        saw_result: set[str] = set()
-        saw_complete: set[str] = set()
-        deadline = asyncio.get_running_loop().time() + 12.0
+    try:
+        async with _running_server(monkeypatch, tmp_path, _FastGeminiClient) as (reader, writer, _):
+            session_id = await _create_session_via_socket(reader, writer)
+            request_ids = {f"req-rapid-{index}" for index in range(12)}
 
-        while asyncio.get_running_loop().time() < deadline:
-            remaining = deadline - asyncio.get_running_loop().time()
-            line = await asyncio.wait_for(reader.readline(), timeout=max(0.05, remaining))
-            if not line:
-                break
+            async def send(request_id: str) -> None:
+                await _send_request(writer, {
+                    "jsonrpc": "2.0", "id": request_id, "method": "prompt",
+                    "params": {"prompt": request_id, "model": "gemini-3-flash-preview",
+                               "session_id": session_id},
+                })
 
-            message = json.loads(line.decode("utf-8"))
-            request_id = message.get("id")
-            if request_id not in request_ids:
-                continue
+            for request_id in sorted(request_ids):
+                await send(request_id)
 
-            if message.get("type") == "result":
-                saw_result.add(str(request_id))
+            # Hold the model until the real per-client admission limit refuses
+            # the other ten. Busy is a complete refusal: it cannot reach model.
+            busy: set[str] = set()
+            async with asyncio.timeout(2):
+                while len(busy) < len(request_ids) - 2:
+                    line = await reader.readline()
+                    assert line
+                    message = json.loads(line.decode("utf-8"))
+                    request_id = message.get("id")
+                    if request_id not in request_ids:
+                        continue
+                    if message.get("type") == "error":
+                        assert message["error"].get("data", {}).get("reason") == "busy", message
+                        assert request_id not in busy
+                        busy.add(request_id)
+                    else:
+                        assert message.get("type") != "result", "Model must still be gated"
+                        assert message.get("status") != "complete", "No fabricated completion"
+            assert len(busy) == 10
+            assert len(provider_calls) <= 2
+            release.set()
+            accepted, refused = await _read_prompt_outcomes(reader, request_ids - busy)
+            assert not refused and len(accepted) == 2
 
-            if message.get("type") == "status" and message.get("status") == "complete":
-                saw_complete.add(str(request_id))
+            for request_id in sorted(busy):
+                # Completion can reach the wire before its final persistence
+                # callback releases admission. Retry with bounded backoff.
+                for attempt in range(3):
+                    await asyncio.sleep(.025 * (attempt + 1))
+                    await send(request_id)
+                    completed, retry_busy = await _read_prompt_outcomes(reader, {request_id})
+                    if completed:
+                        assert not retry_busy
+                        accepted.update(completed)
+                        break
+                else:
+                    pytest.fail(f"Prompt stayed busy after recovery: {request_id}")
 
-            if len(saw_result) == len(request_ids) and len(saw_complete) == len(request_ids):
-                break
-
-        assert saw_result == set(request_ids), "Some rapid-fire requests never produced results."
-        assert saw_complete == set(request_ids), "Some rapid-fire requests never completed."
+            assert accepted == request_ids
+            assert len(provider_calls) == len(request_ids), "Busy attempts must never reach model"
+    finally:
+        release.set()

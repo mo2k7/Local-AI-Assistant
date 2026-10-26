@@ -700,7 +700,7 @@ async def test_failed_act_audit_keeps_its_exception_text_out_of_plain_fields() -
     state = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
     h = Harness([act("click", element_id=3), done()], [state])
 
-    def bad_audit(record: dict) -> None:
+    async def bad_audit(record: dict) -> None:
         h.audits.append(record)
         if record["type"] == "computer_action":
             raise OSError("disk full at /Users/ada/Secret Project")
@@ -756,7 +756,7 @@ async def test_p5_audit_failures_never_let_an_act_through_and_never_escape() -> 
     state = screen(el(3, "AXButton", "Bold", (500.0, 160.0, 48.0, 24.0)))
     h = Harness([act("click", element_id=3), done()], [state])
 
-    def bad_audit(record: dict) -> None:
+    async def bad_audit(record: dict) -> None:
         h.audits.append(record)
         if record["type"] in ("computer_action", "computer_session_end"):
             raise OSError("disk full")
@@ -2348,10 +2348,15 @@ class _RealRun:
                 return await super().next_action(task, state, history, steering, pointed_at)
 
         self.audits: list[dict[str, Any]] = []
+        fake_screen = FakeScreen(states, Log())
+        async def audit(record: dict) -> None:
+            self.audits.append(record)
+            if record["type"] == "computer_action":
+                fake_screen.audit_recheck = fake_screen.last_state
         self.actuator = FakeActuator(results, Log())
         self.session = LiveSession(
-            Spy(_ScriptedModel(*replies), "model-x"), FakeScreen(states, Log()),
-            self.actuator, FakeUi(), Guard(), FakeGuardPrompt(), self.audits.append,
+            Spy(_ScriptedModel(*replies), "model-x"), fake_screen,
+            self.actuator, FakeUi(), Guard(), FakeGuardPrompt(), audit,
             SessionPolicy(settle_ms=0, perceive_timeout_s=0.5),
         )
 
@@ -2535,7 +2540,7 @@ async def test_late_change_counts_as_effect() -> None:
     item = h.history(1)[0]
     assert item.ok and item.note == ""
     # The settle read is text only; the change is then taken in full.
-    assert h.screen.want_image[:5] == [True, False, True, False, True]
+    assert h.screen.want_image[:6] == [True, False, False, True, False, True]
     assert h.reasoner.calls[1]["state"] is changed  # planned on the full late state
     assert sum(h.session._recovery.failures.values()) == 0
 
@@ -2563,7 +2568,7 @@ async def test_no_change_still_reports_no_effect() -> None:
     item = h.history(1)[0]
     assert not item.ok and item.note == "The action had no visible effect."
     # Initial, pre-check, post, then the one settle read.
-    assert h.screen.want_image[:4] == [True, False, True, False]
+    assert h.screen.want_image[:5] == [True, False, False, True, False]
     # The "no visible effect" accounting is the one it always was: one failure, recorded.
     assert sum(h.session._recovery.failures.values()) == 1
 
@@ -2587,14 +2592,14 @@ async def test_settle_once_per_action() -> None:
     await quiet.run()
     # Initial, pre-check, post, the one settle read, then done's final look (text only,
     # C17): no second settle read.
-    assert quiet.screen.want_image == [True, False, True, False, False]
+    assert quiet.screen.want_image == [True, False, False, True, False, False]
 
     # The screen keeps changing: still one settle read, then one full perceive.
     busy = Harness([act("click", element_id=3), done()],
                    [before, before, before, changed, third], policy=_settle_policy())
     await busy.run()
     # ... the settle read, the full late screen to plan on, then done's text-only final look.
-    assert busy.screen.want_image == [True, False, True, False, True, False]
+    assert busy.screen.want_image == [True, False, False, True, False, True, False]
 
 
 @pytest.mark.asyncio
@@ -2645,7 +2650,7 @@ async def test_no_settle_on_a_canvas_app_or_with_settle_off() -> None:
                   policy=_settle_policy(settle_ms=0))
     await off.run()
     # Initial, pre-check, post-check, done's text-only final look: no settle read.
-    assert off.screen.want_image == [True, False, True, False]
+    assert off.screen.want_image == [True, False, False, True, False]
     assert "no visible effect" in off.history(1)[0].note
 
 
@@ -2672,7 +2677,7 @@ async def test_settle_interrupted_by_stop() -> None:
     h = Harness([act("click", element_id=3), done()], [before],
                 policy=_settle_policy(settle_ms=5000))
     task = asyncio.create_task(h.run())
-    while h.screen.count < 3:  # initial, pre-check, post: now in the settle wait
+    while h.screen.count < 4:  # initial, pre-check, audit check, post: settle wait
         await asyncio.sleep(0.005)
     await asyncio.sleep(0.05)
     started = asyncio.get_running_loop().time()
@@ -2680,7 +2685,7 @@ async def test_settle_interrupted_by_stop() -> None:
     outcome = await task
     assert asyncio.get_running_loop().time() - started < 1.0
     assert outcome.error == "Stopped by the owner"
-    assert h.screen.count == 3  # no settle read after the stop
+    assert h.screen.count == 4  # no settle read after the stop
 
 
 @pytest.mark.asyncio
@@ -2767,7 +2772,7 @@ async def test_late_radio_tab_selection_suppresses_retry() -> None:
     assert len(h.actuator.payloads) == 1  # no blind retry
     item = h.history(1)[0]
     assert item.ok and item.note == ""
-    assert h.screen.want_image[:5] == [True, False, True, False, True]
+    assert h.screen.want_image[:6] == [True, False, False, True, False, True]
     assert h.reasoner.calls[1]["state"].elements[0].selected
     assert sum(h.session._recovery.failures.values()) == 0
 
@@ -2810,7 +2815,7 @@ async def test_settle_perceive_failure_keeps_first_post_check() -> None:
     assert len(h.actuator.payloads) == 1
     item = h.history(1)[0]
     assert not item.ok and item.note == "The action had no visible effect."
-    assert h.screen.want_image[3:5] == [False, False]  # the two settle attempts, text only
+    assert h.screen.want_image[4:6] == [False, False]  # the two settle attempts, text only
     assert h.reasoner.calls[1]["state"] is before
 
 
