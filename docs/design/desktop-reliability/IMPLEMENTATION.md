@@ -66,7 +66,8 @@ This is a fast, scoped implementation pass, not completion of the entire release
   informational note in `ipc/streaming.py`.
 - Native scoped selection: **39 passed in 0.543 seconds**, including observed red-then-green
   Terminal and palette approval-navigation regressions. This compiles the native app/tests;
-  the full native suite, release/Xcode builds and live UI are not claimed.
+  native debug build also passed in 12.51 seconds. The full native suite, release/Xcode
+  builds and live UI are not claimed. Native UI/foundation sources match the tested lane commit.
 - Page JS syntax check and 17 preference assertions passed: defaults, changes, save/reload,
   preview switching, JSON/Markdown export, reset and malformed preference validation.
 - Local HTTP returned 200. The page was opened and visually inspected in Chrome. IAB browser
