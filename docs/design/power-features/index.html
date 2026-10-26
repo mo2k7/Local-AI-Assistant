@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Power Features Picker</title>
+<meta name="description" content="Pick the multi-agent, steering, rich chat, skills, study and adaptive-workspace features for the AI Agent desktop app; get session prompts with your picks.">
+<style>
+:root{
+  --fg-1:rgba(0,0,0,.85);--fg-2:rgba(0,0,0,.6);--fg-3:rgba(0,0,0,.32);
+  --card:rgba(255,255,255,.78);--input:#fff;--page:#F5F5F7;--stroke:rgba(60,60,67,.14);--stroke-2:rgba(60,60,67,.22);
+  --blue:#007AFF;--green:#34C759;--orange:#FF9500;--red:#FF3B30;--purple:#AF52DE;--idle:#8E8E93;
+  --shadow:0 2px 8px rgba(0,0,0,.07);--shadow-up:0 10px 26px rgba(0,0,0,.12);
+  --neutral:color-mix(in srgb,var(--fg-1) 7%,transparent);
+  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",system-ui,sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --fg-1:rgba(255,255,255,.92);--fg-2:rgba(235,235,245,.66);--fg-3:rgba(235,235,245,.32);
+  --card:rgba(58,58,62,.62);--input:#2C2C2F;--page:#1C1C1E;--stroke:rgba(255,255,255,.1);--stroke-2:rgba(255,255,255,.16);
+  --blue:#0A84FF;--green:#30D158;--orange:#FF9F0A;--red:#FF453A;--purple:#BF5AF2;--idle:#98989D;
+  --shadow:0 3px 10px rgba(0,0,0,.3);--shadow-up:0 12px 28px rgba(0,0,0,.5);
+}}
+:root[data-theme="dark"]{
+  --fg-1:rgba(255,255,255,.92);--fg-2:rgba(235,235,245,.66);--fg-3:rgba(235,235,245,.32);
+  --card:rgba(58,58,62,.62);--input:#2C2C2F;--page:#1C1C1E;--stroke:rgba(255,255,255,.1);--stroke-2:rgba(255,255,255,.16);
+  --blue:#0A84FF;--green:#30D158;--orange:#FF9F0A;--red:#FF453A;--purple:#BF5AF2;--idle:#98989D;
+  --shadow:0 3px 10px rgba(0,0,0,.3);--shadow-up:0 12px 28px rgba(0,0,0,.5);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--page);color:var(--fg-1);font:500 14px/1.5 var(--sans);-webkit-font-smoothing:antialiased}
+a{color:var(--blue);text-decoration:none}
+code{font:500 12px var(--mono);background:var(--neutral);padding:1px 5px;border-radius:5px}
+.wrap{max-width:1040px;margin:0 auto;padding:28px 20px 140px}
+header h1{font:700 28px/1.15 var(--sans);letter-spacing:-.4px;margin:6px 0 8px}
+header p{color:var(--fg-2);margin:0;max-width:720px}
+.caps{font:700 10.5px/1 var(--sans);letter-spacing:.5px;text-transform:uppercase}
+.tag{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px;border-radius:11px;font:600 11px/1 var(--sans);background:var(--neutral);color:var(--fg-2)}
+.tag.blue{background:color-mix(in srgb,var(--blue) 14%,transparent);color:color-mix(in srgb,var(--blue) 72%,var(--fg-1))}
+.tag.green{background:color-mix(in srgb,var(--green) 15%,transparent);color:color-mix(in srgb,var(--green) 60%,var(--fg-1))}
+.tag.purple{background:color-mix(in srgb,var(--purple) 14%,transparent);color:color-mix(in srgb,var(--purple) 72%,var(--fg-1))}
+.btn{appearance:none;border:0;height:30px;padding:0 14px;border-radius:8px;font:600 12.5px/1 var(--sans);background:var(--neutral);color:var(--fg-1);cursor:pointer;display:inline-flex;align-items:center;gap:6px;transition:transform .12s ease,background .2s ease}
+.btn:hover{background:color-mix(in srgb,var(--fg-1) 11%,transparent)}
+.btn:active{transform:scale(.97)}
+.btn.primary{background:var(--blue);color:#fff}
+.btn.primary:hover{background:color-mix(in srgb,var(--blue) 88%,#000)}
+.bar{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--page) 82%,transparent);backdrop-filter:blur(20px) saturate(180%);border-bottom:.5px solid var(--stroke);margin:0 -20px 18px;padding:10px 20px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.bar .count{font:600 13px/1 var(--sans)}
+.bar .sp{flex:1}
+.feature{background:var(--card);border:.5px solid var(--stroke);border-radius:14px;padding:18px;margin:14px 0;box-shadow:var(--shadow);opacity:0;transform:translateY(8px);animation:rise .45s cubic-bezier(.2,.8,.2,1) forwards}
+@keyframes rise{to{opacity:1;transform:none}}
+.feature.skipped{opacity:.55}
+.fhead{display:flex;align-items:flex-start;gap:12px}
+.num{width:30px;height:30px;border-radius:15px;display:grid;place-items:center;font:700 13px/1 var(--sans);flex:none;background:color-mix(in srgb,var(--blue) 14%,transparent);color:color-mix(in srgb,var(--blue) 75%,var(--fg-1))}
+.fhead h2{font:700 17px/1.25 var(--sans);margin:2px 0 3px}
+.fhead p{margin:0;color:var(--fg-2);font-size:13.5px}
+.fhead .meta{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.opts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:14px}
+.opt{position:relative;border-radius:11px;border:1px solid var(--stroke-2);background:var(--input);padding:12px 12px 12px;cursor:pointer;transition:border-color .2s ease,box-shadow .25s ease,transform .15s ease;outline:none}
+.opt:hover{transform:translateY(-1px);box-shadow:var(--shadow-up)}
+.opt:focus-visible{box-shadow:0 0 0 3px color-mix(in srgb,var(--blue) 35%,transparent)}
+.opt.on{border-color:var(--blue);box-shadow:0 0 0 1px var(--blue),var(--shadow-up)}
+.opt .lbl{font:700 13.5px/1.25 var(--sans);display:flex;gap:6px;align-items:center;margin-bottom:5px}
+.opt .desc{font:500 12.5px/1.45 var(--sans);color:var(--fg-2)}
+.opt .rec{position:absolute;top:-9px;right:10px}
+.opt.skip .lbl{color:var(--fg-2)}
+.radio{width:15px;height:15px;border-radius:50%;border:1.5px solid var(--fg-3);flex:none;display:grid;place-items:center;transition:border-color .2s ease}
+.opt.on .radio{border-color:var(--blue)}
+.opt.on .radio::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--blue);animation:pop .25s cubic-bezier(.3,1.6,.5,1)}
+@keyframes pop{from{transform:scale(0)}to{transform:scale(1)}}
+.extras{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;align-items:center}
+.extras .x{display:inline-flex;align-items:center;gap:7px;padding:7px 11px;border-radius:9px;border:1px solid var(--stroke-2);background:var(--input);cursor:pointer;font:600 12.5px/1.2 var(--sans);transition:all .2s ease;user-select:none}
+.extras .x small{font-weight:500;color:var(--fg-2)}
+.extras .x.on{border-color:var(--green);background:color-mix(in srgb,var(--green) 10%,var(--input))}
+.check{width:14px;height:14px;border-radius:4px;border:1.5px solid var(--fg-3);display:grid;place-items:center;flex:none;font-size:10px;color:#fff;transition:all .2s ease}
+.x.on .check{background:var(--green);border-color:var(--green)}
+.builds{margin-top:10px;font:500 12px/1.4 var(--sans);color:var(--fg-3)}
+section.block{margin-top:40px}
+section.block h2{font:700 21px/1.2 var(--sans);letter-spacing:-.3px;margin:0 0 6px}
+section.block>p{color:var(--fg-2);margin:0 0 12px}
+.sessions{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.sess{background:var(--card);border:.5px solid var(--stroke);border-radius:14px;padding:14px;box-shadow:var(--shadow)}
+.sess h3{margin:6px 0 8px;font:700 15px/1.25 var(--sans)}
+.sess ul{margin:0;padding-left:16px;color:var(--fg-2);font-size:12.5px}
+.sess li{margin:4px 0;transition:opacity .3s ease}
+.sess li.off{opacity:.35;text-decoration:line-through}
+.sess .foot{margin-top:10px;display:flex;gap:6px;flex-wrap:wrap}
+.prompt{margin-top:12px;background:var(--card);border:.5px solid var(--stroke);border-radius:12px;overflow:hidden}
+.prompt summary{cursor:pointer;padding:12px 14px;font:600 13.5px/1.2 var(--sans);display:flex;align-items:center;gap:8px;list-style:none}
+.prompt summary::-webkit-details-marker{display:none}
+.prompt pre{margin:0;padding:14px;border-top:.5px solid var(--stroke);font:500 11.5px/1.55 var(--mono);white-space:pre-wrap;max-height:420px;overflow:auto;background:color-mix(in srgb,var(--fg-1) 3%,transparent)}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(20px);opacity:0;background:var(--fg-1);color:var(--page);padding:10px 16px;border-radius:10px;font:600 13px/1 var(--sans);transition:all .3s cubic-bezier(.2,.8,.2,1);pointer-events:none;z-index:20}
+.toast.show{opacity:1;transform:translateX(-50%)}
+.src{font-size:12.5px;color:var(--fg-2)}
+.src li{margin:3px 0}
+@media (max-width:900px){.opts{grid-template-columns:repeat(2,minmax(0,1fr))}.sessions{grid-template-columns:1fr 1fr}}
+@media (max-width:560px){.opts,.sessions{grid-template-columns:1fr}.fhead .meta{display:none}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.feature{opacity:1;transform:none}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <span class="tag purple caps">Pick your features · 26 Oct 2026</span>
+  <h1>Power features for heavy multi-agent use (and studying)</h1>
+  <p>Eight features. For each, pick <strong>one option</strong> (or Skip) and any extras. Recommended picks are preselected. The build plan and the prompts at the bottom update from your picks. Copy a prompt into a fresh Claude session to build it.</p>
+</header>
+
+<div class="bar">
+  <span class="count" id="count"></span>
+  <span class="sp"></span>
+  <button class="btn" type="button" id="reset">Reset to recommended</button>
+  <button class="btn" type="button" id="theme">Dark Mode</button>
+  <button class="btn primary" type="button" id="copyPicks">Copy my picks</button>
+</div>
+
+<main id="features"></main>
+
+<section class="block" id="plan">
+  <h2>Build plan: 3 feature sessions + 1 UI redesign session</h2>
+  <p>One Claude agent per session. Each session ships working, tested features and merges to <code>main</code>. Session 4 redesigns the desktop app around them. Struck-through items are ones you skipped.</p>
+  <div class="sessions" id="sessions"></div>
+</section>
+
+<section class="block" id="prompts">
+  <h2>Session prompts (with your picks)</h2>
+  <p>Open a new Claude Code session in the project and paste one of these. The full briefs live in <code>docs/superpowers/plans/2026-10-26-power-features-sessions.md</code>.</p>
+  <div id="promptList"></div>
+</section>
+
+<section class="block">
+  <h2>What the research says</h2>
+  <ul class="src">
+    <li>Parallel agents converge on <strong>one isolated workspace per agent</strong>, a board view, and <strong>best-of-N</strong> ("run it several ways, keep the best"): <a href="https://docs.kanaries.net/topics/AICoding/parallel-code-agents">Kanaries guide</a>, <a href="https://www.morphllm.com/parallel-coding-agents">Morph comparison</a>, <a href="https://pasqualepillitteri.it/en/news/24114/desktop-app-parallel-ai-coding-agents">desktop apps roundup</a>.</li>
+    <li>Live steering: <strong>steer</strong> (inject at the next tool boundary) versus <strong>queue</strong> (after the turn), and an explicit interrupt: <a href="https://kiro.dev/docs/cli/chat/queue-steering/">Kiro</a>, <a href="https://agentpatterns.ai/patterns/agent-design/steering-running-agents/">agentpatterns.ai</a>, <a href="https://trigger.dev/docs/ai-chat/pending-messages">Trigger.dev</a>.</li>
+    <li>Skills: folders with a <code>SKILL.md</code> whose metadata loads first and full instructions only when relevant: <a href="https://www.anthropic.com/engineering/equipping-agents-for-the-real-world-with-agent-skills">Anthropic engineering</a>, <a href="https://www.newsletter.swirlai.com/p/agent-skills-progressive-disclosure">progressive disclosure</a>.</li>
+    <li>Native streaming Markdown and LaTeX for Swift: <a href="https://cdn.jsdelivr.net/gh/microsoft/swiftstreamingmarkdown@main/README.md">SwiftStreamingMarkdown</a>, <a href="https://www.mintlify.com/HumanInterfaceDesign/MarkdownView">MarkdownView</a>, <a href="https://swiftpackageregistry.com/nodes-app/swift-markdown-engine">MarkdownEngine (SwiftMath)</a>.</li>
+    <li>Studying: FSRS spaced repetition beats plain review, and chat tutors don't track retention on their own: <a href="https://www.fast.io/resources/best-ai-study-tools-2026.md">2026 study tools</a>, <a href="https://www.remnote.com/user/med-students">RemNote</a>.</li>
+    <li>Adaptive / generative UI: agents choose from a <strong>safe component set</strong>; keep the user in control: <a href="https://copilotkit.ai/blog/the-developer-s-guide-to-generative-ui-in-2026">CopilotKit</a>, <a href="https://ag2.ai/blog/a2ui">A2UI</a>.</li>
+  </ul>
+</section>
+</div>
+<div class="toast" id="toast">Copied</div>
+
+<script>
+(function(){
+  var FEATURES = [
+    {id:'teams', title:'Agent Teams', session:1,
+     what:'Run several agents at once. Each works on its own task in its own isolated workspace (VM lane + its own copy of your folder), so they never step on each other.',
+     builds:'Builds on: parallel tool lanes, VM lanes, task journal & receipts.',
+     options:[
+      {id:'board', rec:true, label:'Run board', desc:'A Kanban board of agents: Queued, Working, Needs you, Done. Each card shows its live step, time, cost, and Stop / Steer.'},
+      {id:'panes', label:'Side-by-side panes', desc:'2–4 agents visible at once in split panes, each with its live log and its own composer.'},
+      {id:'lead', label:'Lead + workers', desc:'You talk to one lead agent. It splits the job, starts worker agents, and hands you one merged result.'}],
+     extras:[
+      {id:'bestofn', label:'Best-of-N', desc:'run one task 2–4 ways, compare, keep the best'},
+      {id:'blackboard', label:'Shared blackboard', desc:'agents post findings to one shared notes page'},
+      {id:'budgets', label:'Budget caps', desc:'per-agent token / time limits'}]},
+    {id:'steer', title:'Live steering', session:1,
+     what:'Change an agent’s direction while it works, without starting over.',
+     builds:'Builds on: corrections in the timeline, computer-use steering priority, Stop.',
+     options:[
+      {id:'next', rec:true, label:'Steer at next step + Interrupt', desc:'What you type is injected at the agent’s next step (it adjusts course). ⌘. interrupts the current step immediately.'},
+      {id:'queue', label:'Queue only', desc:'What you type waits until the agent finishes its current turn, then runs as the next instruction.'},
+      {id:'plan', label:'Edit the live plan', desc:'The plan is an editable checklist while it runs: reorder, delete or insert steps and the agent follows the new list.'}],
+     extras:[
+      {id:'rewind', label:'Rewind', desc:'jump back to a checkpoint and redo from there'},
+      {id:'pins', label:'Pinned rules', desc:'add a constraint mid-run (“don’t touch tests”) that holds for the rest of the task'},
+      {id:'voice', label:'Steer by voice', desc:'hold fn and speak a correction'}]},
+    {id:'chat', title:'Rich chat: Markdown + LaTeX', session:1,
+     what:'Answers render as formatted Markdown (headings, tables, code, lists) with real math typesetting, smooth while streaming. Built for studying.',
+     builds:'Builds on: the chat bubble’s basic Markdown and the notes renderer.',
+     options:[
+      {id:'native', rec:true, label:'Native renderer, live math', desc:'A native SwiftUI renderer (no web view) that typesets inline $x^2$ and display $$\\int$$ math as it streams; text stays selectable.'},
+      {id:'images', label:'Native text, math as images', desc:'Markdown is native; each formula becomes a crisp image. Simpler and robust, but you can’t select inside formulas.'},
+      {id:'web', label:'Web renderer (KaTeX)', desc:'Renders the chat in an embedded web view with KaTeX. Highest LaTeX coverage, but heavier and breaks the app’s “no web views” rule.'}],
+     extras:[
+      {id:'code', label:'Code blocks+', desc:'syntax highlight, Copy, Run in a VM lane'},
+      {id:'mermaid', label:'Diagrams', desc:'render Mermaid flowcharts natively'},
+      {id:'copyas', label:'Copy as…', desc:'Markdown, LaTeX or plain text'}]},
+    {id:'skills', title:'Skills', session:2,
+     what:'Teach the agent reusable know-how (“how I write lab reports”, “our deploy steps”). A skill loads only when the task needs it.',
+     builds:'Builds on: the system prompt’s tool routing and Notes; uses the open SKILL.md format.',
+     options:[
+      {id:'folders', rec:true, label:'Skill folders (SKILL.md)', desc:'Each skill is a folder with a SKILL.md (name, when to use, instructions) plus optional files and scripts. Global in ~/.aiagent/skills or per project. Import and export.'},
+      {id:'builder', label:'In-app skill builder', desc:'A form in the app: describe when to use it, write the steps, attach files. Saved as a skill for you.'},
+      {id:'learned', label:'Learn from what I do', desc:'After you repeat a workflow, the agent drafts a skill from it and asks you to approve it.'}],
+     extras:[
+      {id:'import', label:'Import from a link', desc:'add a skill from a GitHub URL'},
+      {id:'scripts', label:'Skill scripts', desc:'a skill can ship scripts that run inside the VM'},
+      {id:'permode', label:'Per-mode skills', desc:'different skill sets for Study, Code and Assistant'}]},
+    {id:'study', title:'Study mode', session:2,
+     what:'A study workspace that helps you learn, not just get answers: LaTeX notes, flashcards that schedule themselves, quizzes from your own material.',
+     builds:'Builds on: Teacher mode, Notes (flip + quiz cards), the PDF viewer with page links.',
+     options:[
+      {id:'workspace', rec:true, label:'Study workspace', desc:'Notes with LaTeX, flashcards with spaced repetition (FSRS: each card returns just before you’d forget it), quizzes generated from your PDFs and lectures, with page-linked answers.'},
+      {id:'tutor', label:'Tutor-first', desc:'A Socratic tutor that asks you questions instead of giving answers, and tracks the topics you’re weak on.'},
+      {id:'exam', label:'Exam sprints', desc:'Timed study plans toward an exam date, past-paper-style practice, and a progress dashboard.'}],
+     extras:[
+      {id:'daily', label:'Daily review', desc:'a notification when cards are due'},
+      {id:'anki', label:'Anki import / export', desc:''},
+      {id:'parallel', label:'Study while agents work', desc:'study pane next to the run board'}]},
+    {id:'background', title:'Background agents & assistant', session:2,
+     what:'Hand off work and keep going. Agents run in the background and on schedules, and one inbox collects everything they need from you.',
+     builds:'Builds on: receipts, notifications, the scheduler.',
+     options:[
+      {id:'tasks', rec:true, label:'Background tasks + inbox', desc:'Send any task to the background with one click. A single Inbox lists every question, approval and finished result from all agents.'},
+      {id:'routines', label:'Scheduled routines', desc:'Recurring agents: a morning brief, a weekly report, “every day at 6pm summarise what changed”.'},
+      {id:'triggers', label:'Triggers', desc:'Start an agent on an event: a new file in a folder, a calendar event, a matching email.'}],
+     extras:[
+      {id:'quiet', label:'Quiet hours', desc:'hold non-urgent notifications'},
+      {id:'retry', label:'Auto-retry', desc:'retry a failed run once with the error as context'},
+      {id:'rbudget', label:'Routine budgets', desc:'a cost cap per routine'}]},
+    {id:'adaptive', title:'Adaptive workspace', session:3,
+     what:'The window changes shape for the task: a coding task brings a diff and terminal, research brings sources, studying brings notes and cards, with smooth animated transitions.',
+     builds:'Builds on: Timeline, Terminal tab, Document viewer, Notes drawer, lanes.',
+     options:[
+      {id:'aware', rec:true, label:'Task-aware layouts', desc:'The app picks a layout per task type (code, research, study, data, computer use) and animates into it. You can pin or undo the change.'},
+      {id:'suggest', label:'Suggested layouts', desc:'The app suggests a layout with one-click Apply; nothing moves unless you accept.'},
+      {id:'genui', label:'Agent-built panels', desc:'The agent composes panels (tables, charts, checklists, forms) from a fixed, safe set of native components.'}],
+     extras:[
+      {id:'remember', label:'Remember per project', desc:'reopen the layout you used last'},
+      {id:'motion', label:'Signature motion', desc:'matched-geometry transitions, respecting Reduce Motion'},
+      {id:'focus', label:'Focus mode', desc:'one key hides everything but the current agent'}]},
+    {id:'mission', title:'Mission control', session:3,
+     what:'One place to see and control everything: every agent’s step, cost, files touched, approvals waiting, and full replay.',
+     builds:'Builds on: task journal, receipts, usage metering, audit log.',
+     options:[
+      {id:'overview', rec:true, label:'Live overview', desc:'One screen with every agent: current step, tokens and cost, files changed, approvals waiting, plus Stop and Steer.'},
+      {id:'replay', label:'Replay & checkpoints', desc:'Scrub through any run step by step, see what it saw and did, and restore files to any step.'},
+      {id:'memory', label:'Memory inspector', desc:'See and edit what the agent remembers about you and each project.'}],
+     extras:[
+      {id:'spend', label:'Daily spend limit', desc:''},
+      {id:'export', label:'Export run report', desc:'Markdown or PDF'},
+      {id:'compare', label:'Compare two runs', desc:'side-by-side diff of results'}]}
+  ];
+
+  var picks = {}, extras = {};
+  function defaults(){
+    picks = {}; extras = {};
+    FEATURES.forEach(function(f){ picks[f.id] = f.options.filter(function(o){return o.rec;})[0].id; extras[f.id] = []; });
+  }
+  function save(){ try{ localStorage.setItem('pf-picks', JSON.stringify({picks:picks, extras:extras})); }catch(e){} }
+  function load(){
+    defaults();
+    try{
+      var raw = localStorage.getItem('pf-picks'); if(!raw) return;
+      var d = JSON.parse(raw);
+      FEATURES.forEach(function(f){
+        if(d.picks && (d.picks[f.id] === 'skip' || f.options.some(function(o){return o.id === d.picks[f.id];}))) picks[f.id] = d.picks[f.id];
+        if(d.extras && Array.isArray(d.extras[f.id])) extras[f.id] = d.extras[f.id].filter(function(x){return f.extras.some(function(e){return e.id === x;});});
+      });
+    }catch(e){}
+  }
+
+  function el(tag, cls, html){ var n = document.createElement(tag); if(cls) n.className = cls; if(html !== undefined) n.innerHTML = html; return n; }
+  function esc(s){ return String(s).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+
+  function renderFeatures(){
+    var root = document.getElementById('features'); root.innerHTML = '';
+    FEATURES.forEach(function(f, i){
+      var card = el('article', 'feature' + (picks[f.id] === 'skip' ? ' skipped' : ''));
+      // Entrance motion on first load only; later re-renders must not replay it.
+      if(firstRender){ card.style.animationDelay = (i * 45) + 'ms'; }
+      else { card.style.animation = 'none'; card.style.opacity = ''; card.style.transform = 'none'; }
+      card.innerHTML = '<div class="fhead"><div class="num">' + (i + 1) + '</div><div><h2>' + esc(f.title) + '</h2><p>' + esc(f.what) +
+        '</p></div><div class="meta"><span class="tag">Session ' + f.session + '</span></div></div>';
+      var opts = el('div', 'opts');
+      f.options.concat([{id:'skip', label:'Skip', desc:'Don’t build this now.'}]).forEach(function(o){
+        var b = el('div', 'opt' + (picks[f.id] === o.id ? ' on' : '') + (o.id === 'skip' ? ' skip' : ''));
+        b.setAttribute('data-key', f.id + ':' + o.id);
+        b.setAttribute('role', 'radio'); b.setAttribute('tabindex', '0'); b.setAttribute('aria-checked', picks[f.id] === o.id ? 'true' : 'false');
+        b.innerHTML = (o.rec ? '<span class="tag blue rec">Recommended</span>' : '') + '<div class="lbl"><span class="radio"></span>' + esc(o.label) + '</div><div class="desc">' + esc(o.desc) + '</div>';
+        var choose = function(){ picks[f.id] = o.id; save(); renderAll(); };
+        b.addEventListener('click', choose);
+        b.addEventListener('keydown', function(e){ if(e.key === 'Enter' || e.key === ' '){ e.preventDefault(); choose(); } });
+        opts.appendChild(b);
+      });
+      card.appendChild(opts);
+      var ex = el('div', 'extras', '<span class="caps" style="color:var(--fg-3);margin-right:2px">Extras</span>');
+      f.extras.forEach(function(x){
+        var on = extras[f.id].indexOf(x.id) >= 0;
+        var chip = el('span', 'x' + (on ? ' on' : ''), '<span class="check">' + (on ? '✓' : '') + '</span>' + esc(x.label) + (x.desc ? ' <small>' + esc(x.desc) + '</small>' : ''));
+        chip.setAttribute('data-key', f.id + '+' + x.id);
+        chip.setAttribute('role', 'checkbox'); chip.setAttribute('tabindex', '0'); chip.setAttribute('aria-checked', on ? 'true' : 'false');
+        var toggle = function(){
+          var list = extras[f.id], k = list.indexOf(x.id);
+          if(k >= 0) list.splice(k, 1); else list.push(x.id);
+          save(); renderAll();
+        };
+        chip.addEventListener('click', toggle);
+        chip.addEventListener('keydown', function(e){ if(e.key === 'Enter' || e.key === ' '){ e.preventDefault(); toggle(); } });
+        ex.appendChild(chip);
+      });
+      card.appendChild(ex);
+      card.appendChild(el('div', 'builds', esc(f.builds)));
+      root.appendChild(card);
+    });
+  }
+
+  function chosen(f){ return f.options.filter(function(o){ return o.id === picks[f.id]; })[0]; }
+  function extraLabels(f){ return f.extras.filter(function(x){ return extras[f.id].indexOf(x.id) >= 0; }).map(function(x){ return x.label + (x.desc ? ' (' + x.desc + ')' : ''); }); }
+  function pickLine(f){
+    var o = chosen(f);
+    if(!o) return f.title + ': SKIPPED';
+    var ex = extraLabels(f);
+    return f.title + ': ' + o.label + ' — ' + o.desc + (ex.length ? ' Extras: ' + ex.join('; ') + '.' : '');
+  }
+  function picksText(sessionFilter){
+    return FEATURES.filter(function(f){ return !sessionFilter || f.session === sessionFilter; })
+      .map(function(f, i){ return '- ' + pickLine(f); }).join('\n');
+  }
+
+  var SESSIONS = [
+    {n:1, title:'Multi-agent core, live steering, rich chat', items:function(){
+      var t = [];
+      t.push({f:'teams', text:'Agent runs as first-class objects: many concurrent runs, each with its own workspace, scheduler and lanes'});
+      t.push({f:'teams', text:'Run APIs: list, stream, stop, budget (feeds the board/panes)'});
+      t.push({f:'steer', text:'Steering protocol: steer at next step, interrupt, queue, pinned rules, checkpoints'});
+      t.push({f:'chat', text:'Streaming Markdown + LaTeX renderer in chat, notes and documents'});
+      return t; }, est:'~1 full session'},
+    {n:2, title:'Skills, study mode, background agents', items:function(){
+      return [
+        {f:'skills', text:'Skill format, loader with load-on-demand, routing entry, import and export'},
+        {f:'study', text:'Study workspace engine: FSRS scheduler, card and quiz generation from documents, LaTeX notes'},
+        {f:'background', text:'Background runs, routines and triggers scheduler, unified Inbox, notifications'}]; }, est:'~1 full session'},
+    {n:3, title:'Adaptive workspace, mission control, orchestration', items:function(){
+      var t = [
+        {f:'adaptive', text:'Task classifier → workspace layout intents; safe panel spec (fixed native components)'},
+        {f:'mission', text:'Mission control data: per-run cost, files, approvals; replay from the task journal'}];
+      if(picks.teams === 'lead') t.push({f:'teams', text:'Lead + workers orchestration (split, delegate, merge)'});
+      if(extras.teams.indexOf('bestofn') >= 0) t.push({f:'teams', text:'Best-of-N runs with side-by-side comparison'});
+      return t; }, est:'~0.5–1 session'},
+    {n:4, title:'Desktop UI redesign for multi-agent use', items:function(){
+      return [
+        {f:null, text:'Rebuild sessions as Workspaces → Runs; board / panes / lead view'},
+        {f:null, text:'Steering composer, Inbox, Mission control, Study workspace, Skills library'},
+        {f:null, text:'Adaptive layouts with signature motion; light/dark; Reduce Motion'}]; }, est:'UI session (prompt below)'}
+  ];
+
+  function renderSessions(){
+    var root = document.getElementById('sessions'); root.innerHTML = '';
+    SESSIONS.forEach(function(s){
+      var box = el('div', 'sess');
+      var lis = s.items().map(function(it){
+        var off = it.f && picks[it.f] === 'skip';
+        return '<li class="' + (off ? 'off' : '') + '">' + esc(it.text) + '</li>';
+      }).join('');
+      box.innerHTML = '<span class="tag ' + (s.n === 4 ? 'purple' : 'blue') + ' caps">Session ' + s.n + '</span><h3>' + esc(s.title) + '</h3><ul>' + lis +
+        '</ul><div class="foot"><span class="tag">' + esc(s.est) + '</span></div>';
+      root.appendChild(box);
+    });
+  }
+
+  var COMMON_RULES = [
+    'Work alone (no subagents). Parallelize tool calls aggressively: reads, builds, tests and downloads in one message; long builds and the full suites in background shells while you keep coding.',
+    'Work in a git worktree (git worktree add ../ai-agent-<topic> -b feat/<topic> main). Never switch the main checkout’s branch. Before merging to main, merge the latest codex/desktop-reliability (all codex/desktop-* branches are its ancestors). Skip duplicates (git cherry); where both sides solved the same thing, keep the better design.',
+    'TDD for every task: failing test, minimal code, passing test, commit (conventional prefix + "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>").',
+    'Verify before claiming done, and show real output: poetry run pytest tests --ignore=tests/integration -q -p no:cacheprovider --no-cov (in the MAIN checkout, ~10 min, 0 failures), poetry run ruff check ., poetry run mypy agent_host, swift build --package-path ui, swift test --package-path ui (real failures say "recorded an issue"), scripts/start_latest_app.sh frontend --assemble-only.',
+    'Never launch the app without asking. Respect CLAUDE.md (security invariants, hexagonal rings, Theme-only UI, SF Symbols, light primary + dark, Reduce Motion). New agent tools need a routing entry in agent_host/system_prompt.py.',
+    'Ask the owner only real decisions, with AskUserQuestion. Finish by merging to main with the full suites green, and update CLAUDE.md, docs/shell-protocol.md (if the wire changes) and the session doc’s status.'
+  ];
+
+  function sessionPrompt(n){
+    var s = SESSIONS[n - 1];
+    var items = s.items().filter(function(it){ return !it.f || picks[it.f] !== 'skip'; }).map(function(it){ return '  - ' + it.text; }).join('\n');
+    return 'You are implementing Session ' + n + ' of the AI Agent power-features roadmap, alone, fast and to a very high quality bar.\n' +
+      'Project: /Users/muhammadabdullah/Developer/Personal AI Agent (macOS SwiftUI app in ui/, Python backend in agent_host/).\n\n' +
+      'Read first: CLAUDE.md; docs/superpowers/plans/2026-10-26-power-features-sessions.md (the Session ' + n + ' brief: scope, interfaces, tests, acceptance); ' +
+      'docs/superpowers/specs/2026-10-26-agent-environment-design.md (the VM, lanes and modes this builds on).\n\n' +
+      'Session ' + n + ': ' + s.title + '\nScope:\n' + (items || '  (everything in this session was skipped)') + '\n\n' +
+      'Owner’s picks for this session (binding):\n' + picksText(n) + '\n\n' +
+      'Rules:\n' + COMMON_RULES.map(function(r){ return '- ' + r; }).join('\n') + '\n\n' +
+      'Start by invoking superpowers:writing-plans to turn the brief + picks into a task-by-task plan in docs/superpowers/plans/, then execute it with superpowers:executing-plans.';
+  }
+
+  function uiPrompt(){
+    return [
+'You are redesigning the AI Agent macOS desktop app (SwiftUI/AppKit, ui/AIAgentUI) for extremely heavy multi-agent use, parallel work, everyday assistant work and studying — alone, fast, and to a very high quality bar.',
+'Project: /Users/muhammadabdullah/Developer/Personal AI Agent. Sessions 1–3 have shipped the engines (agent runs, steering, rich chat, skills, study, background agents, adaptive layouts, mission control); this session rebuilds the UI around them. If an engine you need is missing, build a thin stub behind the same API and note it.',
+'',
+'Read first: CLAUDE.md (especially Redesign ground rules: native SwiftUI/AppKit only — never web views; Theme tokens only; SF Symbols only; light primary, dark must work; every Preview in both themes plus Reduce Motion; state split AppState / ChatState / ConnectionState / UIThemeState), foundations/tokens.md, foundations/shared-rules.md, foundations/icons.md, docs/design/agent-environment/index.html (modes, lanes, VM), docs/design/power-features/index.html, and docs/superpowers/plans/2026-10-26-power-features-sessions.md.',
+'',
+'What to build (the new information architecture):',
+'1. Workspaces → Runs instead of a flat chat list. Sidebar: Inbox (everything that needs me), Workspaces (projects/courses), each holding many agent Runs and their history; Skills; Study; Settings. A Run is an agent working on one task, with its own timeline, terminal, files, receipt and cost.',
+'2. The multi-agent view chosen by the owner (see picks) as the primary canvas for a workspace, with ⌘1…⌘9 to jump between runs, a "new run" sheet (task, skills, budget, mode), and smooth live updates for 8+ concurrent streaming runs at 60 fps (no full-list re-renders; per-run observable state).',
+'3. Live steering composer per run: steer at next step (Return), interrupt (⌘.), queue (⌥Return), pinned rules chip row, voice (hold fn), and the plan as an editable checklist when the run has one. Corrections appear as blue "You" nodes in the timeline.',
+'4. Chat renders streaming Markdown + LaTeX natively (inline and display math, tables, code blocks with highlight/Copy/Run, diagrams if picked), selectable text, no flicker while streaming.',
+'5. Adaptive workspace: the run’s layout morphs by task type (code: diff + terminal; research: sources; study: notes + flashcards + PDF; data: table/chart panels; computer use: live screen) with matched-geometry transitions, Pin and Undo layout, and Reduce Motion fallbacks (cross-fade).',
+'6. Mission control: every run’s step, tokens/cost, files touched, approvals waiting; replay scrubber; spend limits. Inbox merges questions, approvals and finished results across runs.',
+'7. Study workspace usable side by side with running agents: LaTeX notes, due flashcards (FSRS), quizzes from PDFs with page links, tutor chat.',
+'8. Skills library: browse, enable per workspace, create/import, see when a skill was used.',
+'9. Access mode pill (Read Only / Edit Approved Files / Full Access) and lane status always visible; Full Access shown in red.',
+'',
+'Motion and feel: Apple-quality springs (response 0.35–0.45, damping 0.8–0.9) for layout, 0.18 s ease-out for state chips, staggered list inserts, no motion longer than 0.5 s, everything interruptible. Keyboard-first: ⌘K palette over runs, skills, files and commands.',
+'',
+'Process:',
+'1. Audit the current UI (ui/AIAgentUI/Views, Window, State, Navigation) and the Session 1–3 APIs. List what you will reuse, replace and delete.',
+'2. Make a small local prototype site (docs/design/desktop-redesign/index.html, served on localhost) with 2–3 clearly different layout options for: the workspace canvas, the run card/pane, the steering composer and the study workspace. Ask the owner to choose with AskUserQuestion (options must say plainly what each is).',
+'3. Write the plan with superpowers:writing-plans, then build natively with TDD: model/view-model tests for every state machine (run lifecycle, steering, layout intents, inbox), snapshot/preview coverage in light, dark and Reduce Motion.',
+'4. Performance gate: a test fixture streaming 8 runs at 20 tokens/s each must keep the main thread under budget (measure with signposts in a test).',
+'',
+'Rules:',
+COMMON_RULES.map(function(r){ return '- ' + r; }).join('\n'),
+'- Build/test the UI with swift build --package-path ui and swift test --package-path ui; never xcodebuild test.',
+'',
+'Owner’s feature picks (binding for what the UI must expose):',
+picksText(0)
+    ].join('\n');
+  }
+
+  function renderPrompts(){
+    var root = document.getElementById('promptList'); root.innerHTML = '';
+    [1, 2, 3, 4].forEach(function(n){
+      var text = n === 4 ? uiPrompt() : sessionPrompt(n);
+      var d = el('details', 'prompt');
+      if(n === 4) d.open = true;
+      d.innerHTML = '<summary><span class="tag ' + (n === 4 ? 'purple' : 'blue') + ' caps">Session ' + n + '</span>' + esc(SESSIONS[n - 1].title) +
+        '<span style="margin-left:auto"></span></summary><pre></pre>';
+      d.querySelector('pre').textContent = text;
+      var btn = el('button', 'btn' + (n === 4 ? ' primary' : ''), 'Copy prompt');
+      btn.type = 'button';
+      btn.addEventListener('click', function(e){ e.preventDefault(); copy(text, 'Session ' + n + ' prompt copied'); });
+      d.querySelector('summary').appendChild(btn);
+      root.appendChild(d);
+    });
+  }
+
+  function renderCount(){
+    var on = FEATURES.filter(function(f){ return picks[f.id] !== 'skip'; }).length;
+    var ex = FEATURES.reduce(function(a, f){ return a + extras[f.id].length; }, 0);
+    document.getElementById('count').textContent = on + ' of 8 features · ' + ex + ' extra' + (ex === 1 ? '' : 's');
+  }
+
+  var firstRender = true;
+  function renderAll(){
+    var active = document.activeElement && document.activeElement.getAttribute && document.activeElement.getAttribute('data-key');
+    renderFeatures(); renderSessions(); renderPrompts(); renderCount();
+    firstRender = false;
+    if(active){ var again = document.querySelector('[data-key="' + active + '"]'); if(again) again.focus({preventScroll:true}); }
+  }
+
+  var toastTimer;
+  function toast(msg){
+    var t = document.getElementById('toast'); t.textContent = msg; t.classList.add('show');
+    clearTimeout(toastTimer); toastTimer = setTimeout(function(){ t.classList.remove('show'); }, 1600);
+  }
+  function copy(text, msg){
+    var done = function(){ toast(msg || 'Copied'); };
+    if(navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(text).then(done, function(){ fallback(text); done(); });
+    } else { fallback(text); done(); }
+  }
+  function fallback(text){
+    var ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select(); try{ document.execCommand('copy'); }catch(e){} document.body.removeChild(ta);
+  }
+
+  document.getElementById('copyPicks').addEventListener('click', function(){
+    copy('# Power features — my picks\n' + picksText(0), 'Your picks are copied — paste them to Claude');
+  });
+  document.getElementById('reset').addEventListener('click', function(){ defaults(); save(); renderAll(); toast('Reset to recommended'); });
+
+  var rootEl = document.documentElement, themeBtn = document.getElementById('theme');
+  function sys(){ return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'; }
+  function cur(){ return rootEl.getAttribute('data-theme') || sys(); }
+  function label(){ themeBtn.textContent = cur() === 'dark' ? 'Light Mode' : 'Dark Mode'; }
+  try{ var st = localStorage.getItem('pf-theme'); if(st) rootEl.setAttribute('data-theme', st); }catch(e){}
+  themeBtn.addEventListener('click', function(){ var n = cur() === 'dark' ? 'light' : 'dark'; rootEl.setAttribute('data-theme', n); try{ localStorage.setItem('pf-theme', n); }catch(e){} label(); });
+  label();
+
+  load();
+  renderAll();
+})();
+</script>
+</body>
+</html>
