@@ -50,16 +50,20 @@ private struct DesktopViewportGeometryProbe: NSViewRepresentable {
 
     final class ProbeView: NSView {
         private var lastGeometry = ""
+        private var reportsRemaining = 64
+        private let diagnosticsEnabled = ProcessInfo.processInfo.environment[
+            "AI_AGENT_LAYOUT_DIAGNOSTICS"] == "1"
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func layout() { super.layout(); report() }
         override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); report() }
         func report() {
-            guard let window else { return }
+            guard diagnosticsEnabled, reportsRemaining > 0, let window else { return }
             let geometry = "viewport=\(NSStringFromRect(convert(bounds, to: nil))) "
                 + "host=\(NSStringFromRect(window.contentView?.bounds ?? .zero)) "
                 + "contentLayout=\(NSStringFromRect(window.contentLayoutRect))"
             guard geometry != lastGeometry else { return }
             lastGeometry = geometry
+            reportsRemaining -= 1
             NSLog("DesktopGeometry %@", geometry)
         }
     }
