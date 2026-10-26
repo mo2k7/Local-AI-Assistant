@@ -449,3 +449,73 @@ async def test_prompt_admission_is_global_per_client_and_precedes_database_await
         await asyncio.gather(*tracked, return_exceptions=True)
     await asyncio.sleep(0)
     assert infra._prompt_admissions == {}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("disconnect,suppress", [(False, False), (False, True), (True, False)])
+async def test_stop_during_prompt_database_preparation_never_starts_model(disconnect, suppress) -> None:
+    from types import SimpleNamespace
+    from agent_host.contracts.types.domain import MemoryMode
+    from tests.unit.test_cu_live_ipc import Client, Model, make
+
+    infra, _, _, client = make(Model([]))
+    entered, release = asyncio.Event(), asyncio.Event()
+    started, terminals = [], []
+
+    async def lookup(**kwargs):
+        entered.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            if not suppress:
+                raise
+            await release.wait()
+        return SimpleNamespace(memory_mode=MemoryMode.ON)
+
+    async def process(*args):
+        started.append(True)
+
+    async def terminal(**kwargs):
+        terminals.append(kwargs["request_id"])
+
+    infra._runtime = SimpleNamespace(
+        extract_correlation_id=lambda _: "correlation", run_blocking_with_timeout=lookup,
+        track_prompt_task=lambda *args, **kwargs: None,
+        cancel_requests_for_client=lambda _: 0,
+    )
+    infra._memory_manager = SimpleNamespace(get_session=lambda _: None)
+    infra._orchestrator = SimpleNamespace(process_prompt=process)
+    infra._ipc_bridge = SimpleNamespace(send_request_error=terminal)
+    request = SimpleNamespace(id="preparing", method="prompt", params={
+        "prompt": "hello", "session_id": "session-control-test",
+    })
+    preparing = asyncio.create_task(infra.handle_prompt(request, client))
+    await entered.wait()
+    try:
+        # Both clients must lose duplicate-ID admission while DB preparation is
+        # held; neither can replace its ownership or create a second DB job.
+        for duplicate_client in (client, Client("stranger")):
+            await asyncio.wait_for(infra.handle_prompt(request, duplicate_client), .1)
+            assert "already in progress" in duplicate_client.sent[-1]["error"]["message"]
+            assert infra._preparing_prompts["preparing"] == (client.address, preparing)
+        if disconnect:
+            await infra.handle_client_disconnect(client)
+        else:
+            await infra.handle_cancel(SimpleNamespace(id="cancel", params={
+                "request_id": "preparing",
+            }), client)
+            assert terminals == ["preparing"]
+            await infra.handle_cancel(SimpleNamespace(id="cancel-again", params={
+                "request_id": "preparing",
+            }), client)
+            assert terminals == ["preparing"]
+        release.set()
+        await asyncio.gather(preparing, return_exceptions=True)
+        await asyncio.sleep(0)
+        assert started == []
+        assert infra._prompt_admissions == {}
+        assert infra._preparing_prompts == {}
+    finally:
+        release.set()
+        preparing.cancel()
+        await asyncio.gather(preparing, return_exceptions=True)

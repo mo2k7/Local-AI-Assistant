@@ -177,6 +177,7 @@ class InfrastructureHandlers:
         # orchestrator's cancellation handler. The host owns that terminal reply.
         self._started_prompt_tasks: set[asyncio.Task[Any]] = set()
         self._prompt_admissions: dict[str, int] = {}
+        self._preparing_prompts: dict[str, tuple[str, asyncio.Task[Any]]] = {}
         self._cancelled_prompt_requests = cancelled_prompt_requests
         self._client_prompt_index = client_prompt_index
         self._pending_tool_confirmations = pending_tool_confirmations
@@ -262,7 +263,14 @@ class InfrastructureHandlers:
         )
         admitted = False
         transferred = False
+        preparing_task = asyncio.current_task()
         try:
+            if (request_id in self._preparing_prompts
+                    or (request_id in self._active_prompt_tasks
+                        and not self._active_prompt_tasks[request_id].done())):
+                await client.send(ErrorMessage.invalid_request(
+                    request_id, "A request with this id is already in progress").to_bytes())
+                return
             count = self._prompt_admissions.get(client.address, 0)
             if (count >= self.MAX_CLIENT_PROMPTS
                     or sum(self._prompt_admissions.values()) >= self.MAX_ACTIVE_PROMPTS):
@@ -272,6 +280,8 @@ class InfrastructureHandlers:
             # Claim before the first await, including preparation and DB work.
             self._prompt_admissions[client.address] = count + 1
             admitted = True
+            if preparing_task is not None:
+                self._preparing_prompts[request_id] = (client.address, preparing_task)
             prompt_raw = request.params.get("prompt")
             model = request.params.get("model")
             raw_session_id = request.params.get("session_id")
@@ -589,6 +599,11 @@ class InfrastructureHandlers:
                 )
                 return
 
+            # Stop/disconnect can win during DB/NLP preparation. Even a
+            # dependency that suppressed cancellation cannot start tools later.
+            if (preparing_task is None or preparing_task.cancelling()
+                    or self._preparing_prompts.get(request_id) != (client.address, preparing_task)):
+                return
             task_start_gate = asyncio.Event()
             orchestrator = self._orchestrator
             ipc_bridge = self._ipc_bridge
@@ -665,8 +680,11 @@ class InfrastructureHandlers:
             # The done callback owns admission through actual final cleanup.
             task.add_done_callback(lambda _: self._release_prompt_admission(client.address))
             transferred = True
+            self._preparing_prompts.pop(request_id, None)
             task_start_gate.set()
         finally:
+            if self._preparing_prompts.get(request_id) == (client.address, preparing_task):
+                self._preparing_prompts.pop(request_id, None)
             if admitted and not transferred:
                 self._release_prompt_admission(client.address)
             reset_request_context(context_tokens)
@@ -683,7 +701,20 @@ class InfrastructureHandlers:
         cancelled_request_ids: list[str] = []
         unstarted_request_ids: list[str] = []
 
+        preparations = getattr(self, "_preparing_prompts", {})
+
         def _cancel_request(request_id: str) -> None:
+            preparation = preparations.get(request_id)
+            if preparation is not None and preparation[0] == client.address:
+                # Keep the ID reserved until preparation finishes, including a
+                # dependency suppressing cancellation. Task cancellation marks the
+                # first Stop synchronously, preventing duplicate terminal replies.
+                task = preparation[1]
+                if not task.done() and not task.cancelling():
+                    task.cancel()
+                    cancelled_request_ids.append(request_id)
+                    unstarted_request_ids.append(request_id)
+                return
             task = self._active_prompt_tasks.get(request_id)
             if task and not task.done():
                 self._runtime._mark_cancelled(request_id)
@@ -702,8 +733,10 @@ class InfrastructureHandlers:
                 task.cancel()
                 cancelled_request_ids.append(request_id)
 
+        owned_requests = set(self._client_prompt_index.get(client.address, set()))
+        owned_requests.update(request_id for request_id, (owner, _) in preparations.items()
+                              if owner == client.address)
         if isinstance(target_request_id, str) and target_request_id:
-            owned_requests = self._client_prompt_index.get(client.address, set())
             if target_request_id not in owned_requests:
                 await client.send(
                     ErrorMessage.invalid_request(
@@ -715,7 +748,7 @@ class InfrastructureHandlers:
                 return
             _cancel_request(target_request_id)
         else:
-            for request_id in list(self._client_prompt_index.get(client.address, set())):
+            for request_id in owned_requests:
                 _cancel_request(request_id)
 
         if not cancelled_request_ids:
@@ -734,6 +767,9 @@ class InfrastructureHandlers:
                 client=client, request_id=request_id, code=-32800,
                 message="Request cancelled by user",
             )
+            release = getattr(self._ipc_bridge, "release_request_state", None)
+            if callable(release):
+                await release(request_id)
 
         result = ResultMessage.create(
             request.id,
@@ -1681,6 +1717,13 @@ class InfrastructureHandlers:
             self._stop_computer_use(client_address=address, disconnected=True)
         else:
             self._deny_task_approvals(address)
+        preparations = getattr(self, "_preparing_prompts", {})
+        preparation_tasks = []
+        for request_id, (owner, task) in list(preparations.items()):
+            if owner == address:
+                preparations.pop(request_id, None)
+                task.cancel()
+                preparation_tasks.append(task)
         session_tasks = [task for task, owner in self._computer_start_tasks.items()
                          if owner == address]
         for session_task in session_tasks:
@@ -1704,8 +1747,8 @@ class InfrastructureHandlers:
                 if not future.done():
                     future.cancel()
         self._device_registry.pop(disconnected_client.address, None)
-        if session_tasks:
-            await asyncio.gather(*session_tasks, return_exceptions=True)
+        if session_tasks or preparation_tasks:
+            await asyncio.gather(*session_tasks, *preparation_tasks, return_exceptions=True)
         for session_task in session_tasks:
             self._computer_start_tasks.pop(session_task, None)
         if cancelled > 0:
