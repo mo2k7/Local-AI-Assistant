@@ -9,6 +9,7 @@ come back in input order; one failure never cancels the others.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import posixpath
 import time
 from collections.abc import Awaitable, Callable, Sequence
@@ -180,6 +181,7 @@ Job = tuple[ToolInvocation, Callable[[], Awaitable[Any]]]
 class _Pending:
     index: int
     inv: ToolInvocation
+    lock_id: str
     factory: Callable[[], Awaitable[Any]]
     queued_at: float
     reported_wait: bool = field(default=False)
@@ -205,9 +207,18 @@ class ToolScheduler:
         self._clock = clock
         self._per_host_limit = per_host_limit
         self._aging = aging
+        self._run_ids = itertools.count(1)
+        self._in_use = 0.0
+        self._hosts: dict[str, int] = {}
+        self._public_lock_ids: dict[str, str] = {}
+        self._changed = asyncio.Event()
 
     async def run(self, jobs: Sequence[Job], *, on_event: EventSink | None = None,
                   ) -> list[ScheduledResult]:
+        call_ids = [inv.call_id for inv, _ in jobs]
+        if len(set(call_ids)) != len(call_ids):
+            raise ValueError("Duplicate invocation IDs within one scheduler run")
+        run_id = next(self._run_ids)
         emit = on_event or (lambda _c, _s, _d: None)
         now = self._clock()
         results: list[ScheduledResult | None] = [None] * len(jobs)
@@ -221,22 +232,28 @@ class ToolScheduler:
                 continue
             if inv.dedupe_key:
                 leaders[inv.dedupe_key] = index
-            pending.append(_Pending(index, inv, factory, now))
+            pending.append(_Pending(index, inv, f"{run_id}:{inv.call_id}", factory, now))
             emit(inv.call_id, "queued", {"kind": inv.kind.value})
         running: dict[asyncio.Task[Any], _Pending] = {}
         started: dict[int, float] = {}
-        in_use = 0.0
-        hosts: dict[str, int] = {}
 
-        def finish(item: _Pending, task: asyncio.Task[Any]) -> None:
-            nonlocal in_use
-            ran = self._clock() - started[item.index]
-            waited = started[item.index] - item.queued_at
-            in_use -= SLOT_WEIGHTS[item.inv.kind]
-            self.locks.release(item.inv.call_id)
+        def release(item: _Pending) -> None:
+            self._in_use -= SLOT_WEIGHTS[item.inv.kind]
+            self.locks.release(item.lock_id)
+            self._public_lock_ids.pop(item.lock_id, None)
             for claim in item.inv.claims:
                 if claim.kind is ClaimKind.HOST:
-                    hosts[claim.key] -= 1
+                    remaining = self._hosts[claim.key] - 1
+                    if remaining:
+                        self._hosts[claim.key] = remaining
+                    else:
+                        self._hosts.pop(claim.key)
+            self._changed.set()
+
+        def finish(item: _Pending, task: asyncio.Task[Any]) -> None:
+            ran = self._clock() - started[item.index]
+            waited = started[item.index] - item.queued_at
+            release(item)
             error: BaseException | None = (
                 asyncio.CancelledError() if task.cancelled() else task.exception())
             value = None if error is not None else task.result()
@@ -254,6 +271,7 @@ class ToolScheduler:
 
         try:
             while pending or running:
+                self._changed.clear()
                 if self._sampler is not None:
                     change = self.governor.observe(self._sampler(), waiting=bool(pending))
                     if change is not None:
@@ -267,37 +285,63 @@ class ToolScheduler:
                     p.index))
                 for item in list(pending):
                     weight = SLOT_WEIGHTS[item.inv.kind]
-                    if not self.governor.fits(in_use, weight, owner=item.inv.owner):
+                    if not self.governor.fits(self._in_use, weight, owner=item.inv.owner):
                         continue
-                    if any(hosts.get(c.key, 0) >= self._per_host_limit
+                    if any(self._hosts.get(c.key, 0) >= self._per_host_limit
                            for c in item.inv.claims if c.kind is ClaimKind.HOST):
                         continue
-                    if not self.locks.try_acquire(item.inv.call_id, item.inv.claims):
+                    if not self.locks.try_acquire(item.lock_id, item.inv.claims):
                         if not item.reported_wait:
                             item.reported_wait = True
                             emit(item.inv.call_id, "waiting_lock",
-                                 {"blocked_by": self.locks.blockers(item.inv.claims)})
+                                 {"blocked_by": [self._public_lock_ids.get(owner, owner)
+                                                 for owner in self.locks.blockers(item.inv.claims)]})
                         continue
+                    self._public_lock_ids[item.lock_id] = item.inv.call_id
                     for claim in item.inv.claims:
                         if claim.kind is ClaimKind.HOST:
-                            hosts[claim.key] = hosts.get(claim.key, 0) + 1
-                    in_use += weight
+                            self._hosts[claim.key] = self._hosts.get(claim.key, 0) + 1
+                    self._in_use += weight
                     pending.remove(item)
                     started[item.index] = self._clock()
-                    running[asyncio.ensure_future(item.factory())] = item
+                    try:
+                        task = asyncio.ensure_future(item.factory())
+                    except BaseException:
+                        release(item)
+                        raise
+                    running[task] = item
                     emit(item.inv.call_id, "running", {"limit": self.governor.limit})
-                if not running:
+                if not running and self._in_use <= 0 and not self.locks.holders:
                     raise RuntimeError("scheduler stalled with nothing running")
-                done, _ = await asyncio.wait(
-                    running, timeout=self.governor.config.raise_interval_s,
-                    return_when=asyncio.FIRST_COMPLETED)
+                # Another run may own every resource this batch needs. Its
+                # release wakes us without polling or claiming its tasks.
+                changed = asyncio.create_task(self._changed.wait())
+                try:
+                    done, _ = await asyncio.wait(
+                        [*running, changed], timeout=self.governor.config.raise_interval_s,
+                        return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    changed.cancel()
+                    await asyncio.gather(changed, return_exceptions=True)
+                done.discard(changed)
                 for task in done:
                     finish(running.pop(task), task)
+                if done:
+                    # Give already-waiting runs a turn before this batch refills
+                    # all shared slots; per-batch cost/aging ordering stays intact.
+                    await asyncio.sleep(0)
         except BaseException:
             for task in running:
                 task.cancel()
-            await asyncio.gather(*running, return_exceptions=True)
+            cleanup = asyncio.gather(*running, return_exceptions=True)
+            while True:
+                try:
+                    await asyncio.shield(cleanup)
+                    break
+                except asyncio.CancelledError:
+                    if cleanup.cancelled():
+                        raise
             for item in running.values():
-                self.locks.release(item.inv.call_id)
+                release(item)
             raise
         return [r for r in results if r is not None]
