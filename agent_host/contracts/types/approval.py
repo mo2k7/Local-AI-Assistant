@@ -7,8 +7,12 @@ than an explicit, valid owner answer is ``"deny"``.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+import asyncio
+import contextvars
+from contextlib import contextmanager
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
+from agent_host.contracts.ports.clock import Clock
 from typing import Final, Literal, get_args
 
 Risk = Literal["low", "medium", "high"]
@@ -146,3 +150,34 @@ class ApprovalOutcome:
 # P2's receipt hook. It also gets the request, because a receipt row needs the card's risk and
 # host-built title (requested by P2).
 ApprovalOutcomeSink = Callable[[ApprovalOutcome, ApprovalRequest], None]
+
+
+_APPROVAL_WAIT_BUDGET: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar(
+    "approval_wait_budget", default=None,
+)
+
+
+@contextmanager
+def approval_wait_budget() -> Iterator[None]:
+    """M5: a shared 15-minute wait budget, scoped to exactly one prompt context."""
+    token = _APPROVAL_WAIT_BUDGET.set([900_000])
+    try:
+        yield
+    finally:
+        _APPROVAL_WAIT_BUDGET.reset(token)
+
+
+def current_approval_wait_budget() -> list[int] | None:
+    return _APPROVAL_WAIT_BUDGET.get()
+
+
+class ApprovalFuture(asyncio.Future[bool]):
+    """Pending answer with a host-owned deadline, checked again by the IPC handler."""
+    def __init__(self, *, clock: Clock, deadline_ms: int) -> None:
+        super().__init__()
+        self._approval_clock = clock
+        self._approval_deadline_ms = deadline_ms
+
+    @property
+    def approval_expired(self) -> bool:
+        return self._approval_clock.monotonic_ms() >= self._approval_deadline_ms

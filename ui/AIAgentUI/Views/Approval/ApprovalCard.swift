@@ -90,7 +90,7 @@ enum ApprovalCardCopy {
     static let timeoutNote = "You didn’t answer in time, so it was denied. Nothing ran."
     // Decision: Always Allow rules live in Settings › Without Asking (CLAUDE.md Redesign rule 4).
     static let editInSettings = "Edit in Settings › Without Asking"
-    // STUB(T05): no host deadline yet, so no countdown; this line stands in — BACKEND.md R1.
+    // STUB(T05): feature advertisement awaits verified bridge deadline ownership — BACKEND.md R1.
     static let noDeadline = "Denies itself if you don’t answer"
 
     static func alwaysNote(viaOwnerAuth: Bool) -> String {
@@ -168,6 +168,7 @@ struct ApprovalCardPresentation: Equatable {
     var state: State = .pending
     /// `requiresOwnerAuth || risk == .high` (C1).
     var needsOwnerAuth: Bool
+    var deniedByHost = false
     var deniedByAuthFailure = false
     var viaOwnerAuth = false
     var waited: TimeInterval?
@@ -310,7 +311,7 @@ struct ApprovalCardPresentation: Equatable {
         case nil: return ApprovalCardCopy.waiting
         case .allowOnce?: return ApprovalCardCopy.approvedOnce
         case .alwaysAllow?: return ApprovalCardCopy.alwaysAllowed
-        case .deny?: return deniedByAuthFailure ? ApprovalCardCopy.denied : ApprovalCardCopy.deniedByYou
+        case .deny?: return deniedByHost ? "Denied by host" : (deniedByAuthFailure ? ApprovalCardCopy.denied : ApprovalCardCopy.deniedByYou)
         case .timedOut?: return ApprovalCardCopy.deniedTimeout
         }
     }
@@ -320,7 +321,7 @@ struct ApprovalCardPresentation: Equatable {
         case nil: return ""
         case .allowOnce?: return (viaOwnerAuth ? ApprovalCardCopy.onceAuthPrefix : "") + ApprovalCardCopy.onceNote
         case .alwaysAllow?: return ApprovalCardCopy.alwaysNote(viaOwnerAuth: viaOwnerAuth)
-        case .deny?: return deniedByAuthFailure ? ApprovalCardCopy.authFailedNote : ApprovalCardCopy.denyNote
+        case .deny?: return deniedByHost ? "The host denied this action. Nothing ran." : (deniedByAuthFailure ? ApprovalCardCopy.authFailedNote : ApprovalCardCopy.denyNote)
         case .timedOut?: return ApprovalCardCopy.timeoutNote
         }
     }
@@ -992,6 +993,7 @@ extension ApprovalCardPresentation {
         case .answered, .resolvedByHost: state = .resolved(model.resolvedDecision ?? .deny)
         }
         self.init(request: model.approvalRequest, state: state, needsOwnerAuth: model.needsOwnerAuth)
+        if case .resolvedByHost(.deny) = model.phase { deniedByHost = true }
         deniedByAuthFailure = model.deniedByAuthFailure
         viaOwnerAuth = model.answeredWithOwnerAuth
         errorMessage = model.errorMessage

@@ -48,6 +48,10 @@ final class RunEventRouter {
     /// One run event → the surface that shows it. Internal for tests.
     func handle(_ event: RunEvent) {
         switch event {
+        case .approvalAnswered:
+            // The shared card model already records the owner's optimistic answer after
+            // its RPC settles. It must not be relabelled as a host-confirmed resolution.
+            break
         case .approvalResolved(let approvalID, let decision):
             registry.hostResolved(approvalID, decision)
         case .planProposed(let planID):

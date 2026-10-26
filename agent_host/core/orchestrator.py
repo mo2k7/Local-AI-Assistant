@@ -20,7 +20,9 @@ from google.genai import types
 
 from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.computer_scope import ComputerTaskRequest
-from agent_host.contracts.types.approval import ApprovalRequester, PermissionClass, grant_key
+from agent_host.contracts.types.approval import (
+    ApprovalRequester, PermissionClass, grant_key, approval_wait_budget,
+)
 from agent_host.core.reliability import exempt_from_prompt_timeout
 from agent_host.core.parallel_tools import (
     all_tool_calls as _all_tool_calls,
@@ -648,6 +650,8 @@ class PromptOrchestrator:
         from agent_host.contracts.types.usage import bind_usage_sink, reset_usage_sink
         usage_meter = UsageMeter(key=request_id, mode=execution_mode.value, deep_think=deep_think)
         usage_token = bind_usage_sink(usage_meter)
+        approval_budget_context = approval_wait_budget()
+        approval_budget_context.__enter__()
 
         def _final_result(content: str, tool_calls: list[dict[str, Any]] | None = None) -> bytes:
             return ResultMessage.create(request_id, content, tool_calls,
@@ -3003,5 +3007,6 @@ class PromptOrchestrator:
             except Exception:
                 logger.warning("Memory request cleanup failed: request_id=%s", request_id)
             usage_meter.freeze()
+            approval_budget_context.__exit__(None, None, None)
             reset_usage_sink(usage_token)
             reset_request_context(context_tokens)

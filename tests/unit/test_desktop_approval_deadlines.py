@@ -16,6 +16,14 @@ class Bridge:
         self.connected = True
         self.order = []
 
+    def bind_request_sender(self, *, client, request_id, require_in_flight, delivery_valid):
+        async def send(payload):
+            if not delivery_valid():
+                return False
+            return await self.send_request_message(client=client, request_id=request_id,
+                require_in_flight=require_in_flight, payload=payload)
+        return send
+
     async def send_request_message(self, **kwargs):
         self.cards.append(json.loads(kwargs['payload']))
         self.order.append('card')
@@ -186,3 +194,158 @@ async def test_async_audit_is_awaited_before_resolution_and_owner_answer_returns
     release.set()
     assert await task == 'once'
     assert bridge.order == ['card', 'audit', 'event']
+
+
+def test_documented_resolution_matches_real_envelope():
+    from agent_host.contracts.types.ipc_messages import SystemMessage
+    from tests.unit.test_redesign_protocol_doc import doc_examples
+    payload = {'approval_id': 'approval-123', 'decision': 'timedOut', 'via': 'host',
+               'at_ms': 1793000120000}
+    assert doc_examples()['approval.resolved'] == json.loads(SystemMessage.task_event(
+        'req-42', domain='approval', action='resolved', payload=payload, task_seq=2).to_json())
+
+
+@pytest.mark.asyncio
+async def test_budget_shared_across_requesters_in_one_prompt():
+    from agent_host.contracts.types.approval import approval_wait_budget
+    class Clock:
+        now = 0
+        def monotonic_ms(self): return self.now
+        def wall_ms(self): return self.now + 1000
+    clock = Clock()
+    class Slow(Bridge):
+        async def send_request_message(self, **kwargs):
+            await super().send_request_message(**kwargs)
+            clock.now += 600_000
+            return True
+    bridge = Slow()
+    p = IPCApprovalPort(bridge, {}, {}, timeout_s=600, clock=clock)
+    with approval_wait_budget():
+        for _ in range(3):
+            assert await p.requester(client=Client(), request_id='r')(request()) == 'timeout'
+    assert len(bridge.cards) == 2
+    assert bridge.cards[1]['tool']['arguments']['timeout_ms'] == 300_000
+
+
+@pytest.mark.asyncio
+async def test_allow_future_completed_after_deadline_never_approves():
+    class Clock:
+        now = 0
+        def monotonic_ms(self): return self.now
+        def wall_ms(self): return 1000 + self.now
+    clock = Clock()
+    pending, responses = {}, {}
+    class Late(Bridge):
+        async def send_request_message(self, **kwargs):
+            await super().send_request_message(**kwargs)
+            approval_id, (_, future) = next(iter(pending.items()))
+            clock.now = 101
+            responses[approval_id] = ('once', False)
+            future.set_result(True)
+            return True
+    bridge = Late()
+    p = IPCApprovalPort(bridge, pending, responses, timeout_s=.1, clock=clock)
+    assert await p.requester(client=Client(), request_id='r')(request()) == 'timeout'
+    assert bridge.events[0]['payload']['decision'] == 'timedOut'
+
+
+@pytest.mark.asyncio
+async def test_stalled_delivery_retires_card_without_awaiting_resistant_sender():
+    blocked = asyncio.Event()
+    exited = asyncio.Event()
+    pending = {}
+    class Resistant(Bridge):
+        async def send_request_message(self, **kwargs):
+            try:
+                await blocked.wait()
+            except asyncio.CancelledError:
+                await blocked.wait()  # represents committed storage lifetime
+            exited.set()
+            return True
+    bridge = Resistant()
+    p = IPCApprovalPort(bridge, pending, {}, timeout_s=.02)
+    task = asyncio.create_task(p.requester(client=Client(), request_id='r')(request()))
+    done, _ = await asyncio.wait({task}, timeout=.15)
+    try:
+        assert task in done, 'Card deadline must not await resistant storage delivery'
+        assert await task == 'timeout'
+        assert pending == {}
+    finally:
+        blocked.set()
+        await asyncio.gather(task, return_exceptions=True)
+        await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_resolution_emission_also_has_independent_deadline():
+    blocked = asyncio.Event()
+    pending = {}
+    class Resistant(Bridge):
+        async def send_request_message(self, **kwargs):
+            try:
+                await blocked.wait()
+            except asyncio.CancelledError:
+                await blocked.wait()
+            return False
+        async def send_task_event(self, **kwargs):
+            try:
+                await blocked.wait()
+            except asyncio.CancelledError:
+                await blocked.wait()
+    bridge = Resistant()
+    p = IPCApprovalPort(bridge, pending, {}, timeout_s=.02)
+    task = asyncio.create_task(p.requester(client=Client(), request_id='r')(request()))
+    done, _ = await asyncio.wait({task}, timeout=.15)
+    try:
+        assert task in done, 'Resolution must not wait indefinitely behind delivery durability'
+        assert await task == 'timeout' and pending == {}
+    finally:
+        blocked.set()
+        await asyncio.gather(task, return_exceptions=True)
+        await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_real_bridge_blocked_outbox_cannot_extend_card_or_send_late():
+    import threading
+    from agent_host.core.reliability import OutboundMessageQueue
+    from agent_host.core.services.ipc_bridge import IPCBridge
+    entered, release = threading.Event(), threading.Event()
+    sent = []
+    class Journal:
+        def load(self): return ()
+        def save(self, entries):
+            if entries:
+                entered.set()
+                assert release.wait(2), 'Test must release its blocked durability worker'
+    class RealClient:
+        address = 'deadline-client'
+        async def send(self, payload): sent.append(json.loads(payload))
+    pending, active = {}, {}
+    outbox = OutboundMessageQueue(Journal())
+    bridge = IPCBridge(server=None, active_tasks=active, cancelled_requests=set(), outbox=outbox)
+    port = IPCApprovalPort(bridge, pending, {}, timeout_s=.02)
+    async def run():
+        active['r'] = asyncio.current_task()
+        return await port.requester(client=RealClient(), request_id='r')(request())
+    task = asyncio.create_task(run())
+    try:
+        for _ in range(100):
+            if entered.is_set():
+                break
+            await asyncio.sleep(.001)
+        assert entered.is_set()
+        done, _ = await asyncio.wait({task}, timeout=.2)
+        assert task in done, 'Card and resolution must retire before durability resumes'
+        assert await task == 'timeout'
+        assert not release.is_set() and pending == {} and sent == []
+        assert len(port._deliveries) <= 2
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*tuple(port._deliveries), return_exceptions=True), 1)
+        await bridge.release_request_state('r')
+        await asyncio.sleep(0)
+        assert sent == [] and not outbox._pending and not outbox._sequences
+        assert not port._deliveries
+    finally:
+        release.set()
+        await asyncio.gather(task, *tuple(port._deliveries), return_exceptions=True)

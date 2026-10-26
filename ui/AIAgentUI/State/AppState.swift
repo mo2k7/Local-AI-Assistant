@@ -983,6 +983,7 @@ final class AppState: ObservableObject {
     private func setupIPCCallbacks() {
         ipcClient.onStatusChange = { [weak self] status, detail in
             guard let self else { return }
+            if case .thinking = status { ChatState.shared.lastResultUsage = nil }
             self.runEventStream?.ingest(.status(status))
             let resolvedDetail = self.effectiveStatusDetail(for: status, detail: detail)
             if self.status != status {
@@ -1015,12 +1016,18 @@ final class AppState: ObservableObject {
         }
         
         ipcClient.onToolCall = { [weak self] toolCall in
+            let fields = self?.supportsBackendFeature("system.approval_events") == true
+                ? toolCall.arguments : toolCall.arguments.filter { $0.key != "expires_at_ms" }
+            let toolCall = ToolCall(id: toolCall.id, name: toolCall.name, arguments: fields,
+                                    status: toolCall.status, result: toolCall.result,
+                                    error: toolCall.error, timestamp: toolCall.timestamp)
             self?.runEventStream?.ingest(.toolCall(toolCall))
             self?.handleToolCallUpdate(toolCall)
             self?.onToolCallObserved?(toolCall)
         }
         
         ipcClient.onComplete = { [weak self] content in
+            ChatState.shared.lastResultUsage = self?.ipcClient.lastResultUsage
             self?.runEventStream?.ingest(.result(content: content))
             self?.isCancellationInFlight = false
             self?.handleComplete(content: content)
@@ -2807,7 +2814,8 @@ final class AppState: ObservableObject {
     /// The host sends nothing when a card is answered, so once `tool.confirm` went out the
     /// owner's answer is reported to `runEventStream` (T01 Q1; never `.timedOut`).
     var approvalResponder: any ApprovalResponding {
-        ReportingApprovalResponder(base: ipcClient) { [weak self] approvalId, decision in
+        if supportsBackendFeature("system.approval_events") { return ipcClient }
+        return ReportingApprovalResponder(base: ipcClient) { [weak self] approvalId, decision in
             self?.runEventStream?.approvalAnswered(id: approvalId, decision: decision)
         }
     }
@@ -3269,6 +3277,15 @@ final class AppState: ObservableObject {
     }
 
     private func handleSystemEvent(_ event: IPCSystemEvent) async {
+        // Approval resolutions are request-scoped and have their own task sequence.
+        if event.domain == "approval", event.action == "resolved",
+           supportsBackendFeature("system.approval_events"),
+           let id = event.payload["approval_id"] as? String, id.hasPrefix("approval-"),
+           let value = event.payload["decision"] as? String,
+           let decision = RunEventMapper.hostApprovalDecision(value) {
+            RunEventRouter.shared.handle(.approvalResolved(id, decision))
+            return
+        }
         // Before the lifecycle `seq` guard: shell events have their own state and ordering.
         if Self.routeShellEvent(event) { return }
         if let seq = event.seq {

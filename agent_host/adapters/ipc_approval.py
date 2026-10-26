@@ -27,6 +27,8 @@ from agent_host.contracts.types.approval import (
     ApprovalOutcomeSink,
     ApprovalResolution,
     ApprovalVia,
+    ApprovalFuture,
+    current_approval_wait_budget,
     ApprovalDecision,
     ApprovalRequest,
     ApprovalRequester,
@@ -72,11 +74,13 @@ class IPCApprovalPort:
         self._clock = clock if clock is not None else _Clock()
         self._timeout_exempt, self._audit, self._outcome_sink = timeout_exempt, audit, outcome_sink
         self._audit_record = audit_record
+        self._deliveries: set[asyncio.Task[Any]] = set()
 
     def requester(self, *, client: Any, request_id: str) -> ApprovalRequester:
         # Owned by this prompt's requester, not a process-global request-id registry.
         # Reserve before awaiting so concurrent cards also respect M5's total cap.
-        remaining_ms = [900_000]
+        current_budget = current_approval_wait_budget()
+        remaining_ms = current_budget if current_budget is not None else [900_000]
 
         async def ask(approval: ApprovalRequest) -> ApprovalDecision:
             return await self._ask(client, request_id, approval, remaining_ms)
@@ -89,30 +93,57 @@ class IPCApprovalPort:
         budget[0] -= timeout_ms
         started_ms = self._clock.monotonic_ms()
         expires_at_ms = self._clock.wall_ms() + timeout_ms
-        future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        future = ApprovalFuture(clock=self._clock, deadline_ms=started_ms + timeout_ms)
         self._pending[approval_id] = (str(getattr(client, "address", "")), future)
         resolution: tuple[ApprovalResolution, ApprovalVia] | None = None
         cancelled: asyncio.CancelledError | None = None
         approved = False
+        delivery: asyncio.Task[bool] | None = None
+        delivery_live = True
+
+        def delivery_valid() -> bool:
+            return delivery_live and not future.approval_expired and approval_id in self._pending
+
+        def delivery_finished(task: asyncio.Task[Any]) -> None:
+            self._deliveries.discard(task)
+            if not task.cancelled():
+                task.exception()
+
         try:
             with self._timeout_exempt():
                 if timeout_ms <= 0:
                     resolution = ("timedOut", "host")
                 else:
-                    delivered = await self._bridge.send_request_message(
-                        client=client, request_id=request_id,
-                        payload=ToolCallNotification.approval_request(request_id, approval.tool, {
+                    if len(self._deliveries) >= 128:
+                        raise ConnectionError("approval delivery capacity exhausted")
+                    send = self._bridge.bind_request_sender(
+                        client=client, request_id=request_id, require_in_flight=True,
+                        delivery_valid=delivery_valid,
+                    )
+                    payload=ToolCallNotification.approval_request(request_id, approval.tool, {
                             "approval_id": approval_id, "title": approval.title,
                             "detail": approval.detail, "reasons": list(approval.reasons),
                             "risk": approval.risk, "offers_always": approval.offers_always,
                             "requires_owner_auth": approval.requires_owner_auth,
                             "expires_at_ms": expires_at_ms, "timeout_ms": timeout_ms,
-                        }, result=approval.title).to_bytes(), require_in_flight=True)
+                        }, result=approval.title).to_bytes()
+                    delivery = asyncio.create_task(send(payload))
+                    self._deliveries.add(delivery)
+                    delivery.add_done_callback(delivery_finished)
+                    remaining = max(0, started_ms + timeout_ms - self._clock.monotonic_ms()) / 1000
+                    done, _ = await asyncio.wait({delivery}, timeout=remaining)
+                    if not done or future.approval_expired:
+                        raise TimeoutError
+                    delivered = delivery.result()
                     if not delivered:
                         resolution = ("undelivered", "host")
                     else:
                         remaining = max(0, started_ms + timeout_ms - self._clock.monotonic_ms()) / 1000
+                        if future.approval_expired:
+                            raise TimeoutError
                         approved = await asyncio.wait_for(future, timeout=remaining)
+                        if future.approval_expired:
+                            raise TimeoutError
         except TimeoutError:
             resolution = ("timedOut", "host")
         except ConnectionError:
@@ -130,13 +161,16 @@ class IPCApprovalPort:
             logger.warning("approval delivery failed: %s", type(exc).__name__)
             resolution = ("undelivered", "host")
         finally:
+            delivery_live = False
+            if delivery is not None and not delivery.done():
+                delivery.cancel()
+            if not future.done():
+                future.cancel()
             self._pending.pop(approval_id, None)
             answer = self._responses.pop(approval_id, None)
             waited = max(0, self._clock.monotonic_ms() - started_ms)
             budget[0] += max(0, timeout_ms - waited)
-        if resolution is None:
-            resolution = (_decide(approval, approved, answer), "card")
-        decision, via = resolution
+        decision, via = resolution or (_decide(approval, approved, answer), "card")
         outcome = ApprovalOutcome(approval_id, request_id, approval.tool, decision, via,
                                   bool(answer and answer[1] and decision in ("once", "always")),
                                   self._clock.wall_ms(), waited, timeout_ms)
@@ -166,13 +200,29 @@ class IPCApprovalPort:
                     require_in_flight=False)
             except Exception as exc:
                 logger.warning("approval resolution send failed: %s", type(exc).__name__)
+        # A cancelled card delivery may still own durable storage and the per-request
+        # lock. Resolution attempts cannot turn that storage lifetime into owner wait.
+        # Both operations stay in one bounded registry until they actually settle.
+        async def attempt_resolution() -> None:
+            if len(self._deliveries) >= 256:
+                logger.warning("approval resolution delivery capacity exhausted")
+                return
+            emission = asyncio.create_task(emit())
+            self._deliveries.add(emission)
+            emission.add_done_callback(delivery_finished)
+            try:
+                await asyncio.wait({emission}, timeout=min(1.0, self._timeout_s))
+            finally:
+                if not emission.done():
+                    emission.cancel()
+
         if cancelled is not None:
             try:
-                await asyncio.shield(asyncio.create_task(emit()))
+                await asyncio.shield(asyncio.create_task(attempt_resolution()))
             except asyncio.CancelledError:
                 pass
             raise cancelled
-        await emit()
+        await attempt_resolution()
         # Preserve Ruling 82d's caller distinctions (timeouts are never sticky denials).
         if outcome.decision == "timedOut":
             return APPROVAL_TIMEOUT

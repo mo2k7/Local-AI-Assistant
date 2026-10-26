@@ -29,6 +29,14 @@ class FakeBridge:
         self.sent: list[dict] = []
         self.delivered = delivered
 
+    def bind_request_sender(self, *, client, request_id, require_in_flight, delivery_valid):
+        async def send(payload):
+            if not delivery_valid():
+                return False
+            return await self.send_request_message(client=client, request_id=request_id,
+                require_in_flight=require_in_flight, payload=payload)
+        return send
+
     async def send_request_message(self, *, client, request_id, payload, require_in_flight):
         self.sent.append(json.loads(payload))
         return self.delivered

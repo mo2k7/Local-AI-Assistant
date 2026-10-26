@@ -147,8 +147,12 @@ class _FakeServer:
         self.endpoint_url = f"ws://{host}:{port}"
         self.handlers: dict[str, object] = {}
         self.broadcast_messages: list[dict[str, object]] = []
+        self.features: set[str] = set()
         self._stop_event = asyncio.Event()
         _FakeServer.latest = self
+
+    def advertise_feature(self, name: str) -> None:
+        self.features.add(name)
 
     def register_handler(self, method: str, handler) -> None:
         self.handlers[method] = handler
