@@ -1,0 +1,138 @@
+{
+  "_comment": "agentd frames (4-byte BE length + canonical JSON) and auth vectors; asserted by tests/unit/test_agentd_protocol.py and runtime/AgentVM/Tests/AgentVMTests/AgentdProtocolTests.swift",
+  "frames": [
+    {
+      "message": {
+        "type": "hello",
+        "lane": 0,
+        "client_nonce": "00112233445566778899aabbccddeeff"
+      },
+      "frame_hex": "0000004b7b22636c69656e745f6e6f6e6365223a223030313132323333343435353636373738383939616162626363646465656666222c226c616e65223a302c2274797065223a2268656c6c6f227d"
+    },
+    {
+      "message": {
+        "type": "challenge",
+        "server_nonce": "ffeeddccbbaa99887766554433221100"
+      },
+      "frame_hex": "000000467b227365727665725f6e6f6e6365223a226666656564646363626261613939383837373636353534343333323231313030222c2274797065223a226368616c6c656e6765227d"
+    },
+    {
+      "message": {
+        "type": "auth",
+        "mac": "abababababababababababababababababababababababababababababababab"
+      },
+      "frame_hex": "000000587b226d6163223a2261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162222c2274797065223a2261757468227d"
+    },
+    {
+      "message": {
+        "type": "ready",
+        "lane": 3,
+        "mac": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+      },
+      "frame_hex": "000000627b226c616e65223a332c226d6163223a2263646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364222c2274797065223a227265616479227d"
+    },
+    {
+      "message": {
+        "type": "run",
+        "run_id": "run-42",
+        "command": "printf '%s\\n' \"a/b\" \\\\ é 日本 🚀\t\u001b[0m",
+        "cwd": "/Users/owner/My Project",
+        "env": {
+          "A_B": "x=y",
+          "LANG": "C.UTF-8"
+        },
+        "user": "privileged",
+        "timeout_s": 2.5,
+        "tickets": [
+          {
+            "argv_digest": "00ff",
+            "lane": "1",
+            "n": 7
+          }
+        ],
+        "cgroup": {
+          "memory_max": 1073741824,
+          "cpu_weight": null
+        }
+      },
+      "frame_hex": "000001357b226367726f7570223a7b226370755f776569676874223a6e756c6c2c226d656d6f72795f6d6178223a313037333734313832347d2c22636f6d6d616e64223a227072696e7466202725735c5c6e27205c22612f625c22205c5c5c5c20c3a920e697a5e69cac20f09f9a805c745c75303031625b306d7f222c22637764223a222f55736572732f6f776e65722f4d792050726f6a656374222c22656e76223a7b22415f42223a22783d79222c224c414e47223a22432e5554462d38227d2c2272756e5f6964223a2272756e2d3432222c227469636b657473223a5b7b22617267765f646967657374223a2230306666222c226c616e65223a2231222c226e223a377d5d2c2274696d656f75745f73223a322e352c2274797065223a2272756e222c2275736572223a2270726976696c65676564227d"
+    },
+    {
+      "message": {
+        "type": "run",
+        "run_id": "r",
+        "command": "true",
+        "cwd": "/",
+        "env": {},
+        "user": "lane",
+        "timeout_s": 30,
+        "tickets": [],
+        "cgroup": {}
+      },
+      "frame_hex": "000000757b226367726f7570223a7b7d2c22636f6d6d616e64223a2274727565222c22637764223a222f222c22656e76223a7b7d2c2272756e5f6964223a2272222c227469636b657473223a5b5d2c2274696d656f75745f73223a33302c2274797065223a2272756e222c2275736572223a226c616e65227d"
+    },
+    {
+      "message": {
+        "type": "signal",
+        "run_id": "run-42",
+        "sig": "KILL"
+      },
+      "frame_hex": "000000307b2272756e5f6964223a2272756e2d3432222c22736967223a224b494c4c222c2274797065223a227369676e616c227d"
+    },
+    {
+      "message": {
+        "type": "out",
+        "run_id": "run-42",
+        "stream": "e",
+        "data": "aGVsbG8gd29ybGQK"
+      },
+      "frame_hex": "000000477b2264617461223a226147567362473867643239796247514b222c2272756e5f6964223a2272756e2d3432222c2273747265616d223a2265222c2274797065223a226f7574227d"
+    },
+    {
+      "message": {
+        "type": "exit",
+        "run_id": "run-42",
+        "code": null,
+        "signal": 9,
+        "timed_out": true
+      },
+      "frame_hex": "000000497b22636f6465223a6e756c6c2c2272756e5f6964223a2272756e2d3432222c227369676e616c223a392c2274696d65645f6f7574223a747275652c2274797065223a2265786974227d"
+    },
+    {
+      "message": {
+        "type": "exit",
+        "run_id": "r",
+        "code": 0,
+        "signal": null,
+        "timed_out": false
+      },
+      "frame_hex": "000000457b22636f6465223a302c2272756e5f6964223a2272222c227369676e616c223a6e756c6c2c2274696d65645f6f7574223a66616c73652c2274797065223a2265786974227d"
+    },
+    {
+      "message": {
+        "type": "error",
+        "code": "auth",
+        "message": "authentication failed \"quoted\" \\ \n\r\b\f\u0001"
+      },
+      "frame_hex": "0000005d7b22636f6465223a2261757468222c226d657373616765223a2261757468656e7469636174696f6e206661696c6564205c2271756f7465645c22205c5c205c6e5c725c625c665c7530303031222c2274797065223a226572726f72227d"
+    }
+  ],
+  "auth": [
+    {
+      "secret": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "server_nonce": "01010101010101010101010101010101",
+      "client_nonce": "02020202020202020202020202020202",
+      "lane": 0,
+      "mac": "53e7c4286339c1828e16be023d38b1f6214b5070efe3b4691a6fe2dbc65f5373",
+      "proof": "7fee55ef73bce416a14bff8c1181fc83ac3c9a50e529a930e8d40acc74e533c6"
+    },
+    {
+      "secret": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "server_nonce": "000102030405060708090a0b0c0d0e0f",
+      "client_nonce": "101112131415161718191a1b1c1d1e1f",
+      "lane": 63,
+      "mac": "3416f208653674b0531f56e389ee59531c3cdc2f0f6f54691ed2a6e7fbedfe38",
+      "proof": "bf42d87e142664ff2b6bb3587b2fc1730073f40c9aa220169a5998bd9ec8befe"
+    }
+  ]
+}
