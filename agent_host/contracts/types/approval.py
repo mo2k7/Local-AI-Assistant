@@ -7,10 +7,12 @@ than an explicit, valid owner answer is ``"deny"``.
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 from contextlib import contextmanager
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
+from agent_host.contracts.ports.clock import Clock
 from typing import Final, Literal, get_args
 
 Risk = Literal["low", "medium", "high"]
@@ -167,3 +169,15 @@ def approval_wait_budget() -> Iterator[None]:
 
 def current_approval_wait_budget() -> list[int] | None:
     return _APPROVAL_WAIT_BUDGET.get()
+
+
+class ApprovalFuture(asyncio.Future[bool]):
+    """Pending answer with a host-owned deadline, checked again by the IPC handler."""
+    def __init__(self, *, clock: Clock, deadline_ms: int) -> None:
+        super().__init__()
+        self._approval_clock = clock
+        self._approval_deadline_ms = deadline_ms
+
+    @property
+    def approval_expired(self) -> bool:
+        return self._approval_clock.monotonic_ms() >= self._approval_deadline_ms
