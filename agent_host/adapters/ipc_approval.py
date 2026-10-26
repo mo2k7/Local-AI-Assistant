@@ -27,6 +27,7 @@ from agent_host.contracts.types.approval import (
     ApprovalOutcomeSink,
     ApprovalResolution,
     ApprovalVia,
+    current_approval_wait_budget,
     ApprovalDecision,
     ApprovalRequest,
     ApprovalRequester,
@@ -76,7 +77,8 @@ class IPCApprovalPort:
     def requester(self, *, client: Any, request_id: str) -> ApprovalRequester:
         # Owned by this prompt's requester, not a process-global request-id registry.
         # Reserve before awaiting so concurrent cards also respect M5's total cap.
-        remaining_ms = [900_000]
+        current_budget = current_approval_wait_budget()
+        remaining_ms = current_budget if current_budget is not None else [900_000]
 
         async def ask(approval: ApprovalRequest) -> ApprovalDecision:
             return await self._ask(client, request_id, approval, remaining_ms)
@@ -134,9 +136,7 @@ class IPCApprovalPort:
             answer = self._responses.pop(approval_id, None)
             waited = max(0, self._clock.monotonic_ms() - started_ms)
             budget[0] += max(0, timeout_ms - waited)
-        if resolution is None:
-            resolution = (_decide(approval, approved, answer), "card")
-        decision, via = resolution
+        decision, via = resolution or (_decide(approval, approved, answer), "card")
         outcome = ApprovalOutcome(approval_id, request_id, approval.tool, decision, via,
                                   bool(answer and answer[1] and decision in ("once", "always")),
                                   self._clock.wall_ms(), waited, timeout_ms)

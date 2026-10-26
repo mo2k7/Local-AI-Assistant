@@ -186,3 +186,34 @@ async def test_async_audit_is_awaited_before_resolution_and_owner_answer_returns
     release.set()
     assert await task == 'once'
     assert bridge.order == ['card', 'audit', 'event']
+
+
+def test_documented_resolution_matches_real_envelope():
+    from agent_host.contracts.types.ipc_messages import SystemMessage
+    from tests.unit.test_redesign_protocol_doc import doc_examples
+    payload = {'approval_id': 'approval-123', 'decision': 'timedOut', 'via': 'host',
+               'at_ms': 1793000120000}
+    assert doc_examples()['approval.resolved'] == json.loads(SystemMessage.task_event(
+        'req-42', domain='approval', action='resolved', payload=payload, task_seq=2).to_json())
+
+
+@pytest.mark.asyncio
+async def test_budget_shared_across_requesters_in_one_prompt():
+    from agent_host.contracts.types.approval import approval_wait_budget
+    class Clock:
+        now = 0
+        def monotonic_ms(self): return self.now
+        def wall_ms(self): return self.now + 1000
+    clock = Clock()
+    class Slow(Bridge):
+        async def send_request_message(self, **kwargs):
+            await super().send_request_message(**kwargs)
+            clock.now += 600_000
+            return True
+    bridge = Slow()
+    p = IPCApprovalPort(bridge, {}, {}, timeout_s=600, clock=clock)
+    with approval_wait_budget():
+        for _ in range(3):
+            assert await p.requester(client=Client(), request_id='r')(request()) == 'timeout'
+    assert len(bridge.cards) == 2
+    assert bridge.cards[1]['tool']['arguments']['timeout_ms'] == 300_000
