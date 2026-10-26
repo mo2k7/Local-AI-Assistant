@@ -618,7 +618,18 @@ class InfrastructureHandlers:
                 try:
                     registration = getattr(self._runtime, "wait_prompt_registration", None)
                     if callable(registration):
-                        await registration(request_id)
+                        try:
+                            await registration(request_id)
+                        except Exception as exc:
+                            logger.warning("Prompt registration failed (%s)", type(exc).__name__,
+                                           extra={"request_id": request_id})
+                            await ipc_bridge.send_request_error(
+                                client=client, request_id=request_id,
+                                code=ErrorMessage.INTERNAL_ERROR,
+                                message="The request could not start. Please try again.",
+                                data={"reason": "request_setup_failed", "phase": "registration"},
+                            )
+                            return
                     # Ruling 112: a computer-use session inside this prompt is exempt.
                     await run_with_prompt_timeout(
                         orchestrator.process_prompt(
