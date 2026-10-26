@@ -239,6 +239,7 @@ class IPCBridge:
         client: Any,
         request_id: str,
         require_in_flight: bool,
+        delivery_valid: Callable[[], bool] | None = None,
     ) -> Callable[[bytes], Awaitable[bool]]:
         """Let this request's owner delegate delivery to its queue worker.
 
@@ -251,13 +252,13 @@ class IPCBridge:
         authorized = not require_in_flight or self._request_owned_by(request_id, owner)
 
         async def send(payload: bytes) -> bool:
-            if not authorized:
+            if not authorized or not self._delivery_is_valid(delivery_valid):
                 return False
             if require_in_flight and not self._request_owned_by(request_id, owner):
                 return False
             return await self._deliver_request_message(
                 client=client, request_id=request_id, payload=payload, owner=owner,
-                require_in_flight=require_in_flight,
+                require_in_flight=require_in_flight, delivery_valid=delivery_valid,
             )
 
         return send
@@ -280,6 +281,7 @@ class IPCBridge:
     async def _deliver_request_message(
         self, *, client: Any, request_id: str, payload: bytes, owner: asyncio.Task | None = None,
         require_in_flight: bool = False,
+        delivery_valid: Callable[[], bool] | None = None,
     ) -> bool:
         lock = self._delivery_locks.setdefault(request_id, asyncio.Lock())
         self._delivery_users[request_id] = self._delivery_users.get(request_id, 0) + 1
@@ -289,7 +291,7 @@ class IPCBridge:
             async with lock:
                 return await self._deliver_request_message_unlocked(
                     client=client, request_id=request_id, payload=payload, owner=owner,
-                    require_in_flight=require_in_flight,
+                    require_in_flight=require_in_flight, delivery_valid=delivery_valid,
                 )
         finally:
             self._delivery_users[request_id] -= 1
@@ -300,8 +302,9 @@ class IPCBridge:
     async def _deliver_request_message_unlocked(
         self, *, client: Any, request_id: str, payload: bytes, owner: asyncio.Task | None = None,
         require_in_flight: bool = False,
+        delivery_valid: Callable[[], bool] | None = None,
     ) -> bool:
-        if not self.client_is_connected(client):
+        if not self.client_is_connected(client) or not self._delivery_is_valid(delivery_valid):
             return False
         prepared_payload = payload
         message_id = ""
@@ -336,7 +339,7 @@ class IPCBridge:
             metadata["ephemeral"] = True
             envelope["meta"] = metadata
             prepared_payload = json.dumps(envelope).encode("utf-8") + b"\n"
-        if (not self.client_is_connected(client)
+        if (not self.client_is_connected(client) or not self._delivery_is_valid(delivery_valid)
                 or (require_in_flight and not self._request_owned_by(request_id, owner))):
             if self._outbox is not None and message_id:
                 await self._settle_storage(self._outbox.ack, message_id)
@@ -357,6 +360,15 @@ class IPCBridge:
                 "RuntimeError while sending to client (transport likely closed)",
                 extra={"request_id": request_id},
             )
+            return False
+
+    @staticmethod
+    def _delivery_is_valid(check: Callable[[], bool] | None) -> bool:
+        if check is None:
+            return True
+        try:
+            return check() is True
+        except Exception:
             return False
 
     async def _settle_storage(self, func: Callable[..., Any], *args: Any,

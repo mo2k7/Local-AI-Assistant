@@ -120,3 +120,27 @@ async def test_stale_t0_card_reports_machine_readable_expired(finished):
     assert error["code"] == -32010
     assert error["data"]["reason"] == "expired"
     assert not responses
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('expire_during_auth', [False, True])
+async def test_clock_expired_approval_never_reaches_answer_mutation(expire_during_auth):
+    class ExpiringFuture(asyncio.Future):
+        expired = not expire_during_auth
+        @property
+        def approval_expired(self):
+            return self.expired
+    future = ExpiringFuture()
+    class ClockVerifier(Verifier):
+        def verify(self, *args):
+            future.expired = True
+            return super().verify(*args)
+    verifier = ClockVerifier(verified=True)
+    infra, request, _, responses = pending(verifier)
+    infra._pending_tool_confirmations['approval-1'] = ('c', future)
+    client = _Client()
+    await infra.handle_tool_confirm(request, client)
+    assert not future.done()
+    assert responses == {}
+    error = json.loads(client.sent[0])['error']
+    assert error['code'] == -32010 and error['data']['reason'] == 'expired'
+    assert len(verifier.calls) == (1 if expire_during_auth else 0)
