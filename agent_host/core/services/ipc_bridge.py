@@ -22,12 +22,13 @@ from agent_host.contracts.types.ipc_messages import (
 )
 from agent_host.contracts.types.json_values import copy_json_object
 from agent_host.core.reliability import (
-    BoundedBlockingWorkers,
     OutboundMessageQueue,
     RequestLifecycleError,
     RequestLifecycleTracker,
     RequestState,
 )
+
+from agent_host.core.services.blocking_workers import BlockingWorkers
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +63,7 @@ class IPCBridge:
         self._delivery_idle: dict[str, asyncio.Event] = {}
         self._task_releases: set[str] = set()
         self._outbox = outbox
-        self._storage_workers = BoundedBlockingWorkers(capacity=2)
+        self._storage_workers = BlockingWorkers(capacity=2, max_waiters=32, name="agent-outbox")
         self._lifecycle = lifecycle
         self._ephemeral_requests: weakref.WeakKeyDictionary[asyncio.Task, set[str]] = (
             weakref.WeakKeyDictionary()
@@ -238,6 +239,7 @@ class IPCBridge:
         client: Any,
         request_id: str,
         require_in_flight: bool,
+        delivery_valid: Callable[[], bool] | None = None,
     ) -> Callable[[bytes], Awaitable[bool]]:
         """Let this request's owner delegate delivery to its queue worker.
 
@@ -250,13 +252,13 @@ class IPCBridge:
         authorized = not require_in_flight or self._request_owned_by(request_id, owner)
 
         async def send(payload: bytes) -> bool:
-            if not authorized:
+            if not authorized or not self._delivery_is_valid(delivery_valid):
                 return False
             if require_in_flight and not self._request_owned_by(request_id, owner):
                 return False
             return await self._deliver_request_message(
                 client=client, request_id=request_id, payload=payload, owner=owner,
-                require_in_flight=require_in_flight,
+                require_in_flight=require_in_flight, delivery_valid=delivery_valid,
             )
 
         return send
@@ -279,6 +281,7 @@ class IPCBridge:
     async def _deliver_request_message(
         self, *, client: Any, request_id: str, payload: bytes, owner: asyncio.Task | None = None,
         require_in_flight: bool = False,
+        delivery_valid: Callable[[], bool] | None = None,
     ) -> bool:
         lock = self._delivery_locks.setdefault(request_id, asyncio.Lock())
         self._delivery_users[request_id] = self._delivery_users.get(request_id, 0) + 1
@@ -288,7 +291,7 @@ class IPCBridge:
             async with lock:
                 return await self._deliver_request_message_unlocked(
                     client=client, request_id=request_id, payload=payload, owner=owner,
-                    require_in_flight=require_in_flight,
+                    require_in_flight=require_in_flight, delivery_valid=delivery_valid,
                 )
         finally:
             self._delivery_users[request_id] -= 1
@@ -299,22 +302,35 @@ class IPCBridge:
     async def _deliver_request_message_unlocked(
         self, *, client: Any, request_id: str, payload: bytes, owner: asyncio.Task | None = None,
         require_in_flight: bool = False,
+        delivery_valid: Callable[[], bool] | None = None,
     ) -> bool:
-        if not self.client_is_connected(client):
+        if not self.client_is_connected(client) or not self._delivery_is_valid(delivery_valid):
             return False
         prepared_payload = payload
         message_id = ""
         ephemeral = owner is not None and request_id in self._ephemeral_requests.get(owner, ())
         if self._outbox is not None:
-            prepared_payload, record = await self._storage_workers.run(
+            prepared, cancelled = await self._settle_storage(
                 self._outbox.prepare_payload,
                 request_id=request_id,
                 client_address=str(getattr(client, "address", "")),
                 payload_bytes=payload,
                 durable=not ephemeral,
             )
+            prepared_payload, record = prepared
             message_id = record.message_id
-            self._transition_from_payload(request_id, record.payload)
+            if cancelled:
+                # Preparation was never handed to transport. Remove its ACK
+                # obligation durably while retaining the delivery lock, then
+                # propagate cancellation. Retirement cannot overtake this save.
+                await self._settle_storage(self._outbox.ack, message_id)
+                raise asyncio.CancelledError
+            _, transition_cancelled = await self._settle_storage(
+                self._transition_from_payload, request_id, record.payload,
+            )
+            if transition_cancelled:
+                await self._settle_storage(self._outbox.ack, message_id)
+                raise asyncio.CancelledError
         elif ephemeral:
             # Alternate transports can still have a protocol trace hook even
             # without a durable queue. Carry retention through to that boundary.
@@ -323,9 +339,10 @@ class IPCBridge:
             metadata["ephemeral"] = True
             envelope["meta"] = metadata
             prepared_payload = json.dumps(envelope).encode("utf-8") + b"\n"
-        if not self.client_is_connected(client):
-            return False
-        if require_in_flight and not self._request_owned_by(request_id, owner):
+        if (not self.client_is_connected(client) or not self._delivery_is_valid(delivery_valid)
+                or (require_in_flight and not self._request_owned_by(request_id, owner))):
+            if self._outbox is not None and message_id:
+                await self._settle_storage(self._outbox.ack, message_id)
             return False
         try:
             await client.send(prepared_payload)
@@ -344,6 +361,33 @@ class IPCBridge:
                 extra={"request_id": request_id},
             )
             return False
+
+    @staticmethod
+    def _delivery_is_valid(check: Callable[[], bool] | None) -> bool:
+        if check is None:
+            return True
+        try:
+            return check() is True
+        except Exception:
+            return False
+
+    async def _settle_storage(self, func: Callable[..., Any], *args: Any,
+                              **kwargs: Any) -> tuple[Any, bool]:
+        """Own an admitted durability operation through repeated cancellation.
+
+        Stop remains free to revoke the request on the loop while its bounded
+        disk operation completes. The per-request lock remains held, preventing
+        retirement or later delivery from overtaking a partially committed save.
+        """
+        operation = asyncio.create_task(self._storage_workers.run(func, *args, **kwargs))
+        cancelled = False
+        while True:
+            try:
+                return await asyncio.shield(operation), cancelled
+            except asyncio.CancelledError:
+                cancelled = True
+                if operation.cancelled():
+                    raise
 
     def ack_message(self, message_id: str) -> bool:
         if self._outbox is None:
@@ -481,7 +525,13 @@ class IPCBridge:
         async with self._broadcast_lock:
             sequence = next(self._lifecycle_seq)
             message.system["seq"] = sequence
-            await self.broadcast_system_message(message)
+            enqueue = getattr(self._server, "enqueue_broadcast", None)
+            if callable(enqueue):
+                # Only admission is serialized globally. Individual bounded
+                # writers retain order and own slow-peer failure independently.
+                enqueue(message.to_bytes())
+            else:
+                await self.broadcast_system_message(message)
             return sequence
 
     async def broadcast_system_message(self, message: Any) -> None:

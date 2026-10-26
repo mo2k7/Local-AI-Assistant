@@ -29,9 +29,11 @@ async def test_cleanup_preserves_reported_error(tmp_path, caplog, cancel_after_e
 
     task = asyncio.create_task(prompt())
     runtime.track_prompt_task('request', SimpleNamespace(address='test'), task)
+    await runtime.wait_prompt_registration("request")
     ready.set()
     await asyncio.gather(task, return_exceptions=True)
     await asyncio.sleep(0)
+    await runtime.wait_lifecycle_cleanup()
     assert 'Failed to finish prompt request lifecycle' not in caplog.text
     assert lifecycle.state('request') is None
     assert store.list_active() == []
