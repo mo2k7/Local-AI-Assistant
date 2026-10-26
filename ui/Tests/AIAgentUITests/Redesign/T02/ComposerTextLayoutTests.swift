@@ -56,6 +56,40 @@ private func composerScroll(_ view: NSView) -> NSScrollView? {
 
 @Suite("T02 native composer layout") @MainActor
 struct ComposerTextLayoutTests {
+    @Test func unspecifiedIdealDoesNotFollowRenderedBounds() async throws {
+        let view = ComposerTextView(text: .constant(""), placeholder: "Ask", isEditable: true,
+                                    isFocused: .constant(false), height: .constant(20),
+                                    focusRequest: 0, onKey: { _ in false })
+        let host = NSHostingView(rootView: view)
+        host.sizingOptions = []
+        host.frame = NSRect(x: 0, y: 0, width: 600, height: 20)
+        host.layoutSubtreeIfNeeded()
+        let wideIdeal = host.fittingSize.width
+        host.frame.size.width = 160
+        host.layoutSubtreeIfNeeded()
+        let narrowIdeal = host.fittingSize.width
+        #expect(abs(wideIdeal - narrowIdeal) < 0.5)
+        #expect(wideIdeal <= 1)
+        for width: CGFloat in [0, 400, 160, 700, 400] {
+            host.frame.size.width = width
+            host.layoutSubtreeIfNeeded()
+            #expect(abs(host.fittingSize.width - wideIdeal) < 0.5)
+        }
+    }
+
+    @Test func proposalSizingIsFiniteAndNeverUsesRenderedSize() {
+        let scroll = ComposerScrollView()
+        #expect(scroll.intrinsicContentSize == NSSize(width: NSView.noIntrinsicMetric,
+                                                     height: NSView.noIntrinsicMetric))
+        for width: CGFloat in [600, 160, 0, 1200, 400] {
+            scroll.frame.size.width = width
+            #expect(ComposerTextMetrics.proposedSize(.unspecified, height: 20) == CGSize(width: 0, height: 20))
+            #expect(ComposerTextMetrics.proposedSize(ProposedViewSize(width: 0, height: nil), height: 20) == CGSize(width: 0, height: 20))
+            #expect(ComposerTextMetrics.proposedSize(ProposedViewSize(width: 400, height: nil), height: 20) == CGSize(width: 400, height: 20))
+            #expect(ComposerTextMetrics.proposedSize(ProposedViewSize(width: .infinity, height: nil), height: 20) == CGSize(width: 0, height: 20))
+        }
+    }
+
     @Test func emptyInitialLayoutHasFiniteWidthAndNoScroller() async throws {
         let state = ComposerLayoutState()
         let window = nativeComposer(state, width: 400)

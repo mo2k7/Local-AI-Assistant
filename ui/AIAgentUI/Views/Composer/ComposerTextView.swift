@@ -32,6 +32,13 @@ enum ComposerTextMetrics {
     /// Text area without its 4/4/2/4 padding: 26 → 20, 180 → 174.
     static let minTextHeight: CGFloat = 20
     static let maxTextHeight: CGFloat = 174
+
+    static func proposedSize(_ proposal: ProposedViewSize, height: CGFloat) -> CGSize {
+        let offeredWidth = proposal.width ?? 0
+        let width = offeredWidth.isFinite ? max(0, offeredWidth) : 0
+        let textHeight = height.isFinite ? height : minTextHeight
+        return CGSize(width: width, height: min(max(textHeight, minTextHeight), maxTextHeight))
+    }
 }
 
 #if os(macOS)
@@ -117,11 +124,7 @@ struct ComposerTextView: NSViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView,
                       context: Context) -> CGSize? {
-        let proposedWidth = proposal.width ?? nsView.bounds.width
-        let width = proposedWidth.isFinite ? max(0, proposedWidth) : max(0, nsView.bounds.width)
-        let clamped = min(max(height, ComposerTextMetrics.minTextHeight),
-                          ComposerTextMetrics.maxTextHeight)
-        return CGSize(width: width, height: clamped)
+        ComposerTextMetrics.proposedSize(proposal, height: height)
     }
 
     private func update(_ textView: ComposerNSTextView, coordinator: Coordinator) {
@@ -219,6 +222,10 @@ struct ComposerTextView: NSViewRepresentable {
 final class ComposerScrollView: NSScrollView {
     var geometryDidChange: (() -> Void)?
     private var measuredSize = NSSize.zero
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+    }
 
     override func layout() {
         super.layout()
