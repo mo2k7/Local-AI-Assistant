@@ -51,6 +51,7 @@ func promptRequestEncodesSessionAndMemoryModeWhenProvided() throws {
     #expect(params?["stream_animation"] as? String == "wave_reveal")
     #expect(params?["browse_profile"] as? String == "flexible")
     #expect(params?["deep_think"] as? Bool == true)
+    #expect(params?["thought_summaries"] as? Bool == true)
     #expect(params?["correlation_id"] as? String == "corr-123")
 }
 

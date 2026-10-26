@@ -73,7 +73,7 @@ def test_set_session_mode_updates_existing_session_and_rejects_unknown(tmp_path,
         manager.set_session_mode("unknown-session", memory_mode=MemoryMode.ON)
 
 
-def test_record_interaction_persists_transcript_when_memory_off(tmp_path, monkeypatch) -> None:
+def test_record_interaction_does_not_persist_transcript_when_memory_off(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv(
         "AI_AGENT_MEMORY_MASTER_KEY_B64",
         base64.b64encode(b"x" * 32).decode("ascii"),
@@ -90,8 +90,11 @@ def test_record_interaction_persists_transcript_when_memory_off(tmp_path, monkey
     )
 
     history = manager.list_session_messages(session.session_id, limit=20)
-    assert [entry["role"] for entry in history] == ["user", "assistant"]
-    assert [entry["content"] for entry in history] == ["Hello there", "Hi! How can I help?"]
+    assert history == []
+    prepared = manager.prepare_prompt_context(
+        session_id=session.session_id, memory_mode=MemoryMode.OFF, prompt="Continue",
+    )
+    assert "Hello there" in prepared.augmented_prompt
     assert manager.list_memories(session.session_id, limit=20) == []
 
 
@@ -164,11 +167,11 @@ def test_list_session_messages_sanitizes_json_assistant_content(tmp_path, monkey
         base64.b64encode(b"p" * 32).decode("ascii"),
     )
     manager = MemoryManager(tmp_path / "memory")
-    session = manager.create_session(memory_mode=MemoryMode.OFF)
+    session = manager.create_session(memory_mode=MemoryMode.EPHEMERAL)
 
     manager.record_interaction(
         session_id=session.session_id,
-        memory_mode=MemoryMode.OFF,
+        memory_mode=MemoryMode.EPHEMERAL,
         user_prompt="show me status",
         assistant_response='{"status":"ok","count":2}',
         model_name="gemini-3-flash-preview",

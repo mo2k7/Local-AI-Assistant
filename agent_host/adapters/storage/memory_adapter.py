@@ -96,6 +96,18 @@ class MemoryAdapter:
                 cause=exc,
             ) from exc
 
+    def begin_request(
+        self, *, session_id: str, memory_mode: Any, request_id: str,
+    ) -> object:
+        try:
+            return self._manager.begin_request(
+                session_id=session_id, memory_mode=memory_mode, request_id=request_id,
+            )
+        except _PASSTHROUGH:
+            raise
+        except Exception as exc:
+            raise AdapterError("memory.begin_request failed", source="memory", cause=exc) from exc
+
     def prepare_prompt_context(
         self,
         *,
@@ -119,6 +131,23 @@ class MemoryAdapter:
                 cause=exc,
             ) from exc
 
+    def record_progress(
+        self, *, session_id: str, memory_mode: Any, request_id: str,
+        event_id: str, content: str, request_retention: object | None = None,
+    ) -> None:
+        try:
+            self._manager.record_progress(
+                session_id=session_id, memory_mode=memory_mode, request_id=request_id,
+                event_id=event_id, content=content,
+                **({"request_retention": request_retention} if request_retention is not None else {}),
+            )
+        except _PASSTHROUGH:
+            raise
+        except Exception as exc:
+            raise AdapterError(
+                "memory.record_progress failed", source="memory", cause=exc,
+            ) from exc
+
     def record_interaction(
         self,
         *,
@@ -127,6 +156,8 @@ class MemoryAdapter:
         user_prompt: str,
         assistant_response: str,
         model_name: str,
+        request_id: str | None = None,
+        request_retention: object | None = None,
     ) -> None:
         try:
             self._manager.record_interaction(
@@ -135,6 +166,8 @@ class MemoryAdapter:
                 user_prompt=user_prompt,
                 assistant_response=assistant_response,
                 model_name=model_name,
+                **({"request_id": request_id} if request_id is not None else {}),
+                **({"request_retention": request_retention} if request_retention is not None else {}),
             )
         except _PASSTHROUGH:
             raise

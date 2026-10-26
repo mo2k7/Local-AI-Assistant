@@ -183,6 +183,70 @@ def test_outbox_capacity_fails_without_discarding_unacked_messages(tmp_path):
     ]
 
 
+@pytest.mark.parametrize("ephemeral_first", [False, True])
+def test_durable_snapshots_never_capture_neighboring_ephemeral_acks(
+    tmp_path, monkeypatch, ephemeral_first,
+):
+    path = tmp_path / "reliability/ipc_outbox.jsonl"
+    journal = MetadataOutboxJournal(path)
+    outbox = OutboundMessageQueue(journal)
+    durable_ids = set()
+    ephemeral = None
+    for durable in ((False, True) if ephemeral_first else (True, False)):
+        _, record = outbox.prepare_payload(
+            request_id="durable-request" if durable else "ephemeral-request",
+            client_address="fixture-client",
+            payload_bytes=json.dumps({"type": "result", "content": CONTENT}).encode(),
+            durable=durable,
+        )
+        if durable:
+            durable_ids.add(record.message_id)
+        else:
+            ephemeral = record
+    _, neighbor = prepare(outbox, result={"content": CONTENT})
+    durable_ids.add(neighbor.message_id)
+    assert ephemeral is not None
+    raw = path.read_text()
+    assert "ephemeral-request" not in raw and ephemeral.message_id not in raw
+    assert CONTENT not in raw
+    assert {entry.message_id for entry in MetadataOutboxJournal(path).load()} == durable_ids
+    outbox.mark_failed(ephemeral.message_id, FAILURE)
+    pending = outbox.pending_critical(older_than_seconds=0)
+    assert len(pending) == 3
+    assert FAILURE not in json.dumps(pending)
+    assert CONTENT not in json.dumps(pending)
+    for message_id in durable_ids:
+        assert outbox.ack(message_id)
+        assert ephemeral.message_id not in path.read_text()
+    assert path.read_text() == ""
+
+    def forbidden_save(_entries):
+        pytest.fail("Acknowledging an ephemeral record must not write the journal")
+
+    monkeypatch.setattr(journal, "save", forbidden_save)
+    assert outbox.ack(ephemeral.message_id)
+    assert outbox.pending_critical(older_than_seconds=0) == []
+
+
+def test_ephemeral_critical_ack_counts_toward_capacity_without_disk_retention(tmp_path):
+    from agent_host.core.reliability import TransportError
+
+    path = tmp_path / "reliability/ipc_outbox.jsonl"
+    outbox = queue(path, max_pending=1)
+    _, first = outbox.prepare_payload(
+        request_id="ephemeral-request", client_address="fixture-client",
+        payload_bytes=json.dumps({"type": "result", "content": CONTENT}).encode(), durable=False,
+    )
+    with pytest.raises(TransportError, match="capacity"):
+        prepare(outbox, result={"content": CONTENT})
+    pending = outbox.pending_critical(older_than_seconds=0)
+    assert [record["message_id"] for record in pending] == [first.message_id]
+    assert pending[0]["durable"] is False
+    assert not path.exists()
+    assert outbox.ack(first.message_id)
+    assert not path.exists()
+
+
 def test_oversized_outbox_refused_without_reading_or_overwriting_content(tmp_path):
     path = tmp_path / "reliability/ipc_outbox.jsonl"
     path.parent.mkdir()

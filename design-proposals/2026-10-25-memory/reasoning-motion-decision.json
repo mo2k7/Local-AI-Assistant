@@ -1,0 +1,16 @@
+{
+  "selection": {
+    "style": "wave-underline",
+    "period_seconds": 1.15,
+    "reduce_motion": false,
+    "submitted_at": "2026-10-25T21:12:55.899Z"
+  },
+  "source": "Local preview submission; last explicit selection wins",
+  "requirements": [
+    "Provider-supplied summary only",
+    "No Copy action or text selection",
+    "Collapse when answer begins",
+    "Reduced Motion supported",
+    "Do not delay answer text for animation"
+  ]
+}

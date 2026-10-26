@@ -58,7 +58,7 @@ extension AgentHostMessage {
             }
         case .error(let response):
             self = .failure(message: response.error?.message ?? "Unknown error")
-        case .system:
+        case .system, .thought:
             return nil
         }
     }

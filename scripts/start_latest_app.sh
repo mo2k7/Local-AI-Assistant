@@ -756,7 +756,7 @@ fi
 #     1. $AI_AGENT_SIGN_IDENTITY (explicit override)
 #     2. a self-signed "AIAgent Local Dev" cert, if you made one
 #     3. the first available code-signing identity (e.g. your Apple Development cert)
-#   If none exist, the binary keeps its ad-hoc signature and grants reset each build.
+#   A missing or failing stable identity stops launch, preserving existing grants.
 #
 #   The identifier is pinned to "AIAgentApp" so the designated requirement is
 #   identical on every rebuild. After the FIRST run with a real identity, do the
@@ -787,23 +787,26 @@ _resolve_sign_identity() {
 }
 if [[ -e "${SIGN_BINARY}" ]]; then
   if SIGN_IDENTITY="$(_resolve_sign_identity)"; then
+    if [[ "${SIGN_IDENTITY}" == "-" ]]; then
+      echo "[sign] FATAL: a stable identity is required; ad-hoc signing resets credential access." >&2
+      exit 1
+    fi
     echo "[sign] Signing with stable identity '${SIGN_IDENTITY}' (id=${SIGN_BUNDLE_ID})…"
     if codesign --force --identifier "${SIGN_BUNDLE_ID}" --sign "${SIGN_IDENTITY}" \
         "${SIGN_BINARY}" 2>"${AI_AGENT_RUN_DIR}/codesign.log"; then
       _dr="$(codesign -d -r- "${SIGN_BINARY}" 2>&1 | sed -n 's/^designated => //p')"
       echo "[sign]  ✓ Signed. TCC grants persist across rebuilds. DR: ${_dr:-<unknown>}"
     else
-      echo "[sign]  ✗ codesign failed — see ${AI_AGENT_RUN_DIR}/codesign.log (continuing with ad-hoc)." >&2
+      echo "[sign] FATAL: stable signing failed — see ${AI_AGENT_RUN_DIR}/codesign.log." >&2
+      exit 1
     fi
   else
-    echo "[sign] NOTE: no code-signing identity found — keeping ad-hoc signature."
-    echo "[sign]       Screen Recording / Accessibility grants will reset on every rebuild."
-    echo "[sign]       Fix: create a 'AIAgent Local Dev' Code Signing cert (Keychain Access →"
-    echo "[sign]       Certificate Assistant → Create a Certificate, Self Signed Root), or set"
-    echo "[sign]       AI_AGENT_SIGN_IDENTITY to an existing identity."
+    echo "[sign] FATAL: no stable code-signing identity found. Set AI_AGENT_SIGN_IDENTITY to an existing identity." >&2
+    exit 1
   fi
 else
-  echo "[sign] NOTE: built binary not found at ${SIGN_BINARY}; skipping stable-signing step." >&2
+  echo "[sign] FATAL: built binary not found at ${SIGN_BINARY}." >&2
+  exit 1
 fi
 
 # ──────────────────────────────────────────────────────────────

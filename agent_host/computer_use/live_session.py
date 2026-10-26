@@ -1420,12 +1420,13 @@ class LiveSession:
                 # A stop cancels a perceive in flight: after a stop no screen is read, so
                 # none can reach the model. An owner hold (pause, take-over) cancels it too
                 # (Ruling 110): the session waits and looks again, it does not fail.
-                with self.controls.cancel_scope(PERCEIVE_INTERRUPTING) as scope:
-                    state = await scope.run(
-                        asyncio.wait_for(
-                            self._screen.perceive(want_image=want_image), timeout=timeout
-                        )
-                    )
+                # The scope must own the screen coroutine directly: cancelling
+                # an unstarted wait_for wrapper would leave its inner coroutine
+                # unawaited. The timeout context keeps the same deadline without
+                # adding another coroutine between the scope and the screen.
+                async with asyncio.timeout(timeout):
+                    with self.controls.cancel_scope(PERCEIVE_INTERRUPTING) as scope:
+                        state = await scope.run(self._screen.perceive(want_image=want_image))
                 if not want_image and not state.image_omitted:
                     # The adapter normally says so; this keeps the model's wording right
                     # ("text only, no image requested", not a privacy failure) for any source.

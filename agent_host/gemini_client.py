@@ -19,6 +19,8 @@ from google import genai
 from google.genai import types
 from google.genai import errors as genai_errors
 
+from agent_host.contracts.ports.llm_provider import CancellationSignal, StreamCallback
+
 # Canonical definitions in contracts/types/errors.py; re-exported for backward compat.
 from agent_host.contracts.types.errors import (  # noqa: F401
     GeminiClientError,
@@ -422,6 +424,12 @@ class GeminiClient:
         system_instruction: Optional[str] = None,
         model: Optional[str] = None,
         deep_think: bool = False,
+        *,
+        stream_callback: StreamCallback | None = None,
+        cancellation: CancellationSignal | None = None,
+        temperature: float | None = None,
+        max_output_tokens: int | None = None,
+        thinking_config: dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
         """Send a prompt to Gemini with function calling configuration.
         
@@ -474,27 +482,42 @@ class GeminiClient:
         
         # Build generation config
         config_kwargs: Dict[str, Any] = {
-            "temperature": 0.1,  # Low temperature for more deterministic tool calls
+            "temperature": 0.1 if temperature is None else temperature,
             "tools": gemini_tools,
         }
         
         if system_instruction:
             config_kwargs["system_instruction"] = system_instruction
         
-        thinking_config = self._build_thinking_config(
+        resolved_thinking = self._build_thinking_config(
             model_name=model_name,
             deep_think=deep_think,
-        )
-        if thinking_config is not None:
-            config_kwargs["thinking_config"] = thinking_config
-            logger.info("Deep-think enabled for model '%s' with native thinking controls.", model_name)
+        ) if thinking_config is None else types.ThinkingConfig(**thinking_config)
+        if stream_callback is not None and self._supports_native_deep_think(model_name):
+            resolved_thinking = (resolved_thinking or types.ThinkingConfig()).model_copy(
+                update={"include_thoughts": True},
+            )
+        if resolved_thinking is not None:
+            config_kwargs["thinking_config"] = resolved_thinking
+        if max_output_tokens is not None:
+            config_kwargs["max_output_tokens"] = max_output_tokens
+        if stream_callback is not None:
+            config_kwargs["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(
+                disable=True,
+            )
 
         config = types.GenerateContentConfig(**config_kwargs)
         
         logger.info(f"Sending request with model: {model_name}")
         logger.debug(f"Full model name being used: '{model_name}'")
         
-        # Execute with retry logic
+        if stream_callback is not None:
+            return self._execute_stream(
+                model_name=model_name, contents=prompt, config=config,
+                stream_callback=stream_callback, cancellation=cancellation,
+            )
+
+        # Non-streaming callers retain the existing retry behavior.
         return self._execute_with_retry(
             model_name=model_name,
             contents=prompt,
@@ -508,6 +531,12 @@ class GeminiClient:
         system_instruction: Optional[str] = None,
         model: Optional[str] = None,
         deep_think: bool = False,
+        *,
+        stream_callback: StreamCallback | None = None,
+        cancellation: CancellationSignal | None = None,
+        temperature: float | None = None,
+        max_output_tokens: int | None = None,
+        thinking_config: dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
         """Continue a multi-turn conversation with tool results.
 
@@ -536,22 +565,38 @@ class GeminiClient:
         gemini_tools = self._convert_tools_to_gemini_format(tools)
 
         config_kwargs: Dict[str, Any] = {
-            "temperature": 0.1,
+            "temperature": 0.1 if temperature is None else temperature,
             "tools": gemini_tools,
         }
         if system_instruction:
             config_kwargs["system_instruction"] = system_instruction
 
-        thinking_config = self._build_thinking_config(
+        resolved_thinking = self._build_thinking_config(
             model_name=model_name,
             deep_think=deep_think,
-        )
-        if thinking_config is not None:
-            config_kwargs["thinking_config"] = thinking_config
+        ) if thinking_config is None else types.ThinkingConfig(**thinking_config)
+        if stream_callback is not None and self._supports_native_deep_think(model_name):
+            resolved_thinking = (resolved_thinking or types.ThinkingConfig()).model_copy(
+                update={"include_thoughts": True},
+            )
+        if resolved_thinking is not None:
+            config_kwargs["thinking_config"] = resolved_thinking
+        if max_output_tokens is not None:
+            config_kwargs["max_output_tokens"] = max_output_tokens
+        if stream_callback is not None:
+            config_kwargs["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(
+                disable=True,
+            )
 
         config = types.GenerateContentConfig(**config_kwargs)
 
         logger.info(f"Sending continuation with model: {model_name} ({len(contents)} turns)")
+
+        if stream_callback is not None:
+            return self._execute_stream(
+                model_name=model_name, contents=contents, config=config,
+                stream_callback=stream_callback, cancellation=cancellation,
+            )
 
         return self._execute_with_retry(
             model_name=model_name,
@@ -859,6 +904,106 @@ class GeminiClient:
             time.sleep(chunk)
             remaining -= chunk
 
+    def _execute_stream(
+        self,
+        *,
+        model_name: str,
+        contents: Union[str, List[Any]],
+        config: types.GenerateContentConfig,
+        stream_callback: StreamCallback,
+        cancellation: CancellationSignal | None,
+    ) -> Dict[str, Any]:
+        """Deliver provider deltas once, returning only a completed model turn.
+
+        The caller owns safe display of answer deltas and thread-to-loop delivery.
+        Tool arguments and signatures never enter callbacks. Cancellation is
+        cooperative: a blocked SDK read also remains bounded by its HTTP timeout.
+        A partial or failed stream is never retried automatically.
+        """
+        def check_cancelled() -> None:
+            if cancellation is not None and cancellation.is_set():
+                raise GeminiClientError("Generation cancelled")
+
+        check_cancelled()
+        stream = None
+        parts: list[types.Part] = []
+        last_response: types.GenerateContentResponse | None = None
+        last_candidate: types.Candidate | None = None
+        terminal_reason: str | None = None
+        retained_size = 0
+        try:
+            # The SDK otherwise retries the HTTP request up to five times even
+            # though this method has no outer retry loop. Explicit continuation
+            # belongs to the owner, including failures before the first chunk.
+            http_options = (config.http_options or types.HttpOptions()).model_copy(
+                update={"retry_options": types.HttpRetryOptions(attempts=1)},
+            )
+            config = config.model_copy(update={"http_options": http_options})
+            stream = self._client.models.generate_content_stream(
+                model=model_name, contents=contents, config=config,
+            )
+            for response in stream:
+                check_cancelled()
+                last_response = response
+                candidates = response.candidates or []
+                if not candidates:
+                    continue
+                candidate = candidates[0]
+                last_candidate = candidate
+                if terminal_reason is not None and candidate.content and candidate.content.parts:
+                    raise GeminiClientError("Interrupted stream: content arrived after completion")
+                for part in (candidate.content.parts or []) if candidate.content else []:
+                    check_cancelled()
+                    call = part.function_call
+                    if call is not None and (call.partial_args or call.will_continue):
+                        raise GeminiClientError("Partial function arguments are not executable")
+                    retained_size += len(part.model_dump_json())
+                    if retained_size > 8_000_000 or len(parts) >= 65_536:
+                        raise GeminiClientError("Interrupted stream: response exceeded memory limit")
+                    parts.append(part)
+                    if isinstance(part.text, str) and part.text:
+                        stream_callback("thought_summary" if part.thought else "answer", part.text)
+                        check_cancelled()
+                if candidate.finish_reason is not None:
+                    terminal_reason = str(getattr(
+                        candidate.finish_reason, "value", candidate.finish_reason,
+                    ))
+            check_cancelled()
+            if terminal_reason != "STOP" or last_response is None or last_candidate is None:
+                raise GeminiClientError(
+                    "Incomplete model stream. Partial text may be available; continue explicitly."
+                )
+            complete_content = types.Content(role="model", parts=parts)
+            complete_candidate = last_candidate.model_copy(update={
+                "content": complete_content, "finish_reason": types.FinishReason.STOP,
+            })
+            complete_response = last_response.model_copy(update={"candidates": [complete_candidate]})
+            result = self._parse_response(complete_response)
+            if result["text"] is None and result["function_call"] is None:
+                raise GeminiClientError("Incomplete model stream: no answer or tool call returned")
+            return result
+        except GeminiClientError:
+            raise
+        except genai_errors.APIError as exc:
+            code = getattr(exc, "code", None)
+            message = "Streaming request failed; retry explicitly."
+            if code == 429:
+                raise GeminiRateLimitError(message, status_code=code) from exc
+            if code in self.SERVER_ERROR_STATUSES:
+                raise GeminiServerError(message, status_code=code) from exc
+            raise GeminiAPIError(message, status_code=code) from exc
+        except Exception as exc:
+            raise GeminiClientError(
+                "Interrupted model stream; partial text may be available. Continue explicitly."
+            ) from exc
+        finally:
+            close = getattr(stream, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    logger.warning("Could not close completed model stream iterator")
+
     def _execute_with_retry(
         self,
         model_name: str,
@@ -1006,16 +1151,18 @@ class GeminiClient:
             if candidates:
                 content = getattr(candidates[0], 'content', None)
                 result["model_content"] = self._coerce_model_content(content)
-                if result["text"] is None and content:
-                    parts = getattr(content, 'parts', None) or []
+                if content:
+                    preserved_content = result["model_content"] or content
+                    parts = getattr(preserved_content, 'parts', None) or []
                     text_parts: list[str] = [
                         text
                         for part in parts
                         if isinstance(text := getattr(part, 'text', None), str) and text
+                        and not getattr(part, "thought", False)
                     ]
-                    if text_parts:
+                    if parts:
                         joined_text = "".join(text_parts)
-                        result["text"] = joined_text
+                        result["text"] = joined_text or None
                         logger.debug(f"Parsed text from candidates: {len(joined_text)} chars")
         except (ValueError, AttributeError, IndexError):
             pass

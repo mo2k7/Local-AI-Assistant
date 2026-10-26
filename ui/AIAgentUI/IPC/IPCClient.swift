@@ -433,6 +433,9 @@ final class IPCClient: ObservableObject {
     /// Called when streaming text is updated
     var onStreamUpdate: ((String, String, Bool) -> Void)? // delta, text, isDone
     
+    /// Provider reasoning summaries for the active request; never answer text.
+    var onThoughtSummary: ((String, Bool) -> Void)?
+
     /// Called when a tool call is received
     var onToolCall: ((ToolCall) -> Void)?
     
@@ -473,39 +476,49 @@ final class IPCClient: ObservableObject {
             }
         }
         
-        // Message dispatcher callbacks
+        // Preserve wire order across status, text, summaries and completion. A
+        // separate unstructured Task per chunk can reorder deltas or completion.
         socketManager.dispatcher.onStatusUpdate = { [weak self] status, requestId, detail in
-            Task { @MainActor in
-                self?.handleStatusUpdate(status, requestId: requestId, detail: detail)
+            let event = UncheckedSendableBox((status, requestId, detail))
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.handleStatusUpdate(event.value.0, requestId: event.value.1, detail: event.value.2)
+                }
             }
         }
-        
         socketManager.dispatcher.onStreamingUpdate = { [weak self] requestId, delta, text, isDone in
-            Task { @MainActor in
-                self?.handleStreamingUpdate(
-                    requestId: requestId,
-                    delta: delta,
-                    text: text,
-                    isDone: isDone
-                )
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.handleStreamingUpdate(requestId: requestId, delta: delta, text: text, isDone: isDone)
+                }
             }
         }
-        
+        socketManager.dispatcher.onThoughtSummary = { [weak self] requestId, delta, done in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, self.currentRequestId == requestId,
+                          self.cancellationPendingRequestId != requestId else { return }
+                    self.onThoughtSummary?(delta, done)
+                }
+            }
+        }
         socketManager.dispatcher.onToolCall = { [weak self] toolCall, requestId in
-            Task { @MainActor in
-                self?.handleToolCall(toolCall, requestId: requestId)
+            let event = UncheckedSendableBox(toolCall)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.handleToolCall(event.value, requestId: requestId) }
             }
         }
-        
         socketManager.dispatcher.onComplete = { [weak self] requestId, content in
-            Task { @MainActor in
-                self?.handleComplete(requestId: requestId, content: content)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.handleComplete(requestId: requestId, content: content) }
             }
         }
-        
         socketManager.dispatcher.onError = { [weak self] requestId, message, code, data in
-            Task { @MainActor in
-                self?.handleError(message, requestId: requestId, code: code, data: data)
+            let event = UncheckedSendableBox(data)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.handleError(message, requestId: requestId, code: code, data: event.value)
+                }
             }
         }
 
