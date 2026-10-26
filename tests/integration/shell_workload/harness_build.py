@@ -18,6 +18,10 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 UI = REPO / "ui" / "AIAgentUI"
 HARNESS_SOURCE = Path(__file__).resolve().parent / "harness" / "ShellWorkloadHarness.swift"
+# AgentVMRunner.swift imports the AgentVM package, which only SwiftPM can provide; the
+# harness compiles this stand-in instead (no VM: every run takes the host engine).
+VM_RUNNER = "AgentVMRunner.swift"
+VM_RUNNER_STUB = Path(__file__).resolve().parent / "harness" / "AgentVMRunnerStub.swift"
 SECRETS_JSON = UI / "Services" / "Shell" / "Resources" / "secrets.json"
 
 # Whole files compiled as they are.
@@ -58,7 +62,7 @@ def _extract(path: Path, heads: tuple[str, ...]) -> str:
 
 
 def _shell_sources() -> list[Path]:
-    return sorted((UI / "Services" / "Shell").glob("*.swift"))
+    return sorted(p for p in (UI / "Services" / "Shell").glob("*.swift") if p.name != VM_RUNNER)
 
 
 def _tool(name: str) -> str | None:
@@ -79,7 +83,8 @@ def build_harness() -> Path:
 
     extracted = {f"Extracted_{Path(rel).stem}.swift": _extract(UI / rel, heads)
                  for rel, heads in _EXTRACTS}
-    inputs = [*_shell_sources(), *(UI / rel for rel in _FILES), HARNESS_SOURCE, SECRETS_JSON]
+    inputs = [*_shell_sources(), *(UI / rel for rel in _FILES), HARNESS_SOURCE, VM_RUNNER_STUB,
+              SECRETS_JSON]
     digest = hashlib.sha256()
     digest.update(version.encode())
     digest.update(" ".join(SWIFT_FLAGS).encode())
@@ -102,7 +107,8 @@ def build_harness() -> Path:
     tmp_binary = out_dir / f".build-{os.getpid()}"
     cmd = [swiftc, *SWIFT_FLAGS, "-o", str(tmp_binary),
            *(str(p) for p in _shell_sources()), *(str(UI / rel) for rel in _FILES),
-           *(str(gen_dir / name) for name in sorted(extracted)), str(HARNESS_SOURCE)]
+           *(str(gen_dir / name) for name in sorted(extracted)), str(HARNESS_SOURCE),
+           str(VM_RUNNER_STUB)]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     if proc.returncode != 0:
         errors = "\n".join(line for line in proc.stderr.splitlines() if "error:" in line)

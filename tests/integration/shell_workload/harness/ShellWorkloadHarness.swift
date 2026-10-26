@@ -4,7 +4,8 @@
 // sandbox-exec), ShellApprovalLatch.swift, State/ShellState.swift (the drawer) and its
 // helpers, IPC/DebugLogger.swift, and declarations extracted verbatim from
 // IPC/MessageProtocol.swift (IPCRequest, AnyCodable, SystemResponse) and
-// Views/Approval/ApprovalCardModel.swift (ApprovalDisplayText). Only the
+// Views/Approval/ApprovalCardModel.swift (ApprovalDisplayText). AgentVMRunner.swift is
+// replaced by harness/AgentVMRunnerStub.swift (no VM here: the host engine runs everything). Only the
 // transport around them is written here: a URLSessionWebSocketTask JSON-RPC client that
 // does what IPCClient + AppState do for the shell (auth.hello, routing `shell`-domain
 // system events to the handler, sending shell.* RPCs and waiting for each reply).
