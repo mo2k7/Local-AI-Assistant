@@ -315,6 +315,7 @@ final class ApprovalCardModel: ObservableObject {
             return deniedByAuthFailure
                 ? "Denied: owner confirmation did not succeed."
                 : "Denied. Waiting for the agent…"
+        case .resolvedByHost(.deny): return "Denied by host. Nothing ran."
         case .resolvedByHost(.timedOut): return "Denied: no answer in time. Nothing ran."
         case .resolvedByHost: return nil
         }
@@ -379,11 +380,11 @@ final class ApprovalCardModel: ObservableObject {
     /// host can time a card out; this never sends anything.
     func hostResolved(_ decision: ApprovalDecision) {
         switch phase {
-        case .answered, .resolvedByHost:
+        case .resolvedByHost:
             return
         case .authenticating:
             abandonOwnerAuth()
-        case .awaitingDecision, .sending:
+        case .awaitingDecision, .sending, .answered:
             break
         }
         answeredAt = now()

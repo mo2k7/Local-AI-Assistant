@@ -28,6 +28,8 @@ final class ChatState: ObservableObject {
     @Published var statusDetail: String = ""
 
     /// Current tool call being displayed
+    @Published var lastResultUsage: ResultUsage?
+
     @Published var currentToolCall: ToolCall?
 
     /// Active browse policy notice for the current response lifecycle.

@@ -130,7 +130,7 @@ struct RunEventMapperTests {
         #expect(collected.count == 4)
         #expect(collected[0] == .assistantText(delta: "Hi", isDone: true))
         if case .needsApproval(let request) = collected[1] { #expect(request.id == "approval-1234") } else { Issue.record("\(collected[1])") }
-        #expect(collected[2] == .approvalResolved("approval-1234", .allowOnce))
+        #expect(collected[2] == .approvalAnswered("approval-1234", .allowOnce))
         #expect(collected[3] == .runCompleted)
     }
 

@@ -85,6 +85,10 @@ async def test_provider_chunks_arrive_before_completion(monkeypatch, tmp_path, i
         expected = "Cedar Lantern launches " if interrupt else "Cedar Lantern launches Thursday."
         assert "".join(m.get("delta", "") for m in chunks) == expected
         assert not any("Checking the saved" in m.get("delta", "") for m in chunks)
+        if not interrupt:
+            final = next(m for m in client.sent if m.get("type") == "result" and m.get("id") == "stream-test")
+            assert final["result"]["usage"]["model_calls"] == 0
+            assert "tokens_in" not in final["result"]["usage"]
         if interrupt:
             assert any(m.get("error") for m in client.sent)
             assert not any(m.get("done") for m in chunks)

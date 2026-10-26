@@ -302,10 +302,17 @@ struct ResultResponse: Decodable {
     
     struct ResultData: Decodable {
         let content: String
+        let usage: ResultUsage?
         let toolCalls: [SimpleToolCallData]?
         
+        init(content: String, toolCalls: [SimpleToolCallData]?, usage: ResultUsage? = nil) {
+            self.content = content
+            self.toolCalls = toolCalls
+            self.usage = usage
+        }
+
         enum CodingKeys: String, CodingKey {
-            case content
+            case content, usage
             case toolCalls = "tool_calls"
         }
     }
