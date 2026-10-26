@@ -221,13 +221,12 @@ class Backend:
         return self.orchestrator._async_plugins["shell"]
 
     def audit_events(self, event: str | None = "shell") -> list[dict[str, Any]]:
-        path = Path(self.config.audit_log_path)
-        out = []
-        for line in path.read_text(encoding="utf-8").splitlines():
-            entry = json.loads(line)
-            if event is None or entry.get("event") == event:
-                out.append(entry)
-        return out
+        # Read through the actual live logger, with its fixture key and lock;
+        # encrypted envelopes are not event objects. Never open a second writer
+        # just to inspect evidence (its startup maintenance could rotate it).
+        audit = self.orchestrator._audit_logger
+        assert audit.verify_integrity_chain() == (True, "ok")
+        return audit.read_events(event_type=event)
 
 
 # --------------------------------------------------------------------------- app

@@ -1,0 +1,329 @@
+# Backend redesign wire contract
+
+This document grows with the verified backend work packages. Existing shell and computer-use
+envelopes remain defined in [shell-protocol.md](shell-protocol.md) and
+[computer-use-live-protocol.md](computer-use-live-protocol.md).
+
+It is the single contract for redesign methods, events, error reasons and enums (D-23 in
+[backend-plan/00-architecture.md](backend-plan/00-architecture.md)). Every named JSON example
+is checked by `tests/unit/test_redesign_protocol_doc.py`; wire changes update this document
+and its examples in the same commit. Empty sections are foundations for later work packages,
+not claims that those features are available. Only advertised features enable a surface.
+
+## 0. Conventions
+
+- JSON-RPC 2.0 over the authenticated local WebSocket. Requests use
+  `{"jsonrpc": "2.0", "id": <string>, "method": <string>, "params": {…}}`. Redesign handlers
+  ignore unknown params keys (the app adds `correlation_id`).
+- Method replies use `{"type": "result", "result": {"content": <JSON-encoded string>}}`.
+  The content is a JSON object encoded as a string, decoded in Swift with `decodeJSONPayload`.
+- Times are unix epoch milliseconds, integers, named `*_ms`.
+- Enum values are the Swift raw values from `contracts/models.md` (§4).
+- Feature detection: the app enables a surface only when its method or event family is in
+  `auth.hello.features` (§5). Nothing new is added to Swift's `requiredBackendFeatures`.
+  `IPCClient.backendFeatures` is populated only after successful authentication and feature
+  negotiation, and cleared on disconnect or transport failure. `supports(_:)` and the
+  forwarding `AppState.backendFeatures` / `supportsBackendFeature(_:)` expose this set.
+- Mutating redesign methods validate → audit → commit → reply → broadcast. A loosening is
+  refused with `store_unavailable` if its audit write fails. A narrowing applies even if its
+  audit or store write fails, and its result then carries `"audit": "store_unavailable"`
+  (A-6). Audit records hold ids, enums, counts, lengths and digests —
+  never typed, command, correction, edit or note text, or credentials (D-22).
+  Digests use `sha256:` followed by the
+  first 32 lowercase hexadecimal characters of SHA-256 (H5); no raw 64-character digest.
+- Request-scoped redesign events contain only ids, enums and counts (A-18). Paths and content
+  belong in the appropriate RPC result, never the plaintext outbox or operation journal.
+- Example names: `<method>.params` / `<method>.result` per method,
+  `event.<domain>.<action>` per event, `error.<reason>[.<case>]` per error example.
+
+## 1. Owner authentication
+
+App-managed launches set `AI_AGENT_LAUNCH_SECRETS_STDIN=1` and send one UTF-8 JSON
+line on a private stdin pipe, then close it. Version 1 is capped at 4096 bytes
+including the newline; duplicate/unknown fields, malformed values, a missing
+newline or conflicting handoff flags refuse startup. `ipc_token` is a fresh
+256-bit URL-safe credential for that launch, never an argument, initial environment
+variable, persisted file or pairing credential. `api_key` is optional; when present
+it wins over provider dotenv. Neither value appears in launcher diagnostics. Explicit
+CLI integrations retain their process-owned `AI_AGENT_IPC_AUTH_TOKEN` path. The old
+API-key-only stdin flag is bounded too and cannot be combined with the new envelope.
+
+<!-- example: launch.secrets.v1 -->
+```json
+{"version": 1, "ipc_token": "fixture_local_launch_token_0123456789_abcdef", "api_key": "fixture-provider-key"}
+```
+
+The primary listener binds loopback. The optional pairing listener requires TLS
+1.2 or later and a separate credential. Reconnect tokens are bound to their listener
+realm and pairing generation. Revoking pairing ends its listener, connections and
+reconnect authority while retaining the local owner channel. A loopback connection
+to the pairing listener is still a paired client, never the local owner. The server
+derives this from its own listener and the actual socket peer, not client-supplied
+names or headers. Protocol traces contain frame metadata only, since a result string
+or malformed frame can contain a credential.
+
+WP0.7 is in progress: the sealed store and listener primitives exist; Settings/controller
+wiring and daemon lifecycle are not yet complete. No pairing capability is advertised.
+
+Phases 0–7 use asserted mode: a method needing owner authentication carries
+`"owner_authenticated": true`, the JSON literal. Missing or `false` means
+`owner_auth_required`; other values (`"true"`, `1`, an object) mean `owner_auth_invalid`.
+The request must arrive on an authenticated socket, and an answer to a card must come from
+the connection that received it. The backend cannot verify biometrics in this mode.
+P8 replaces the claim with a Secure Enclave signature behind the same `OwnerAuthVerifier`
+port. `tool.confirm` keeps its T0 behavior: an unverified claim means unauthenticated, and
+a card requiring owner authentication is then denied. A verifier failure denies without
+logging claim or signature content. The administrator contract remains in section 9.
+
+<!-- example: tool.confirm.owner_authenticated -->
+```json
+{"request_id": "approval-2f0c8a4e-5b1d-4c7e-9a63-1e2d3c4b5a69", "approved": true,
+ "decision": "once", "owner_authenticated": true}
+```
+
+## 2. Errors
+
+`{"type": "error", "error": {"code": <int>, "message": <display text>, "data": {"reason": <reason>, …}}}`.
+The app branches on `data.reason` only; `message` is display text. This table fixes the redesign
+vocabulary; `contracts/types/ipc_errors.py` supplies the shared implementation.
+
+The Swift RPC client throws `IPCRequestError.refused(reason:message:data:)` when `data.reason`
+is a string, retaining the original message and every data field. Its `reason` and
+`refusalData` accessors expose them to later feature-specific error mapping. Unknown string
+reasons remain available for forward compatibility. Missing or non-string reasons retain
+the existing `.backend(message:code:)` behavior; transport errors are unchanged. This adds
+no method or backend feature.
+
+| Reason | Code | Meaning |
+|---|---|---|
+| `invalid_params` | -32602 | A param is missing, of the wrong type, or out of range. |
+| `not_found` | -32600 | The named item does not exist (any more). |
+| `owner_auth_required` | -32600 | The method needs owner authentication and the request has none. |
+| `owner_auth_invalid` | -32600 | The owner-authentication claim is malformed or did not verify. |
+| `above_floor` | -32600 | The requested level is looser than the host floor allows. |
+| `locked` | -32600 | The item is host-mandatory and cannot be changed. |
+| `version_conflict` | -32600 | The store changed since the version the app sent. |
+| `store_unavailable` | -32603 | The store is damaged or unwritable, or the audit write failed. |
+| `not_owner` | -32600 | The request came from a connection that does not own the item. |
+| `not_in_flight` | -32600 | The task or request is not running. |
+| `busy` | -32600 | Another operation on the same item is in progress. |
+| `expired` | -32600 | A time-limited token or window has passed. |
+| `superseded` | -32600 | A newer item replaced the one named. |
+| `capability_missing` | -32600 | The backend or the Mac lacks a needed capability. |
+| `blocked_path` | -32600 | The path is in an always-blocked location (D-07). |
+| `outside_ceiling` | -32600 | The path is outside `AI_AGENT_ALLOWED_ROOTS`. |
+| `cap` | -32600 | A count or size cap was reached. |
+
+Extra `data` fields by reason:
+
+| Reason | Field | Type | Meaning |
+|---|---|---|---|
+| `blocked_path` | `blocked` | string | Label of the blocked location, e.g. `~/.ssh`. |
+| `blocked_path` | `index` | int | Position in `input_paths` (prompt only). |
+
+<!-- example: error.blocked_path.input_paths -->
+```json
+{"jsonrpc": "2.0", "id": "req-1", "type": "error",
+ "error": {"code": -32600,
+           "message": "Invalid request: Invalid input_paths[0]: Path '/Users/me/.ssh/id_ed25519' is in an always-blocked location (~/.ssh). The agent can never read or change anything there, by any path or link; do not retry.",
+           "data": {"reason": "blocked_path", "index": 0, "blocked": "~/.ssh"}}}
+```
+
+## 3. Events
+
+- **Broadcast** (domains `permissions`, `rules`, `folders`, `privacy`, `notes`, `owner_auth`):
+  sent to every authenticated client with a global `seq`, strictly increasing per backend
+  process and shared with existing `session`/`notes`/`memory` events. The app drops a `seq`
+  at or below the last seen and resets on disconnect.
+- **Request-scoped** (domains `task`, `step`, `plan`, `approval`, `doc`): envelope `id` is the
+  prompt request id, there is no `system.seq`, and payload `task_seq` starts at 1 and increases
+  per request. Failed sends may leave gaps. The app drops a `task_seq` at or below the last seen
+  for that request. From P2 the task journal owns allocation and passes it to the bridge.
+- Old apps ignore unknown domains; new apps ignore unknown actions.
+- Request-scoped event payloads contain only ids, enums and counts (A-18). Paths, model text,
+  quotes, diffs and plan operations travel in RPC results. Each phase owns its payload schema;
+  the generic helpers validate the JSON shape, domains, action and sequence.
+- When the outbox is enabled, request messages retain their existing wire `meta` fields.
+  The plaintext `ipc_outbox.jsonl` holds only critical ACK metadata (ids, message type,
+  sequence, timestamp and attempt count). Payloads and raw transport errors are not persisted,
+  and noncritical streams/events produce no durable records. Legacy content is scrubbed by
+  atomic metadata replacement at startup. There is no payload replay consumer; a future
+  replay implementation must use the `outbox` purpose key. This file is ACK bookkeeping,
+  separate from the append-only audit log. It is bounded to 2,000 pending critical records;
+  capacity or unsafe/oversized storage fails closed rather than discarding pending ACKs.
+- With the outbox enabled, `meta.ephemeral` identifies a message that must not be durably
+  tracked. Answer `stream` chunks and provider `thought` summaries always carry
+  `ephemeral: true`, even for a retained conversation. When the owner has made a request
+  private, its owner-bound deliveries use the ephemeral policy. A critical ephemeral result,
+  error, tool call or terminal status may still require an ACK: its type and ACK metadata
+  are held in bounded memory until acknowledgement, never in the journal or a restart
+  replay. Outbox `queued_at` is a Unix-seconds number; it is not an epoch-millisecond
+  `*_ms` field.
+- `thought.text` is a provider-supplied summary and, like streamed answer text, is untrusted
+  presentation content. It is distinct from the host's trusted status and approvals; it
+  cannot authorize an action. These messages use the existing prompt/stream transport and
+  do not add a lifecycle-event domain or a new advertised feature. The host emits summaries
+  only when the prompt's `thought_summaries` parameter is the JSON literal `true` and the
+  provider supplies text, capped at 16,000 characters per model-call iteration. A
+  `thought.done` marker signals a summary boundary, not completion of the request.
+
+These examples specify the envelopes. P2 and P3 define the final event payloads; P0 adds
+no event producer or feature flag.
+
+<!-- example: envelope.broadcast -->
+```json
+{"jsonrpc": "2.0", "id": "6f1c2b9e-0d4a-4a8e-9b51-3c2d7e8f9a10", "type": "system",
+ "system": {"event": "lifecycle", "domain": "folders", "action": "changed",
+            "payload": {"version": 4}, "seq": 12}}
+```
+
+<!-- example: envelope.request_scoped -->
+```json
+{"jsonrpc": "2.0", "id": "req-42", "type": "system",
+ "system": {"event": "lifecycle", "domain": "task", "action": "started",
+            "payload": {"task_seq": 1}}}
+```
+
+The following examples show a fresh outbox for each request. `message_id` and `queued_at`
+are illustrative generated values. The last example is a prompt result whose `content` is
+plain answer text; redesign RPC results use the JSON-encoded content described in §0. The
+content is sent to the client, and the in-memory ACK entry retains its message type and
+metadata only.
+
+<!-- example: envelope.stream -->
+```json
+{"jsonrpc": "2.0", "id": "req-stream", "type": "stream", "delta": "Hello", "done": false,
+ "meta": {"message_id": "00000000-0000-4000-8000-000000000001", "request_id": "req-stream",
+          "sequence": 1, "ack_required": false, "queued_at": 1700000000.0, "ephemeral": true}}
+```
+
+<!-- example: envelope.thought -->
+```json
+{"jsonrpc": "2.0", "id": "req-thought", "type": "thought",
+ "thought": {"text": "Checking the requirements.", "done": false},
+ "meta": {"message_id": "00000000-0000-4000-8000-000000000001", "request_id": "req-thought",
+          "sequence": 1, "ack_required": false, "queued_at": 1700000000.0, "ephemeral": true}}
+```
+
+<!-- example: envelope.ephemeral_result -->
+```json
+{"jsonrpc": "2.0", "id": "req-private", "type": "result", "result": {"content": "Completed."},
+ "meta": {"message_id": "00000000-0000-4000-8000-000000000001", "request_id": "req-private",
+          "sequence": 1, "ack_required": true, "queued_at": 1700000000.0, "ephemeral": true}}
+```
+
+| Domain | Action | Scope | Phase | Payload |
+|---|---|---|---|---|
+
+## 4. Methods
+
+Every method here is UI-only (§6). Each implemented method gets a row and
+`<method>.params` / `<method>.result` examples in its own work package.
+
+| Method | Phase | Owner auth | Errors |
+|---|---|---|---|
+
+## 5. Features
+
+Names each completed phase adds to `auth.hello.features`.
+
+| Feature | Phase | Enables |
+|---|---|---|
+| `shell.install_protection.v1` | P0 WP0.1 | Mandatory native install/real-venv write protection (§9). |
+
+## 6. UI-only methods (D-21)
+
+These are IPC handlers only: no schema in `schemas/`, no model function declaration, no
+`system_prompt.py` mention, no device-proxy route. Guarded by
+`tests/regression/test_ui_only_methods_unreachable.py` (`UI_ONLY_METHODS`); this list must equal
+that constant. Listing a method family here reserves its boundary; it does not advertise it.
+
+- `permissions.*`
+- `rules.*`
+- `folders.*`
+- `task.*`
+- `files.undo`
+- `files.plan_update`
+- `plan.approve`
+- `prompt.steer`
+- `prompt.pause`
+- `prompt.resume`
+- `shell.rerun`
+- `shell.history`
+- `privacy.*`
+- `history.*`
+- `audit.status`
+- `owner_auth.*`
+- `tool.confirm`
+- `shell.allow_list`
+- `shell.allow_remove`
+
+## 7. Enums
+
+<!-- Each phase adds its enums here (levels, folder modes, expiry, tools, outcomes). -->
+
+## 8. Change log
+
+| Phase | WP | Change |
+|---|---|---|
+| P0 | WP0.1 | Added install protection and its feature gate. |
+| P0 | WP0.1 / A-24 | Retained exact-command administrator escalation with fresh owner approval. |
+| P0 | WP0.3 | Added the conventions, error vocabulary and UI-only reachability contract. |
+| P0 | WP0.6 | Added app feature accessors and preserved structured RPC refusals in Swift. |
+| P0 | WP0.4 | Added structured error builders, ordered event helpers, authenticated broadcasts, and metadata-only ACK storage. |
+| P0 | WP0.5 | Routed owner authentication through its replaceable port and added the shared millisecond clock. |
+
+## 9. Backend install protection (A-17 / H2) and administrator commands (A-24)
+
+The backend advertises `shell.install_protection.v1` in `auth.hello.features`. The app records
+the authenticated feature set and clears it on disconnect. It advertises its matching device
+capability only when that backend feature is present; otherwise shell commands are unavailable.
+The backend refuses chat-shell runs and computer-use shell actions on an older app, before
+requesting approval or sending an act. Other computer-use actions are unaffected.
+
+Both `shell.run` and the `shell` object of `computer.act` carry `hard_denied_writes`, computed
+by the backend at startup from its install root and the real `.venv` target. This is host
+configuration, never a model input or approval-card grant. The list is required, nonempty,
+limited to 32 absolute non-root paths of at most 4096 UTF-8 bytes each, without NUL. Invalid or
+missing data refuses execution. A changed list replaces the native session and ends its jobs.
+
+All sandboxed command paths, including approved git argv runs, apply these denies after every
+grant. Ancestors cannot be renamed or removed to move the protected tree out of its policy.
+Ordinary sibling files remain writable. A-24 in `backend-plan/00-architecture.md` explicitly
+retains chat sudo as an administrator exception. The agent may request it, but nothing runs
+until the owner approves that exact command with owner authentication. Each run also uses
+`sudo -k` for fresh macOS Touch ID escalation. The card is high risk, never offers Always Allow,
+and discloses that the command runs outside the sandbox and can change the agent's code,
+environment and stored data. Mandatory denies still apply to every later sandboxed run;
+computer-use `run_shell` continues to refuse sudo.
+
+<!-- example: shell.install_protection.sandbox -->
+```json
+{
+  "allowed_roots": ["/Users/me/Documents"],
+  "home": "/Users/me",
+  "base_path": "/usr/bin:/bin:/usr/sbin:/sbin",
+  "hard_denied_writes": ["/Users/me/Developer/ai-agent", "/Users/me/envs/ai-agent"]
+}
+```
+
+The existing T0 approval fields carry the administrator scope; there is no new approval path
+or model-supplied permission. Missing/failed owner authentication, denial, timeout, disconnect,
+an Always response or a replay authorizes nothing. `detail` is the exact, normalized argv
+displayed to the owner. The real wire adds the host-minted `approval_id`.
+
+<!-- example: shell.admin_approval -->
+```json
+{
+  "tool": "shell",
+  "title": "Run administrator command",
+  "detail": "sudo -k /usr/bin/printf 'admin marker'",
+  "reasons": [
+    "Runs as administrator outside the shell sandbox. Can change the agent's code, environment and stored data.",
+    "runs as root (sudo)"
+  ],
+  "risk": "high",
+  "offers_always": false,
+  "requires_owner_auth": true
+}
+```

@@ -97,6 +97,10 @@ real code. **Every finding below is accepted and binding.**
     - Add the install root and the real `.venv` target to the shell's `hardDeniedWrites` and to
       P3's read-only paths.
     - Make the asserted-mode escape hatch a launch flag, never `.env`.
+  - **Owner clarification A-34 (2026-10-25):** the mandatory write denies apply to sandboxed
+    runs. Chat sudo remains an explicit administrator exception, with a fresh exact-command
+    high-risk card, owner authentication, macOS Touch ID escalation and scope disclosure.
+    It never uses Always Allow; computer use still refuses sudo.
 - **H3 · The Trash destination isn't checked** (P0, P3-D19; verified).
   - **Problem:** `_move_path_to_trash` makes `<root>/.ai-agent-trash` and moves with no check, so
     a symlinked trash folder turns a delete into a write into `~/Library/LaunchAgents`.

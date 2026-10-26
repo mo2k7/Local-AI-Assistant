@@ -15,6 +15,7 @@ struct ShellScopedNetworkTests {
                 "timeout_s": 10, "background": false, "allow_network": true, "allow_open": false,
                 "privileged": false, "privileged_argv": [String](), "extra_write_paths": [String](),
                 "allowed_roots": [fx.home.path], "home": fx.home.path, "base_path": ShellFixture.path,
+                "hard_denied_writes": [fx.outside.appendingPathComponent("backend").path],
                 "network_proxy_port": port, "env_overrides": Dictionary(uniqueKeysWithValues: keys.map { ($0, url) })]
     }
 

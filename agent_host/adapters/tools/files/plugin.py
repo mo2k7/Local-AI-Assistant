@@ -19,12 +19,13 @@ from agent_host.adapters.tools.files.changes import (
     _card_value,
     _display,
 )
-from agent_host.adapters.tools._path_security import normalize_user_path
+from agent_host.adapters.tools._path_security import PathRefused, default_blocked_set, normalize_user_path
 from agent_host.adapters.tools.files.info import file_info
 from agent_host.adapters.tools.files.read import read_file
 from agent_host.adapters.tools.files.read.archive import SENSITIVE_MEMBER_OK
 from agent_host.adapters.tools.files.sensitive import sensitive_read
 from agent_host.contracts.ports.spotlight import SpotlightPort
+from agent_host.contracts.ports.roots import BlockedSet
 from agent_host.contracts.types.approval import ApprovalRequest, PermissionClass
 from agent_host.contracts.types.errors import (
     AdapterError,
@@ -148,12 +149,14 @@ class FilesPlugin:
         search_scan_limit: int = 20000,
         operation_journal: Any = None,
         home: Path | None = None,
+        blocked: BlockedSet | None = None,
     ):
+        self._blocked = blocked if blocked is not None else default_blocked_set()
         self.allowed_roots = tuple(root.expanduser().resolve() for root in allowed_roots)
         self.home = (home if home is not None else Path.home()).expanduser().resolve()
         self.changes = FileChanges(
             self.allowed_roots, plan_store=plan_store, operation_journal=operation_journal,
-            home=self.home,
+            home=self.home, blocked=self._blocked,
         )
         self.trash_directory = self.changes.engine._trash_directory()
         self.changes.engine._trash_override = lambda: self.trash_directory
@@ -173,7 +176,7 @@ class FilesPlugin:
         )
         self.finder = FileFinder(
             self.allowed_roots, spotlight=spotlight, scanner=scanner, scan_limit=search_scan_limit,
-            home=self.home,
+            home=self.home, blocked=self._blocked,
         )
 
     @property
@@ -318,7 +321,8 @@ class FilesPlugin:
         Returns the approved resolved path, None when no card is needed; raises when the
         owner doesn't approve (nothing is read)."""
         checked = normalize_user_path(
-            str(arguments.get("path", "")), allowed_roots=self.allowed_roots, must_exist=True
+            str(arguments.get("path", "")), allowed_roots=self.allowed_roots, must_exist=True,
+            blocked=self._blocked,
         )
         if isinstance(checked, Failure):
             return None  # execute reports the path error itself
@@ -375,6 +379,7 @@ class FilesPlugin:
                     str(arguments.get("path", "")),
                     allowed_roots=self.allowed_roots,
                     must_exist=True,
+                    blocked=self._blocked,
                 )
                 if isinstance(checked, Failure):
                     return checked
@@ -431,6 +436,8 @@ class FilesPlugin:
                     ))
                 return Success({**content, "path": str(checked.value)})
             raise ValueError("Unsupported files action")
+        except PathRefused as exc:
+            return Failure(exc.error)
         except FileNotFoundError as exc:
             return Failure(AgentError(ErrorCode.NOT_FOUND, _describe(exc), source="files"))
         except PermissionError as exc:

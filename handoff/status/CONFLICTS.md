@@ -43,6 +43,16 @@ status file and the orchestrator copies them here.
 | C34 | Untrusted text (a note, a document selection, a web address) placed in an owner prompt sits between fixed BEGIN/END phrases, neutralised by a regex. | The LLM is untrusted and its inputs can be crafted; a fixed phrase can be forged with zero-width, bidi or confusable characters. | `UntrustedReference` blocks: markers carry a per-prompt random 128-bit nonce (unforgeable from inside the block); bodies and labels are stripped of format/bidi/zero-width/control characters; old phrases are still neutralised; the web address goes in its own block. Applies to C29 (Notes Ask) and C30 (Ask About This). (post-merge security review) |
 | C35 | Links inside notes open with the system default (`.systemAction`). | Note text can be model-written or copied from the web; a `file:` or app-scheme link could open files or launch apps on one click. | Only in-app `notelink:` links are clickable; every other link renders as plain text and any other URL is discarded (`.discarded`), in both the notes drawer and the note renderer. (post-merge security review) |
 
+### Backend owner decision A-34 (2026-10-25)
+
+A-17/H2's mandatory install protection conflicted with existing chat sudo, which runs outside
+`sandbox-exec`. The owner explicitly retained administrator commands after a fresh exact-command
+card and Touch ID escalation. The card names the administrator scope and discloses that it can
+change the agent's code, environment and stored data. No Always rule approves it. Sandboxed
+commands retain all mandatory denies; files and computer-use boundaries are unchanged. The
+accepted amendment and tests are recorded in `docs/backend-plan/00-architecture.md` and
+`docs/backend-plan/progress/WP0.1.md`.
+
 ## Non-security conflicts (package ↔ repo layout)
 - Package `README.md` → `REDESIGN-README.md` (repo already has a README).
 - Contract types `Note`, `Flashcard`, `ToolCall` and `AgentEvent` collide with existing app types in the single `AIAgentApp` module. Renamed; see the ORCHESTRATION change note.

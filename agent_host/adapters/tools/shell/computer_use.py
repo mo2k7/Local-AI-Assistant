@@ -34,6 +34,7 @@ from agent_host.adapters.tools.shell.command_parts import (
     repo_creation_writes,
     simple_commands,
 )
+from agent_host.contracts.ports.roots import BlockedSet
 from agent_host.contracts.types.computer_shell import ComputerShellRights
 
 OPTION_PROGRAM_REFUSAL = (
@@ -70,14 +71,16 @@ SUDO_REFUSAL = (
 
 
 def assess_for_computer_use(
-    command: str, *, cwd: str, allowed_roots: Sequence[Path], home: Path, base_path: str = ""
+    command: str, *, cwd: str, allowed_roots: Sequence[Path], home: Path, base_path: str = "",
+    blocked: BlockedSet | None = None,
 ) -> ComputerShellRights | str:
     """The rights ``command`` needs when run from ``cwd``, or the refusal for the model.
     ``base_path``: the shell's base PATH (no grant inside one of its folders, Ruling 77j)."""
     # Ruling 82b: a computer-use run is always foreground, so what it backgrounds dies.
     if leaves_background_processes(command):
         return BACKGROUND_IDIOM_TEXT
-    assessment = classify(command, cwd=Path(cwd), allowed_roots=list(allowed_roots), home=home)
+    assessment = classify(command, cwd=Path(cwd), allowed_roots=list(allowed_roots), home=home,
+                          blocked=blocked)
     if assessment.refusal is not None:
         return assessment.refusal
     if assessment.sudo:

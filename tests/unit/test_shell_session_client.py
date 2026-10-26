@@ -87,6 +87,7 @@ async def test_run_sends_full_envelope_and_takes_output_from_done():
         "allow_open": False, "privileged": False, "privileged_argv": [], "git_argv": [],
         "env_overrides": {"GIT_NO_LAZY_FETCH": "1"}, "base_path": "/usr/bin:/bin",
         "allowed_roots": ["/Users/me"], "home": "/Users/me", "cwd": "/Users/me",
+        "hard_denied_writes": [],
     }
     assert client.handle_output(ADDR, {"run_id": run_id, "text": "a", "seq": 1})
     assert client.handle_output(ADDR, {"run_id": run_id, "text": "b", "seq": 2})
@@ -97,6 +98,17 @@ async def test_run_sends_full_envelope_and_takes_output_from_done():
     assert outcome.streamed_chars == 2 and outcome.output_truncated_bytes == 4
     assert outcome.exit_code == 0 and outcome.cwd == "/Users/me/proj"
     assert session.cwd == "/Users/me/proj"  # carried for the next classification
+
+
+@pytest.mark.asyncio
+async def test_install_protection_is_immutable_and_sent_with_every_run():
+    paths = ["/fixture/backend", "/fixture/python"]
+    client, app = make_client(hard_denied_writes=paths), FakeApp()
+    paths.clear()
+    task, run_id = await start_run(client, app, client.session("chat", ADDR))
+    assert app.events[0][1]["hard_denied_writes"] == ["/fixture/backend", "/fixture/python"]
+    assert client.handle_done(ADDR, done(run_id))
+    await task
 
 
 @pytest.mark.asyncio

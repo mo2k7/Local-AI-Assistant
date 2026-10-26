@@ -69,6 +69,7 @@ cancelled or finished.
 | `env_overrides` | {string: string} | Environment variables for this run only. Apply every key; they win over the session environment. The classifier's git hardening keys (`GIT_NO_LAZY_FETCH`, `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS`) accept single-line values of at most 4 KB. Scoped egress additionally accepts exactly `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `https_proxy`, `http_proxy`, `npm_config_proxy`, `npm_config_https_proxy`, `PIP_PROXY`; all eight must equal the canonical authenticated IPv4 loopback URL bound to `network_proxy_port`. Partial, arbitrary, privileged or unbound proxy overrides refuse before execution. Other keys remain forbidden. |
 | `base_path` | string | The session's base PATH (Ruling 46). See below. |
 | `allowed_roots` | [string] | The folders the sandbox lets commands write. These are the same roots the backend classified against. |
+| `hard_denied_writes` | [string] | Required immutable install protection (A-17): the backend install root and lexical and real virtualenv paths. Nonempty, at most 32 absolute non-root paths, each at most 4096 UTF-8 bytes, without NUL. Denied after every write grant in sandboxed runs; missing or malformed values refuse the run. Changing this list resets the native session. |
 | `home` | string | The owner's home folder (the initial cwd). |
 | `cwd` | string | Informational: the directory the backend classified the command against (its view of the session cwd). |
 
@@ -79,7 +80,7 @@ shell can't write (not inside `allowed_roots` or a shared temp folder, except sa
 
 **The app MUST:**
 - create the session's shell on the first `shell.run` for a `session_id`, using
-  `allowed_roots`, `home` and `base_path`;
+  `allowed_roots`, `hard_denied_writes`, `home` and `base_path`;
 - run `command` with `/bin/bash` under the default sandbox profile, plus only what
   `extra_write_paths`, `allow_network` and `allow_open` re-allow for this one run;
 - inside any git folder, deny every write except the ALLOWLIST of what ordinary
@@ -202,7 +203,11 @@ shell can't write (not inside `allowed_roots` or a shared temp folder, except sa
 - for a privileged run: require `privileged_argv[:2] == ["sudo", "-k"]`, ignore
   `command`, and exec `/usr/bin/sudo -k -- privileged_argv[2:]` directly. No shell, no
   sandbox (sudo can't exec under it), a clean environment plus the cwd, the session's
-  timeout, output caps and redaction (Ruling 26);
+  timeout, output caps and redaction (Ruling 26). A-34 explicitly retains this administrator
+  exception: `hard_denied_writes` cannot constrain it. Each run needs a fresh high-risk card,
+  owner authentication and macOS Touch ID escalation; saved rules never authorize it. The card
+  discloses that it can change the agent's code, environment and stored data. Subsequent
+  sandboxed commands retain all mandatory denies;
 - apply every `env_overrides` key to that run (and refuse a run whose keys aren't the git
   hardening set or the complete bound proxy set above);
 - after recreating a chat's shell (its `allowed_roots`, `home` or `base_path` changed), run
@@ -614,6 +619,14 @@ later calls. Its log remains readable while its bounded metadata is retained.
   characters, or if the list can't be saved.
 - Nothing over IPC can add to the list. Only an owner's "Always allow" answer on a card
   can.
+- P0 WP0.1b (review C1): sensitive reads always require a fresh card. The classifier checks the
+  same composed `BlockedSet` used by files/input paths, including custom stores, lexical/resolved
+  paths, directory changes, glob matches and recursive entries. Sensitive-name matches are also
+  one-time: an early name match must not hide a later blocked path. These runs neither use nor
+  save Always entries; even a stale client replying `always` grants only that run. Incomplete
+  recursive/glob scans, dynamic source lists and unverifiable commands (including expansions
+  and arbitrary code) likewise cannot use Always. Ordinary reads
+  retain automatic approval. This cards reads; it does not change the OS sandbox's read access.
 
 ## 4. Timeouts, cancellation, disconnects (backend behaviour)
 
@@ -648,9 +661,9 @@ answered with `tool.confirm`). Its `arguments` are:
 | Field | Meaning |
 |---|---|
 | `approval_id` | `approval-<uuid>`. |
-| `title` | `"Run command"`. |
+| `title` | `"Run administrator command"` for sudo; otherwise `"Run command"`. |
 | `detail` | Exactly what runs: the normalised command, the hardened git form, or for sudo `sudo -k <argv…>` (`shlex.join`). |
-| `reasons` | The classifier's reasons (Ruling 84b: a network reason reads "uses the network; servers it starts can be reached from other devices on your network (<program>)"), plus as applicable: `creates a git repository`, `changes git configuration (.git/config)`, `allows writes to: <paths>` (at most 12 listed, then `and N more`; every path is still sent), `runs a program from your folders (<names>)`, `can't confirm which program runs (the shell's PATH is unknown)`, `opens apps or files (LaunchServices is allowed for this run)`, `runs up to N min`, `keeps running in the background until stopped or the chat ends`. |
+| `reasons` | For sudo, starts with `Runs as administrator outside the shell sandbox. Can change the agent's code, environment and stored data.` (A-34). Then the classifier's reasons (Ruling 84b: a network reason reads "uses the network; servers it starts can be reached from other devices on your network (<program>)"), plus as applicable: `creates a git repository`, `changes git configuration (.git/config)`, `allows writes to: <paths>` (at most 12 listed, then `and N more`; every path is still sent), `runs a program from your folders (<names>)`, `can't confirm which program runs (the shell's PATH is unknown)`, `opens apps or files (LaunchServices is allowed for this run)`, `runs up to N min`, `keeps running in the background until stopped or the chat ends`. |
 | `risk` | `high` (sudo, writes outside the allowed folders, to `.git` or to `.git/config`), `low` (a read-only command carded only for its timeout), otherwise `medium`. |
 | `offers_always` | False for sudo, outside writes, `.git` and `.git/config` writes, `open`, background runs, programs from writable folders, an unknown PATH, or the classifier's `offers_always=False`. |
 | `requires_owner_auth` | Touch ID or the login password, whenever the run is `high` risk: sudo, writes outside the allowed folders, and any protected git path in `extra_write_paths` (`<dest>/.git`, `<gitdir>/config`, `<gitdir>/info`). |

@@ -7,6 +7,8 @@ import logging
 import re
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -420,6 +422,23 @@ class MemoryManager:
             if source_id == session_id:
                 lease.mode = self._strictest_mode(lease.mode, mode)
 
+    @contextmanager
+    def _semantic_commit_guard(
+        self, *, session_id: str, requested: MemoryMode, lease: _RequestRetention | None,
+    ) -> Iterator[None]:
+        """Serialize the final semantic commit with owner narrowing and closure."""
+        with self._retention_lock:
+            try:
+                mode = self._effective_write_mode(session_id, requested)
+            except ValueError:
+                raise MemoryStoreError("Semantic memory retention is no longer permitted") from None
+            if lease is not None:
+                lease.mode = self._strictest_mode(mode, lease.mode)
+                mode = lease.mode
+            if mode != MemoryMode.ON:
+                raise MemoryStoreError("Semantic memory retention is no longer permitted")
+            yield
+
     def record_interaction(
         self,
         *,
@@ -512,6 +531,9 @@ class MemoryManager:
                         policy_flags=candidate.policy_flags,
                         embedding_service=self._embedding_service,
                         require_cross_session_enabled=True,
+                        commit_guard=lambda: self._semantic_commit_guard(
+                            session_id=session_id, requested=memory_mode, lease=lease,
+                        ),
                     )
                 except RuntimeError as exc:
                     # Embedding outage (e.g. the model was retired → 404). The

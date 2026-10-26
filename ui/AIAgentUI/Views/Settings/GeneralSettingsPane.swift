@@ -233,11 +233,11 @@ struct GeneralSettingsPane: View {
     #if os(macOS)
     private var pairingSection: some View {
         let launcher = appState.backendLauncher
-        let token = launcher.pairingAuthToken ?? launcher.authToken ?? "—"
+        let token = launcher.pairingAuthToken ?? "—"
         return SettingsGroup(
             title: "iOS Pairing (Tailscale)",
             note: launcher.tailscaleEndpointURL == nil
-                ? "Install Tailscale on this Mac and sign in. The backend is bound to 0.0.0.0 and will accept Tailscale connections automatically."
+                ? "Install Tailscale on this Mac and sign in. Remote access requires pairing to be enabled."
                 : "Use the endpoint URL and token in the iPhone app. The MagicDNS hostname is preferred because it stays stable when the Tailscale IP changes."
         ) {
             if let endpoint = launcher.tailscaleEndpointURL {
@@ -468,23 +468,10 @@ struct GeneralSettingsPane: View {
         }
     }
 
-    private func isValidEndpointURL(_ url: String) -> Bool {
-        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (trimmed.hasPrefix("ws://") || trimmed.hasPrefix("wss://")) && URL(string: trimmed) != nil
-    }
-
     /// The normalized remote endpoint preview if the input looks usable.
     private func normalizedTailscaleEndpoint(_ input: String) -> String? {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if isValidEndpointURL(trimmed) {
-            return isDeprecatedRemoteMacAddress(trimmed) ? nil : trimmed
-        }
-        let normalizedHost = trimmed.hasSuffix(".") ? String(trimmed.dropLast()) : trimmed
-        if isValidTailscaleHostname(normalizedHost) {
-            return "wss://\(normalizedHost):8765"
-        }
-        return nil
+        guard !isDeprecatedRemoteMacAddress(input) else { return nil }
+        return RemoteMacEndpoint.connectURL(from: input)
     }
 
     private func isDeprecatedRemoteMacAddress(_ input: String) -> Bool {
@@ -500,16 +487,5 @@ struct GeneralSettingsPane: View {
         return TailscaleEndpoint.isTailscaleIP(host.hasSuffix(".") ? String(host.dropLast()) : host)
     }
 
-    private func isValidTailscaleHostname(_ input: String) -> Bool {
-        let normalized = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard normalized.hasSuffix(".ts.net") else { return false }
-        let labels = normalized.split(separator: ".")
-        guard labels.count >= 3 else { return false }
-        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789-")
-        return labels.allSatisfy { label in
-            guard !label.isEmpty else { return false }
-            return label.unicodeScalars.allSatisfy { allowed.contains($0) }
-        }
-    }
     #endif
 }

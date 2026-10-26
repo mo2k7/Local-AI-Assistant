@@ -119,6 +119,11 @@ def isolate_writable_state(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) ->
     for name in [n for n in os.environ if _is_scrubbed_env_name(n)]:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    # D-07 also protects the passwd home when HOME differs. Tests never resolve
+    # real owner dotfiles: account-home coverage supplies synthetic passwd data.
+    monkeypatch.setattr(
+        "agent_host.adapters.tools._path_security.account_homes", lambda: (),
+    )
 
     state_dir = tmp_path_factory.mktemp("isolated-state")
     # Native frameworks must use the same throwaway home as parser processes.

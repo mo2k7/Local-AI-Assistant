@@ -113,7 +113,7 @@ P4 → R2 0, R3 0 · P5 → R4 0, R7 0 · P6 → R8 0, R11 0, R12 0 · P7 → R9
 | A-1 | P1 WP1.1 (one window for `request_permission` and the CU task approval, no wire change) |
 | A-2 | P0 WP0.1 (install root and `.env` in the set, P0-D15) |
 | A-3 | P0 WP0.1 (`liftable` / `lifted` mechanism; cloud drives stay blocked); P3 WP3.1 (`cloud_drive_root`, snapshot lift), WP3.2 (store builds `lifted`), WP3.6 (`folders.add` recognises the two shapes), WP3.8 (picker) |
-| A-4 | P4 WP4.3 (blocked-path arguments are sensitive reads, P4-D22) |
+| A-4 | P0 WP0.1b (review C1: blocked arguments, globs, directory changes and recursive entries are one-time sensitive reads); P4 WP4.3 swaps in P3's snapshot (P4-D22) |
 | A-5 | P3 WP3.1 / 3.2 (`withheld`, five-field `RootsSnapshot`) |
 | A-6 | P3 WP3.2 (store commit for narrowing), WP3.6 (P3-D25); P4 WP4.5 (levels), WP4.6 (rule store), WP4.7 (rules IPC) (P4-D21) |
 | A-7 | P2 WP2.4 (folder fingerprint, `interrupted`, `cap`) |
@@ -123,6 +123,7 @@ P4 → R2 0, R3 0 · P5 → R4 0, R7 0 · P6 → R8 0, R11 0, R12 0 · P7 → R9
 | A-11 | P4 WP4.7 (restore needs owner auth, connection-bound token); P8 WP8.4 / 8.6 (signed) |
 | A-12 | P0 WP0.5 (`OwnerAuthClaim` with `connection_id`, `mode`); P8 WP8.2 (nonces bound to it) |
 | A-13 | This consistency pass: every spec uses the owning phase's names (`90-interfaces.md`) |
+| A-34 | P0 WP0.1 (administrator scope disclosure; exact-command approval and native exception tests); P8 signs the same high-risk card |
 
 ---
 
@@ -140,7 +141,8 @@ P4 → R2 0, R3 0 · P5 → R4 0, R7 0 · P6 → R8 0, R11 0, R12 0 · P7 → R9
 | Rule restore used as a covert "add rule" | `tests/unit/test_rules_restore.py::test_restore_reinstates_exact_record_only`, `::test_restore_rejects_rule_fields`, `::test_token_single_use`, `::test_other_connection_refused`, `::test_restore_needs_owner_auth` (P4 WP4.7); `tests/regression/test_rules_no_ui_add.py::test_no_method_adds_or_widens` (P4 WP4.7) |
 | Audit tampering or leakage | `tests/unit/test_audit_redesign_records.py::test_files_undo_records_have_no_paths` (P2 WP2.4 creates the file), `::test_p4_records_have_no_command_text` (P4 WP4.6), `::test_prompt_steer_record_has_no_text` (P5 WP5.2), `::test_phase5_records_before_reply` (P5 WP5.7), `::test_p6_records_have_no_text` (P6); `tests/unit/test_approval_deadline.py::test_audit_record_written_before_event_and_without_text` (P1 WP1.2); `tests/unit/test_owner_auth_signed.py::test_audit_never_contains_signature_key_or_nonce` (P8 WP8.2); `tests/regression/test_delete_history_keeps_audit.py::test_chain_verifies_after_and_entries_grow` (P6 WP6.8) |
 | Document citations fabricated | `tests/unit/test_doc_citations_verify.py::test_fabricated_quote_dropped` (P7 WP7.1) |
-| Damaged or tampered stores | `tests/unit/test_sealed_file.py::test_tampered_byte_is_damaged` (P0 WP0.2); `tests/unit/test_receipt_store.py::test_tampered_task_file_is_unreadable_not_crash` (P2 WP2.2); `tests/unit/test_folder_store.py::test_tampered_store_is_damaged_and_grants_nothing` (P3 WP3.2); `tests/unit/test_permission_store.py::test_damaged_store_is_safe_mode` (P4 WP4.1); `tests/unit/test_rule_store.py::test_damaged_v2_is_moved_aside_and_store_restarts_empty` (P4 WP4.6); `tests/unit/test_privacy_store.py::test_tampered_ciphertext_is_damaged` (P6 WP6.7); `tests/unit/test_owner_key_store.py::test_tampered_record_is_damaged` (P8 WP8.2) |
+| Damaged or tampered stores | `tests/unit/test_sealed_file.py::test_invalid_ciphertext_is_damaged[tampered_byte]` (P0 WP0.2); `tests/unit/test_receipt_store.py::test_tampered_task_file_is_unreadable_not_crash` (P2 WP2.2); `tests/unit/test_folder_store.py::test_tampered_store_is_damaged_and_grants_nothing` (P3 WP3.2); `tests/unit/test_permission_store.py::test_damaged_store_is_safe_mode` (P4 WP4.1); `tests/unit/test_rule_store.py::test_damaged_v2_is_moved_aside_and_store_restarts_empty` (P4 WP4.6); `tests/unit/test_privacy_store.py::test_tampered_ciphertext_is_damaged` (P6 WP6.7); `tests/unit/test_owner_key_store.py::test_tampered_record_is_damaged` (P8 WP8.2) |
+| Sealed-store shared parents, symlink swaps and failed writes (M7/M9) | `tests/unit/test_sealed_file.py` shared-home/root refusal, parent-swap, precommit/crash/close failure, exclusive-temp collision and concurrent-writer tests; `tests/unit/test_blocked_paths_composition.py::test_dedicated_sealed_store_folders_are_blocked_under_shared_parent` (P0 WP0.2) |
 
 Added by the amendments (not rows of 00 §6, listed for completeness): A-6 narrowing
 (`tests/unit/test_folders_ipc.py::test_narrowing_write_failure_applies_in_memory_and_next_start_is_damaged`,
@@ -231,7 +233,7 @@ P0 ─┬─ P1 ─┬─ P2 ─┬─ P3 ─┬─ P4 ─┬─ P6 (terminal tr
 
 One reviewable WP at a time, in this order (items on one line may run in parallel):
 
-1. **P0 WP0.1** (hotfix, alone, first).
+1. **P0 WP0.1 + WP0.1b** (the first security pair, per review C1; both verified before other WPs).
 2. P0 WP0.2 · WP0.3 · WP0.6 → WP0.4 → WP0.5.
 3. P1 WP1.1 → WP1.2 → WP1.3; WP1.4 → WP1.5. P8 WP8.1 may land here.
 4. P2 WP2.1 → WP2.2 → WP2.3 ∥ WP2.4 → WP2.5.

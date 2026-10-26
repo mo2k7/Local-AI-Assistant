@@ -1,0 +1,222 @@
+"""Executable examples of the incremental backend-plan wire contract."""
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+import pytest
+
+from agent_host.adapters.ipc_approval import _decide
+from agent_host.adapters.tools.shell.plugin import ADMIN_COMMAND_REASON
+from agent_host.contracts.types.approval import ApprovalRequest
+from agent_host.contracts.types.computer_shell import ComputerShellContext
+from agent_host.contracts.types.ipc_errors import REASON_CODES, reason_error
+from agent_host.contracts.types.ipc_messages import (
+    BROADCAST_DOMAINS, REQUEST_DOMAINS, ResultMessage, StreamChunk, SystemMessage, ThoughtSummary,
+)
+from agent_host.core.reliability import OutboundMessageQueue
+from tests.regression.test_ui_only_methods_unreachable import UI_ONLY_METHODS, is_ui_only
+
+DOC = Path(__file__).resolve().parents[2] / "docs/redesign-protocol.md"
+_EXAMPLE_RE = re.compile(r"^<!-- example: ([\w.]+) -->\n```json\n(.*?)\n```", re.M | re.S)
+
+
+def doc_text() -> str:
+    return DOC.read_text()
+
+
+def doc_examples() -> dict[str, Any]:
+    text = doc_text()
+    pairs = _EXAMPLE_RE.findall(text)
+    names = [name for name, _ in pairs]
+    assert names == re.findall(r"^<!-- example: (.*?) -->$", text, re.M)
+    assert len(names) == len(set(names)), "Duplicate protocol example name"
+    result = {name: json.loads(body) for name, body in pairs}
+    json.dumps(result, allow_nan=False)
+    return result
+
+
+def section(title: str) -> str:
+    matches = re.findall(r"^## " + re.escape(title) + r"\n(.*?)(?=^## |\Z)",
+                         doc_text(), re.M | re.S)
+    assert len(matches) == 1, f"Missing or duplicate section: {title}"
+    return matches[0]
+
+
+def table_rows(sec: str) -> list[list[str]]:
+    lines = sec.splitlines()
+    start = next(i for i, line in enumerate(lines)
+                 if re.fullmatch(r"\|(?:\s*:?-+:?\s*\|)+\s*", line))
+    rows = []
+    for line in lines[start + 1:]:
+        if not line.startswith("|"):
+            break
+        rows.append([cell.strip().strip("`") for cell in re.split(r"(?<!\\)\|", line)[1:-1]])
+    return rows
+
+
+def test_examples_are_unique_and_valid_json():
+    assert doc_examples()
+
+
+def test_error_reason_table_matches_contract():
+    rows = table_rows(section("2. Errors"))
+    assert len(rows) == len(REASON_CODES)
+    assert {row[0]: int(row[1]) for row in rows} == REASON_CODES
+
+
+def test_blocked_path_error_example_matches_builder():
+    example = doc_examples()["error.blocked_path.input_paths"]
+    message = ("Invalid request: Invalid input_paths[0]: Path '/Users/me/.ssh/id_ed25519' is in "
+               "an always-blocked location (~/.ssh). The agent can never read or change "
+               "anything there, by any path or link; do not retry.")
+    assert example == json.loads(reason_error(
+        "req-1", "blocked_path", message, extra={"index": 0, "blocked": "~/.ssh"},
+    ).to_json())
+
+
+def test_envelope_examples_match_helpers():
+    examples = doc_examples()
+    broadcast = examples["envelope.broadcast"]
+    message = SystemMessage.lifecycle_event(
+        broadcast["id"], domain="folders", action="changed", payload={"version": 4},
+    )
+    message.system["seq"] = 12
+    assert broadcast == json.loads(message.to_json())
+    assert examples["envelope.request_scoped"] == json.loads(SystemMessage.task_event(
+        "req-42", domain="task", action="started", task_seq=1,
+    ).to_json())
+
+
+@pytest.mark.parametrize(
+    "name,message,durable,ack_required",
+    [
+        ("envelope.stream", StreamChunk.chunk("req-stream", "Hello"), True, False),
+        ("envelope.thought", ThoughtSummary.chunk("req-thought", "Checking the requirements."),
+         True, False),
+        ("envelope.ephemeral_result", ResultMessage.create("req-private", "Completed."),
+         False, True),
+    ],
+)
+def test_volatile_wire_examples_match_real_delivery_without_journal_writes(
+    name, message, durable, ack_required,
+):
+    class RecordingJournal:
+        def __init__(self):
+            self.writes = []
+
+        def load(self):
+            return ()
+
+        def save(self, entries):
+            self.writes.append(entries)
+
+    journal = RecordingJournal()
+    queue = OutboundMessageQueue(journal)
+    payload, record = queue.prepare_payload(
+        request_id=message.id, client_address="fixture", payload_bytes=message.to_bytes(),
+        durable=durable,
+    )
+    actual = json.loads(payload)
+    example = doc_examples()[name]
+    assert UUID(actual["meta"]["message_id"]).version == 4
+    assert UUID(example["meta"]["message_id"]).version == 4
+    assert record.message_id == actual["meta"]["message_id"]
+    queued_at = actual["meta"]["queued_at"]
+    assert isinstance(queued_at, (int, float)) and not isinstance(queued_at, bool) and queued_at > 0
+    # IDs and timestamps are generated at delivery; every other wire field
+    # must match the illustrative example exactly.
+    actual["meta"]["message_id"] = example["meta"]["message_id"]
+    actual["meta"]["queued_at"] = example["meta"]["queued_at"]
+    assert actual == example
+    assert record.durable is False
+    assert record.ack_required is ack_required
+    assert journal.writes == []
+
+    pending = queue.pending_critical(older_than_seconds=0)
+    if ack_required:
+        assert len(pending) == 1 and pending[0]["payload"] == {"type": "result"}
+        assert "Completed." not in json.dumps(pending)
+        assert queue.ack(record.message_id)
+        assert queue.pending_critical(older_than_seconds=0) == []
+        assert journal.writes == []
+    else:
+        assert pending == []
+
+
+def test_owner_auth_example_verifies_under_asserted_mode():
+    example = doc_examples()["tool.confirm.owner_authenticated"]
+    from agent_host.contracts.ports.owner_auth import OwnerAuthClaim, verify_asserted_claim
+
+    claim = OwnerAuthClaim.from_params("connection", example)
+    assert verify_asserted_claim(claim.asserted).verified
+    malformed = OwnerAuthClaim.from_params("connection", {**example, "owner_authenticated": "true"})
+    assert verify_asserted_claim(malformed.asserted).state == "invalid"
+
+
+def test_private_launch_handoff_example_uses_only_stdin(monkeypatch):
+    import io
+    import os
+
+    from agent_host.secret_handoff import LAUNCH_SECRETS_STDIN_FLAG, consume_launch_secrets
+
+    example = doc_examples()["launch.secrets.v1"]
+    monkeypatch.setenv(LAUNCH_SECRETS_STDIN_FLAG, "1")
+    monkeypatch.delenv("AI_AGENT_IPC_AUTH_TOKEN", raising=False)
+    result = consume_launch_secrets(io.StringIO(json.dumps(example) + "\n"))
+    assert result.ipc_token == example["ipc_token"]
+    assert "AI_AGENT_IPC_AUTH_TOKEN" not in os.environ
+
+
+def test_ui_only_list_matches_regression_constant():
+    names = re.findall(r"^- `([^`]+)`$", section("6. UI-only methods (D-21)"), re.M)
+    assert tuple(names) == UI_ONLY_METHODS
+
+
+def test_every_documented_method_is_ui_only_and_has_examples():
+    examples = doc_examples()
+    for row in table_rows(section("4. Methods")):
+        assert len(row) == 4 and is_ui_only(row[0])
+        assert row[0] + ".params" in examples and row[0] + ".result" in examples
+
+
+def test_every_documented_event_has_scope_domain_and_example():
+    examples = doc_examples()
+    for row in table_rows(section("3. Events")):
+        assert len(row) == 5
+        domain, action, scope = row[:3]
+        assert scope in {"broadcast", "request"}
+        assert domain in (BROADCAST_DOMAINS if scope == "broadcast" else REQUEST_DOMAINS)
+        assert f"event.{domain}.{action}" in examples
+
+
+def test_doc_states_audit_content_rule():
+    text = section("0. Conventions")
+    assert "never typed, command, correction, edit or note text" in text
+    assert "requiredBackendFeatures" in text
+
+
+def test_install_protection_sandbox_matches_real_wire():
+    payload = doc_examples()["shell.install_protection.sandbox"]
+    context = ComputerShellContext(
+        allowed_roots=tuple(payload["allowed_roots"]), home=payload["home"],
+        base_path=payload["base_path"], redact=lambda text: text,
+        hard_denied_writes=tuple(payload["hard_denied_writes"]),
+    )
+    assert context.sandbox_payload() == payload
+    assert len(json.dumps(payload).encode()) < 256 * 1024
+    assert payload["hard_denied_writes"]
+
+
+def test_admin_approval_example_requires_fresh_owner_auth():
+    payload = doc_examples()["shell.admin_approval"]
+    card = ApprovalRequest(**payload)
+    assert card.reasons[0] == ADMIN_COMMAND_REASON
+    assert card.title == "Run administrator command"
+    assert card.risk == "high" and card.requires_owner_auth and not card.offers_always
+    assert _decide(card, True, ("once", True)) == "once"
+    assert _decide(card, True, ("once", False)) == "deny"
+    assert _decide(card, True, ("always", True)) == "deny"
+    assert _decide(card, False, ("once", True)) == "deny"

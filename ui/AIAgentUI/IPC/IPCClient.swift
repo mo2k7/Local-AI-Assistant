@@ -270,15 +270,29 @@ struct IPCRequestTimeoutPayload {
     let userMessage: String
 }
 
-enum IPCRequestError: LocalizedError {
+// Refusal data comes from the JSON decoder's immutable value tree (including
+// nested value-type arrays/dictionaries and NSNull). AnyCodable erases that
+// Sendable type. Constructors must keep this payload limited to owned JSON values.
+enum IPCRequestError: LocalizedError, @unchecked Sendable {
     case notConnected
     case disconnected
     case timeout(method: String)
     case backend(message: String, code: Int?)
+    case refused(reason: String, message: String, data: [String: AnyCodable] = [:])
     case invalidPayload(String)
     case authConfigMissing
     case protocolMismatch(expected: String, actual: String)
     case missingFeatures([String])
+
+    var reason: String? {
+        if case .refused(let reason, _, _) = self { return reason }
+        return nil
+    }
+
+    var refusalData: [String: AnyCodable] {
+        if case .refused(_, _, let data) = self { return data }
+        return [:]
+    }
 
     var errorDescription: String? {
         switch self {
@@ -293,6 +307,8 @@ enum IPCRequestError: LocalizedError {
                 return "Backend error (\(code)): \(message)"
             }
             return "Backend error: \(message)"
+        case .refused(_, let message, _):
+            return message
         case .invalidPayload(let details):
             return "Invalid backend payload: \(details)"
         case .authConfigMissing:
@@ -323,6 +339,10 @@ final class IPCClient: ObservableObject {
     
     /// Whether currently streaming a response
     @Published private(set) var isStreaming: Bool = false
+    /// Optional features of this authenticated backend; empty while disconnected.
+    @Published private(set) var backendFeatures: Set<String> = []
+
+    func supports(_ feature: String) -> Bool { backendFeatures.contains(feature) }
 
     /// Whether a live cancellation request is waiting for backend acknowledgement.
     @Published private(set) var isCancellationPending: Bool = false
@@ -339,6 +359,7 @@ final class IPCClient: ObservableObject {
     /// One-time rotation token issued by the backend on auth success.
     /// Survives disconnect so reconnects can use it instead of the static bootstrap token.
     private var rotationToken: String?
+    private var authConfigurationGeneration: UInt64 = 0
 
     /// Whether transport-level auth/version negotiation has completed.
     private var isAuthenticatedTransport: Bool = false
@@ -436,8 +457,8 @@ final class IPCClient: ObservableObject {
     
     // MARK: - Initialization
     
-    init() {
-        self.socketManager = SocketManager()
+    init(socketManager: SocketManager? = nil) {
+        self.socketManager = socketManager ?? SocketManager()
         setupCallbacks()
     }
     
@@ -521,15 +542,24 @@ final class IPCClient: ObservableObject {
 
     func configureAuthToken(_ token: String?) {
         let trimmed = token?.trimmingCharacters(in: .whitespacesAndNewlines)
-        authToken = (trimmed?.isEmpty == false) ? trimmed : nil
+        let normalized = (trimmed?.isEmpty == false) ? trimmed : nil
+        guard authToken != normalized else { return }
+        authToken = normalized
+        authConfigurationGeneration &+= 1
+        rotationToken = nil
+        // A fresh launch credential defines a new authority. Drop the previous
+        // authenticated transport and pending replies before a new hello.
+        disconnect()
     }
     
     /// Connects to the backend using the configured WebSocket endpoint.
     func connect() async {
+        let generation = authConfigurationGeneration
         do {
             try await socketManager.connect()
-            try await authenticateAndNegotiate()
+            try await authenticateAndNegotiate(generation: generation)
         } catch {
+            guard generation == authConfigurationGeneration else { return }
             socketManager.disconnect()
             handleError(error.localizedDescription)
         }
@@ -538,11 +568,12 @@ final class IPCClient: ObservableObject {
     /// Connects to a specific WebSocket endpoint URL.
     /// - Parameter url: Fully qualified `ws://` or `wss://` endpoint.
     func connect(toWebSocketURL url: String) async throws {
+        let generation = authConfigurationGeneration
         try await socketManager.connect(toURLString: url)
         do {
-            try await authenticateAndNegotiate()
+            try await authenticateAndNegotiate(generation: generation)
         } catch {
-            socketManager.disconnect()
+            if generation == authConfigurationGeneration { socketManager.disconnect() }
             throw error
         }
     }
@@ -550,6 +581,7 @@ final class IPCClient: ObservableObject {
     /// Disconnects from the Python backend
     func disconnect() {
         isAuthenticatedTransport = false
+        backendFeatures = []
         negotiatedProtocolVersion = nil
         isConnected = false
         isCancellationPending = false
@@ -891,6 +923,9 @@ final class IPCClient: ObservableObject {
     /// `capabilities`: the names to report (the manifest's, read fresh, when nil).
     func registerDevice(_ manifest: DeviceBridgeManifest,
                         capabilities: [String]? = nil) async throws -> IPCRegisteredDevice {
+        let names = (capabilities ?? manifest.capabilityNames).filter { name in
+            supports(ShellCapabilities.installProtection) || !(name == "shell" || name.hasPrefix("shell."))
+        }
         let content = try await sendRPC(
             method: "device.register",
             params: [
@@ -898,7 +933,7 @@ final class IPCClient: ObservableObject {
                 "platform": AnyCodable(manifest.platform),
                 "device_name": AnyCodable(manifest.deviceName),
                 "app_version": AnyCodable(manifest.appVersion),
-                "capabilities": AnyCodable(capabilities ?? manifest.capabilityNames),
+                "capabilities": AnyCodable(names),
                 "supported_tools": AnyCodable(manifest.supportedTools),
             ]
         )
@@ -1078,7 +1113,8 @@ final class IPCClient: ObservableObject {
         await connect()
     }
 
-    private func authenticateAndNegotiate() async throws {
+    private func authenticateAndNegotiate(generation: UInt64) async throws {
+        guard generation == authConfigurationGeneration else { throw IPCRequestError.disconnected }
         guard let authToken, !authToken.isEmpty else {
             throw IPCRequestError.authConfigMissing
         }
@@ -1097,6 +1133,9 @@ final class IPCClient: ObservableObject {
             method: "auth.hello",
             params: authParams
         )
+        // A reply already queued before configureAuthToken must not restore
+        // authority from the previous launch, or supply its reconnect token.
+        guard generation == authConfigurationGeneration else { throw IPCRequestError.disconnected }
         let auth = try decodeJSONPayload(content, as: IPCAuthHelloResponse.self)
         guard auth.authenticated else {
             throw IPCRequestError.backend(message: "Backend rejected auth.hello", code: nil)
@@ -1117,6 +1156,7 @@ final class IPCClient: ObservableObject {
         rotationToken = auth.rotationToken
 
         isAuthenticatedTransport = true
+        backendFeatures = featureSet
         negotiatedProtocolVersion = auth.protocolVersion
         isConnected = true
         lastError = nil
@@ -1140,6 +1180,7 @@ final class IPCClient: ObservableObject {
             
         case .disconnected:
             isAuthenticatedTransport = false
+            backendFeatures = []
             negotiatedProtocolVersion = nil
             isConnected = false
             isStreaming = false
@@ -1157,6 +1198,7 @@ final class IPCClient: ObservableObject {
             
         case .failed(let error):
             isAuthenticatedTransport = false
+            backendFeatures = []
             negotiatedProtocolVersion = nil
             isConnected = false
             isStreaming = false
@@ -1363,7 +1405,13 @@ final class IPCClient: ObservableObject {
            let continuation = pendingRPCContinuations.removeValue(forKey: requestId) {
             clearRPCTimeout(for: requestId)
             logRequestCompletion(requestId: requestId, kind: "rpc", error: normalizedMessage)
-            continuation.resume(throwing: IPCRequestError.backend(message: normalizedMessage, code: code))
+            if let data, let reason = data["reason"] as? String {
+                continuation.resume(throwing: IPCRequestError.refused(
+                    reason: reason, message: message, data: data.mapValues { AnyCodable($0) }
+                ))
+            } else {
+                continuation.resume(throwing: IPCRequestError.backend(message: normalizedMessage, code: code))
+            }
             return
         }
         

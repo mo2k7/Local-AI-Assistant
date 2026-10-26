@@ -216,7 +216,7 @@ def test_run_shell_act_and_result_fixtures_are_the_doc_examples() -> None:
     act = load("act_run_shell.json")
     assert examples["act.run_shell"] == act
     assert set(act) == {"op_id", "action", "expires_at_ms", "perceive_id", "shell"}
-    assert set(act["shell"]) == {"allowed_roots", "home", "base_path"}
+    assert set(act["shell"]) == {"allowed_roots", "hard_denied_writes", "home", "base_path"}
     assert "shell?" in table_row("act")
 
     # What the backend's actuator sends for a run_shell, field for field.

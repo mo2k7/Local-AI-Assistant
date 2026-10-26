@@ -33,7 +33,6 @@ import os
 import random
 import re
 import socket
-import sys as _sys
 import ssl
 import threading
 import time
@@ -59,9 +58,6 @@ except ImportError:
     _BS4_AVAILABLE = False
 
 # Drawbridge SSRF-safe HTTP client (graceful fallback to urllib.request).
-if "/tmp/agent_libs" not in _sys.path:
-    _sys.path.insert(0, "/tmp/agent_libs")
-
 try:
     from drawbridge import SyncClient as _DrawbridgeSyncClient  # type: ignore
     from drawbridge import Policy as _DrawbridgePolicy  # type: ignore

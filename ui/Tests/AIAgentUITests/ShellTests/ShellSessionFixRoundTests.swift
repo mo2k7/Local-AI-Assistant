@@ -125,6 +125,29 @@ struct ShellSessionFixRoundTests {
         await s.terminate()
     }
 
+    @Test func administratorExceptionDoesNotLiftTheNextSandboxedRun() async throws {
+        let fx = try ShellFixture(); defer { fx.cleanup() }
+        let install = fx.home.appendingPathComponent("backend", isDirectory: true)
+        try FileManager.default.createDirectory(at: install, withIntermediateDirectories: true)
+        let target = install.appendingPathComponent("admin-only")
+        let s = ShellSession(
+            sessionId: "admin-exception-\(UUID().uuidString)", allowedRoots: [fx.home], home: fx.home,
+            path: ShellFixture.path, hardDeniedWrites: [install], tempRoot: fx.tempRoot,
+            privilegedProgram: try fauxSudo(fx)
+        )
+        let (before, _) = await s.exec("/usr/bin/touch '\(target.path)'")
+        #expect(before.exitCode != 0)
+        #expect(!FileManager.default.fileExists(atPath: target.path))
+        // Only a harmless local stand-in runs: no sudo, Touch ID or owner data access.
+        let (admin, _) = await s.exec("", privilegedArgv: ["sudo", "-k", "/usr/bin/touch", target.path])
+        #expect(admin.exitCode == 0)
+        #expect(FileManager.default.fileExists(atPath: target.path))
+        let (after, _) = await s.exec("/bin/rm '\(target.path)'")
+        #expect(after.exitCode != 0)
+        #expect(FileManager.default.fileExists(atPath: target.path))
+        await s.terminate()
+    }
+
     @Test func privilegedHonoursTimeoutAndCaps() async throws {
         let fx = try ShellFixture(); defer { fx.cleanup() }
         let timeoutSession = privilegedSession(fx, program: try fauxSudo(fx), graceSeconds: 0.5)

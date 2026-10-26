@@ -22,10 +22,11 @@ final class ShellBridgeHarness {
     let handler: ShellIPCHandler
 
     init(privilegedProgram: String = "/usr/bin/sudo", graceSeconds: TimeInterval = 1,
+         backendFeatures: [String] = FakeShellBackend.features,
          engine: ((ShellIPCHandler.SessionConfig) -> any ShellEngineSession)? = nil) async throws {
         let fx = try ShellFixture()
         self.fx = fx
-        backend = try FakeShellBackend()
+        backend = try FakeShellBackend(features: backendFeatures)
         url = try await backend.start()
         client = IPCClient()
         client.configureAuthToken("test-token")
@@ -33,7 +34,8 @@ final class ShellBridgeHarness {
         let tempRoot = fx.tempRoot
         let make: (ShellIPCHandler.SessionConfig) -> any ShellEngineSession = engine ?? { config in
             ShellSession(sessionId: config.sessionId, allowedRoots: config.allowedRoots.map { URL(fileURLWithPath: $0) },
-                         home: URL(fileURLWithPath: config.home), path: config.basePath, tempRoot: tempRoot,
+                         home: URL(fileURLWithPath: config.home), path: config.basePath,
+                         hardDeniedWrites: config.hardDeniedWrites.map { URL(fileURLWithPath: $0) }, tempRoot: tempRoot,
                          graceSeconds: graceSeconds, privilegedProgram: privilegedProgram)
         }
         handler = ShellIPCHandler(ipc: client, state: shell, makeSession: make, jobsPollInterval: 0.2)
@@ -63,6 +65,7 @@ final class ShellBridgeHarness {
             "allow_open": false, "privileged": privileged ?? !privilegedArgv.isEmpty,
             "privileged_argv": privilegedArgv, "env_overrides": env, "base_path": ShellFixture.path,
             "allowed_roots": [home], "home": home, "cwd": home,
+            "hard_denied_writes": [fx.outside.appendingPathComponent("backend").path],
         ]
         for (key, value) in overrides { payload[key] = value }
         backend.sendShell("run", payload)
@@ -108,6 +111,91 @@ private let fakeToken = "ghp_" + "FaKe0123456789abcdefXYZFaKe012345678"
 
 @Suite(.serialized) @MainActor
 struct ShellIPCHandlerTests {
+    @Test @MainActor func backendInstallProtectionFeaturesFollowAuthenticatedConnection() async throws {
+        #expect(!IPCClient().supports("shell.install_protection.v1"))
+        let h = try await ShellBridgeHarness()
+        #expect(h.client.supports("shell.install_protection.v1"))
+        await h.close()
+        #expect(h.client.backendFeatures.isEmpty)
+        #expect(!h.client.supports("shell.install_protection.v1"))
+    }
+
+    @Test @MainActor func backendInstallProtectionDisablesShellOnOlderBackend() async throws {
+        let h = try await ShellBridgeHarness(
+            backendFeatures: FakeShellBackend.features.filter { $0 != "shell.install_protection.v1" })
+        do {
+            let manifest = DeviceBridgeManifest(deviceId: "fixture", platform: "macOS", deviceName: "Fixture",
+                                                appVersion: "test", capabilities: [.screenCapture], supportedTools: [])
+            _ = try await h.client.registerDevice(manifest,
+                capabilities: ["screen_capture", "shell", "shell.install_protection.v1", "shell.sudo_touch_id"])
+            let sent = try #require(h.backend.requests("device.register").last?.params["capabilities"] as? [String])
+            #expect(sent == ["screen_capture"])
+        } catch {
+            await h.close()
+            throw error
+        }
+        await h.close()
+    }
+
+    @Test @MainActor func backendInstallProtectionPreventsMovingItsAncestor() async throws {
+        try await withBridge { h in
+            let parent = h.fx.home.appendingPathComponent("developer", isDirectory: true)
+            let install = parent.appendingPathComponent("backend", isDirectory: true)
+            try FileManager.default.createDirectory(at: install, withIntermediateDirectories: true)
+            h.run("move-install-parent", "mv '\(parent.path)' '\(h.home)/renamed'",
+                  overrides: ["hard_denied_writes": [install.path]])
+            let done = try await h.done("move-install-parent")
+            #expect(done["exit_code"] as? Int != 0)
+            #expect(FileManager.default.fileExists(atPath: install.path))
+        }
+    }
+
+    @Test @MainActor func backendInstallProtectionRefusesMissingOrInvalidPolicy() async throws {
+        try await withBridge { h in
+            let marker = h.fx.home.appendingPathComponent("must-not-run")
+            let invalid: [Any] = [NSNull(), [], ["relative"], ["/"], ["/tmp/bad\0path"], 4,
+                                  Array(repeating: "/fixture/backend", count: 33),
+                                  ["/" + String(repeating: "a", count: 4096)]]
+            for (index, value) in invalid.enumerated() {
+                let id = "invalid-install-policy-\(index)"
+                h.run(id, "touch '\(marker.path)'", overrides: ["hard_denied_writes": value])
+                let done = try await h.done(id)
+                #expect(done["refused"] is String)
+                #expect(!FileManager.default.fileExists(atPath: marker.path))
+            }
+            let missing: [String: Any] = ["run_id": "missing-policy", "session_id": "chat", "command": "pwd",
+                                         "allowed_roots": [h.home], "home": h.home, "base_path": ShellFixture.path,
+                                         "timeout_s": 5]
+            if case .success = ShellRunPayload.parse(missing) {
+                Issue.record("A run without backend install protection was accepted")
+            }
+        }
+    }
+
+    @Test @MainActor func backendInstallProtectionSurvivesExplicitWriteGrant() async throws {
+        try await withBridge { h in
+            let install = h.fx.home.appendingPathComponent("developer/backend", isDirectory: true)
+            let environment = h.fx.home.appendingPathComponent("environments/python", isDirectory: true)
+            for folder in [install, environment] {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try "original".write(to: folder.appendingPathComponent("code.py"), atomically: true, encoding: .utf8)
+            }
+            for (index, folder) in [install, environment].enumerated() {
+                let id = "blocked-install-\(index)"
+                h.run(id, "printf altered > '\(folder.path)/code.py'",
+                      extraWritePaths: [folder.path],
+                      overrides: ["hard_denied_writes": [install.path, environment.path]])
+                let done = try await h.done(id)
+                #expect(done["exit_code"] as? Int != 0)
+                #expect(try String(contentsOf: folder.appendingPathComponent("code.py"), encoding: .utf8) == "original")
+            }
+            h.run("ordinary-write", "printf allowed > '\(h.home)/ordinary.txt'",
+                  overrides: ["hard_denied_writes": [install.path, environment.path]])
+            let allowed = try await h.done("ordinary-write")
+            #expect(allowed["exit_code"] as? Int == 0)
+        }
+    }
+
 
     // MARK: run → output chunks (increasing seq) → exactly one done
 
@@ -823,10 +911,10 @@ struct ShellCapabilityTests {
     @Test func capabilitiesFollowTheInjectedFile() {
         var asked: [String] = []
         let enabled = ShellCapabilities.current { path in asked.append(path); return "auth sufficient pam_tid.so\n" }
-        #expect(enabled == ["shell", "shell.sudo_touch_id"])
+        #expect(enabled == ["shell", "shell.install_protection.v1", "shell.sudo_touch_id"])
         #expect(asked == ["/etc/pam.d/sudo_local"])
-        #expect(ShellCapabilities.current { _ in nil } == ["shell"])
-        #expect(ShellCapabilities.current { _ in "#auth sufficient pam_tid.so" } == ["shell"])
+        #expect(ShellCapabilities.current { _ in nil } == ["shell", "shell.install_protection.v1"])
+        #expect(ShellCapabilities.current { _ in "#auth sufficient pam_tid.so" } == ["shell", "shell.install_protection.v1"])
     }
 
     @Test func deviceRegisterSendsTheShellCapabilities() async throws {
@@ -835,7 +923,7 @@ struct ShellCapabilityTests {
                                                 appVersion: "dev", capabilities: [.screenCapture, .localWorkspace],
                                                 supportedTools: [])
             let names = manifest.capabilityNames(shell: ShellCapabilities.current { _ in "auth sufficient pam_tid.so" })
-            #expect(names == ["local_workspace", "screen_capture", "shell", "shell.sudo_touch_id"])
+            #expect(names == ["local_workspace", "screen_capture", "shell", "shell.install_protection.v1", "shell.sudo_touch_id"])
             _ = try await h.client.registerDevice(manifest)
             let sent = try #require(h.backend.requests("device.register").first?.params["capabilities"] as? [String])
             #expect(sent.contains("shell"))

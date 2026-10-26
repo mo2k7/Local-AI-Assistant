@@ -78,7 +78,7 @@ After phase 0:
 | `task_id`, the `TaskContext` ContextVar (X-6), receipts, persisted undo | P2 (D-03…D-05) |
 | Any new UI-only method, feature advertisement, or `STUB` removal | P1–P7 |
 | Signed owner auth, `owner_auth.challenge`, `AI_AGENT_OWNER_AUTH_MODE` | P8 (D-01) |
-| Giving the shell classifier the blocked set (blocked-path arguments are sensitive reads) | P4 WP4.3 (A-4), on P3's snapshot |
+| Replacing the shell classifier's composed blocked set with P3's current snapshot | P4 WP4.3 (A-4); review C1 brings the initial check forward to P0 WP0.1b |
 | The owner-added cloud-drive carve-out (`folders.add` of iCloud Drive or a `~/Library/CloudStorage/<provider>` folder) | P3 (A-3). P0 keeps both blocked and only provides the `liftable` / `lifted` mechanism (§6.1) |
 | Any change to computer use, the shell sandbox profile, or the audit log | none (unchanged) |
 
@@ -851,7 +851,9 @@ ALWAYS_BLOCKED_HOME_ENTRIES: Final[tuple[str, ...]] = (
 # Sealed stores that live beside memory_root (00 §5); blocked one by one when the parent
 # folder is shared (P0-D4). Later phases add a name here when they add a store.
 SEALED_STORE_NAMES: Final[tuple[str, ...]] = (
-    "shell", "permissions.bin", "rules.bin", "folders.bin", "receipts", "privacy.bin",
+    "shell", "permissions", "rules", "folders", "receipts", "privacy", "owner_auth",
+    # Original flat names remain blocked, including quarantined copies.
+    "permissions.bin", "rules.bin", "folders.bin", "privacy.bin",
     "owner_auth.bin", "owner_auth.reset", "folders.fresh",
 )
 # Library entries P3 may lift for an owner-added cloud-drive folder (A-3).
@@ -999,7 +1001,8 @@ class SealedLoad:
 
 class SealedDocument:
     def __init__(self, path: Path, key: bytes, aad: bytes, max_bytes: int, *,
-                 source: str = "sealed_file", description: str = "sealed settings file"
+                 source: str = "sealed_file", description: str = "sealed settings file",
+                 shared_roots: Sequence[Path] = (),
                  ) -> None: ...
     @property
     def path(self) -> Path: ...
@@ -1013,6 +1016,17 @@ Constructor:
 - `max_bytes` must be an `int` > 0, else `ValueError`.
 - The parent directory is dedicated to this document's store and will be tightened to 0700.
   Never point `path` into a shared directory.
+
+**WP0.2 adaptation for binding M7/M9:** `90-interfaces.md` §10 now defines dedicated
+subfolders for every sealed store. Composition passes configured roots as `shared_roots`, so
+the primitive can refuse P0-D4 shared parents (including both HOME and account-home spellings).
+The existing shared-parent predicate and the existing `files/io.py` descriptor walk are
+extracted into `memory/private_files.py`; files keeps its original public import. Both load
+and save walk every parent with `O_NOFOLLOW` and operate relative to the final descriptor.
+Only fixed macOS `/tmp`, `/var`, `/etc` aliases are normalized; user links are never followed.
+Descriptor-close errors are contained by the same typed load/save boundary. Cleanup is
+authorized only after the exclusive temporary-file open succeeds. A save failure after
+replacement may leave a complete new document, so callers must not infer rollback from it.
 
 `load()`:
 1. `fd = os.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)`. `FileNotFoundError` →
@@ -1504,11 +1518,12 @@ auth is then denied.
   - Writes to every top-level home dot entry, `~/.ssh`, `~/.config` and `~/Library` are already
     denied. That covers the default memory root, the sealed stores and
     `~/.local/share/ai-agent`.
-  - Reads are carded only when the classifier's sensitive-name table matches
-    (`classifier.py:402-427`). That table doesn't cover the rest of `~/Library`, the memory root
-    or the audit folder.
-  - P0 doesn't change the shell, by assignment. P4 WP4.3 closes this (A-4): any argument that
-    resolves into the blocked set is a sensitive read, carded and never auto-approved by a rule.
+  - Review C1 closes the uncarded-read gap in **WP0.1b**, alongside WP0.1. The classifier receives
+    the same composed `BlockedSet` as files/input paths and checks arguments, directory changes,
+    glob expansions and recursive entries. Sensitive reads require a fresh card; neither an
+    existing Always entry nor a new Always answer can persist permission for them. A scan that
+    cannot finish also cannot use Always. This is an approval boundary, not an OS read deny.
+  - P4 WP4.3 replaces that composed set with P3's current snapshot.
 - **Hard links.** A hard link to a blocked file created inside a root can't be recognised by
   path. The model can only create one through the shell (`ln`), and the shell classifier cards a
   command naming `.ssh`, `.aws` and the other sensitive names.

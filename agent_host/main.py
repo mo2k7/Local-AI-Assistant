@@ -10,6 +10,7 @@ It also provides IPC server mode for communication with the SwiftUI frontend.
 
 import argparse
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -19,7 +20,7 @@ import sys
 from pathlib import Path
 from typing import Any, NoReturn
 
-from dotenv import load_dotenv
+from agent_host.startup_environment import load_dotenv
 
 from agent_host.audit_logger import AuditLogger, AuditLogError, EventType
 from agent_host.config import Config, ConfigurationError
@@ -41,6 +42,7 @@ from agent_host.system_prompt import build_system_prompt, inject_model_identity
 from agent_host.system_prompt import SystemPromptLoadError
 from agent_host.memory.embeddings import EmbeddingService
 from agent_host.memory.manager import MemoryManager
+from agent_host.memory.keychain import KeychainError
 from agent_host.memory.migration import MemoryMigrationError, run_preflight_migration
 from agent_host.memory.store import get_db_metrics_snapshot
 from agent_host.observability import configure_logging
@@ -50,8 +52,10 @@ from agent_host.response_sanitizer import (
 )
 from agent_host.tools.executor import ToolExecutionError, ToolExecutor
 from agent_host.cli_output import print_error, print_info, print_success
-from agent_host.composition import _build_async_plugins, _build_strict_tool_executor
-from agent_host.secret_handoff import consume_api_key_from_stdin
+from agent_host.composition import (
+    _build_async_plugins, _build_strict_tool_executor, build_blocked_paths, build_owner_auth_verifier,
+)
+from agent_host.secret_handoff import LaunchSecrets, consume_api_key_from_stdin, consume_launch_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -204,6 +208,7 @@ async def run_server(
     host: str = "127.0.0.1",
     port: int = 8765,
     verbose: bool = False,
+    launch_secrets: LaunchSecrets | None = None,
 ) -> int:
     """Run the IPC server for SwiftUI frontend communication.
     
@@ -238,7 +243,7 @@ async def run_server(
                 "endpoint": f"ws://{host}:{port}",
             },
         )
-    except AuditLogError as e:
+    except (AuditLogError, KeychainError) as e:
         logger.error("Audit logging initialization failed: %s", e)
         return EXIT_CONFIG_ERROR
     
@@ -301,7 +306,11 @@ async def run_server(
     reliability_root = config.memory_root / "reliability"
     active_request_store = ActiveRequestStore(reliability_root / "active_requests.json")
     request_lifecycle = RequestLifecycleTracker(active_request_store)
-    outbound_queue = OutboundMessageQueue(reliability_root / "ipc_outbox.jsonl")
+    from agent_host.memory.outbox_journal import MetadataOutboxJournal
+
+    outbound_queue = OutboundMessageQueue(MetadataOutboxJournal(
+        reliability_root / "ipc_outbox.jsonl", shared_roots=(config.memory_root,),
+    ))
     tool_circuit_breaker = ToolCircuitBreaker()
     tool_idempotency_store = ToolIdempotencyStore()
     operation_journal = OperationJournal(reliability_root / "operation_journal.jsonl")
@@ -314,12 +323,14 @@ async def run_server(
 
     # Build tool plugins strictly (composition root).
     try:
+        blocked_paths = build_blocked_paths(config)
         tool_executor, roots_list = _build_strict_tool_executor(
             config,
             event_bus,
             circuit_breaker=tool_circuit_breaker,
             idempotency_store=tool_idempotency_store,
             operation_journal=operation_journal,
+            blocked=blocked_paths,
         )
         logger.info(
             "Tool executor initialized (roots=%s, plugins=%s)",
@@ -365,18 +376,13 @@ async def run_server(
         logger.error("Embedding service initialization failed: %s", e)
         return EXIT_CONFIG_ERROR
 
-    ipc_auth_token = os.environ.get("AI_AGENT_IPC_AUTH_TOKEN", "").strip()
+    # App-managed launches use their private stdin credential. Explicit CLI/test
+    # clients retain the process-owned env path; it never overrides the app token.
+    ipc_auth_token = (launch_secrets.ipc_token if launch_secrets else
+                      os.environ.get("AI_AGENT_IPC_AUTH_TOKEN", "").strip())
     if not ipc_auth_token:
-        if os.environ.get("PYTEST_CURRENT_TEST"):
-            ipc_auth_token = "test-ipc-auth-token"
-            logger.warning(
-                "AI_AGENT_IPC_AUTH_TOKEN missing under pytest; using deterministic test token."
-            )
-        else:
-            logger.error(
-                "Missing required AI_AGENT_IPC_AUTH_TOKEN. Refusing to start unauthenticated IPC server."
-            )
-            return EXIT_CONFIG_ERROR
+        logger.error("Missing private IPC credential. Refusing to start unauthenticated IPC server.")
+        return EXIT_CONFIG_ERROR
 
     # Create IPC server
     server_max_clients = max(1, _safe_env_int("AI_AGENT_IPC_MAX_CLIENTS", 128))
@@ -615,9 +621,10 @@ async def run_server(
         prompt_timeout_seconds=prompt_timeout_seconds,
         prompt_timeout_max_seconds=prompt_timeout_max_seconds,
         plan_mode_nlp_state=plan_mode_nlp_state,
-        normalize_path_fn=normalize_user_path,
+        normalize_path_fn=functools.partial(normalize_user_path, blocked=blocked_paths),
         computer_checkpoints=computer_checkpoints,
         approval_responses=approval_responses,
+        owner_auth=build_owner_auth_verifier(),
     )
 
     # ------------------------------------------------------------------
@@ -729,6 +736,7 @@ async def run_server(
             code_version=reload_manager.version,
             features=[
                 "auth.hello",
+                "shell.install_protection.v1",
                 "device.register",
                 "prompt",
                 "prompt.execution_mode",
@@ -808,7 +816,7 @@ async def run_server(
     orchestrator.set_computer_use_launcher(infra.run_computer_session)
     register_shell(server, config, memory_manager, audit_logger, event_bus, _async_plugins,
                    permission_classifier, plan_mode_allowed_tools, infra.handle_client_disconnect,
-                   computer_shell=infra.set_computer_shell)
+                   computer_shell=infra.set_computer_shell, blocked=blocked_paths)
     server.register_handler("device.register", infra.handle_device_register)
     server.register_handler("tool.execute_response", infra.handle_tool_execute_response)
     server.register_handler("ping", infra.handle_ping)
@@ -1007,8 +1015,10 @@ def main(args: list[str] | None = None) -> int:
         Exit code (0 for success, non-zero for errors).
     """
     # A key handed over by the Mac app (stdin) must be in place before .env.
-    consume_api_key_from_stdin()
-    # Load environment variables from .env file (if exists)
+    launch_secrets = consume_launch_secrets()
+    if launch_secrets is None:
+        consume_api_key_from_stdin()
+    # A-17: the pinned install .env supplies non-security keys only.
     load_dotenv()
     
     parser = create_argument_parser()
@@ -1041,6 +1051,7 @@ def main(args: list[str] | None = None) -> int:
                 host=parsed_args.host,
                 port=parsed_args.port,
                 verbose=parsed_args.verbose,
+                launch_secrets=launch_secrets,
             )
         )
     
@@ -1099,6 +1110,7 @@ def main(args: list[str] | None = None) -> int:
         cli_plugins = []
         cli_plugin_specs: list[tuple[Any, dict[str, Any]]] = [
             (FilesPlugin, {"allowed_roots": cli_roots, "plan_store": InMemoryPlanStore(),
+                           "blocked": build_blocked_paths(config),
                            "search_scan_limit": max(200, int(config.search_scan_limit))}),
             (BrowseWebPlugin, {}),
         ]
@@ -1129,7 +1141,7 @@ def main(args: list[str] | None = None) -> int:
             startup_payload["prompt"] = parsed_args.prompt
         audit_logger.log_event(EventType.STARTUP, startup_payload)
         logger.debug("Audit logger initialized")
-    except AuditLogError as e:
+    except (AuditLogError, KeychainError) as e:
         print_error(f"Audit logging initialization failed: {e}", no_color)
         return EXIT_CONFIG_ERROR
     

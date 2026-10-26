@@ -62,7 +62,7 @@ collect_tailscale_dns_names() {
 }
 
 required_ip_sans() {
-  printf '%s\n' "127.0.0.1"
+  printf '%s\n' "127.0.0.1" "::1"
   collect_tailscale_ips
 }
 
@@ -76,16 +76,29 @@ cert_is_fresh() {
   openssl x509 -checkend "${RENEW_WINDOW_SECONDS}" -noout -in "${CERT_PATH}" >/dev/null 2>&1
 }
 
+cert_has_matching_key() {
+  [[ -f "${CERT_PATH}" && -f "${KEY_PATH}" ]] || return 1
+  local cert_public_key key_public_key
+  cert_public_key="$(openssl x509 -in "${CERT_PATH}" -noout -pubkey 2>/dev/null)" || return 1
+  # These keys are created unencrypted. Do not prompt on an unexpected key.
+  key_public_key="$(openssl pkey -in "${KEY_PATH}" -pubout -passin pass: </dev/null 2>/dev/null)" || return 1
+  [[ -n "${cert_public_key}" && "${cert_public_key}" == "${key_public_key}" ]]
+}
+
 cert_covers_required_sans() {
   [[ -f "${CERT_PATH}" ]] || return 1
   local san_text
-  san_text="$(openssl x509 -in "${CERT_PATH}" -noout -ext subjectAltName 2>/dev/null || true)"
+  # macOS ships LibreSSL, whose x509 command does not support -ext. Both
+  # LibreSSL and OpenSSL print the SAN values on the line after this heading.
+  san_text="$(openssl x509 -in "${CERT_PATH}" -noout -text 2>/dev/null |
+    awk '/X509v3 Subject Alternative Name:/ { getline; print; exit }' |
+    tr ',' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' || true)"
   [[ -n "${san_text}" ]] || return 1
 
   local dns_name
   while IFS= read -r dns_name; do
     [[ -n "${dns_name}" ]] || continue
-    if ! grep -Fq "DNS:${dns_name}" <<<"${san_text}"; then
+    if ! grep -Fxq "DNS:${dns_name}" <<<"${san_text}"; then
       return 1
     fi
   done < <(required_dns_sans | awk '!seen[$0]++')
@@ -93,7 +106,12 @@ cert_covers_required_sans() {
   local ip
   while IFS= read -r ip; do
     [[ -n "${ip}" ]] || continue
-    if ! grep -Fq "IP Address:${ip}" <<<"${san_text}"; then
+    # OpenSSL may print an IPv6 address in expanded form.
+    if [[ "${ip}" == "::1" ]] &&
+       grep -Fxq "IP Address:0:0:0:0:0:0:0:1" <<<"${san_text}"; then
+      continue
+    fi
+    if ! grep -Fxq "IP Address:${ip}" <<<"${san_text}"; then
       return 1
     fi
   done < <(required_ip_sans | awk '!seen[$0]++')
@@ -155,7 +173,7 @@ generate_cert() {
   chmod 600 "${KEY_PATH}" "${CERT_PATH}"
 }
 
-if ! cert_is_fresh || ! cert_covers_required_sans; then
+if ! cert_is_fresh || ! cert_covers_required_sans || ! cert_has_matching_key; then
   generate_cert
 fi
 

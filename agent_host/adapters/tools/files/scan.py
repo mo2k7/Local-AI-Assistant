@@ -11,10 +11,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from agent_host.adapters.tools._path_security import normalize_user_path
+from agent_host.adapters.tools._path_security import default_blocked_set, normalize_user_path
 from agent_host.adapters.tools.files.protected import cloud_relative
+from agent_host.adapters.tools.files.io import open_regular, stat_nofollow, walk_directory
 from agent_host.adapters.tools.files.query import NO_MATCH, QueryMatcher, content_snippet
 from agent_host.contracts.types.result import Success
+from agent_host.contracts.ports.roots import BlockedSet
 
 # st_flags bit for a file whose data is not on disk (evicted by iCloud/File Provider).
 # Opening and reading it downloads the whole file and blocks; never read one.
@@ -77,13 +79,16 @@ class ScanResult(list[ScanHit]):
 
 def _read_head(path: Path, size: int) -> bytes:
     """Read the start of one local regular file without following links."""
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as handle:
+    with open_regular(path) as handle:
         opened = os.fstat(handle.fileno())
         # Re-check on the opened inode: the file may have been evicted meanwhile.
         if not stat.S_ISREG(opened.st_mode) or getattr(opened, "st_flags", 0) & SF_DATALESS:
             return b""
         return handle.read(size)
+
+
+def _stat_file(path: str) -> os.stat_result:
+    return stat_nofollow(Path(path))
 
 
 class FileScanner:
@@ -93,10 +98,12 @@ class FileScanner:
         *,
         max_entries: int = 20000,
         deadline_seconds: float = 2.0,
-        lstat: Callable[[str], Any] = os.lstat,
+        lstat: Callable[[str], Any] = _stat_file,
         read_head: Callable[[Path, int], bytes] = _read_head,
         home: Path | None = None,
+        blocked: BlockedSet | None = None,
     ):
+        self._blocked = blocked if blocked is not None else default_blocked_set()
         self._allowed_roots = tuple(root.resolve() for root in roots)
         self._home = (home if home is not None else Path.home()).expanduser().resolve()
         self._max_entries = max_entries
@@ -164,9 +171,13 @@ class FileScanner:
         scanned = 0
         budget = _CONTENT_BUDGET
         for root in self._allowed_roots:
+            if not self._traversable(root):
+                continue
             root_text = str(root)
             for target, skip in self._ordered_walk_targets(root):
-                for current, dirs, files in os.walk(target, followlinks=False):
+                if not self._traversable(target):
+                    continue
+                for current, dirs, files, directory in walk_directory(target):
                     if expired():
                         return
                     parent = Path(current)
@@ -174,6 +185,7 @@ class FileScanner:
                         (d for d in dirs if (include_hidden or not d.startswith("."))
                          and not (parent == target and d in skip)
                          and not self._path_is_excluded(parent / d)
+                         and self._traversable(parent / d)
                          and not (parent / d).is_symlink()),
                         key=lambda d: self._directory_sort_key(
                             d, query_tokens=tokens, folder_hints=set()
@@ -193,14 +205,21 @@ class FileScanner:
                         if self._file_name_is_noisy(name, at_root=at_root):
                             continue
                         full = os.path.join(current, name)
+                        if self._blocked.match(full) is not None:
+                            continue
                         try:
-                            status = self._lstat(full)
+                            # Reuse the held walk directory for ordinary entries.
+                            # Reopening every ancestor per file exhausts the scan
+                            # deadline on large trees; this is also race-safe.
+                            status = (os.stat(name, dir_fd=directory, follow_symlinks=False)
+                                      if self._lstat is _stat_file else self._lstat(full))
                         except OSError:
                             continue
                         match_name_text, match_parent = name, relative
                         if stat.S_ISLNK(status.st_mode):
                             checked = normalize_user_path(
-                                full, allowed_roots=self._allowed_roots, must_exist=True
+                                full, allowed_roots=self._allowed_roots, must_exist=True,
+                                blocked=self._blocked,
                             )
                             if not isinstance(checked, Success):
                                 continue
@@ -383,6 +402,8 @@ class FileScanner:
         skipped_names: set[str] = set()
         for dir_name in self._HOME_PRIORITY_DIRS:
             candidate = (root / dir_name).resolve(strict=False)
+            if not self._traversable(candidate):
+                continue
             if not candidate.exists() or not candidate.is_dir():
                 continue
             if not self._path_within_allowed_roots(candidate):
@@ -419,10 +440,17 @@ class FileScanner:
                 continue
             # A provider folder itself is not "inside" one (``cloud_relative``), so judge the
             # target by an entry directly inside it; the walk checks everything below.
-            if self._path_within_allowed_roots(resolved) and not self._path_is_excluded(
-                    resolved / "entry"):
+            if (self._path_within_allowed_roots(resolved)
+                    and self._blocked.match(str(resolved / "entry")) is None
+                    and not self._path_is_excluded(resolved / "entry")):
                 targets.append((resolved, set()))
         return targets
+
+    def _traversable(self, path: Path) -> bool:
+        # A-21: provider roots themselves are Library, but their contents are
+        # ordinary files. Never grant this exception to another blocked entry.
+        return (self._blocked.match(str(path)) is None
+                or self._blocked.match(str(path / "entry")) is None)
 
     @classmethod
     def _directory_sort_key(

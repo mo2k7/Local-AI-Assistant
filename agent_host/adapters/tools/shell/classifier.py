@@ -35,12 +35,14 @@ import stat
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from agent_host.adapters.tools._path_security import default_blocked_set
 from agent_host.adapters.tools.shell.program_paths import is_tool_cache_path
+from agent_host.contracts.ports.roots import BlockedSet, fold_path
 
 
 _REGISTRY_HOSTS = {
@@ -635,9 +637,9 @@ def _walk(
 ) -> Iterator[tuple[str, list[str], list[str], set[str]]]:
     """``os.walk(top, followlinks=False)`` that also yields the symlink names.
 
-    Same order, same error handling (an unreadable directory, or one whose
-    listing fails midway, is skipped) and the caller may prune ``dirnames``
-    in place. The difference is cost: whether an entry is a symlink comes
+    Same order, and the caller may prune ``dirnames`` in place. An unreadable
+    directory or entry raises OSError so the caller requires a fresh card.
+    The difference is cost: whether an entry is a symlink comes
     from the directory listing (``DirEntry.is_symlink``) instead of one
     ``lstat`` per entry, both in the caller and before each descent.
     ``stop`` is polled every _CLOCK_EVERY entries while a directory is listed
@@ -650,27 +652,14 @@ def _walk(
         dirnames: list[str] = []
         filenames: list[str] = []
         links: set[str] = set()
-        try:
-            listing = _scandir(current)
-        except OSError:
-            continue
-        with listing:
-            try:
-                for count, entry in enumerate(listing, start=1):
-                    if stop is not None and count % _CLOCK_EVERY == 0 and stop():
-                        return
-                    try:
-                        is_dir = entry.is_dir()
-                    except OSError:
-                        is_dir = False
-                    (dirnames if is_dir else filenames).append(entry.name)
-                    try:
-                        if entry.is_symlink():
-                            links.add(entry.name)
-                    except OSError:
-                        pass  # os.path.islink reports an unreadable entry as no link
-            except OSError:
-                continue
+        with _scandir(current) as listing:
+            for count, entry in enumerate(listing, start=1):
+                if stop is not None and count % _CLOCK_EVERY == 0 and stop():
+                    return
+                is_dir = entry.is_dir()
+                (dirnames if is_dir else filenames).append(entry.name)
+                if entry.is_symlink():
+                    links.add(entry.name)
         yield current, dirnames, filenames, links
         for name in reversed(dirnames):
             if name not in links:
@@ -682,19 +671,26 @@ def _child_prefix(directory: str) -> str:
     return directory if directory.endswith("/") else directory + "/"
 
 
-def _store_has_sensitive_name(root: str, out_of_time: Callable[[], bool]) -> bool | None:
+def _store_has_sensitive_name(
+    root: str, out_of_time: Callable[[], bool], blocked: Callable[[str], bool],
+    linked: Callable[[str], bool],
+) -> bool | None:
     """Name-only scan of a git object store (not charged to the entry budget).
 
     Store entries are compressed blobs, so .pem names count by name here.
     Returns None when the walk's time runs out.
     """
-    for current, dirnames, filenames, _ in _walk(root, out_of_time):
+    for current, dirnames, filenames, links in _walk(root, out_of_time):
         if out_of_time():
             return None
+        if blocked(current):
+            return True
         prefix = _child_prefix(current)
         for name in itertools.chain(dirnames, filenames):
             full = prefix + name
-            if _sensitive_text(full) or _PEM_NAME_RE.search(full):
+            if blocked(full) or _sensitive_text(full) or _PEM_NAME_RE.search(full):
+                return True
+            if name in links and linked(full):
                 return True
     return None if out_of_time() else False
 
@@ -1288,7 +1284,7 @@ OPTION_PROGRAM_REASONS = frozenset({TAR_EXEC_REASON, RSYNC_EXEC_REASON, ZIP_EXEC
 # ENV_INJECTION_REASON (defined with the safe env set) is refused by computer use too.
 
 
-def _long_option_names(option: str, names: frozenset[str]) -> bool:
+def _long_option_names(option: str, names: Collection[str]) -> bool:
     """Ruling 77d: getopt_long accepts an unambiguous PREFIX of a long option, so
     ``--unz`` is ``--unzip-command``. True when ``option`` (``=value`` dropped) is one of
     ``names`` or a prefix of one (at least one letter after ``--``)."""
@@ -1469,9 +1465,12 @@ def _under(path: Path, base: Path, *, fold_case: bool) -> bool:
 
 class _Analysis:
     def __init__(
-        self, cwd: Path | None, roots: list[Path], home: Path, resolve: _Resolver
+        self, cwd: Path | None, roots: list[Path], home: Path, resolve: _Resolver,
+        blocked: BlockedSet | None = None,
     ) -> None:
         self.resolve = resolve
+        self.blocked = blocked if blocked is not None else default_blocked_set(home=home)
+        self._blocked_parent_cache: dict[str, bool] = {}
         # _resolve_all results by (word, directories it may run in).
         self._resolved_words: dict[tuple[str, tuple[Path | None, ...]],
                                    tuple[Path | None, ...]] = {}
@@ -1505,8 +1504,15 @@ class _Analysis:
 
     def risky(self, reason: str, *, confident: bool = True) -> None:
         self.read_only = False
+        if reason == SENSITIVE_READ_REASON:
+            # A name match can stop a scan before a later BlockedSet entry is
+            # reached. Every sensitive read therefore needs a fresh card.
+            self.offers_always = False
         if not confident:
             self.confident = False
+            # Unknown expansion/code can conceal a blocked read target. It
+            # cannot reuse an exact-command grant merely because the text matches.
+            self.offers_always = False
         if reason not in self.reasons:
             self.reasons.append(reason)
 
@@ -1514,6 +1520,10 @@ class _Analysis:
         self.risky("refused: " + message)
         if self.refusal is None:
             self.refusal = message
+
+    def unknown_read_sources(self) -> None:
+        self.risky("reads paths from a list whose targets can't be checked", confident=False)
+        self.offers_always = False
 
     def result(self) -> CommandAssessment:
         if self.protected_write:
@@ -1684,9 +1694,63 @@ class _Analysis:
 
     def _sensitive_path(self, path: Path) -> bool:
         text = str(path)
-        return _sensitive_text(text) or (
+        return self._blocked_path(text) or _sensitive_text(text) or (
             bool(_PEM_NAME_RE.search(text)) and self._pem_is_sensitive(text)
         )
+
+    def _blocked_path(self, path: str | Path) -> bool:
+        """C1: a denied namespace needs a fresh card, even after an earlier Always."""
+        text = os.path.normpath(str(path))
+        parent = text.rpartition("/")[0] or "/"
+        possible = self._blocked_parent_cache.get(parent)
+        if possible is None:
+            key = fold_path(parent)
+            prefix = key.rstrip("/") + "/"
+            # Most walk directories contain no denied namespace. Prove that once
+            # per directory, preserving BlockedSet's cloud/lift/prefix semantics.
+            possible = (self.blocked.match(parent) is not None or any(
+                entry.key == key or entry.key.startswith(prefix) for entry in self.blocked.entries
+            ))
+            self._blocked_parent_cache[parent] = possible
+        if possible and self.blocked.match(text) is not None:
+            self.offers_always = False
+            return True
+        return False
+
+    def _contains_blocked(self, path: Path) -> bool:
+        if self._blocked_path(path):
+            return True
+        key = fold_path(str(path)).rstrip("/") + "/"
+        if any(entry.key.startswith(key) for entry in self.blocked.entries):
+            self.offers_always = False
+            return True
+        return False
+
+    def _blocked_candidate(self, candidate: str) -> bool:
+        for variant in self._tilde_variants(candidate):
+            path = Path(variant)
+            bases = [None] if path.is_absolute() else self.cwds
+            for base in bases:
+                if base is None and not path.is_absolute():
+                    continue
+                lexical = path if base is None else base / path
+                if self._blocked_path(lexical):
+                    return True
+            for resolved in self._resolve_variant(variant):
+                if resolved is not None and self._blocked_path(resolved):
+                    return True
+        return False
+
+    def _linked_tree_is_sensitive(self, path: str) -> bool:
+        target = self.resolve(Path(path))
+        if target is None or self._contains_blocked(target) or self._sensitive_path(target):
+            return True
+        if target.is_dir():
+            # The bounded, non-following walk cannot prove that a second link
+            # deeper inside this external tree stays outside BlockedSet.
+            self.risky("reads a folder link whose full contents can't be checked", confident=False)
+            return True
+        return False
 
     def _pem_is_sensitive(self, path: str) -> bool:
         """Ruling 50 for one .pem path; the read counts against the walk time."""
@@ -1717,6 +1781,9 @@ class _Analysis:
 
     def check_reads(self, tokens: Sequence[str], *, skip_written: bool = False) -> None:
         for token in tokens:
+            if self._blocked_candidate(token):
+                self.risky(SENSITIVE_READ_REASON)
+                return
             if skip_written and self.seg_written[token] > 0:
                 self.seg_written[token] -= 1
                 continue  # this argument is a write target, reported as a write
@@ -1743,6 +1810,8 @@ class _Analysis:
                    for p in self._resolve_all(candidate))
 
     def _candidate_is_sensitive(self, candidate: str) -> bool:
+        if self._blocked_candidate(candidate):
+            return True
         if _sensitive_text(candidate):
             return True
         # A glob word is never read as written: bash reads its matches, which
@@ -1769,7 +1838,7 @@ class _Analysis:
         return False
 
     def _sensitive_name(self, path: Path) -> bool:
-        return _sensitive_text(str(path))
+        return self._blocked_path(path) or _sensitive_text(str(path))
 
     def _glob_is_sensitive(self, pattern: str) -> bool:
         bases = [None] if os.path.isabs(pattern) else self.cwds
@@ -1781,6 +1850,7 @@ class _Analysis:
             for count, match in enumerate(itertools.islice(matches, _GLOB_LIMIT + 1)):
                 if count >= _GLOB_LIMIT:
                     self.risky("matches too many files to check", confident=False)
+                    self.offers_always = False
                     return False
                 full = Path(match) if base is None else base / match
                 resolved = self.resolve(full)
@@ -1790,31 +1860,67 @@ class _Analysis:
                     return True
         return False
 
+    def _recursive_paths(self, token: str) -> Iterator[Path | None]:
+        for variant in self._tilde_variants(token):
+            if not (_GLOB_CHARS & set(variant)):
+                yield from self._resolve_variant(variant)
+                continue
+            bases = [None] if os.path.isabs(variant) else self.cwds
+            for base in bases:
+                if base is None and not os.path.isabs(variant):
+                    yield None
+                    continue
+                matches = glob.iglob(variant, root_dir=base, include_hidden=True)
+                for count, match in enumerate(itertools.islice(matches, _GLOB_LIMIT + 1)):
+                    if count >= _GLOB_LIMIT or self._out_of_time():
+                        self.risky("can't finish checking the matching folders", confident=False)
+                        self.offers_always = False
+                        return
+                    full = Path(match) if base is None else base / match
+                    if self._blocked_path(full):
+                        self.risky(SENSITIVE_READ_REASON)
+                        return
+                    yield self.resolve(full)
+
     def check_recursive_reads(self, dirs: Sequence[str]) -> None:
         """A recursive content search over a tree reads every file in it.
 
         Walks each tree (bounded, without following symlinks) for sensitive
         names, hidden entries included: rg skips hidden files by default, but
         an ignore file can whitelist them (``!.aws/``), so this over-approximates.
-        Git object stores are compressed binaries and are not walked.
+        Git object stores are compressed binaries and receive name-only checks.
         """
         protected = [self.home / ".ssh", self.home / "Library" / "Keychains"]
         budget = [_WALK_LIMIT]
         for token in dirs:
-            for path in self._resolve_all(token):
+            if self._blocked_candidate(token):
+                self.risky(SENSITIVE_READ_REASON)
+                return
+            for path in self._recursive_paths(token):
                 if path is None:
                     self.risky("searches a folder that can't be determined", confident=False)
+                    self.offers_always = False
                     continue
                 if not path.is_dir():
                     continue
+                if self._contains_blocked(path):
+                    self.risky(SENSITIVE_READ_REASON)
+                    return
                 if any(_under(p, path, fold_case=True) for p in protected):
                     self.risky(SENSITIVE_READ_REASON)
                     return
-                if self._tree_is_sensitive(path, budget=budget):
+                try:
+                    sensitive = self._tree_is_sensitive(path, budget=budget)
+                except OSError:
+                    self.risky("can't inspect every entry in the folder it reads", confident=False)
+                    self.offers_always = False
+                    return
+                if sensitive:
                     self.risky(SENSITIVE_READ_REASON)
                     return
                 if budget[0] <= 0:
                     self.risky("searches a folder tree too large to check", confident=False)
+                    self.offers_always = False
                     return
 
     def _git_path_exists(self, globals_: Sequence[str]) -> Callable[[str], bool]:
@@ -1848,6 +1954,31 @@ class _Analysis:
                 base = base / sub
             bases.append(base)
         return bases
+
+    def check_git_reads(self, globals_: Sequence[str], *, whole_tree: bool = True) -> None:
+        """History/pathspecs may read protected state without naming a disk path.
+
+        Existing name exclusions cannot represent configured store locations.
+        Conservatively card a repository containing one, including discovery
+        from a child directory and linked metadata/common object directories.
+        """
+        for base in self._git_bases(globals_) or []:
+            if whole_tree and self._contains_blocked(base):
+                self.risky(SENSITIVE_READ_REASON)
+                return
+            store = _GitRefStore.find(base, allow_reftable=True)
+            if store is None:
+                continue
+            paths = (store.work_tree, store.git_dir, store.common) if whole_tree else (
+                store.git_dir, store.common,
+            )
+            for path in paths:
+                resolved = self.resolve(path)
+                if self._contains_blocked(path) or (
+                    resolved is not None and self._contains_blocked(resolved)
+                ):
+                    self.risky(SENSITIVE_READ_REASON)
+                    return
 
     def _git_ref_lookup(self, globals_: Sequence[str]) -> Callable[[str], bool]:
         """Whether a word names a ref of the repo git runs in (Ruling 64b).
@@ -1891,18 +2022,21 @@ class _Analysis:
 
     def _tree_is_sensitive(self, root: Path, *, budget: list[int]) -> bool:
         """True on a sensitive entry; False otherwise, with budget[0] <= 0 if a limit tripped."""
-        protected = (self.home / ".ssh", self.home / "Library" / "Keychains")
         for current, dirnames, filenames, links in _walk(str(root), self._out_of_time):
             if self._out_of_time():
                 budget[0] = 0
                 return False
+            if self._blocked_path(current):
+                return True
             if os.path.basename(current) == ".git":
                 stores = [d for d in dirnames if d in _GIT_OBJECT_STORES]
                 dirnames[:] = [d for d in dirnames if d not in _GIT_OBJECT_STORES]
                 # Object stores are binary blobs: check names only, free of budget.
                 for store in stores:
-                    found = _store_has_sensitive_name(os.path.join(current, store),
-                                                      self._out_of_time)
+                    found = _store_has_sensitive_name(
+                        os.path.join(current, store), self._out_of_time, self._blocked_path,
+                        self._linked_tree_is_sensitive,
+                    )
                     if found is None:
                         budget[0] = 0
                         return False
@@ -1917,7 +2051,7 @@ class _Analysis:
                     budget[0] = 0
                     return False
                 full = prefix + name
-                if _sensitive_text(full):
+                if self._blocked_path(full) or _sensitive_text(full):
                     return True
                 if _PEM_NAME_RE.search(name):
                     if self._out_of_time():
@@ -1925,12 +2059,8 @@ class _Analysis:
                         return False
                     if self._pem_is_sensitive(full):
                         return True
-                if name in links:
-                    target = self.resolve(Path(full))
-                    if target is None or self._sensitive_path(target) or any(
-                        _under(p, target, fold_case=True) for p in protected
-                    ):
-                        return True
+                if name in links and self._linked_tree_is_sensitive(full):
+                    return True
         if self._out_of_time():  # the walk may have stopped inside a huge folder
             budget[0] = 0
         return False
@@ -2196,6 +2326,21 @@ class _Analysis:
         elif name in _READ_ONLY_PLAIN:
             if name in ("grep", "rg"):
                 self.search(name, args)
+            elif name == "du":
+                _, _, values, positionals = _parse_opts(args, "BdItX", frozenset({
+                    "--block-size", "--max-depth", "--threshold", "--exclude",
+                    "--exclude-from", "--files0-from", "--time-style",
+                }))
+                self.check_reads([value for _, value in values])
+                if any(arg.split("=", 1)[0] == "--files0-from" for arg in args):
+                    self.unknown_read_sources()
+                self.check_recursive_reads(positionals or ["."])
+            elif name == "ls" and any(
+                arg == "--recursive" or (arg.startswith("-") and not arg.startswith("--")
+                                          and "R" in arg) for arg in args
+            ):
+                positionals, _ = _split_args(args, frozenset({"--format", "--sort"}))
+                self.check_recursive_reads(positionals or ["."])
         elif name in ("tr", "seq"):
             pass  # M6: they read only stdin or their arguments and write only stdout
         elif name in ("sort", "uniq", "sed"):
@@ -2375,6 +2520,9 @@ class _Analysis:
             return
         sub, rest = args[i], args[i + 1:]
         low = sub.lower()
+        # Ruling 76b blame accepts one exact, checked file, not a tree/pathspec.
+        # Its metadata still needs C1 checks; unrelated working files do not.
+        self.check_git_reads(args[:i], whole_tree=low != "blame")
         if low in _GIT_HISTORY_READS and any(_names_key_material(r) for r in rest):
             self.risky(SENSITIVE_READ_REASON)
         rest_positionals = [r for r in rest if not r.startswith("-")]
@@ -2497,6 +2645,8 @@ class _Analysis:
             for target in targets or ["."]:
                 self.write(target)
         elif name in ("scp", "rsync"):
+            if name == "rsync" and any(_long_option_names(arg, ("--files-from",)) for arg in args):
+                self.unknown_read_sources()
             if name == "rsync" and _rsync_remote_shell_dynamic(args):
                 self.risky(RSYNC_EXEC_REASON, confident=False)
                 self.taint_cwd()
@@ -2514,6 +2664,13 @@ class _Analysis:
                 self.taint_cwd()
             positionals, _ = _split_args(args, frozenset({"-i", "-P", "-o", "-F", "-e", "-S", "-J",
                                                           "-c", "-l", "-D", "-X"}))
+            # These programs share some option spellings with different arities
+            # (scp -l takes a value; rsync -l does not). Check every possible
+            # operand, including values, rather than letting that ambiguity hide
+            # a source. An absolute/local path may legitimately contain ':'.
+            self.check_recursive_reads(list(dict.fromkeys([
+                *positionals, *(arg for arg in args if not arg.startswith("-")),
+            ])))
             if len(positionals) >= 2 and ":" not in positionals[-1]:
                 sources = [p.split(":", 1)[-1] if ":" in p else p for p in positionals[:-1]]
                 self.write_into(positionals[-1], sources)
@@ -2537,6 +2694,8 @@ class _Analysis:
                 dest, sources, is_dir = positionals[-1], positionals[:-1], False
             else:
                 dest, sources, is_dir = ".", positionals, True
+            if name in {"cp", "mv", "install"}:
+                self.check_recursive_reads(sources)
             if name == "mv":
                 # Ruling 84a (final rule): nothing strictly inside a git folder (an ancestor
                 # component ends in .git), whatever its own name, moves out of one (a git
@@ -2564,6 +2723,8 @@ class _Analysis:
             targets += positionals[1:]
         for target in targets:
             self.write(target)
+        if name in {"rm", "chmod", "chown", "chgrp"}:
+            self.check_recursive_reads(targets)
 
     def tar(self, args: list[str]) -> None:
         """Ruling 77: ``tar -x`` writes unknown names into ``-C dir`` (or the cwd): a
@@ -2589,6 +2750,11 @@ class _Analysis:
         extract = create = False
         directories: list[str] = []
         archives: list[str] = []
+        read_operands: list[tuple[bool, str]] = []
+        if any(_long_option_names(arg, ("--files-from",))
+               or (arg.startswith("-") and not arg.startswith("--") and "T" in arg)
+               for arg in tokens):
+            self.unknown_read_sources()
         i = 0
         while i < len(tokens):
             arg = tokens[i]
@@ -2603,6 +2769,8 @@ class _Analysis:
                         i += 1
                         value = tokens[i]
                     (directories if name == "--directory" else archives).append(value)
+                    if name == "--directory":
+                        read_operands.append((True, value))
             elif arg.startswith("-") and len(arg) > 1:
                 letters = arg[1:]
                 for j, ch in enumerate(letters):
@@ -2619,13 +2787,27 @@ class _Analysis:
                             archives.append(value)
                         elif ch == "C":
                             directories.append(value)
+                            read_operands.append((True, value))
                         break
+            elif arg != "-":
+                read_operands.append((False, arg))
             i += 1
         if extract:
             self.risky("extracts an archive")
             self.write(directories[-1] if directories else ".", folder_grant=True)
         elif create:
             self.risky("creates an archive")
+            # -C is relative to the preceding -C; it does not change the shell
+            # cwd. Inspect operands in order without leaking that temporary base.
+            saved_cwds = self.cwds
+            try:
+                for changes_base, operand in read_operands:
+                    self.check_reads([operand])
+                    self.check_recursive_reads([operand])
+                    if changes_base:
+                        self.cwds = self._resolve_all(operand)
+            finally:
+                self.cwds = saved_cwds
             for target in archives or ["."]:
                 if target and target != "-":
                     self.write(target)
@@ -2636,6 +2818,10 @@ class _Analysis:
         """``zip archive files…`` writes the archive; ``-TT``/``--unzip-command`` run a
         program (Ruling 77b)."""
         self.risky("creates an archive")
+        if any(_long_option_names(arg, ("--names-stdin",))
+               or (arg.startswith("-") and not arg.startswith("--") and "@" in arg)
+               for arg in args):
+            self.unknown_read_sources()
         if any(a.startswith("-TT") or _long_option_names(a, _ZIP_EXEC_LONG)
                or (not a.startswith("--") and a.startswith("-") and len(a) > 2 and "T" in a)
                for a in args):  # Ruling 77e: any bundle with T
@@ -2653,6 +2839,7 @@ class _Analysis:
         positionals, _ = _split_args(args, frozenset({"-TT", "--unzip-command", *_ZIP_VALUE_OPTS}))
         if positionals:
             self.write(positionals[0])
+            self.check_recursive_reads(positionals[1:])
 
     def unzip(self, args: list[str]) -> None:
         self.risky("extracts an archive")
@@ -2683,6 +2870,16 @@ class _Analysis:
 
     def read_only_with_flags(self, name: str, args: list[str]) -> None:
         if name == "find":
+            if any(arg.split("=", 1)[0] == "-files0-from" for arg in args):
+                self.unknown_read_sources()
+            # Expression operands can themselves name folders; conservatively
+            # check every non-option word, and '.' when no root was supplied.
+            candidates = [arg for arg in args if not arg.startswith("-")]
+            # BSD/GNU find allow leading traversal flags before the roots. An
+            # expression's value is not a root (find -name '*.txt' reads '.').
+            first = next((arg for arg in args if arg not in {"-H", "-L", "-P", "-E", "-X"}), "")
+            implicit = not first or first.startswith("-") or first in {"!", "("}
+            self.check_recursive_reads(candidates + (["."] if implicit else []))
             bad = next((a for a in args if a in _FIND_UNSAFE), None)
             if bad:
                 self.risky(f"find {bad} runs commands, deletes or writes files")
@@ -2736,6 +2933,7 @@ class _Analysis:
         if follows:
             # A symlink deep in the tree could lead anywhere, e.g. into ~/.ssh.
             self.risky("searches recursively following symlinks", confident=False)
+            self.offers_always = False
         pattern_by_option = bool({"e", "f"} & set(shorts)) or bool(
             {"--regexp", "--file"} & set(long_names)
         )
@@ -2898,14 +3096,15 @@ class _GitRevArgs:
 class _GitRefStore:
     """The refs of one repo, read lazily for Ruling 64b's ambiguity check."""
 
-    def __init__(self, git_dir: Path, common: Path) -> None:
+    def __init__(self, git_dir: Path, common: Path, work_tree: Path) -> None:
         self.git_dir = git_dir
         self.common = common
+        self.work_tree = work_tree
         self._listings: dict[Path, frozenset[str] | None] = {}
         self._packed: bytes | None = None
 
     @classmethod
-    def find(cls, base: Path) -> _GitRefStore | None:
+    def find(cls, base: Path, *, allow_reftable: bool = False) -> _GitRefStore | None:
         """The repo holding base; None when none is found or it can't be read."""
         try:
             current = base.resolve()
@@ -2924,9 +3123,11 @@ class _GitRefStore:
                 if (git_dir / "commondir").is_file():
                     pointer = (git_dir / "commondir").read_text(encoding="utf-8").strip()
                     common = (git_dir / pointer).resolve()
-                if (common / "reftable").exists() or (git_dir / "reftable").exists():
+                if not allow_reftable and (
+                    (common / "reftable").exists() or (git_dir / "reftable").exists()
+                ):
                     return None
-                return cls(git_dir, common)
+                return cls(git_dir, common, folder)
         except OSError:
             return None
         return None
@@ -3272,6 +3473,7 @@ def classify(
     cwd: Path,
     allowed_roots: Sequence[Path],
     home: Path,
+    blocked: BlockedSet | None = None,
 ) -> CommandAssessment:
     """Classify one shell command line for the approval card.
 
@@ -3282,6 +3484,7 @@ def classify(
     resolve = _Resolver()
     home_resolved = resolve(Path(home)) or Path(home)
     roots = [r for r in (resolve(Path(root)) for root in allowed_roots) if r is not None]
-    analysis = _Analysis(resolve(Path(cwd)), roots, home_resolved, resolve)
+    analysis = _Analysis(resolve(Path(cwd)), roots, home_resolved, resolve,
+                         blocked if blocked is not None else default_blocked_set(home=Path(home)))
     analysis.run(command)
     return analysis.result()

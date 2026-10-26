@@ -1,7 +1,7 @@
 """Tests for AuditLogger encryption support (Upgrade F).
 
-The logger accepts ``encrypt: bool | None`` in ``__init__``.  When True each
-JSONL line is encrypted via ``CryptoBox.encrypt_text(line, aad=b"audit-log-entry")``.
+The logger accepts ``encrypt: bool | None`` in ``__init__``. Encrypted records use
+the ``audit-log`` purpose key, ``audit-log-entry:v2`` AAD and a versioned envelope.
 The conftest ``patch_memory_keychain`` fixture patches ``_load_from_keychain``
 to return ``b"k" * 32``, so ``get_or_create_master_key()`` works without a
 real Keychain entry.

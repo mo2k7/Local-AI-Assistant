@@ -40,6 +40,23 @@ contracts (Ring 0, zero deps)  →  core (Ring 1)  →  adapters (Ring 2)  →  
 
 The LLM is treated as an **untrusted principal**. Do not weaken these without explicit user direction:
 - Path sandboxing via `allowed_roots` — never bypass `_path_security.py` checks.
+- Always-blocked paths (D-07, `_path_security.py` `BlockedSet`): `~/.ssh`, `~/.gnupg`,
+  `~/.aws`, `~/.config`, `~/.kube`, `~/.docker`, `~/.netrc`, `~/.git-credentials`,
+  `~/Library`, `~/.local/share/ai-agent`, configured memory/audit stores, the backend install
+  folder, its real Python environment and pinned `.env` are refused for every files
+  read/find/change and prompt `input_paths`, before root checks, in lexical and resolved
+  spellings with NFC/case folding. P0 preserves exactly the existing iCloud Drive and
+  CloudStorage provider-folder exceptions (A-21); P3 replaces these with the explicit
+  owner-managed list (A-3). Other store/install denies still win inside a cloud folder.
+  No approval lifts this files boundary. Shared store parents deny only their state entries.
+  The shell has its own sandbox (`SandboxProfile.swift`). Shell reads of blocked paths require
+  a fresh card (WP0.1b/C1), including arguments, globs, directory changes and recursive entries;
+  saved Always entries never approve them. Incomplete scans and unverifiable commands also
+  require a fresh card.
+  Shell read access is carded, not denied by the OS sandbox.
+- Security flags come only from the launch process environment (A-17). Dotenv is pinned to
+  the install folder and may set only explicitly allowlisted non-security keys; never search
+  parent folders for `.env`, interpolate its values, or add writable directories to `sys.path`.
 - Tool inputs validated against `schemas/*.json` — never route around `tools/executor.py`.
 - `browse_web` enforces SSRF prevention (DNS-over-HTTPS, private-IP block, redirect audit). JS rendering runs WebKit
   behind a local SSRF proxy; WebRTC/sockets are removed in every realm and a startup canary refuses to render if
@@ -64,10 +81,14 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   cross-volume move is a checked copy, then the original to the Trash. `files` never creates symlinks or plants
   a live git hook. `files read` of a sensitive path (the shell's sensitive-read table, archive
   members included) asks on a card first (Ruling 81b).
-- `shell`: every command is a fresh `bash -c` under `sandbox-exec` (writes only inside allowed roots; `.git`
+- `shell`: ordinary commands use a fresh `bash -c` under `sandbox-exec` (writes only inside allowed roots; `.git`
   config/hooks, `.envrc`, home dotfiles and `~/Library` denied; network off; signals confined). Risky commands get an
   approval card; outside-root writes, protected `.git` paths and `sudo` need Touch ID (`sudo` runs as
-  `privileged_argv`); network needs an approval card (Touch ID only for computer use's elevated `run_shell`, Ruling
+  `privileged_argv`). Administrator commands are the explicit A-34 exception: each exact command
+  needs a fresh high-risk card and owner authentication, never Always Allow; `sudo -k` requires fresh
+  macOS escalation. The card discloses that the run is outside the sandbox and can change the agent's
+  code, environment and stored data. Install/real-environment denies remain mandatory for every
+  sandboxed run, and computer use still refuses sudo. Network needs an approval card (Touch ID only for computer use's elevated `run_shell`, Ruling
   75; Ruling 76a). The model's text comes from one redaction pass over the RAW output (`shell.done.output`), never
   from the drawer stream. Contract: `docs/shell-protocol.md`.
 - IPC rate limits are per connection (Rulings 76h/76i): run replies (`shell.*` run messages,

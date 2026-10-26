@@ -9,17 +9,32 @@ everything for backward compatibility.
 """
 
 from dataclasses import dataclass, field, asdict
+from collections.abc import Mapping
 from enum import Enum
 from typing import Any, Optional
 import json
+import re
 import uuid
 
+from agent_host.contracts.types.json_values import copy_json_object
 
 # JSON-RPC version
 JSONRPC_VERSION = "2.0"
 
 # Protocol version for compatibility checking
 PROTOCOL_VERSION = "2.0.0"
+
+BROADCAST_DOMAINS: frozenset[str] = frozenset({
+    "permissions", "rules", "folders", "privacy", "notes", "owner_auth",
+})
+REQUEST_DOMAINS: frozenset[str] = frozenset({"task", "step", "plan", "approval", "doc"})
+_EVENT_ACTION_RE = re.compile(r"^[a-z][a-z_]{0,39}$")
+
+
+def validate_event_action(action: str) -> str:
+    if not isinstance(action, str) or not _EVENT_ACTION_RE.fullmatch(action):
+        raise ValueError("Invalid lifecycle action")
+    return action
 
 
 def _normalize_error_message(
@@ -546,6 +561,21 @@ class SystemMessage(IPCMessage):
         )
 
     @classmethod
+    def task_event(cls, request_id: str, *, domain: str, action: str, task_seq: int,
+                   payload: Mapping[str, Any] | None = None) -> "SystemMessage":
+        """Request-scoped lifecycle event: request id, payload.task_seq, no seq."""
+        if not isinstance(domain, str) or domain not in REQUEST_DOMAINS:
+            raise ValueError("Expected a request-scoped domain")
+        validate_event_action(action)
+        if isinstance(task_seq, bool) or not isinstance(task_seq, int) or task_seq < 1:
+            raise ValueError("task_seq must be an int >= 1")
+        body = copy_json_object(payload) if payload is not None else {}
+        if "task_seq" in body:
+            raise ValueError("payload must not set task_seq")
+        body["task_seq"] = task_seq
+        return cls.lifecycle_event(request_id, domain=domain, action=action, payload=body)
+
+    @classmethod
     def session_event(
         cls,
         request_id: str,
@@ -608,6 +638,9 @@ class SystemMessage(IPCMessage):
 __all__ = [
     "JSONRPC_VERSION",
     "PROTOCOL_VERSION",
+    "BROADCAST_DOMAINS",
+    "REQUEST_DOMAINS",
+    "validate_event_action",
     "MessageType",
     "AgentStatus",
     "ToolCallStatus",

@@ -105,6 +105,9 @@ private final class TailscaleSessionDelegate: NSObject, URLSessionDelegate, URLS
 @MainActor
 final class SocketManager {
 
+    typealias ConnectionWait = @MainActor () async throws -> Void
+    typealias ConnectionWaitWrapper = @MainActor (@escaping ConnectionWait) async throws -> Void
+
     enum ConnectionState: Equatable {
         case disconnected
         case connecting
@@ -123,13 +126,15 @@ final class SocketManager {
     private var lastSuccessfulEndpointURL: URL?
     private var connectionProbeTask: Task<Void, Never>?
     private let parser = StreamingParser()
+    private let connectionWaitWrapper: ConnectionWaitWrapper?
     let dispatcher = MessageDispatcher()
 
     var onStateChange: ((ConnectionState) -> Void)?
     var onDataReceived: ((Data) -> Void)?
     var onError: ((SocketError) -> Void)?
 
-    init() {
+    init(connectionWaitWrapper: ConnectionWaitWrapper? = nil) {
+        self.connectionWaitWrapper = connectionWaitWrapper
         setupParser()
     }
 
@@ -201,10 +206,16 @@ final class SocketManager {
         startConnectionProbe(generation: generation)
 
         do {
-            try await waitForConnection(timeout: 5.0)
+            if let connectionWaitWrapper {
+                try await connectionWaitWrapper { try await self.waitForConnection(timeout: 5.0) }
+            } else {
+                try await waitForConnection(timeout: 5.0)
+            }
         } catch {
-            clearConnectionResources(cancelTask: true)
-            updateState(.failed(error.localizedDescription))
+            if generation == connectionGeneration {
+                clearConnectionResources(cancelTask: true)
+                updateState(.failed(error.localizedDescription))
+            }
             throw error
         }
     }

@@ -144,6 +144,7 @@ def h(tmp_path: Path) -> Harness:
     outside = (tmp_path / "outside").resolve()
     outside.mkdir()
     client = ShellSessionClient(home=str(home), base_path="/usr/bin:/bin:/usr/sbin:/sbin",
+                                hard_denied_writes=[str(tmp_path / "backend")],
                                 allowed_roots=[str(home)], done_grace_s=1.0, stop_wait_s=0.2,
                                 poll_s=0.01)
     store = ExactCommandAllowStore(tmp_path / "shell" / "allow.bin", KEY)
@@ -153,7 +154,7 @@ def h(tmp_path: Path) -> Harness:
                      audit=lambda event, data: audit.append((event, data)))
     harness = Harness(plugin=plugin, client=client, app=FakeApp(client), approver=Approver(),
                       audit=audit, store=store, home=home, proj=proj, outside=outside,
-                      caps={CAP_SHELL})
+                      caps={CAP_SHELL, "shell.install_protection.v1"})
     client.session("chat-1", ADDR).cwd = str(proj)
     return harness
 
@@ -163,6 +164,15 @@ def _stub(**fields: Any) -> CommandAssessment:
                                 outside_writes=(), refusal=None, confident=True)
     base.update(fields)
     return CommandAssessment(**base)
+
+
+@pytest.mark.asyncio
+async def test_old_app_cannot_run_without_install_protection(h):
+    h.caps = {CAP_SHELL}
+    result = await h.run("pwd")
+    assert result["ok"] is False
+    assert "install protection" in result["output"].lower()
+    assert not h.app.runs
 
 
 # ---------------------------------------------------------------------------
@@ -257,6 +267,26 @@ async def test_sudo_requires_owner_auth_and_never_always(h: Harness):
 
 
 @pytest.mark.asyncio
+async def test_admin_card_discloses_the_install_protection_exception(h: Harness):
+    """A-24: the owner sees the administrator scope before allowing the exact argv."""
+    h.caps.add(CAP_SUDO_TOUCH_ID)
+    h.approver.decisions = ["deny"]
+    result = await h.run("sudo /usr/bin/printf 'admin marker'")
+
+    assert result["ok"] is False
+    assert h.app.runs == []
+    card = h.approver.requests[0]
+    assert card.title == "Run administrator command"
+    assert card.detail == "sudo -k /usr/bin/printf 'admin marker'"
+    assert card.reasons[0] == (
+        "Runs as administrator outside the shell sandbox. Can change the agent's code, "
+        "environment and stored data."
+    )
+    assert card.risk == "high" and card.requires_owner_auth
+    assert not card.offers_always
+
+
+@pytest.mark.asyncio
 async def test_outside_write_requires_owner_auth_and_passes_paths(h: Harness):
     target = h.outside / "x.txt"
     await h.run(f"touch {target}")
@@ -304,7 +334,7 @@ async def test_output_redacted_and_capped_for_model(h: Harness):
 async def test_audit_has_hash_not_text(h: Harness):
     command = "rm notes.txt"
     await h.run(command)
-    digest = hashlib.sha256(command.encode()).hexdigest()
+    digest = "sha256:" + hashlib.sha256(command.encode()).hexdigest()[:32]
     blob = json.dumps(h.audit)
     assert command not in blob and "notes.txt" not in blob
     assert "ok\\n" not in blob  # output never reaches the audit log
@@ -395,6 +425,58 @@ async def test_offers_always_false_is_honoured(h: Harness):
     h.store.add("git -c core.sshCommand=x fetch")
     await h.run("git -c core.sshCommand=x fetch")
     assert h.approver.requests[0].offers_always is False
+
+
+@pytest.mark.asyncio
+async def test_blocked_read_never_reuses_a_saved_exact_allow(h: Harness):
+    command = f"cat '{h.home}/Library/Application Support/AIAgent/pairing-auth-token'"
+    h.store.add(command)
+    for _ in range(2):
+        assert (await h.run(command))["ok"] is True
+    assert len(h.approver.requests) == 2
+    assert all(not card.offers_always for card in h.approver.requests)
+    assert all("reads sensitive file" in card.reasons for card in h.approver.requests)
+
+
+@pytest.mark.asyncio
+async def test_unresolved_sensitive_read_never_reuses_saved_allow(h: Harness):
+    command = 'cat "$HOME/Library/Application Support/AIAgent/pairing-auth-token"'
+    h.store.add(command)
+    h.approver.decisions = ["deny"]
+    result = await h.run(command)
+    assert result["ok"] is False
+    assert len(h.approver.requests) == 1
+    assert h.approver.requests[0].offers_always is False
+    assert h.app.runs == []
+
+
+@pytest.mark.asyncio
+async def test_blocked_read_always_answer_is_only_one_run(h: Harness):
+    command = f"cat '{h.home}/Library/Application Support/AIAgent/memory/reliability/ipc_outbox.jsonl'"
+    h.approver.decisions = ["always"]
+    await h.run(command)
+    await h.run(command)
+    assert len(h.approver.requests) == len(h.app.runs) == 2
+    assert all(not card.offers_always for card in h.approver.requests)
+    assert h.store.list() == []
+
+
+@pytest.mark.asyncio
+async def test_blocked_read_denial_never_dispatches_to_the_app(h: Harness):
+    h.approver.decisions = ["deny"]
+    result = await h.run(f"cat '{h.home}/Library/Application Support/AIAgent/memory/operation_journal.jsonl'")
+    assert result["ok"] is False
+    assert len(h.approver.requests) == 1
+    assert h.app.runs == []
+
+
+def test_permission_class_marks_blocked_read_as_deferred_risky(h: Harness):
+    permission = h.plugin.permission_class({
+        "resource": {"value": f"cat '{h.home}/Library/Application Support/AIAgent/pairing-auth-token'"},
+        "session_id": "chat-1",
+    })
+    assert permission.required and permission.deferred
+    assert permission.action_class == "risky"
 
 
 @pytest.mark.asyncio
@@ -823,6 +905,7 @@ async def test_no_engine_and_classifier_errors_are_audited_by_hash(h: Harness):
     h.caps.clear()
     await h.run("rm notes.txt")
     h.caps.add(CAP_SHELL)
+    h.caps.add("shell.install_protection.v1")
 
     def boom(*a: Any, **k: Any) -> CommandAssessment:
         raise RuntimeError("classifier exploded")
@@ -832,7 +915,7 @@ async def test_no_engine_and_classifier_errors_are_audited_by_hash(h: Harness):
     assert result["ok"] is False
     decisions = [d for e, d in h.audit if d.get("phase") == "decision"]
     assert [d["decision"] for d in decisions] == ["no_engine", "classifier_error"]
-    digest = hashlib.sha256(b"rm notes.txt").hexdigest()
+    digest = "sha256:" + hashlib.sha256(b"rm notes.txt").hexdigest()[:32]
     assert all(d["command_sha256"] == digest for d in decisions)
     assert "notes.txt" not in json.dumps(h.audit)
 

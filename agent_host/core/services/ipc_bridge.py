@@ -12,9 +12,15 @@ import json
 import logging
 import uuid
 import weakref
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
+from agent_host.contracts.types.ipc_messages import (
+    BROADCAST_DOMAINS,
+    SystemMessage,
+    validate_event_action,
+)
+from agent_host.contracts.types.json_values import copy_json_object
 from agent_host.core.reliability import (
     OutboundMessageQueue,
     RequestLifecycleError,
@@ -27,6 +33,8 @@ logger = logging.getLogger(__name__)
 
 class IPCBridge:
     """Encapsulates IPC message sending, broadcasting, and request tracking."""
+
+    _TASK_SEQ_SOFT_CAP = 512
 
     def __init__(
         self,
@@ -41,6 +49,11 @@ class IPCBridge:
         self._active_tasks = active_tasks
         self._cancelled = cancelled_requests
         self._lifecycle_seq = itertools.count(1)
+        self._broadcast_lock = asyncio.Lock()
+        self._task_seq: dict[str, int] = {}
+        self._task_locks: dict[str, asyncio.Lock] = {}
+        self._task_users: dict[str, int] = {}
+        self._task_releases: set[str] = set()
         self._outbox = outbox
         self._lifecycle = lifecycle
         self._ephemeral_requests: weakref.WeakKeyDictionary[asyncio.Task, set[str]] = (
@@ -56,6 +69,9 @@ class IPCBridge:
 
     @staticmethod
     def client_is_connected(client: Any) -> bool:
+        connected = getattr(client, "is_connected", None)
+        if connected is not None:
+            return connected is True
         writer = getattr(client, "writer", None)
         if writer is None:
             # Test doubles and alternate transport adapters may omit `writer`.
@@ -70,6 +86,9 @@ class IPCBridge:
 
     def is_request_in_flight(self, request_id: str) -> bool:
         return self._request_owned_by(request_id, asyncio.current_task())
+
+    def is_request_cancelled(self, request_id: str) -> bool:
+        return request_id in self._cancelled
 
     def _request_owned_by(self, request_id: str, owner: asyncio.Task | None) -> bool:
         return (
@@ -122,6 +141,72 @@ class IPCBridge:
     # ------------------------------------------------------------------
     # Sending messages to a single client
     # ------------------------------------------------------------------
+
+    async def send_task_event(
+        self, *, client: Any, request_id: str, domain: str, action: str,
+        payload: Mapping[str, Any], require_in_flight: bool = True,
+        task_seq: int | None = None,
+    ) -> bool:
+        """D-10 delivery, serialized per request. P2 may own the sequence.
+
+        Validate and snapshot before any await or allocation. Default delivery
+        preserves the existing exact-task ownership check, including after a
+        queued send acquires its lock. Failed writes may leave sequence gaps.
+        """
+        message = SystemMessage.task_event(
+            request_id, domain=domain, action=action,
+            task_seq=1 if task_seq is None else task_seq, payload=copy_json_object(payload),
+        )
+        if require_in_flight and not self.is_request_in_flight(request_id):
+            return False
+        if not self.client_is_connected(client):
+            return False
+        lock = self._task_locks.setdefault(request_id, asyncio.Lock())
+        self._task_users[request_id] = self._task_users.get(request_id, 0) + 1
+        try:
+            async with lock:
+                if require_in_flight and not self.is_request_in_flight(request_id):
+                    return False
+                if not self.client_is_connected(client):
+                    return False
+                if task_seq is None:
+                    task_seq = self._task_seq.get(request_id, 0) + 1
+                    self._task_seq[request_id] = task_seq
+                message.system["payload"]["task_seq"] = task_seq
+                return await self.send_request_message(
+                    client=client, request_id=request_id, payload=message.to_bytes(),
+                    require_in_flight=require_in_flight,
+                )
+        finally:
+            self._task_users[request_id] -= 1
+            if not self._task_users[request_id]:
+                self._task_users.pop(request_id)
+                if request_id in self._task_releases:
+                    self._forget_task_events(request_id)
+            self._evict_task_counters()
+
+    def release_task_events(self, request_id: str) -> None:
+        """Forget finished state, after already queued sends drain if needed."""
+        if self._task_users.get(request_id, 0):
+            self._task_releases.add(request_id)
+        else:
+            self._forget_task_events(request_id)
+
+    def _forget_task_events(self, request_id: str) -> None:
+        self._task_seq.pop(request_id, None)
+        self._task_locks.pop(request_id, None)
+        self._task_releases.discard(request_id)
+
+    def _evict_task_counters(self) -> None:
+        # Caller-allocated events create locks without counters. Bound both and
+        # never replace a lock while its holder or any queued sender uses it.
+        if len(self._task_locks) <= self._TASK_SEQ_SOFT_CAP:
+            return
+        for request_id in tuple(self._task_locks):
+            if request_id not in self._active_tasks and not self._task_users.get(request_id, 0):
+                self._forget_task_events(request_id)
+            if len(self._task_locks) <= self._TASK_SEQ_SOFT_CAP:
+                break
 
     def bind_request_sender(
         self,
@@ -322,6 +407,25 @@ class IPCBridge:
     # Broadcasting to all connected clients
     # ------------------------------------------------------------------
 
+    async def broadcast_lifecycle(
+        self, domain: str, action: str, payload: Mapping[str, Any],
+    ) -> int:
+        """D-10 broadcast. Returns the global sequence it carried."""
+        if not isinstance(domain, str) or domain not in BROADCAST_DOMAINS:
+            raise ValueError("Invalid broadcast domain")
+        validate_event_action(action)
+        message = SystemMessage.lifecycle_event(
+            str(uuid.uuid4()), domain=domain, action=action, payload=copy_json_object(payload),
+        )
+        return await self._broadcast_ordered(message)
+
+    async def _broadcast_ordered(self, message: SystemMessage) -> int:
+        async with self._broadcast_lock:
+            sequence = next(self._lifecycle_seq)
+            message.system["seq"] = sequence
+            await self.broadcast_system_message(message)
+            return sequence
+
     async def broadcast_system_message(self, message: Any) -> None:
         """Broadcast a system message to all connected IPC clients."""
         try:
@@ -337,8 +441,7 @@ class IPCBridge:
             action=action,
             session=session,
         )
-        msg.system["seq"] = next(self._lifecycle_seq)
-        await self.broadcast_system_message(msg)
+        await self._broadcast_ordered(msg)
 
     async def broadcast_notes_event(
         self,
@@ -357,8 +460,7 @@ class IPCBridge:
             note=note,
             note_id=note_id,
         )
-        msg.system["seq"] = next(self._lifecycle_seq)
-        await self.broadcast_system_message(msg)
+        await self._broadcast_ordered(msg)
 
     async def broadcast_memory_event(
         self,
@@ -375,5 +477,4 @@ class IPCBridge:
             session_id=session_id,
             memory_id=memory_id,
         )
-        msg.system["seq"] = next(self._lifecycle_seq)
-        await self.broadcast_system_message(msg)
+        await self._broadcast_ordered(msg)

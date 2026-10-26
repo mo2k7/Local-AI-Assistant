@@ -299,12 +299,14 @@ struct AXElementMapTests {
         let beta = try #require(map.elements.first { $0.label == "Beta" })
         let betaAX = try #require(registry.resolve(beta.id))
         #expect(axString(betaAX, "AXTitle") == "Beta")
-        // A single-element read has the same observed fields. Ancestry comes
-        // only from the full traversal; a fresh read must not invent or copy it.
-        #expect(!beta.ancestry.isEmpty)
-        var singleElement = beta
-        singleElement.ancestry = []
-        #expect(AXElementMapBuilder.describe(betaAX, id: beta.id) == singleElement)
+        // The single-element read preserves every element field. Only the map
+        // has actual traversal ancestry: a point read must not invent it.
+        let pointRead = try #require(AXElementMapBuilder.describe(betaAX, id: beta.id))
+        #expect(beta.ancestry == ["AXWindow"])
+        #expect(pointRead.ancestry.isEmpty)
+        var expectedPointRead = beta
+        expectedPointRead.ancestry = []
+        #expect(pointRead == expectedPointRead)
         #expect(registry.resolve(0) == nil)
         #expect(registry.resolve(map.elements.count + 1) == nil)
 

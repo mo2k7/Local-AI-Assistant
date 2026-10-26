@@ -80,6 +80,7 @@ final class Harness: ShellIPCSending {
         ShellSession(sessionId: config.sessionId,
                      allowedRoots: config.allowedRoots.map { URL(fileURLWithPath: $0, isDirectory: true) },
                      home: URL(fileURLWithPath: config.home, isDirectory: true), path: config.basePath,
+                     hardDeniedWrites: config.hardDeniedWrites.map { URL(fileURLWithPath: $0) },
                      privilegedProgram: "/bin/echo")
     }
 

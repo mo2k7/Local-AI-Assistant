@@ -6,12 +6,40 @@ closed on any plugin init or health problem."""
 from __future__ import annotations
 
 import os
+import logging
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agent_host.config import Config
 from agent_host.tools.executor import ToolExecutor
+
+if TYPE_CHECKING:
+    from agent_host.contracts.ports.roots import BlockedSet
+    from agent_host.contracts.ports.owner_auth import OwnerAuthVerifier
+
+logger = logging.getLogger(__name__)
+
+
+def build_owner_auth_verifier() -> OwnerAuthVerifier:
+    from agent_host.adapters.ipc.owner_auth_asserted import AssertedOwnerAuth
+
+    return AssertedOwnerAuth()
+
+
+def build_blocked_paths(config: Config) -> BlockedSet:
+    from agent_host.adapters.tools._path_security import account_homes, build_blocked_set, install_root
+
+    roots = list(dict.fromkeys(r.expanduser().resolve(strict=False) for r in config.allowed_roots))
+    root = install_root()
+    blocked = build_blocked_set(home=Path.home(), extra_homes=account_homes(),
+                                memory_root=config.memory_root, audit_log_path=config.audit_log_path,
+                                allowed_roots=roots, install_root=root, env_files=(root / ".env",))
+    for allowed in roots:
+        if hit := blocked.match(str(allowed)):
+            logger.error("Allowed root %s is in an always-blocked location (%s); "
+                         "blocked portions remain inaccessible", allowed, hit.label)
+    return blocked
 
 
 def _build_strict_tool_executor(
@@ -21,12 +49,14 @@ def _build_strict_tool_executor(
     circuit_breaker: Any | None = None,
     idempotency_store: Any | None = None,
     operation_journal: Any | None = None,
+    blocked: BlockedSet | None = None,
 ) -> tuple[ToolExecutor, list[Path]]:
     """Build the required sync tool plugins and fail closed on any startup issue."""
     from agent_host.adapters.tools.browse_web import BrowseWebPlugin
     from agent_host.adapters.tools.computer_use.plugin import ComputerUsePlugin
     from agent_host.adapters.tools.files import FilesPlugin
     from agent_host.adapters.storage.in_memory_plan_store import InMemoryPlanStore
+    blocked = blocked if blocked is not None else build_blocked_paths(config)
     roots_list = [
         root.expanduser().resolve(strict=False) for root in config.allowed_roots
     ]
@@ -35,7 +65,7 @@ def _build_strict_tool_executor(
     plugin_specs: list[tuple[str, Any, dict[str, Any]]] = [
         ("files", FilesPlugin, {"allowed_roots": roots_list, "plan_store": InMemoryPlanStore(),
                                  "search_scan_limit": max(200, int(config.search_scan_limit)),
-                                 "operation_journal": operation_journal}),
+                                 "operation_journal": operation_journal, "blocked": blocked}),
         ("browse_web", BrowseWebPlugin, {}),
         ("computer_use", ComputerUsePlugin, {}),
     ]
@@ -137,6 +167,7 @@ def register_shell(
     developer_bin: Callable[[], str | None] | None = None,
     owner_path: str | None = None,
     computer_shell: Callable[[Any], None] | None = None,
+    blocked: BlockedSet | None = None,
 ) -> Any:
     """Wire the ``shell`` tool (S4a, docs/shell-protocol.md) and return its IPC handlers.
 
@@ -154,6 +185,7 @@ def register_shell(
       ``computer_shell``.
     """
     from agent_host.adapters.tools.shell.allow_store import ExactCommandAllowStore
+    from agent_host.adapters.tools._path_security import install_root, install_write_paths
     from agent_host.adapters.tools.shell.computer_use import assess_for_computer_use
     from agent_host.adapters.tools.shell.ipc_handlers import ShellIPCHandlers
     from agent_host.adapters.tools.shell.program_paths import build_base_path, developer_bin_dir
@@ -165,6 +197,7 @@ def register_shell(
     if plugin is None:
         raise RuntimeError("Required async plugin 'shell' is not registered")
     home = Path.home().resolve(strict=False)
+    blocked = blocked if blocked is not None else build_blocked_paths(config)
     roots = list(dict.fromkeys(
         root.expanduser().resolve(strict=False) for root in config.allowed_roots
     ))
@@ -178,16 +211,18 @@ def register_shell(
     key_source = getattr(getattr(memory_manager, "store", None), "shell_allow_key", None)
     if callable(key_source):
         allow_store = ExactCommandAllowStore(
-            config.memory_root.parent / "shell" / "allow.bin", key_source()
+            config.memory_root.parent / "shell" / "allow.bin", key_source(), shared_roots=roots,
         )
     client = ShellSessionClient(
-        home=str(home), base_path=base_path, allowed_roots=[str(root) for root in roots]
+        home=str(home), base_path=base_path, allowed_roots=[str(root) for root in roots],
+        hard_denied_writes=[str(path) for path in install_write_paths(install_root())],
     )
 
     def audit(event: str, data: dict[str, Any]) -> None:
         audit_logger.log_event(event, data)
 
     plugin.configure(client=client, allow_store=allow_store, allowed_roots=roots, home=home,
+                     blocked=blocked,
                      audit=audit)
     permission_classifier.register("shell", plugin.permission_class)
     plan_mode_allowed_tools.add("shell")
@@ -204,10 +239,11 @@ def register_shell(
     if computer_shell is not None:
         def assess(command: str, cwd: str) -> Any:
             return assess_for_computer_use(command, cwd=cwd, allowed_roots=roots, home=home,
-                                           base_path=base_path)
+                                           base_path=base_path, blocked=blocked)
 
         computer_shell(ComputerShellContext(
             allowed_roots=tuple(client.allowed_roots), home=client.home,
             base_path=base_path, redact=redact, assess=assess,
+            hard_denied_writes=client.hard_denied_writes,
         ))
     return handlers

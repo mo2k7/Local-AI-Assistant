@@ -30,7 +30,7 @@ def test_shell_command_is_hashed_in_every_argument_log(tmp_path):
     logger.log_error("UNKNOWN_TOOL", "nope", {"tool": "shell", "arguments": args})
     blob = json.dumps(seen)
     assert "id_rsa" not in blob and "curl" not in blob
-    digest = hashlib.sha256(args["command"].encode()).hexdigest()
+    digest = "sha256:" + hashlib.sha256(args["command"].encode()).hexdigest()[:32]
     assert blob.count(digest) == 4
     assert args["command"].startswith("curl")  # the caller's dict is untouched
 
@@ -84,4 +84,4 @@ def test_shell_validation_and_exception_messages_cannot_echo_typed_text_to_audit
     logger.log_validation_fail("shell", args, [message])
     logger.log_error("TOOL_EXECUTION_FAILED", message, {"tool": "shell", "arguments": args})
     assert "PRIVATE_UNPATTERNED_TEXT" not in json.dumps(seen)
-    assert json.dumps(seen).count(hashlib.sha256(message.encode()).hexdigest()) == 2
+    assert json.dumps(seen).count("sha256:" + hashlib.sha256(message.encode()).hexdigest()[:32]) == 2

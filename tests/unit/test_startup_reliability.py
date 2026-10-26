@@ -16,6 +16,8 @@ def _make_config(tmp_path: Path) -> SimpleNamespace:
     return SimpleNamespace(
         allowed_roots=[tmp_path],
         search_scan_limit=500,
+        memory_root=tmp_path / "state/memory",
+        audit_log_path=tmp_path / "audit/audit.log",
     )
 
 

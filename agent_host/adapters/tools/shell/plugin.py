@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import importlib
 import logging
 import os
@@ -46,6 +45,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_host.adapters.tools.shell.allow_store import _normalize
+from agent_host.contracts.types.audit import audit_digest
 from agent_host.adapters.tools.shell.classifier import (
     NETWORK_CARD_TEXT,
     CommandAssessment,
@@ -84,7 +84,11 @@ from agent_host.adapters.tools.shell.session_client import (
     ShellSessionClient,
     new_run_id,
 )
+from agent_host.contracts.ports.roots import BlockedSet
 from agent_host.contracts.types.approval import ApprovalRequest, PermissionClass
+from agent_host.contracts.types.computer_shell import (
+    INSTALL_PROTECTION_UNAVAILABLE, SHELL_INSTALL_PROTECTION,
+)
 from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.errors import AgentError, ErrorCode
 from agent_host.contracts.types.result import Failure, Result, Success
@@ -110,6 +114,10 @@ SUDO_SETUP_TEXT = (
     "once by adding the line `auth       sufficient     pam_tid.so` to "
     "/etc/pam.d/sudo_local (the app shows how; it never edits /etc itself). Do not retry "
     "sudo until then; tell the owner what you need root for."
+)
+ADMIN_COMMAND_REASON = (
+    "Runs as administrator outside the shell sandbox. Can change the agent's code, "
+    "environment and stored data."
 )
 PLAN_MODE_TEXT = (
     "Plan Mode runs only read-only shell commands that need no approval. This command "
@@ -175,7 +183,7 @@ _SOURCE = "shell"
 
 
 def _sha256(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return audit_digest(text.encode("utf-8", errors="surrogatepass"))
 
 
 def _minutes(seconds: int) -> str:
@@ -242,6 +250,7 @@ class ShellPlugin:
         self._allow_store: Any = None
         self._roots: list[Path] = []
         self._home: Path | None = None
+        self._blocked: BlockedSet | None = None
         self._audit: Callable[[str, dict[str, Any]], None] | None = None
         self._classify: Callable[..., CommandAssessment] = classify
         self._output_filters: Mapping[str, Callable[[str], tuple[str, int]]] | None = None
@@ -289,6 +298,7 @@ class ShellPlugin:
         allow_store: Any = _UNSET,
         allowed_roots: Any = _UNSET,
         home: Any = _UNSET,
+        blocked: Any = _UNSET,
         audit: Any = _UNSET,
         classify_fn: Any = _UNSET,
         output_filters: Any = _UNSET,
@@ -302,6 +312,8 @@ class ShellPlugin:
             self._roots = [Path(r) for r in allowed_roots]
         if home is not self._UNSET:
             self._home = Path(home)
+        if blocked is not self._UNSET:
+            self._blocked = blocked
         if audit is not self._UNSET:
             self._audit = audit
         if classify_fn is not self._UNSET:
@@ -363,7 +375,7 @@ class ShellPlugin:
                 if known is not None:
                     cwd = Path(known.cwd)
             assessment = self._classify(command, cwd=cwd, allowed_roots=self._roots,
-                                        home=self._home)
+                                        home=self._home, blocked=self._blocked)
             if (assessment.read_only and assessment.confident and not assessment.sudo
                     and assessment.refusal is None):
                 return PermissionClass(action_class="read_only", required=False)
@@ -396,8 +408,19 @@ class ShellPlugin:
             return _failure(f"No background job {job_id!r} in this chat (see action=jobs).")
         return {"ok": True, "output": f"Stop sent for job {job_id}.", "summary": "Stop sent"}
 
+    def _engine_problem(self, ctx: Any) -> str | None:
+        """Every native run, including host-built log reads, needs the P0 sandbox."""
+        if CAP_SHELL not in ctx.client_capabilities or self._client is None:
+            return NO_ENGINE_TEXT
+        if (SHELL_INSTALL_PROTECTION not in ctx.client_capabilities
+                or not self._client.hard_denied_writes):
+            return INSTALL_PROTECTION_UNAVAILABLE
+        return None
+
     async def _read_job_log(self, session: ShellSession, job_id: str, ctx: Any) -> tuple[str | None, str]:
         assert self._client is not None
+        if problem := self._engine_problem(ctx):
+            return None, problem
         job = session.jobs.get(job_id)
         if job is None or not job.log_path or not os.path.isabs(job.log_path):
             return None, "No readable log for that job in this chat."
@@ -521,7 +544,8 @@ class ShellPlugin:
             try:
                 for candidate in dict.fromkeys((command, "\n".join(prefix))):
                     assessment = self._classify(candidate, cwd=Path(session.cwd),
-                                                allowed_roots=self._roots, home=self._home)
+                                                allowed_roots=self._roots, home=self._home,
+                                                blocked=self._blocked)
                     plan = self._plan(candidate, assessment, session, ctx,
                                       timeout_s=DEFAULT_TIMEOUT_S, background=False)
                     if isinstance(plan, str):
@@ -545,8 +569,8 @@ class ShellPlugin:
                 self._audit_decision(ctx, value, None, "batch_refused", None)
                 return _failure(f"Batch not run: command {index + 1}: {problem}")
         commands = [_normalize(normalise_newlines(c)) for c in raw]
-        if CAP_SHELL not in ctx.client_capabilities:
-            return _failure(NO_ENGINE_TEXT)
+        if problem := self._engine_problem(ctx):
+            return _failure(problem)
         session = self._session(ctx)
         results: list[dict[str, Any]] = []
         async with session.lock:
@@ -607,9 +631,9 @@ class ShellPlugin:
             return _failure(str(exc))
         if background and sum(job.running is not False for job in session.jobs.values()) >= MAX_JOBS_PER_SESSION:
             return _failure("This chat already has 50 live background jobs; stop one before starting another.")
-        if CAP_SHELL not in ctx.client_capabilities:
+        if problem := self._engine_problem(ctx):
             self._audit_decision(ctx, command, None, "no_engine", None, run_id=run_id)
-            return _failure(NO_ENGINE_TEXT)
+            return _failure(problem)
         if text_problem is None and not background and leaves_background_processes(command):
             text_problem = BACKGROUND_IDIOM_TEXT
         if text_problem is not None:
@@ -619,7 +643,7 @@ class ShellPlugin:
         try:
             assessment = await asyncio.to_thread(
                 self._classify, command, cwd=Path(session.cwd),
-                allowed_roots=self._roots, home=self._home,
+                allowed_roots=self._roots, home=self._home, blocked=self._blocked,
             )
         except Exception as exc:
             logger.warning("shell classifier failed: %s", exc)
@@ -764,6 +788,7 @@ class ShellPlugin:
                 return refusal or "This sudo command can't run."
             plan.privileged_argv = argv
             plan.executed = shlex.join(argv)
+            plan.reasons.insert(0, ADMIN_COMMAND_REASON)
         elif assessment.hardened_command:
             plan.executed = assessment.hardened_command
 
@@ -881,7 +906,7 @@ class ShellPlugin:
         low = assessment.read_only and assessment.confident and not plan.never_always
         request = ApprovalRequest(
             tool=TOOL_NAME,
-            title="Run command",
+            title="Run administrator command" if assessment.sudo else "Run command",
             detail=plan.executed,
             reasons=tuple(dict.fromkeys(plan.reasons)),
             risk="high" if high else "low" if low else "medium",

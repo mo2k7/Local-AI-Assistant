@@ -14,6 +14,7 @@ from agent_host.core.reliability import OutboundMessageQueue
 from agent_host.core.services.ipc_bridge import IPCBridge
 from agent_host.core.use_cases.manage_session import SessionUseCases
 from agent_host.ipc.protocol import IncomingRequest
+from agent_host.memory.outbox_journal import MetadataOutboxJournal
 from tests.unit.test_memory_session_history_rpc_regression import (
     _DummyClient,
     _DummyReloadManager,
@@ -65,6 +66,14 @@ async def test_off_during_tool_keeps_remaining_card_and_result_volatile(
 
     monkeypatch.setattr(server_module, "IPCServer", _FakeServer)
     monkeypatch.setattr(reload_module, "init_reload_manager", lambda **_: _DummyReloadManager())
+    outboxes = []
+
+    class ObservedOutbox(OutboundMessageQueue):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            outboxes.append(self)
+
+    monkeypatch.setattr("agent_host.core.reliability.OutboundMessageQueue", ObservedOutbox)
     config = Config(
         gemini_api_key="test", schemas_dir=Path("schemas").resolve(),
         memory_root=tmp_path / "memory", allowed_roots=[tmp_path],
@@ -74,6 +83,14 @@ async def test_off_during_tool_keeps_remaining_card_and_result_volatile(
     ))
     try:
         server = await _wait_for_fake_server()
+        assert len(outboxes) == 1
+        # P0 persists only critical ACK metadata. Seed a harmless retained ACK
+        # so this scenario also checks a real durable file beside volatile
+        # deliveries, rather than relying on noncritical status persistence.
+        outboxes[0].prepare_payload(
+            request_id="durable-control", client_address="fixture-client",
+            payload_bytes=b'{"id":"durable-control","type":"result","result":{"content":"control"}}',
+        )
         client = _DummyClient()
         await server.handlers["session.create"](IncomingRequest(
             id="create", method="session.create", params={"memory_mode": "on"},
@@ -113,8 +130,9 @@ async def test_off_during_tool_keeps_remaining_card_and_result_volatile(
 @pytest.mark.asyncio
 async def test_retention_tightening_is_session_and_exact_owner_scoped(tmp_path):
     active = {}
+    journal = MetadataOutboxJournal(tmp_path / "reliability/outbox.jsonl")
     bridge = IPCBridge(server=None, active_tasks=active, cancelled_requests=set(),
-                       outbox=OutboundMessageQueue(tmp_path / "outbox.jsonl"))
+                       outbox=OutboundMessageQueue(journal))
     assert callable(getattr(bridge, "bind_request_session", None))
     client = _DummyClient()
     ready, release = asyncio.Event(), asyncio.Event()
@@ -157,9 +175,10 @@ async def test_mode_rpc_tightens_before_database_wait_and_includes_newly_bound_o
     async def broadcast(_payload):
         pass
 
+    journal = tmp_path / "reliability/outbox.jsonl"
     bridge = IPCBridge(server=SimpleNamespace(broadcast=broadcast), active_tasks=active,
                        cancelled_requests=set(),
-                       outbox=OutboundMessageQueue(tmp_path / "outbox.jsonl"))
+                       outbox=OutboundMessageQueue(MetadataOutboxJournal(journal)))
     monkeypatch.setattr(bridge, "session_payload", lambda _: {"session_id": "session"})
     entered, committed = asyncio.Event(), asyncio.Event()
 
@@ -205,7 +224,7 @@ async def test_mode_rpc_tightens_before_database_wait_and_includes_newly_bound_o
         after_release.set()
         await asyncio.wait_for(after, timeout=2)
         assert client.sent[-1]["meta"]["ephemeral"] is True
-        assert not (tmp_path / "outbox.jsonl").exists()
+        assert not journal.exists()
     finally:
         for task in tasks:
             if not task.done():

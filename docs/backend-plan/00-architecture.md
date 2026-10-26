@@ -54,9 +54,10 @@ backend features (iOS UI code must keep compiling, nothing more).
   pre-check, restart notice, optional `read_only_paths` on `act.shell`), P4 (`owner_policy` guard
   category for `computer.type`) and P8 (signed owner auth on owner-auth guard categories). Real-click
   provenance, the latch, sticky denials and ⌘⌥Esc never change.
-- **Shell** (`docs/shell-protocol.md`). The app runs every command in `sandbox-exec`; the backend
-  classifies it and cards it. The allow store (`adapters/tools/shell/allow_store.py`) is
-  AES-GCM-sealed, exact-command.
+- **Shell** (`docs/shell-protocol.md`). Ordinary commands run in `sandbox-exec`; the backend
+  classifies them and cards risky runs. A-34 retains separately approved administrator commands
+  outside the sandbox, with fresh owner authentication for each exact command. The allow store
+  (`adapters/tools/shell/allow_store.py`) is AES-GCM-sealed, exact-command, and never approves sudo.
 - **Files.** `adapters/tools/files/` handles propose → digest-pinned plan → apply (a T0 card), with
   trash-only deletion. `UndoStore` holds 1 h, in memory, for direct actions only.
   `OperationJournal` (`core/reliability.py`) is a plaintext crash journal.
@@ -345,7 +346,11 @@ Each decision is final for this plan. "Owner" marks a decision the owner chose i
 ## 5. Storage map
 
 All sealed files live under `config.memory_root.parent` (`~/Library/Application Support/AIAgent/`),
-mode 0600 in 0700 directories. That directory is blocked to the agent (D-07) and denied to the shell.
+mode 0600 in 0700 directories. The files tool and prompt input paths cannot access these stores
+(D-07). Shell reads are not denied by the OS sandbox: WP0.1b (review C1) requires a fresh owner
+card for a blocked argument, glob match, directory change or recursive entry. A saved rule cannot
+approve these reads. The sandbox separately restricts writes; A-17 makes the install folder and
+real environment mandatory write denies for sandboxed runs (the approved administrator exception is A-34).
 
 | File | Purpose key | AAD | Schema | Retention |
 |---|---|---|---|---|
@@ -438,8 +443,9 @@ this list wins.
     these two shapes).
 - **A-4 (D-07, from P0).** The shell classifier treats any command argument that resolves into a
   blocked path as a sensitive read: it gets a card and is never auto-approved by a rule. The
-  sandbox can't deny those reads without breaking ordinary commands. Implemented in **P4 WP4.3**
-  using P3's snapshot.
+  sandbox can't deny those reads without breaking ordinary commands. Review C1 brings this forward
+  to **P0 WP0.1b**, including glob expansions and recursive entries. **P4 WP4.3** replaces the
+  composed P0 blocked set with P3's current snapshot.
 - **A-5 (D-07, from P3).**
   - `RootsSnapshot` has a fifth field, `withheld`: folders that are stored but grant nothing right
     now (`moved`, `unmounted`, `outside_ceiling`, `damaged`).
@@ -512,7 +518,8 @@ this list wins.
   - `AI_AGENT_OWNER_AUTH_MODE`, `AI_AGENT_AUDIT_ENCRYPT`, `AI_AGENT_ALLOWED_ROOTS` and every
     secure-default flag are read from `os.environ` captured **before** dotenv loads.
   - Dotenv is pinned to `install_root/.env` and may only set non-security keys.
-  - The install root and the real `.venv` are hard-denied shell writes.
+  - The install root and the real `.venv` are hard-denied writes for sandboxed shell runs.
+    A-34 defines the explicit, owner-approved administrator exception.
   - Asserted mode is a launch flag (`--owner-auth=asserted`), never `.env`.
   - P0 WP0.1 + P8.
 - **A-18 (from review H4): nothing sensitive in plaintext journals.**
@@ -551,3 +558,71 @@ this list wins.
   WP it names, before that WP is implemented. Phase specs were written against `c4dc0b3`;
   re-verify every cited `path:line` against the current `main` before implementing, and adapt to
   code that already exists. Never re-implement or weaken it.
+
+## Accepted amendment A-34 (owner decision, 2026-10-25)
+
+This was A-24 on the backend branch. It is renumbered A-34 during integration
+to preserve the owner's separate P9 amendments A-24–A-33. Historical WP notes
+retain their original amendment references; the administrator policy is unchanged.
+
+**PA-24 is resolved: keep administrator commands, blocked until explicitly approved with
+Touch ID for each run.** The owner clarified: "agent can run it but it requires escalation".
+
+- Chat-shell sudo remains a separate administrator command, with a fresh high-risk card for the
+  exact `sudo -k` argv. The card is titled "Run administrator command" and discloses that the
+  run is outside the shell sandbox and can change the agent's code, environment and stored data.
+- Approval requires owner authentication through the existing T0 path, from the connection that
+  received the card. Missing/failed authentication, denial, timeout, disconnect or replay never
+  authorizes a run. A saved rule or "Always Allow" never authorizes sudo. P8 adds the required
+  signature to the same high-risk approval; it does not remove this administrator capability.
+  Until P8, D-01's authenticated-connection asserted claim remains the backend trust model;
+  the app performs owner authentication before sending that claim.
+- The app executes `/usr/bin/sudo -k -- <exact argv>` without a shell, using the fixed base
+  environment, timeout and output limits. macOS sudo Touch ID must be configured; password
+  prompts cannot be answered by the agent. No inherited sudo timestamp skips fresh escalation.
+- This is an explicit exception to A-17/H2's sandbox write protection. `hardDeniedWrites` cannot
+  constrain an approved administrator run; do not claim otherwise. Ordinary, elevated and git
+  sandboxed runs retain the mandatory install/real-environment denies after every grant.
+- The files/prompt always-blocked boundary is unchanged. Computer-use `run_shell` continues to
+  refuse sudo; the owner-approved chat administrator route does not grant it to computer use.
+
+Evidence rechecked against `main` `b2a8e34`: `ShellSession.swift:1792-1831` implements this
+separate path through `ShellProcess.launchRaw`. Tests use temporary directories and harmless
+stand-ins, never real sudo authentication or the owner's Keychain. WP0.1 implements the
+disclosure and pins the approval/exception behavior; WP0.1b remains required before the first
+security pair is integrated. PA-24 itself is closed.
+
+## Proposed amendments
+
+### PA-25 — Pairing lifecycle with the existing background daemon (open)
+
+WP0.7 preflight rechecked `main` at `5008be3`. The normal Mac app already passes
+`--host 127.0.0.1`; its stale wildcard environment setting does not override that argument.
+The independent launchd entry, `scripts/start-backend.sh`, explicitly passes `--host 0.0.0.0`.
+Both previously reused the plaintext `pairing-auth-token`. A-15 settles the bind and credential
+requirements, but does not specify whether iOS access must survive closing the Mac app.
+
+This is a product-lifecycle choice, not permission to weaken A-15. An app-only controller
+must not claim to revoke a separate daemon that retains its own cached token/listener.
+Conversely, removing background access without saying so changes an existing feature.
+
+Options:
+
+1. **App-managed pairing (recommended).** The Mac app owns the backend and the remote listener;
+   closing the app stops iOS access. Reuse the app's private launch channel and existing child
+   ownership rules. Replace the legacy daemon's automatic remote startup with an explicit
+   migration/unavailable message. Settings must say the Mac app must remain running. Decide
+   restoration of the sealed enabled preference under this lifecycle, including crash recovery
+   and concurrent-instance exclusion, before implementation.
+2. **Background pairing retained.** Keep one authoritative background pairing service with an
+   authenticated local control/enrollment path. Settings enable/revoke must control that same
+   authority across app and daemon processes, including cached credentials, rotations, active
+   connections, disk failures and restart. A second independent listener/controller is not a
+   valid implementation. This needs explicit design and tests for the shared authority before
+   choosing its bootstrap/lifecycle protocol.
+
+An asynchronous owner question presents these two options. No answer has arrived and neither
+option is accepted. The independent stdin, listener-boundary and sealed-credential foundations
+are on `codex/backend-p0-wp0.7-local-ipc-pairing`; the package is not Done or integrated.
+Per CODEX-PROMPT's unresolved-overlap rule, continue independent WP0.8 while this choice is
+pending, then return to WP0.7. All security requirements and the P0-before-P1 gate remain.

@@ -43,10 +43,15 @@ for an implementation agent (Codex) working in this repository with no other con
 | – | `90-interfaces.md` | Cross-phase interface registry (names, signatures, owners) | – |
 | – | `99-traceability.md` | Stubs, decisions, threats → WPs; WP order and critical path | – |
 
-P0 WP0.1, the always-blocked hotfix, is independent and should be merged first, on its own.
-Today the files tool can read `~/.ssh` and `~/Library`.
+P0 WP0.1 and WP0.1b (review C1) ship together before the other work packages. The starting
+`main` permits files reads of `~/.ssh` and `~/Library`, and shell reads of app state without a
+card. Integrate the verified pair into `codex/backend-plan`; the owner merges it into `main`.
 
 ## Also binding
+- **A-34 (owner decision, 2026-10-25):** retain chat administrator commands only after a fresh
+  exact-command card and Touch ID escalation. These unsandboxed runs are the explicit exception
+  to A-17's write protection; their cards disclose access to the agent's code, environment and
+  stored data. Computer use still refuses sudo. See `00-architecture.md`.
 - `98-review-findings.md` — independent review findings (3 Critical, 15 High, 19 Medium, 24 Low).
   Apply each in the phase/WP it names **before** implementing that WP.
 - `00-architecture.md` amendments **A-15…A-23** — owner decisions taken after the review (localhost

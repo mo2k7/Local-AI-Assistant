@@ -10,6 +10,50 @@ import SwiftUI
 import Combine
 import Darwin
 
+/// Endpoint selection shared by iOS startup and Settings.
+enum RemoteMacEndpoint {
+    static func connectURL(from input: String) -> String? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let candidate: String
+        if trimmed.contains("://") {
+            candidate = trimmed
+        } else {
+            let host = trimmed.hasSuffix(".") ? String(trimmed.dropLast()) : trimmed
+            let labels = host.lowercased().split(separator: ".", omittingEmptySubsequences: false)
+            let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789-")
+            guard host.lowercased().hasSuffix(".ts.net"), labels.count >= 3,
+                  labels.allSatisfy({ label in
+                      !label.isEmpty && label.count <= 63 &&
+                      label.first != "-" && label.last != "-" &&
+                      label.unicodeScalars.allSatisfy { allowed.contains($0) }
+                  }) else { return nil }
+            candidate = "wss://\(host):8765"
+        }
+
+        guard var components = URLComponents(string: candidate),
+              let scheme = components.scheme?.lowercased(),
+              let host = components.host, !host.isEmpty,
+              components.user == nil, components.password == nil,
+              components.percentEncodedQuery == nil, components.fragment == nil,
+              components.path.isEmpty || components.path == "/",
+              components.port.map({ (1...65535).contains($0) }) ?? true else { return nil }
+        if scheme == "ws", TailscaleEndpoint.isTailscaleHost(host) {
+            components.scheme = "wss"
+        } else if scheme != "wss" {
+            return nil
+        }
+        return components.url?.absoluteString
+    }
+}
+
+enum RemoteMacEndpointError: LocalizedError {
+    case invalidEndpoint
+
+    var errorDescription: String? { "The remote Mac requires a valid secure WebSocket endpoint." }
+}
+
 enum SessionMemoryMode: String, CaseIterable, Identifiable {
     case on
     case off
@@ -823,10 +867,15 @@ final class AppState: ObservableObject {
         #else
         self.geminiService = IOSGeminiService()
         #endif
+        #if os(macOS)
         self.backendLauncher = BackendLauncher(
             apiKeyProvider: { await APIKeyStore.shared.resolve() },
+            tailscaleIdentityProvider: { BackendLauncher.detectTailscaleIdentity() },
             logFile: BackendLogFile.shared
         )
+        #else
+        self.backendLauncher = BackendLauncher()
+        #endif
         self.selectedModelId = Self.loadSelectedModel()
         self.memoryMode = Self.loadMemoryMode()
         self.responseVerbosity = Self.loadResponseVerbosity()
@@ -1152,7 +1201,7 @@ final class AppState: ObservableObject {
                 try await connectToEndpoint(url: envEndpointURL, authToken: envAuthToken)
                 return
             } catch {
-                backendLogs.append("[STARTUP] Failed backend endpoint \(envEndpointURL): \(error.localizedDescription)")
+                backendLogs.append("[STARTUP] Failed configured backend endpoint: \(error.localizedDescription)")
                 if backendLogs.count > 100 {
                     backendLogs.removeFirst()
                 }
@@ -1238,7 +1287,7 @@ final class AppState: ObservableObject {
                 return
             }
             if Self.isDeprecatedRemoteMacAddress(savedAddress) {
-                backendLogs.append("[STARTUP] Refusing legacy Tailscale IPv4 remote address: \(savedAddress)")
+                backendLogs.append("[STARTUP] Refusing legacy Tailscale IPv4 remote address")
                 failStartup(
                     "Enter your Mac's full domain (*.ts.net), not the 100.x Tailscale IP.",
                     connectionMode: .disconnected
@@ -1253,9 +1302,9 @@ final class AppState: ObservableObject {
                 connectionMode = .remoteMac(savedAddress)
                 return
             } catch {
-                backendLogs.append("[STARTUP] Remote Mac connection failed (\(endpoint)): \(error.localizedDescription)")
+                backendLogs.append("[STARTUP] Remote Mac connection failed: \(error.localizedDescription)")
                 failStartup(
-                    "Could not reach Mac at \(savedAddress): \(error.localizedDescription)",
+                    "Could not reach the remote Mac: \(error.localizedDescription)",
                     connectionMode: .disconnected
                 )
                 return
@@ -1383,21 +1432,13 @@ final class AppState: ObservableObject {
         } catch {
             connectionMode = .disconnected
             isConnected = false
-            lastError = "Could not connect to Mac at \(address): \(error.localizedDescription)"
+            lastError = "Could not connect to the remote Mac: \(error.localizedDescription)"
         }
     }
 
     /// Constructs a WebSocket URL from a Tailscale hostname/IP or raw ws:// / wss:// URL.
     private func tailscaleEndpointURL(from input: String) -> String {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        // If user already typed a full ws:// URL, use it directly
-        if trimmed.hasPrefix("ws://") || trimmed.hasPrefix("wss://") {
-            return trimmed
-        }
-
-        let normalizedHost = trimmed.hasSuffix(".") ? String(trimmed.dropLast()) : trimmed
-        return "wss://\(normalizedHost):8765"
+        RemoteMacEndpoint.connectURL(from: input) ?? ""
     }
 
     /// Disconnects from remote Mac and switches to standalone iOS mode.
@@ -1410,10 +1451,17 @@ final class AppState: ObservableObject {
     
     /// Connects to a specific backend WebSocket endpoint.
     private func connectToEndpoint(url: String, authToken: String?) async throws {
+        #if os(iOS)
+        guard let resolvedURL = RemoteMacEndpoint.connectURL(from: url) else {
+            throw RemoteMacEndpointError.invalidEndpoint
+        }
+        #else
+        let resolvedURL = url
+        #endif
         startupPhase = .connectingToBackend
         ipcClient.configureAuthToken(authToken)
-        try await ipcClient.connect(toWebSocketURL: url)
-        lastConnectedEndpointURL = url
+        try await ipcClient.connect(toWebSocketURL: resolvedURL)
+        lastConnectedEndpointURL = resolvedURL
         lastConnectedAuthToken = authToken
         let capabilityNames = deviceBridgeManifest.capabilityNames
         let registered = try await ipcClient.registerDevice(
@@ -2775,6 +2823,10 @@ final class AppState: ObservableObject {
 
     /// Backing service for the settings list of always-allowed shell commands.
     var shellAllowListService: any ShellAllowListing { ipcClient }
+
+    /// Optional features of the authenticated connection; empty while disconnected.
+    var backendFeatures: Set<String> { ipcClient.backendFeatures }
+    func supportsBackendFeature(_ name: String) -> Bool { ipcClient.supports(name) }
 
     /// Backing service for Settings › Privacy › Saved memories (`memory.list` / `memory.delete`).
     var memoryService: any MemoryListing { ipcClient }

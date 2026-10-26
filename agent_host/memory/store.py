@@ -11,7 +11,7 @@ import stat
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Callable, TypeVar, TYPE_CHECKING, cast
 
@@ -19,13 +19,13 @@ from cryptography.exceptions import InvalidTag
 from agent_host.contracts.types.errors import MemoryStoreError  # noqa: F401
 
 from .crypto import CryptoBox, compute_hmac, verify_hmac
+from .purpose_keys import KeyPurpose as KeyPurpose, derive_purpose_key
 from .retriever import encode_text_semantic
 if TYPE_CHECKING:
     from .embeddings import EmbeddingService
 from .types import MemoryKind, MemoryMode, MemoryRecord, SessionMessage, SessionRecord
 
 logger = logging.getLogger(__name__)
-
 
 def _safe_int(raw: str, default: int) -> int:
     """Parse *raw* as an integer, returning *default* on failure."""
@@ -494,20 +494,17 @@ class MemoryStore:
         self._init_db()
         self._validate_session_deks()
 
+    def purpose_key(self, purpose: KeyPurpose) -> bytes:
+        """Derive a purpose-bound key; never expose or substitute the master key."""
+        return derive_purpose_key(self._master_key, purpose)
+
     def computer_checkpoint_cipher(self) -> CryptoBox:
         """Separate purpose key for owner-approved progress, never expose the master key."""
-        import hashlib
-        import hmac
-
-        key = hmac.new(self._master_key, b"computer-checkpoint-key:v1", hashlib.sha256).digest()
-        return CryptoBox(key)
+        return CryptoBox(self.purpose_key("computer-checkpoint"))
 
     def shell_allow_key(self) -> bytes:
         """Separate purpose key for the shell's exact-command allow list (S2/S4a)."""
-        import hashlib
-        import hmac
-
-        return hmac.new(self._master_key, b"shell-allow-key:v1", hashlib.sha256).digest()
+        return self.purpose_key("shell-allow")
 
     # ------------------------------------------------------------------
     # setup
@@ -1839,7 +1836,9 @@ class MemoryStore:
         policy_flags: tuple[str, ...],
         embedding_service: object | None = None,
         require_cross_session_enabled: bool = False,
+        commit_guard: Callable[[], AbstractContextManager[None]] | None = None,
     ) -> MemoryRecord:
+        """Index content, entering an optional retention guard only for the final write."""
         session_id = self._canonical_session_id(session_id)
         now = time.time()
         box = self._session_box(session_id)
@@ -1896,7 +1895,13 @@ class MemoryStore:
         encoded = encode_text_semantic(content, service, task_type="RETRIEVAL_DOCUMENT")
 
         preserved_memory_id: str | None = None
-        with self._db_connection() as conn:
+        # Acquire retention authority after embedding, before the database lock,
+        # and retain it until the connection commits. Never lock owner privacy
+        # changes while an embedding service performs blocking/network work.
+        with (
+            commit_guard() if commit_guard is not None else nullcontext(),
+            self._db_connection() as conn,
+        ):
             conn.execute("BEGIN IMMEDIATE")
             if require_cross_session_enabled:
                 self._require_cross_session_indexing(

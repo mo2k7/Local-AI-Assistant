@@ -153,7 +153,7 @@ INJECTIONS = [
 
 @pytest.fixture
 def sudo_capable(world):
-    world.app.register(["shell", "shell.sudo_touch_id"])
+    world.app.register([*world.capabilities, "shell.sudo_touch_id"])
     yield
     world.app.register(world.capabilities)
 

@@ -33,15 +33,17 @@ Abbreviations: `C` = `agent_host/contracts`, `Co` = `agent_host/core`, `A` = `ag
 |---|---|---|---|---|
 | `fold_path` | `(path: str) -> str`: NFC, `/System/Volumes/Data` stripped, trailing `/` removed, casefolded | `C/ports/roots.py` | P0 WP0.1 | P3 (every deny-side comparison) |
 | `BlockedEntry` | `(key: str, label: str, name_prefix: str = "", path: str = "", liftable: bool = False)`; `.covers(folded)` | `C/ports/roots.py` | P0 WP0.1 | P3 (listing, lift), P6, P7 |
-| `BlockedSet` | `(entries: tuple[BlockedEntry, ...], lifted: tuple[str, ...] = ())`; `.match(path) -> BlockedEntry \| None` (skips a liftable entry inside a lifted key), `.match_any(paths)`, `.with_lifted(keys) -> BlockedSet`, `.labels` | `C/ports/roots.py` | P0 WP0.1 (lift rule requested by P3, A-3) | P2 undo, P3 snapshot, P4 WP4.3, P6 re-run cwd, P7 |
+| `BlockedSet` | `(entries: tuple[BlockedEntry, ...], lifted: tuple[str, ...] = (), existing_cloud_folders: bool = False)`; `.match(path) -> BlockedEntry \| None`, `.match_any(paths)`, `.with_lifted(keys) -> BlockedSet`, `.labels`. P0's builder enables only the existing A-21 cloud shapes; `with_lifted` clears that compatibility flag and uses P3's explicit keys. Non-liftable store/install denies always win. | `C/ports/roots.py` | P0 WP0.1 (A-3, A-21) | P2 undo, P3 snapshot, P4 WP4.3, P6 re-run cwd, P7 |
 | `BLOCKED_REASON` | `"blocked_path"` | `C/ports/roots.py` | P0 WP0.1 | all path refusals |
 | `StoreState` | `Literal["ok", "missing", "damaged"]` | `C/types/store_state.py` | P0 WP0.2 | every sealed store |
+| `audit_digest` | `(value: bytes) -> str` = `sha256:` + first 32 lowercase hex characters; internal HMAC tags remain full length | `C/types/audit.py` | P0 WP0.8 / H5 | shell, CLI, computer use, P2–P8 audit producers |
 | `ErrorReason`, `ERROR_REASONS`, `REASON_CODES` | the 17 D-24 reasons; `invalid_params` −32602, `store_unavailable` −32603, rest −32600 | `C/types/ipc_errors.py` | P0 WP0.4 | all handlers |
 | `RequestRefused` | `(reason: ErrorReason, message: str, *, extra: Mapping[str, Any] \| None = None)` | `C/types/ipc_errors.py` | P0 WP0.4 | use cases (P3 `FolderRefused`, P4 `SettingsStoreError`, P5 `SteerRefused` / `PlanReviewError`, P6 `PrivacyStoreError`, P8 `OwnerAuthRefused` are phase-local equivalents converted the same way) |
 | `reason_error` | `(request_id, reason, message, *, extra=None) -> ErrorMessage`; `refusal_error(request_id, refusal)` | `C/types/ipc_errors.py` | P0 WP0.4 | all handlers |
 | `BROADCAST_DOMAINS` | `{"permissions", "rules", "folders", "privacy", "notes", "owner_auth"}` | `C/types/ipc_messages.py` | P0 WP0.4 (`owner_auth` requested by P8) | P3, P4, P6, P8 |
 | `REQUEST_DOMAINS` | `{"task", "step", "plan", "approval", "doc"}` | `C/types/ipc_messages.py` | P0 WP0.4 | P1, P2, P5, P7 |
 | `SystemMessage.task_event` | `(request_id, *, domain, action, task_seq: int, payload=None) -> SystemMessage` | `C/types/ipc_messages.py` | P0 WP0.4 | the bridge only |
+| `OutboxEntry`, `OutboxJournal` | Frozen ACK metadata; `load() -> tuple[OutboxEntry, ...]`, `save(entries) -> None`; no payload replay, private atomic snapshots, AdapterError on failure | `C/ports/outbox_journal.py`; concrete `memory/outbox_journal.py` | P0 WP0.4 / A-18 | `OutboundMessageQueue` (port injected at composition root), P6 history deletion |
 | `ResultMessage.create` | `(request_id, content, tool_calls=None, *, usage=None, extra=None, doc=None)`; `extra` keys merge into `result` (`content`, `tool_calls`, `usage`, `doc` refused) | `C/types/ipc_messages.py` | `usage` P1 WP1.4, `extra` P2 WP2.1, `doc` P7 WP7.2 | only P1's `_final_result` helper in `process_prompt` |
 | `OwnerAuthMode`, `OwnerAuthState` | `Literal["asserted", "signed"]`, `Literal["verified", "absent", "invalid"]` | `C/ports/owner_auth.py` | P0 WP0.5 | P3–P8 |
 | `OwnerAuthClaim` | `(connection_id: str, asserted: object \| None, envelope: Mapping[str, object] \| None = None)`; `.from_params(connection_id, params)` | `C/ports/owner_auth.py` | P0 WP0.5 (A-12) | P0 `tool.confirm`, P3, P4, P5, P8 |
@@ -121,11 +123,19 @@ Abbreviations: `C` = `agent_host/contracts`, `Co` = `agent_host/core`, `A` = `ag
 
 | Name | Signature | File | Built in | Used by |
 |---|---|---|---|---|
-| `SealedDocument` (X-1) | `(path, key, aad, max_bytes, *, source="sealed_file", description=…)`; `.load() -> SealedLoad(state, document, problem)`; `.save(document)` raises `AdapterError` | `agent_host/memory/sealed_file.py` | P0 WP0.2 | P2, P3, P4, P6, P8 |
-| `MemoryStore.purpose_key` | `(purpose: KeyPurpose) -> bytes` = `hmac(master, b"<purpose>-key:v1")`; purposes `permissions`, `rules`, `folders`, `receipts`, `privacy`, `owner-auth`, `shell-allow`, `computer-checkpoint`, `notes-library` | `agent_host/memory/store.py` | P0 WP0.2 (`notes-library` requested by P6) | P2, P3, P4, P6, P8 |
+| `SealedDocument` (X-1) | `(path, key, aad, max_bytes, *, source="sealed_file", description=…, shared_roots=())`; `.load() -> SealedLoad(state, document, problem)`; `.save(document)` raises `AdapterError`. Composition supplies configured roots for M7's shared-parent check. | `agent_host/memory/sealed_file.py` | P0 WP0.2 | P2, P3, P4, P6, P8 |
+| `open_directory`, `is_shared_directory`, `path_spellings` | `(path, *, create=False) -> int` holds a no-follow directory fd; `(directory, homes, roots) -> bool` implements P0-D4; `(path) -> tuple[Path, ...]` is for deny comparisons only. `files/io.py` re-exports `open_directory`. | `agent_host/memory/private_files.py` | P0 WP0.2 (extracted from existing P0 helpers) | files, blocked paths, sealed stores |
+| `MemoryStore.purpose_key`, `derive_purpose_key` | `(purpose: KeyPurpose) -> bytes`; shared helper `(master_key: bytes, purpose: KeyPurpose) -> bytes` = `hmac(master, b"<purpose>-key:v1")`; purposes `permissions`, `rules`, `folders`, `receipts`, `privacy`, `owner-auth`, `shell-allow`, `computer-checkpoint`, `notes-library`, `pairing`, `audit-log`, `audit-chain`. `KeyPurpose` remains re-exported from `store.py`. | `agent_host/memory/store.py`, `memory/purpose_keys.py` | P0 WP0.2, pairing WP0.7, audit purposes/extraction WP0.8 | P0 pairing/startup audit (no DB), P2, P3, P4, P6, P8 |
+| `PairingCredential`, `PairingCredentialPort` | frozen `(state, token=None)` with secret omitted from repr; `load()`, `save(token)`, `revoke()` | `C/ports/pairing.py` | P0 WP0.7 (in progress) | pairing controller |
+| `PairingCredentialStore` | `(path, key, *, shared_roots=())`; strict v1, private sealed 4096-byte document, never imports a legacy plaintext token | `agent_host/memory/pairing_store.py` | P0 WP0.7 (in progress) | composition |
+| `AuditLogger` | `(log_path: Path, *, encrypt: bool \| None = None, clock: Clock \| None = None)`; default sealed-v2/HMAC-v2, immutable migration/rotation; `log_event`, `read_events`, `verify_integrity_chain`, `prune_older_than`, `rotate_log` retain public shapes. Known archives are read-only through this API. | `agent_host/audit_logger.py`; [storage contract](../audit-storage.md) | P0 WP0.8 / A-16 | all audit producers; P6 builds status/report separately |
 | `SystemClock` / `ManualClock` | `wall_ms()`, `monotonic_ms()`; test clock adds `advance(ms)`, `set_wall(ms)` | `agent_host/memory/clock.py`, `tests/support/clock.py` | P0 WP0.5 | all |
 | `build_blocked_set` | `(*, home, extra_homes=(), memory_root=None, audit_log_path=None, allowed_roots=(), install_root=None, env_files=()) -> BlockedSet` | `A/tools/_path_security.py` | P0 WP0.1 (A-2) | composition |
+| `install_write_paths` | `(root: Path) -> tuple[Path, ...]`; lexical and real install/virtualenv paths, refuses `/` | same | P0 WP0.1 (A-17/H2) | chat shell and computer-use composition |
+| `SHELL_INSTALL_PROTECTION`, `ComputerShellContext.hard_denied_writes` | `"shell.install_protection.v1"`; immutable `tuple[str, ...]`. `for_capabilities(set[str])` refuses shell actions on unsupported clients. | `C/types/computer_shell.py` | P0 WP0.1 (A-17/H2) | auth negotiation, shell, CU |
 | `default_blocked_set`, `install_root`, `account_homes`, `blocked_failure(display, entry)`, `SEALED_STORE_NAMES`, `ALWAYS_BLOCKED_HOME_ENTRIES`, `LIFTABLE_HOME_ENTRIES` | see `01-…` §6.3 | same | P0 WP0.1 | P3, P7 |
+| Shell `classify`, `assess_for_computer_use` | existing arguments plus `blocked: BlockedSet \| None = None`; standalone default uses the supplied `home` | `A/tools/shell/classifier.py`, `computer_use.py` | P0 WP0.1b (C1) | chat shell, CU |
+| `ShellPlugin.configure`, `register_shell` | optional `blocked`; composition passes the same configured set as files/input paths. `default_blocked_set(*, home=None)` is the standalone fallback | `A/tools/shell/plugin.py`, `agent_host/composition.py`, `A/tools/_path_security.py` | P0 WP0.1b (C1) | composition; P4 swaps P3 snapshot |
 | `normalize_user_path` | P0: `(raw, *, allowed_roots, must_exist, operate_on_symlink_path=False, check_target_root=True, blocked=None) -> Result[Path]`; **P3 replaces it with** `(raw, *, roots: RootsSnapshot, access: Access, must_exist, operate_on_symlink_path=False, check_target_root=True, protect_ancestors=False)`; refusals keep `context["reason"]` | same | P0 WP0.1 → P3 WP3.1 (old form deleted WP3.3) | files, infra `input_paths`, P2 undo, P7 |
 | `canonical_path`, `display_path`, `escape_for_display`, `cloud_drive_root`, `probe_identity` | §6.3.1 of `04-…` | `agent_host/memory/folder_paths.py` | P3 WP3.1 | P3 |
 | `SealedFolderStore` | implements `FolderStore` and `RootsProvider`; `.open(*, document, meta, fresh_intent, db_preexisted, seed_roots, seed_from_env, ceiling, blocked: BlockedSet, home, program_dirs, clock, audit, probe)` | `A/storage/folder_store.py` | P3 WP3.2 | composition |
@@ -291,18 +301,29 @@ App capability (`device.register`, not `features`): `shell.read_only_paths` (P3 
 
 ## 10. Sealed files and keys
 
-All under `config.memory_root.parent` (0600 files, 0700 directories), always blocked (D-07), and
-named in P0's `SEALED_STORE_NAMES`.
+All under dedicated subfolders of `config.memory_root.parent` (0600 files, 0700 directories),
+always blocked (D-07), and named in P0's `SEALED_STORE_NAMES`. Review M7 supersedes the older
+phase specs' flat filenames: use the paths below when wiring each store. Existing flat names
+and their quarantined copies remain denied; they are not silently imported. The existing
+`shell/allow.bin` path and its encrypted format do not change.
+
+Every `SealedDocument` construction in composition supplies `shared_roots=config.allowed_roots`
+(or their authoritative snapshot once P3 is wired). A parent at or above a configured root,
+either home spelling, or a shared system directory is refused before creating/chmodding it.
+All user-controlled parent components are opened without following symlinks. Only macOS's
+fixed `/tmp`, `/var`, `/etc` aliases are normalized for file operations. A save exception after
+the atomic replacement (for example a directory-fsync error) can leave the complete new
+document in place; stores must not infer rollback from the exception alone.
 
 | File | Purpose key | AAD | Schema | Owner | Damaged / failed-narrowing behaviour |
 |---|---|---|---|---|---|
 | `shell/allow.bin` (v1) | `shell-allow` | `shell-allow:v1` | `{version: 1, commands}` | existing; P0 WP0.2 moves it onto `SealedDocument` | empty; migrated and deleted by P4 WP4.6 |
-| `rules.bin` | `rules` | `rules:v2` | `{schema_version: 2, version, records, v1_imported}` | P4 WP4.6 | moved aside, store empty (tightest) |
-| `permissions.bin` | `permissions` | `permissions:v1` | `{schema_version: 1, version, levels}` | P4 WP4.1 | safe mode; `mark_damaged` after a failed tightening |
-| `folders.bin` (+ `folders.fresh` intent, `app_meta.folders.seeded_at_ms`) | `folders` | `folders:v1` | `{schema_version: 1, version, folders}` | P3 WP3.2 | `damaged`: no roots; failed narrowing moves it aside |
+| `rules/rules.bin` | `rules` | `rules:v2` | `{schema_version: 2, version, records, v1_imported}` | P4 WP4.6 | moved aside, store empty (tightest) |
+| `permissions/permissions.bin` | `permissions` | `permissions:v1` | `{schema_version: 1, version, levels}` | P4 WP4.1 | safe mode; `mark_damaged` after a failed tightening |
+| `folders/folders.bin` (+ `folders/folders.fresh` intent and adjacent seed marker, M8) | `folders` | `folders:v1` | `{schema_version: 1, version, folders}` | P3 WP3.2 | `damaged`: no roots; failed narrowing moves it aside |
 | `receipts/index.bin`, `receipts/<task_id>.bin` | `receipts` | `receipt-index:v1`, `receipt:v1:<task_id>` | §6.3.1 of `03-…` | P2 WP2.2 | unreadable / rebuilt; never blocks a task |
-| `privacy.bin` | `privacy` | `privacy:v1` | `{schema_version: 1, version, receipt_retention, default_memory_mode, updated_at_ms}` | P6 WP6.7 | defaults shown, purge suspended; quarantined on next set |
-| `owner_auth.bin`, `owner_auth.reset` | `owner-auth` | `owner-auth:v1`, `owner-auth-reset:v1` | §6.3.1 of `09-…` | P8 WP8.2 / 8.3 | fail closed; reset tool only |
+| `privacy/privacy.bin` | `privacy` | `privacy:v1` | `{schema_version: 1, version, receipt_retention, default_memory_mode, updated_at_ms}` | P6 WP6.7 | defaults shown, purge suspended; quarantined on next set |
+| `owner_auth/owner_auth.bin`, `owner_auth/owner_auth.reset` | `owner-auth` | `owner-auth:v1`, `owner-auth-reset:v1` | §6.3.1 of `09-…` | P8 WP8.2 / 8.3 | fail closed; reset tool only |
 | `memory.db` notes key (not a file) | `notes-library` | per row (`note_id`) | `enc_scope = 'library'` | P6 WP6.1 | – |
 
 ---
