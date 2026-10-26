@@ -40,7 +40,12 @@ enum RedesignWindow {
         window.isReleasedWhenClosed = false
         window.minSize = minSize
         // Install SwiftUI only after the titlebar/content-area contract is final.
-        window.contentViewController = NSHostingController(rootView: content)
+        let host = NSHostingController(rootView: content)
+        if nativeChrome {
+            // AppKit owns window dimensions; child ideal/minimum sizes cannot resize it.
+            host.sizingOptions = []
+        }
+        window.contentViewController = host
         window.setContentSize(size)
         window.center()
         return window
