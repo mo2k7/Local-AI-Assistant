@@ -119,8 +119,6 @@ struct StartupModal: View {
     var onQuit: (() -> Void)?
     var onOpenSettings: (() -> Void)?
     
-    @State private var rotation: Double = 0
-    @State private var scale: CGFloat = 1.0
     @State private var opacity: Double = 1.0
     
     var body: some View {
@@ -240,32 +238,37 @@ struct StartupModal: View {
             Image(systemName: phase.symbolName)
                 .font(.title2.weight(.medium))
                 .foregroundColor(.white)
-                .rotationEffect(phase.isLoading ? .degrees(rotation) : .zero)
-                .scaleEffect(scale)
+                .modifier(StartupIconMotion(isLoading: phase.isLoading))
         }
-        .onAppear {
-            if phase.isLoading {
-                withAnimation(.linear(duration: 2).repeatForever(autoreverses: false)) {
-                    rotation = 360
-                }
-                withAnimation(AnimationConstants.gentle.repeatForever(autoreverses: true)) {
-                    scale = 1.1
-                }
-            }
-        }
-        .onChange(of: phase) { _, newPhase in
-            if newPhase.isLoading {
-                withAnimation(.linear(duration: 2).repeatForever(autoreverses: false)) {
-                    rotation = 360
-                }
-                withAnimation(AnimationConstants.gentle.repeatForever(autoreverses: true)) {
-                    scale = 1.1
-                }
-            } else {
-                rotation = 0
-                scale = 1.0
-            }
-        }
+    }
+
+}
+
+/// Repeating transactions belong only to the icon transforms, never the modal or window.
+struct StartupIconMotion: ViewModifier {
+    let isLoading: Bool
+    @ReducedMotion private var reduceMotion
+    @State private var rotation: Double = 0
+    @State private var scale: CGFloat = 1
+
+    func body(content: Content) -> some View {
+        content
+            .rotationEffect(.degrees(rotation))
+            .animation(isLoading && !reduceMotion
+                ? .linear(duration: 2).repeatForever(autoreverses: false) : nil,
+                value: rotation)
+            .scaleEffect(scale)
+            .animation(isLoading && !reduceMotion
+                ? AnimationConstants.gentle.repeatForever(autoreverses: true) : nil,
+                value: scale)
+            .onAppear { updateMotion() }
+            .onChange(of: isLoading) { _, _ in updateMotion() }
+            .onChange(of: reduceMotion) { _, _ in updateMotion() }
+    }
+
+    private func updateMotion() {
+        rotation = isLoading && !reduceMotion ? 360 : 0
+        scale = isLoading && !reduceMotion ? 1.1 : 1
     }
 }
 
