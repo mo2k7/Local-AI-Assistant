@@ -5,6 +5,38 @@ import Testing
 @Suite("Desktop workspace", .serialized)
 @MainActor
 struct DesktopWorkspaceTests {
+    @Test func settingsFromNotesUsesTimelineInlineOverlay() {
+        let chat = ChatState.shared
+        let prior = chat.currentToolCall
+        defer { chat.currentToolCall = prior }
+        chat.currentToolCall = nil
+        let model = AgentWindowModel()
+        let navigation = AppNavigation()
+        model.section = .notes
+        #expect(DesktopWorkspacePolicy.openSettings(model: model, navigation: navigation))
+        #expect(model.section == .timeline)
+        #expect(navigation.isInlineSettingsPresented)
+    }
+
+    @Test func settingsCannotCoverPendingApprovalOrChangeRequestedDestination() {
+        let chat = ChatState.shared
+        let prior = chat.currentToolCall
+        let cancelling = chat.isCancellationInFlight
+        defer { chat.currentToolCall = prior; chat.isCancellationInFlight = cancelling }
+        chat.currentToolCall = nil
+        chat.isCancellationInFlight = false
+        let model = AgentWindowModel()
+        let navigation = AppNavigation()
+        model.section = .notes
+        chat.currentToolCall = PlanReviewFixtures.applyCardToolCall(
+            PlanReviewFixtures.schoolPlan(includeTrash: false).ops)
+        #expect(!DesktopWorkspacePolicy.openSettings(model: model, navigation: navigation))
+        #expect(!navigation.isInlineSettingsPresented)
+        #expect(model.section == .timeline)
+        chat.currentToolCall = nil
+        #expect(model.section == .notes)
+    }
+
     @Test func pendingApprovalCannotBeHiddenByTerminalNavigation() {
         let chat = ChatState.shared
         let prior = chat.currentToolCall
