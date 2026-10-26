@@ -105,7 +105,7 @@ final class FloatingPanelController: NSObject {
         }
         
         // Create the SwiftUI view
-        let contentView = MainPanelView(appState: appState)
+        let contentView = DesktopTaskSurface(surface: .panel, appState: appState)
         let hostingView = NSHostingView(rootView: AnyView(contentView))
         self.hostingView = hostingView
         
@@ -151,8 +151,8 @@ final class FloatingPanelController: NSObject {
         panel.isMovableByWindowBackground = true
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
+        panel.isOpaque = true
+        panel.backgroundColor = .windowBackgroundColor
         panel.hasShadow = true
         panel.hidesOnDeactivate = false
         panel.isFloatingPanel = true
@@ -201,6 +201,12 @@ final class FloatingPanelController: NSObject {
     /// Shows the panel with animation
     func show() {
         guard let panel = panel else { return }
+        if AgentWindowController.shared.isVisible && DesktopTaskPresentation.hasPendingApproval {
+            AgentWindowController.shared.bringForward()
+            return
+        }
+        AgentWindowController.shared.hideForPanel()
+        DesktopTaskPresentation.shared.surface = .panel
 
         // Invalidate any in-flight hide completion so it can't order-out
         // the panel we're about to show (M-11F).
@@ -229,12 +235,16 @@ final class FloatingPanelController: NSObject {
             }
         }
         
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
         isVisible = true
+        AppState.shared.isPanelVisible = true
         layoutWindowButtons()
     }
     
     /// Hides the panel with animation
     func hide() {
+        guard !DesktopTaskPresentation.hasPendingApproval else { return }
         guard let panel = panel, isVisible else { return }
         dragEndWorkItem?.cancel()
 
@@ -269,11 +279,21 @@ final class FloatingPanelController: NSObject {
         }
 
         isVisible = false
+        AppState.shared.isPanelVisible = false
     }
     
+    /// Surface handoff is immediate: the old window must be out before another card appears.
+    func hideForWorkspace() {
+        visibilityGeneration &+= 1
+        dragEndWorkItem?.cancel()
+        panel?.orderOut(nil)
+        isVisible = false
+        AppState.shared.isPanelVisible = false
+    }
+
     /// Toggles panel visibility
     func toggle() {
-        if isVisible {
+        if isVisible && !DesktopTaskPresentation.hasPendingApproval {
             hide()
         } else {
             show()
@@ -302,7 +322,9 @@ final class FloatingPanelController: NSObject {
 
     /// Applies panel opacity and animation preferences at runtime.
     func applyAppearancePreferences(opacity: Double, animationsEnabled: Bool) {
-        self.panelOpacity = CGFloat(max(0.5, min(1.0, opacity)))
+        // Native window edges and all decision text remain fully opaque. Keep the
+        // argument for settings compatibility; older saved alpha values are ignored.
+        self.panelOpacity = 1
         self.animationsEnabled = animationsEnabled
         positionManager.animationsEnabled = animationsEnabled
 
@@ -374,7 +396,7 @@ final class FloatingPanel: NSPanel {
     /// Handle key events
     override func keyDown(with event: NSEvent) {
         // Handle Escape to close
-        if event.keyCode == 53 { // Escape key
+        if event.keyCode == 53 && !DesktopTaskPresentation.hasPendingApproval { // Escape key
             FloatingPanelController.shared.hide()
             return
         }
@@ -439,11 +461,11 @@ private extension FloatingPanelController {
     }
 
     var showAnimationDuration: TimeInterval {
-        animationsEnabled ? 0.25 : 0
+        animationsEnabled && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.25 : 0
     }
 
     var hideAnimationDuration: TimeInterval {
-        animationsEnabled ? 0.2 : 0
+        animationsEnabled && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.2 : 0
     }
 
     func scaledFrame(from frame: NSRect, scale: CGFloat, offsetY: CGFloat) -> NSRect {

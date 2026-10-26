@@ -51,6 +51,9 @@ struct PanelHotkeyRouter {
     func handle(_ key: PanelHotkey) -> Action {
         notificationCenter.post(name: .panelHotkeyPressed, object: nil)
         let action = Self.action(for: key, panelIsKey: isPanelKey(), setupIsOpen: isSetupOpen())
+        // A palette would cover the decision. Other shortcuts can still bring the
+        // current surface forward; the window controllers refuse pending-card hides.
+        if action == .togglePalette && DesktopTaskPresentation.hasPendingApproval { return .none }
         switch action {
         case .togglePalette: togglePalette()
         case .togglePanel: togglePanel()

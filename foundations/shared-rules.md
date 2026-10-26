@@ -10,7 +10,7 @@ Every agent must satisfy all of these. If a surface spec seems to conflict, the 
 6. **Corrections are first-class.** Typing while it runs adds a blue “You” node to the timeline and changes the plan without stopping.
 7. **Everything can be undone or says why not.** Receipts undo per file, per folder or all, with no time limit while the file is where the task left it. Otherwise the row reads “Can’t undo” and why.
 8. **Honest summaries.** Receipt sentences are built from the journal’s counts, never written by the model. Document answers say which pages they read.
-9. **Material, not fills.** Every container is a blurred material with a hairline stroke. Depth order: shell deepest, cards middle, popovers lightest.
+9. **Calm native surfaces.** Use semantic window and content backgrounds, clear spacing and selective separators. Materials belong on transient surfaces, with an opaque fallback for Reduce Transparency and stronger separators for Increase Contrast. AppKit owns each native window’s single outer edge and shadow; do not draw a second shell stroke or shadow. The full workspace is primary; the compact panel shares its task and draft.
 10. **No emoji, no illustration.** SF Symbols only, medium or semibold, 10–20pt. Unicode only for key hints (⌥ ⌘ ⏎ ⇧).
 
 ## Interaction constants

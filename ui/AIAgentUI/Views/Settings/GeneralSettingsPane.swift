@@ -104,10 +104,8 @@ struct GeneralSettingsPane: View {
                 Toggle("Show in Dock", isOn: $showInDock).toggleStyle(SettingsSwitchStyle())
             }
             SettingsRowDivider()
-            SettingsFormRow(label: "Opacity", sub: "\(Int(panelOpacity * 100))%") {
-                Slider(value: $panelOpacity, in: 0.5...1.0)
-                    .frame(width: 160)
-                    .accessibilityLabel("Panel opacity")
+            SettingsFormRow(label: "Appearance", sub: "Native opaque surfaces keep text and decisions clear") {
+                Text("Follows macOS").foregroundStyle(.secondary)
             }
             SettingsRowDivider()
             #endif

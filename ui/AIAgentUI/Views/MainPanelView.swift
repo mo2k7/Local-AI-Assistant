@@ -79,6 +79,9 @@ struct MainPanelView: View {
                     moreMenuItems
                 }
                 .zIndex(2)
+                #if os(macOS)
+                .disabled(hasPendingDecision)
+                #endif
 
                 Rectangle()
                     .fill(Theme.glassStroke)
@@ -126,7 +129,7 @@ struct MainPanelView: View {
                 idealHeight: Theme.Size.panelIdealHeight,
                 maxHeight: .infinity
             )
-            .glassShell(radius: Theme.Radius.panel, depth: .base)
+            .background(Color(nsColor: .windowBackgroundColor))
             .overlay(
                 RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous)
                     .stroke(
@@ -229,6 +232,17 @@ struct MainPanelView: View {
                 }
             }
         }
+        #if os(macOS)
+        .onChange(of: hasPendingDecision, initial: true) { _, pending in
+            guard pending else { return }
+            navigation.palette.close()
+            navigation.isInlineSettingsPresented = false
+            navigation.isLogPresented = false
+            isContextPopoverOpen = false
+            showRenameSessionSheet = false
+            showSessionManagerSheet = false
+        }
+        #endif
         .fileImporter(
             isPresented: $showFilePicker,
             allowedContentTypes: [.item],
@@ -293,6 +307,12 @@ struct MainPanelView: View {
         }
     }
 
+    private var hasPendingDecision: Bool {
+        TimelineLive.pendingApproval(toolCall: chatState.currentToolCall,
+            isCancellationInFlight: chatState.isCancellationInFlight) != nil
+            || appState.pendingDestructiveToolCall != nil
+    }
+
     /// Esc stops a running task only when nothing else on screen owns Esc.
     private var allowsEscapeToStop: Bool {
         !(navigation.isInlineSettingsPresented || showRenameSessionSheet || showSessionManagerSheet
@@ -307,6 +327,11 @@ struct MainPanelView: View {
     /// Everything the old header and its menu offered, now behind More.
     @ViewBuilder
     private var moreMenuItems: some View {
+        #if os(macOS)
+        Button(action: { AppNavigation.shared.openFullWindow(tab: .timeline) }) {
+            Label("Open Workspace", systemImage: "macwindow")
+        }
+        #endif
         Button(action: { appState.toggleNotesPanel() }) {
             Label(appState.isNotesPanelVisible ? "Hide Notes" : "Show Notes", systemImage: "note.text")
         }

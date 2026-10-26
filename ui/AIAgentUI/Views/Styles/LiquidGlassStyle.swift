@@ -187,24 +187,11 @@ struct GlassInputStyle: TextFieldStyle {
 
 extension View {
     /// Deepest glass layer for panel shells and overlay frames.
-    /// On macOS this applies rounded corners, border stroke, and drop shadow for the floating panel.
+    /// On macOS this uses the shared semantic surface; AppKit owns the window shadow.
     /// On iOS this applies the material background without clipping or shadow since the root view is full-screen.
     func glassBase(cornerRadius: CGFloat = ThemeConstants.cornerRadiusLarge) -> some View {
         #if os(macOS)
-        self
-            .background(.ultraThinMaterial)
-            .background(LinearGradient.glassGradient.opacity(0.9))
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius)
-                    .stroke(Color.glassStroke.opacity(DepthLevel.base.strokeOpacity), lineWidth: 1)
-            )
-            .shadow(
-                color: DepthLevel.base.shadowColor,
-                radius: DepthLevel.base.shadowRadius,
-                x: 0,
-                y: DepthLevel.base.shadowY
-            )
+        self.glassShell(radius: cornerRadius, depth: .base)
         #else
         self
             .background(.ultraThinMaterial)
@@ -257,6 +244,9 @@ extension View {
     
     /// Glass surface depth (middle layer — message bubbles, content cards)
     func glassSurface(cornerRadius: CGFloat = ThemeConstants.cornerRadiusMedium) -> some View {
+        #if os(macOS)
+        self.glassShell(radius: cornerRadius, depth: .surface)
+        #else
         self
             .background(.thinMaterial)
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
@@ -270,10 +260,14 @@ extension View {
                 x: 0,
                 y: DepthLevel.surface.shadowY
             )
+        #endif
     }
 
     /// Glass floating depth (top layer — interactive elements, chips, popovers)
     func glassFloating(cornerRadius: CGFloat = ThemeConstants.cornerRadiusSmall) -> some View {
+        #if os(macOS)
+        self.glassShell(radius: cornerRadius, depth: .floating)
+        #else
         self
             .background(.regularMaterial)
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
@@ -287,6 +281,7 @@ extension View {
                 x: 0,
                 y: DepthLevel.floating.shadowY
             )
+        #endif
     }
 
     /// Adds a gradient fade at the specified edge to blend sections

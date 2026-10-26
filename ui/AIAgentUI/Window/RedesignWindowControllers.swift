@@ -5,7 +5,7 @@
 //
 //  Redesign T13 (integration): the app's windows besides the floating panel.
 //    - `AgentWindowController`: the full window, Timeline | Terminal tabs (T02 / T06).
-//      One tab shows at a time, so the window never holds two approval cards (C19).
+//      The workspace and capture panel share one task surface; pending cards pin Timeline.
 //    - `PlanReviewWindowController`: T04's plan review (1100 × 720, min 960 × 560).
 //    - `ReceiptWindowController`: T10's receipt window with Task History.
 //    - `OnboardingWindowController`: T12's first-run setup (720 × 520, fixed).
@@ -48,36 +48,70 @@ enum RedesignWindow {
 
 @MainActor
 final class AgentWindowModel: ObservableObject {
-    @Published var tab: TerminalWindowTab = .timeline
+    @Published private var requestedTab: TerminalWindowTab = .timeline
+
+    /// A pending decision always has a visible route. Restore the requested tab
+    /// after the host resolves it; selecting Terminal never answers a card.
+    var tab: TerminalWindowTab {
+        get { DesktopTaskPresentation.hasPendingApproval ? .timeline : requestedTab }
+        set { requestedTab = newValue }
+    }
 }
 
 @MainActor
-final class AgentWindowController {
+final class AgentWindowController: NSObject, NSWindowDelegate {
     static let shared = AgentWindowController()
     static let size = CGSize(width: 1100, height: 720)
     static let minSize = CGSize(width: 720, height: 480)
 
     let model = AgentWindowModel()
     private var window: NSWindow?
+    var isVisible: Bool { window?.isVisible == true }
 
     func show(tab: TerminalWindowTab, appState: AppState = .shared) {
+        if FloatingPanelController.shared.isVisible && DesktopTaskPresentation.hasPendingApproval {
+            FloatingPanelController.shared.show()
+            return
+        }
+        FloatingPanelController.shared.hideForWorkspace()
+        DesktopTaskPresentation.shared.surface = .workspace
         model.tab = tab
         if window == nil {
-            window = RedesignWindow.make(
+            let made = RedesignWindow.make(
                 title: "AI Agent", size: Self.size, minSize: Self.minSize,
                 content: AgentWindowView(model: model, appState: appState))
+            // Let AppKit compose the title bar, toolbar, outer edge and shadow.
+            made.styleMask.remove(.fullSizeContentView)
+            made.titleVisibility = .visible
+            made.titlebarAppearsTransparent = false
+            made.isMovableByWindowBackground = false
+            made.backgroundColor = .windowBackgroundColor
+            made.isOpaque = true
+            made.toolbarStyle = .unified
+            made.delegate = self
+            window = made
         }
+        bringForward()
+    }
+
+    func bringForward() {
         if let window { RedesignWindow.bringForward(window) }
+    }
+
+    func hideForPanel() { window?.orderOut(nil) }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        !DesktopTaskPresentation.hasPendingApproval
     }
 }
 
-/// The full window. The tab switcher sits in the 52 pt header of whichever tab shows.
+/// The workspace hosts the exact task view used by capture, including the shared
+/// draft, attachments, session picker, status, approvals and existing Stop path.
 struct AgentWindowView: View {
     @ObservedObject var model: AgentWindowModel
     @ObservedObject var appState: AppState
     @ObservedObject var chatState: ChatState = .shared
     @ObservedObject var shellState: ShellState = .shared
-    @ObservedObject var recorder: TimelineRunRecorder = .shared
 
     var body: some View {
         Group {
@@ -89,88 +123,53 @@ struct AgentWindowView: View {
                     approvalResponder: appState.approvalResponder,
                     executionMode: appState.executionMode,
                     sessionId: appState.activeSessionId,
-                    tabs: AnyView(tabs),
                     onOpenShellRules: { AppNavigation.shared.openSettingsWindow(.pane(.withoutAsking)) })
             case .timeline:
-                timeline
+                DesktopTaskSurface(surface: .workspace, appState: appState)
             }
         }
         .frame(minWidth: AgentWindowController.minSize.width, minHeight: AgentWindowController.minSize.height)
-        .background(Theme.panelBackground)
-    }
-
-    private var tabs: some View {
-        TerminalWindowTabs(selection: $model.tab, state: shellState,
-                           hasPendingShellApproval: hasPendingShellApproval)
-    }
-
-    private var hasPendingShellApproval: Bool {
-        TerminalLive.pendingShellApproval(toolCall: chatState.currentToolCall,
-                                         isCancellationInFlight: chatState.isCancellationInFlight) != nil
-    }
-
-    private var timeline: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Spacer(minLength: 0)
-                tabs
-                Spacer(minLength: 0)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .environment(\.nativeWorkspace, true)
+        .background {
+            // Timeline owns this driver through MainPanelView. Keep recording while
+            // Terminal is selected as well, even though the panel task view is absent.
+            if model.tab == .terminal {
+                TimelineRecorderDriver(appState: appState, chatState: chatState,
+                                       connectionState: .shared, recorder: .shared)
             }
-            .padding(.horizontal, 80)       // the traffic lights' space on the leading side
-            .frame(height: 52)
-            Rectangle().fill(Theme.glassStroke).frame(height: Theme.Size.hairline)
-            if chatState.messageRows.isEmpty {
-                Text(verbatim: AgentWindowCopy.emptyTimeline)
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.fg2)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                MessageListView(
-                    rows: chatState.messageRows,
-                    sessionId: appState.activeSessionId,
-                    hasOlderMessages: chatState.hasOlderMessages,
-                    hasNewerMessages: chatState.hasNewerMessages,
-                    isLoadingOlderMessages: chatState.isLoadingOlderMessages,
-                    status: chatState.status,
-                    statusDetail: chatState.statusDetail,
-                    activeToolCall: chatState.currentToolCall,
-                    approvalResponder: appState.approvalResponder,
-                    browseNotice: chatState.activeBrowsePolicyNotice,
-                    isCancellationInFlight: chatState.isCancellationInFlight,
-                    ledger: recorder.ledger,
-                    reconnectAndRetry: { prompt in
-                        Task { @MainActor in
-                            await appState.reconnect()
-                            if chatState.currentInput.isEmpty { chatState.currentInput = prompt }
-                        }
-                    },
-                    runAgain: { prompt in
-                        if chatState.currentInput.isEmpty { chatState.currentInput = prompt }
-                    },
-                    stopResponse: { Task { @MainActor in await appState.cancel() } },
-                    stopAndRetry: { prompt in
-                        Task { @MainActor in
-                            await appState.cancel()
-                            if chatState.currentInput.isEmpty { chatState.currentInput = prompt }
-                        }
-                    },
-                    editInSettings: { ruleID in AppNavigation.shared.editInSettings(ruleID: ruleID, inWindow: true) },
-                    showLog: nil,
-                    reviewPlan: { call in
-                        PlanReviewCoordinator.shared.reviewPlan(call, taskTitle: MainContentAreaView.taskTitle(chatState))
-                    },
-                    receiptForRun: { ReceiptCenter.shared.receipt(forRun: $0) },
-                    onLoadOlderMessages: { await appState.loadOlderMessages() },
-                    onRestoreLatestMessages: { await appState.restoreLatestMessagesWindow() }
-                )
+        }
+        .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Picker("Workspace", selection: $model.tab) {
+                    Text("Timeline").tag(TerminalWindowTab.timeline)
+                    Text("Terminal").tag(TerminalWindowTab.terminal)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 200)
+                .disabled(DesktopTaskPresentation.hasPendingApproval)
+                .help(DesktopTaskPresentation.hasPendingApproval ? "Answer the visible decision first" : "Workspace view")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button("Compact Panel", systemImage: "rectangle.compress.vertical") {
+                    FloatingPanelController.shared.show()
+                }
+                .disabled(DesktopTaskPresentation.hasPendingApproval)
+                .help("Answer a pending decision before changing surfaces")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                if chatState.status.isBusy || appState.isSendingPrompt {
+                    Button("Stop", systemImage: "stop.fill") {
+                        Task { @MainActor in await appState.cancel() }
+                    }
+                }
             }
         }
     }
 }
 
 enum AgentWindowCopy {
-    /// The Timeline tab before the first prompt. The composer is in the floating panel.
-    static let emptyTimeline = "Nothing has run yet. Ask from the panel (⌘K) and the steps show here."
+    static let emptyTimeline = "Ask a question or describe a task below."
 }
 
 // MARK: - Plan review

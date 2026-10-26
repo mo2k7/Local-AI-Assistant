@@ -2,10 +2,8 @@
 //  GlassShell.swift
 //  AIAgentUI
 //
-//  Redesign (T00), shared rule 9: every container is a blurred material with
-//  a hairline stroke. Material + 135° highlight gradient + 0.5 stroke + depth
-//  shadow. Depth order: shell (base) deepest, cards (surface) middle,
-//  popovers (floating) lightest.
+//  Semantic surfaces under shared rule 9. Transient surfaces may use material;
+//  native windows own their outer edge and shadow.
 //
 
 import SwiftUI
@@ -29,27 +27,44 @@ struct GlassShell<Content: View>: View {
 private struct GlassShellModifier: ViewModifier {
     let radius: CGFloat
     let depth: GlassDepth
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        #if os(macOS)
+        content
+            .background {
+                if depth == .floating && !reduceTransparency {
+                    shape.fill(.regularMaterial)
+                } else {
+                    shape.fill(Color(nsColor: depth == .base ? .windowBackgroundColor : .controlBackgroundColor))
+                }
+            }
+            .clipShape(shape)
+            .overlay {
+                if contrast == .increased && depth != .base {
+                    shape.strokeBorder(Theme.fg2, lineWidth: 1)
+                }
+            }
+        #else
         content
             .background {
                 ZStack {
                     shape.fill(depth.material)
-                    // linear-gradient(135deg, var(--glass-highlight), rgba(255,255,255,0) 50%)
                     shape.fill(LinearGradient(
                         stops: [
                             .init(color: Theme.glassHighlight, location: 0),
                             .init(color: Theme.clear, location: 0.5),
                         ],
                         startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ))
+                        endPoint: .bottomTrailing))
                 }
             }
             .clipShape(shape)
             .overlay(shape.strokeBorder(depth.stroke, lineWidth: Theme.Size.hairline))
             .themeShadow(depth)
+        #endif
     }
 }
 

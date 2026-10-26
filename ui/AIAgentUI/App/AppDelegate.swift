@@ -109,8 +109,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .showPanel, .markOnboardedAndShowPanel:
             // Check and request permissions
             checkPermissions()
-            // Show panel on launch
-            panelController.show()
+            // The standard workspace is primary; the shortcut still summons the compact panel.
+            AgentWindowController.shared.show(tab: .timeline, appState: appState)
         }
     }
 
@@ -122,10 +122,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model: .live(appState: appState, folders: AppSettingsStores.shared.permissions),
             onFinish: { [weak self] in
                 OnboardingGate.markOnboarded()
-                self?.panelController.show()
+                guard let self else { return }
+                AgentWindowController.shared.show(tab: .timeline, appState: self.appState)
             },
             onClosedEarly: { [weak self] in
-                self?.panelController.show()
+                guard let self else { return }
+                AgentWindowController.shared.show(tab: .timeline, appState: self.appState)
             },
             onOpenSettings: { link in
                 AppNavigation.shared.openSettingsWindow(link)
@@ -313,9 +315,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        // Show panel when clicking dock icon (if shown)
+        // The Dock reopens the primary workspace.
         if !flag {
-            panelController.show()
+            AgentWindowController.shared.show(tab: .timeline, appState: appState)
         }
         return true
     }
