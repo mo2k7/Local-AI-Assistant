@@ -190,6 +190,7 @@ def format_tool_belt(tools: Sequence[dict[str, Any]]) -> str:
         lines.extend(
             [
                 "- Use `browse_web` only for web content. Prefer `search_query` when the user needs web discovery, and `url` when they provide a specific page.",
+                "- When you need several independent web lookups, call `browse_web` several times in the same turn: those calls run in parallel. Other tools still run one per turn.",
                 "- Do not use `browse_web` for local files, session notes, or current on-screen content that `read_screen` already covers.",
                 "- Use `browse_web` when the answer materially depends on current external facts, live availability, or web-only source verification.",
                 "- If the user explicitly asks you to look up, verify, browse, search online, or get the latest/current web information, you MUST use `browse_web` before answering.",

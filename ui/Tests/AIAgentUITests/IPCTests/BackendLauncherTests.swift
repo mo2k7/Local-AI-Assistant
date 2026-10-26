@@ -474,3 +474,46 @@ func backendLogFilePersistsRedactedOutputPrivately() async throws {
     let rotatedExists = FileManager.default.fileExists(atPath: url.path + ".1")
     #expect(rotatedExists)
 }
+
+// MARK: - Audit integrity startup diagnostics
+
+extension BackendStartupRegressionTests {
+    @Test(arguments: ["exit", "timeout", "wrapped", "doubleWrapped"])
+    func auditIntegrityFailureLeadsStartupDiagnostics(shape: String) throws {
+        let details = "Startup trace\nAuditLogError: Audit hash-chain mismatch at event #10175"
+        let exited = try #require(BackendError.processExited(1, details).errorDescription)
+        let message: String
+        switch shape {
+        case "timeout": message = try #require(BackendError.socketTimeout(details).errorDescription)
+        case "wrapped": message = try #require(BackendError.launchFailed(exited).errorDescription)
+        case "doubleWrapped":
+            let wrapped = try #require(BackendError.launchFailed(exited).errorDescription)
+            message = try #require(BackendError.launchFailed(wrapped).errorDescription)
+        default: message = exited
+        }
+        let firstLine = String(message.split(separator: "\n").first ?? "")
+        #expect(firstLine.hasPrefix("Audit history could not be verified."))
+        #expect(firstLine.contains("Backend stopped"))
+        #expect(firstLine.contains("original file preserved"))
+        #expect(firstLine.contains("Recovery is required"))
+        #expect(message.contains(details))
+    }
+
+    @Test
+    func auditEventNumberCannotMasqueradeAsAPIKeyRejection() throws {
+        let details = "AuditLogError: Audit hash-chain mismatch at event #40175"
+        for error in [BackendError.processExited(1, details), .socketTimeout(details)] {
+            let message = try #require(error.errorDescription)
+            #expect(message.hasPrefix("Audit history could not be verified."))
+            #expect(!message.contains(BackendError.apiKeyRejectedHint))
+        }
+    }
+
+    @Test(arguments: ["Audit log initialized", "AuditLogError: unrelated failure",
+                      "Audit hash-chain mismatch reported by another component"])
+    func unrelatedAuditTextDoesNotBecomeIntegrityFailure(details: String) throws {
+        let message = try #require(BackendError.processExited(1, details).errorDescription)
+        #expect(message.hasPrefix("Backend exited with code 1"))
+        #expect(!message.contains("Audit history could not be verified."))
+    }
+}

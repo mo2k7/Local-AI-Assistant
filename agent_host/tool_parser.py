@@ -124,6 +124,19 @@ class ToolCallParser:
         logger.warning(f"Unknown response type: {type(response)}")
         return None
     
+    def parse_all(self, response: Any) -> list[ToolCall]:
+        """Every tool call in a response, in order (parallel function calling)."""
+        if isinstance(response, dict) and isinstance(response.get("function_calls"), list):
+            calls = []
+            for item in response["function_calls"]:
+                call = self._parse_dict_response({"function_call": item})
+                if call is not None:
+                    calls.append(call)
+            if calls:
+                return calls
+        first = self.parse_response(response)
+        return [first] if first is not None else []
+
     def _parse_dict_response(self, response: Dict[str, Any]) -> Optional[ToolCall]:
         """Parse a dictionary response.
         
