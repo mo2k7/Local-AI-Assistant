@@ -1,7 +1,8 @@
 # Native desktop reliability implementation
 
 Approved source: the owner's conversation plan, 2026-10-26. Mac desktop only;
-separate branch, never merge to main or push. Do not launch the product app.
+separate branch, never merge to main or push. The owner subsequently authorized
+launching the updated product app; original audit history must remain intact.
 
 ## Goal and constraints
 
