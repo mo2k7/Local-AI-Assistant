@@ -1,10 +1,10 @@
 # Desktop reliability implementation evidence
 
 Updated 2026-10-26. Integration branch: `codex/desktop-reliability`, inspected through
-`1626568` (including Claude's main `8df2323`, P2 foundations `1a5fb8a`, strict
-test isolation and the later concurrency/protocol fixes). Codex has not merged into main
-or pushed. Main advanced independently through the owner's environment work; its current
-code was merged into this desktop branch, preserving both implementations.
+`cb190e7`. The integration includes main through snapshot `8df2323`, P2 foundations
+`1a5fb8a`, test isolation, concurrency fixes and the later native layout/animation/Settings
+changes. Main has independently advanced to `9eafcea`; those later main changes are not
+claimed integrated. Codex has not merged this track into main or pushed.
 
 The desktop changes are implemented in scoped packages. The release roadmap,
 signed-owner-auth phase and task-receipt/undo phase are **not complete**.
@@ -32,7 +32,8 @@ signed-owner-auth phase and task-receipt/undo phase are **not complete**.
   Normal actions and undo perceive/check again after durable audit before acting; changed
   app/window/host, target, guard, scope, owner control or expiry refuses/replans. Typed and
   credential text remain excluded from audit. This is integrated code with regressions
-  (`f5b3103`), not a completed live device/provider acceptance run.
+  (`f5b3103`). Existing computer-use feedback/control is live; **185 focused checks** passed
+  after test-only `ad0b4aa`. This does not implement P5's general mid-run chat steering.
 - **P1 approvals and usage:** real backend deadline handling, host resolution events and measured
   per-prompt usage feed the native timeline. `system.approval_events` and `result.usage` are
   advertised at composition (`291ee7a`); unavailable token counters remain absent. Independent
@@ -42,7 +43,21 @@ signed-owner-auth phase and task-receipt/undo phase are **not complete**.
   It shares the task/session/draft with the compact panel. Pending decisions return to Timeline,
   suppress covering inspector/navigation surfaces, and keep one actionable task surface.
   AppKit owns the outer edge/shadow; semantic surfaces and accessibility fallbacks are present.
-  Auxiliary-window, Spaces, minimization and real-input behavior still need live QA.
+  The gear button and ⌘, now open inline General Settings in the same Timeline workspace;
+  the reopened signed candidate reaches Ready, and live CUA verified gear and ⌘, opening
+  General/Done under the same Timeline window, Connected with animations ON. The standalone
+  SwiftUI Settings scene, orphan view and legacy window hooks/state/selectors are removed.
+  Onboarding and Terminal deep links use the same guarded inline controller; a source-route
+  regression checks that legacy routes are absent.
+  The full accessibility/display/auxiliary-window matrix remains open.
+- **Chat animation correction:** global `withAnimation(...repeatForever)` in startup, timeline
+  and active tool icons leaked animation transactions into parent layout. Repeating motion
+  now belongs to the visual shapes; native parent/sibling probes failed before and passed
+  after localization. Pulse/spin/halo timing and Reduce Motion remain; animations are enabled.
+  Earlier live evidence in `.build/desktop-animation-fixed.stderr.log` settled after five
+  geometry changes at 879 × 720, versus 64 drifting changes before. The latest Settings
+  diagnostic reached its 64-entry cap during native-host resize with host and target both
+  changing and parent animation zero; that count is not another idle-stability proof.
 - **Parallel-tool compatibility:** child notifications retain parent-bound IPC authority.
   Concurrent scheduler runs use distinct private ownership while sharing actual resource/host
   caps; cancellation joins that run's factories before releasing its claims. Every confirmed
@@ -65,22 +80,22 @@ signed-owner-auth phase and task-receipt/undo phase are **not complete**.
   unfinished. `system.task_events`, `task.list`, `task.receipt` and `files.undo` stay off.
   Its evidence is `docs/desktop-reliability/receipt-foundations-report.md`. This is groundwork,
   not a working receipt/history/undo feature.
-- **P5 and later dependencies:** live steering and the remaining planned surfaces are not
-  advertised as implemented. iPhone and remote pairing are outside this desktop track.
+- **P5 and later dependencies:** general mid-run chat steering and the remaining planned
+  surfaces are not advertised as implemented. Existing computer-use feedback remains available. iPhone and remote pairing are outside this desktop track.
 
 ## Verification and measured limits
 
 | Evidence | Result and scope |
 |---|---|
 | Earlier integrated Python feature selection | **152 passed in 5.24 s**; `.build/remaining-feature-integration-final.log` covers deadlines, usage, resource bounds, prompt registration, owner-auth port, runtime/startup, canonicalization, wire docs and architecture. |
-| Integrated native debug build and selected tests | Build succeeded; **140 selected Swift tests passed in 2.304 s**, including tool lanes and startup regressions. `/tmp/desktop-final-native.log`. This is not the entire native or live UI suite. |
-| Final Python regression | **7,287 passed, 8 skipped; zero failures.** Every one of the **7,295 normally collected tests** ran in three isolated processes at `1626568`, with no test files excluded. Shards:442 passed/4 skipped,3380 passed,3465 passed/4 skipped. Longest shard292.41s. See `.build/desktop-final-shard-manifest.json` and `desktop-final-shards-summary.json`; this is a sharded run, not a single-process ordering proof. |
+| Latest native debug and focused tests | At exact source `cb190e7`, product build **passed in 18.17 s**, `/tmp/desktop-inline-only-product.log`, and **71 selected Swift tests passed in 0.886 s**, `/tmp/desktop-final-focused-native.log`. Temporary selection contained 12 files including IntegrationSupport and NavigationWiring; the manifest was restored. This supersedes the 51-test snapshot and is not the full native suite. |
+| Final Python regression | **7,287 passed, 8 skipped; zero failures.** Every one of the **7,295 normally collected tests** ran in three isolated processes at `1626568`, with no test files excluded. Python production code is unchanged since that snapshot; later native changes are verified separately. Shards:442 passed/4 skipped,3380 passed,3465 passed/4 skipped. Longest shard292.41s. See `.build/desktop-final-shard-manifest.json` and `desktop-final-shards-summary.json`; this is a sharded run, not a single-process ordering proof. |
 | Earlier failed snapshots | **6,938 passed, 8 skipped, 76 failed** with two rendering files excluded. Later unexcluded snapshot: **7,088 passed, 8 skipped, 23 failed in 561.21s**, all in the two real-renderer files. The final copied-program fixture corrects those failures while preserving containment. Earlier logs remain intact. |
 | Real local WebSocket load | **75 controls over three short cycles** with gated model/tool/DB work, a stalled peer and ordered lifecycle traffic. Control p95/p99 met 100/250 ms in these runs. Reported loop-lag p99 reached **102.144 ms**, missing the **50 ms** target. Twenty-five samples per cycle do not establish production tail latency. |
 | Latest focused integration checks | **80 receipt/architecture/IPC/harness checks**, **15 native-home isolation checks**, **20 CU benchmark checks**, **118 multi-call continuation checks** and **74 scheduler/parallel/sampler/architecture checks** passed. Fresh integrated backend Ruff and mypy passed (236 source files). Selections overlap and must not be added. |
 | Parser/fixture corrections | An intermediate selection had **136 passed, 2 failed**; both failures were fixture reads under the install deny. The corrected format selection then had **13 passed in 58.71 s**. That is not a completed full parser or repository rerun. |
 | Real WebKit checks | **53 renderer/containment/home/copy checks passed in 50.84 s**, plus **7 additional isolation checks**. Only installed WebKit program files are copied into temporary storage. Owner-home denial, SSRF proxy restrictions and canary are unchanged; no allowlist was regenerated. |
-| Release build and packaging | Selected-SDK 27 release build **passed in 95.56 s**, `/tmp/desktop-final-release.log`. The earlier stable-SDK attempt failed on legacy `PushToTalk.__installTap` / `TimelineNodeViews` diagnostics. The signed `AIAgentDesktopPreview.app` candidate passed assembly, resource/plist and deep signature checks. |
+| Release build and packaging | Release at snapshot `5edfea3` **passed in 120.83 s**, `/tmp/desktop-settings-final-release.log`, before the final standalone-Settings removal. Latest `cb190e7` debug and 71 selected tests cover that removal; no new release result for it is claimed. The signed, assembled preview was reopened Ready with the approved separate encrypted branch audit journal. Earlier `b2d2bb0` release passed in 111.95 s. |
 | Decision page | **17 preference/export assertions passed** and loopback HTTP returned200. Earlier local browser inspection passed. This refresh changes prose only; controls, exports, CSP and application behavior are unchanged. |
 
 The latest focused logs are `.build/integrated-receipt-ipc-regression.log`,
@@ -98,13 +113,20 @@ trace file I/O is synchronous. Tracing was disabled in the historical mixed-load
 so this does not explain those results. This optional-diagnostics path remains follow-up work;
 tiny passing probes are not a new p99 result.
 
-## Launch blocker and remaining gates
+## Ready launch, preserved audit and remaining gates
 
-The signed app bundle was assembled and launched in the coordinated integration run. Backend
-startup then failed closed on the existing legacy audit-chain mismatch at **event 10175**.
-This prevents a successful live task/receipt acceptance run. Old audit history was left untouched;
-no repair, truncation or replacement was authorized. The owner's choice about a separate branch
-journal is pending. This is not evidence that the backend ran successfully after launch.
+The owner approved a separate encrypted branch journal; the signed app launched **Ready**.
+The new journal is mode **0600**, with **12 records**, all `audit-sealed-v2` at the latest
+root verification. The original journal still contains the mismatch at **event 10175** and
+was neither repaired nor rewritten. Root freshly verified its bytes unchanged, SHA-256
+`a41e4ca8f5181168b4b62d24e095ef7f731c0e4e99e54962a8ad808943029c9e`.
+
+Earlier benign model QA returned **“Desktop response check passed.” in 2.2 s** before the
+final animation-scope/Settings changes. Fresh QA at `5edfea3` returned **“Animation and settings
+check passed.” in 3.1 s**, with Thinking displayed as 3.0 s, after the animation scope fixes
+and before standalone Settings removal. These are individual samples, not a
+provider latency SLO or full task/receipt acceptance. The final `cb190e7` signed candidate separately passed live inline Settings verification;
+its legacy standalone window route has been removed.
 
 Tests previously selected owner-default audit paths or tried to read fixtures from the protected
 install folder. Disposable native/Python homes, exact read-only runtime test access and copying
@@ -118,11 +140,10 @@ keyboard/approval/accessibility/display matrix; extended mixed
 load and recovery; and remaining legacy storage/oversized-data work. Threads can still finish
 late or delay shutdown, even while their admission remains bounded.
 
-The system-wide black-outline cause remains **unconfirmed**. Native chrome cleanup is an app-local
-change; neither the launch nor build/test results establish that an all-app display artifact is
-fixed. A read-only AppKit query returned increasedContrast=false, reduceTransparency=false,
-reduceMotion=false. No global display setting changed. The current preview returned
-`cgWindowNotFound` during attempted native UI observation; no successful latest live interaction is claimed.
+The system-wide black-outline cause remains **unconfirmed**; the demonstrated chat layout
+animation bug is a separate app-local finding. Stage Manager was temporarily turned OFF for
+diagnosis, the chat bug still reproduced, and Stage Manager was restored ON and confirmed.
+No system-wide outline fix or two-hour layout/load soak is claimed.
 
 This static server serves only the decision-page directory. Raw logs, repository files and owner
 data are not exposed by the page. Save/Export only records planning preferences and grants no
