@@ -13,6 +13,7 @@ import time
 from typing import Any, Callable
 
 from agent_host.core.reliability import (
+    BoundedBlockingWorkers,
     RequestLifecycleError,
     RequestLifecycleTracker,
     RequestState,
@@ -120,6 +121,7 @@ class RuntimeServices:
         self._pending_tool_confirmations = pending_tool_confirmations
         self._pending_screen_captures = pending_screen_captures
         self._lifecycle = lifecycle
+        self._blocking_workers = BoundedBlockingWorkers(capacity=8)
 
     # ------------------------------------------------------------------
     # Cancelled-request bookkeeping
@@ -190,7 +192,7 @@ class RuntimeServices:
         started = time.perf_counter()
         try:
             result = await asyncio.wait_for(
-                asyncio.to_thread(func, *args, **(kwargs or {})),
+                self._blocking_workers.run(func, *args, **(kwargs or {})),
                 timeout=timeout_seconds,
             )
             elapsed_ms = (time.perf_counter() - started) * 1000.0

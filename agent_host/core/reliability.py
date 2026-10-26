@@ -13,11 +13,43 @@ from collections.abc import Awaitable, Iterator
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Mapping, TypeVar
+from typing import Any, Callable, Mapping, TypeVar
 
 from agent_host.contracts.ports.outbox_journal import OutboxEntry, OutboxJournal
 
 _T = TypeVar("_T")
+
+
+class BoundedBlockingWorkers:
+    """Bound submitted work for its real lifetime, even after caller cancellation.
+
+    Admission is cancellable; once started, the worker owns its slot until the
+    synchronous function returns. No executor queue grows behind timed-out calls.
+    """
+
+    def __init__(self, *, capacity: int = 8) -> None:
+        if capacity < 1:
+            raise ValueError("Worker capacity must be positive")
+        self._slots = asyncio.Semaphore(capacity)
+        self._running: set[asyncio.Task[Any]] = set()
+
+    async def run(self, func: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
+        await self._slots.acquire()
+        try:
+            worker = asyncio.create_task(asyncio.to_thread(func, *args, **kwargs))
+        except BaseException:
+            self._slots.release()
+            raise
+        self._running.add(worker)
+
+        def completed(task: asyncio.Task[Any]) -> None:
+            self._running.discard(task)
+            self._slots.release()
+            if not task.cancelled():
+                task.exception()  # Consume failures after an abandoned caller.
+
+        worker.add_done_callback(completed)
+        return await asyncio.shield(worker)
 
 
 class ReliabilityError(RuntimeError):
@@ -413,6 +445,7 @@ class OutboundMessageQueue:
         self._lock = threading.RLock()
         self._pending: dict[str, OutboundMessageRecord] = {}
         self._sequences: dict[str, int] = {}
+        self._released_requests: set[str] = set()
         entries = journal.load()
         if len(entries) > max_pending:
             raise TransportError("Outbox acknowledgement capacity exceeded")
@@ -529,7 +562,21 @@ class OutboundMessageQueue:
             if record.durable:
                 self._journal.save(self._snapshot(pending))
             self._pending = pending
+            self._forget_released_sequence(record.request_id)
             return True
+
+    def release_request(self, request_id: str) -> None:
+        """Retire a finished sender after its final delivery and critical ACKs."""
+        with self._lock:
+            self._released_requests.add(request_id)
+            self._forget_released_sequence(request_id)
+
+    def _forget_released_sequence(self, request_id: str) -> None:
+        if request_id in self._released_requests and not any(
+            record.request_id == request_id for record in self._pending.values()
+        ):
+            self._sequences.pop(request_id, None)
+            self._released_requests.discard(request_id)
 
     def pending_critical(self, *, older_than_seconds: float = 10.0) -> list[dict[str, Any]]:
         cutoff = time.time() - older_than_seconds

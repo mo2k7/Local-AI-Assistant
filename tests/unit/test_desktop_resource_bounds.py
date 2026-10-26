@@ -1,0 +1,266 @@
+"""Deterministic resource ownership regressions; no network or production stores."""
+import asyncio
+import json
+import threading
+
+import pytest
+
+from agent_host.core import reliability
+from agent_host.core.services.ipc_bridge import IPCBridge
+from agent_host.core.use_cases.manage_session import SessionUseCases
+
+
+@pytest.mark.asyncio
+async def test_cancelled_worker_keeps_capacity_until_function_returns():
+    pool = reliability.BoundedBlockingWorkers(capacity=1)
+    entered = threading.Event()
+    release = threading.Event()
+    second_entered = threading.Event()
+
+    def block():
+        entered.set()
+        release.wait(2)
+
+    first = asyncio.create_task(pool.run(block))
+    try:
+        for _ in range(100):
+            if entered.is_set():
+                break
+            await asyncio.sleep(.001)
+        assert entered.is_set()
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(pool.run(second_entered.set), .025)
+        assert not second_entered.is_set()
+        release.set()
+        await asyncio.wait_for(pool.run(second_entered.set), 1)
+        assert second_entered.is_set()
+    finally:
+        release.set()
+        await asyncio.gather(first, return_exceptions=True)
+
+
+class Journal:
+    def load(self):
+        return ()
+
+    def save(self, entries):
+        pass
+
+
+def test_sequence_cleanup_waits_for_critical_ack():
+    outbox = reliability.OutboundMessageQueue(Journal())
+    _, record = outbox.prepare_payload(request_id="r", client_address="c",
+                                        payload_bytes=b'{"type":"result"}')
+    outbox.release_request("r")
+    assert "r" in outbox._sequences
+    outbox.ack(record.message_id)
+    assert "r" not in outbox._sequences
+
+
+def test_history_page_wire_budget_preserves_honest_older_cursor():
+    rows = [{"turn_index": i, "content": "é\\\"" * 9000} for i in range(1, 6)]
+    payload = {"messages": rows, "oldest_turn_index": 1, "newest_turn_index": 5,
+               "has_older": False}
+    wire = SessionUseCases._history_page_bytes("r", payload)
+    assert len(wire) <= 256 * 1024
+    bounded = json.loads(json.loads(wire)["result"]["content"])
+    assert bounded["messages"]
+    assert bounded["messages"][-1]["turn_index"] == 5
+    assert bounded["oldest_turn_index"] == bounded["messages"][0]["turn_index"]
+    assert bounded["has_older"] is True
+    assert len(payload["messages"]) == 5
+
+
+@pytest.mark.asyncio
+async def test_outbox_fsync_runs_off_event_loop_and_precedes_send():
+    loop_thread = threading.get_ident()
+    save_threads = []
+
+    class DurableJournal(Journal):
+        def save(self, entries):
+            save_threads.append(threading.get_ident())
+
+    class Client:
+        address = "c"
+
+        async def send(self, payload):
+            assert save_threads
+
+    bridge = IPCBridge(server=None, active_tasks={}, cancelled_requests=set(),
+                       outbox=reliability.OutboundMessageQueue(DurableJournal()))
+    assert await bridge.send_request_message(client=Client(), request_id="r",
+                                             payload=b'{"type":"result"}',
+                                             require_in_flight=False)
+    assert save_threads[0] != loop_thread
+
+
+def test_browse_batch_timeout_returns_without_waiting_for_live_worker(monkeypatch):
+    from agent_host.adapters.tools.browse_web import handler
+    entered = threading.Event()
+    release = threading.Event()
+    real_wait = handler.concurrent.futures.wait
+
+    def fetch(**kwargs):
+        entered.set()
+        release.wait(2)
+        return {"ok": True, "url": kwargs["url"]}
+
+    monkeypatch.setattr(handler, "_process_single_url", fetch)
+    monkeypatch.setattr(handler, "_AIODNS_AVAILABLE", False)
+    monkeypatch.setattr(handler.concurrent.futures, "wait",
+                        lambda futures, timeout: real_wait(futures, timeout=.025))
+    try:
+        results = handler._process_urls_parallel(
+            ["https://example.com/a", "https://example.com/b"], 1, True, 3, False,
+            True, False, None, True, rate_limiter=None, robots_cache=None,
+            circuit_breaker=None, response_cache=None, incident_monitor=None,
+        )
+        assert entered.is_set()
+        assert all(row["error_class"] == "batch_deadline_exceeded" for row in results)
+        assert not release.is_set()
+    finally:
+        release.set()
+
+
+@pytest.mark.asyncio
+async def test_render_global_capacity_refuses_before_browser_start(monkeypatch):
+    from agent_host.adapters.tools.browse_web import render
+    slots = threading.BoundedSemaphore(1)
+    slots.acquire()
+    monkeypatch.setattr(render, "_RENDER_SLOTS", slots)
+    try:
+        with pytest.raises(render.RenderError, match="capacity"):
+            await render.render_page("https://example.com")
+    finally:
+        slots.release()
+
+
+@pytest.mark.asyncio
+async def test_revoked_bound_sender_cannot_send_after_slow_journal_await():
+    entered = threading.Event()
+    release = threading.Event()
+    cancelled = set()
+    sent = []
+
+    class SlowJournal(Journal):
+        def save(self, entries):
+            entered.set()
+            release.wait(2)
+
+    class Client:
+        address = "c"
+
+        async def send(self, payload):
+            sent.append(payload)
+
+    owner = asyncio.current_task()
+    bridge = IPCBridge(server=None, active_tasks={"r": owner}, cancelled_requests=cancelled,
+                       outbox=reliability.OutboundMessageQueue(SlowJournal()))
+    sender = bridge.bind_request_sender(client=Client(), request_id="r", require_in_flight=True)
+    delivery = asyncio.create_task(sender(b'{"type":"result"}'))
+    try:
+        for _ in range(100):
+            if entered.is_set():
+                break
+            await asyncio.sleep(.001)
+        assert entered.is_set()
+        # The loop remains responsive while fsync is blocked; Stop revokes here.
+        cancelled.add("r")
+        release.set()
+        assert not await delivery
+        assert not sent
+    finally:
+        release.set()
+        await asyncio.gather(delivery, return_exceptions=True)
+
+
+def test_oversized_history_row_is_explicit_error_without_cursor_skip():
+    payload = {"messages": [{"turn_index": 1, "content": "x" * 300000}],
+               "oldest_turn_index": 1, "newest_turn_index": 1, "has_older": False}
+    wire = SessionUseCases._history_page_bytes("r", payload)
+    assert len(wire) < 256 * 1024
+    assert json.loads(wire)["type"] == "error"
+    assert len(payload["messages"][0]["content"]) == 300000
+
+
+def test_browse_executor_does_not_reuse_cancelled_running_slot():
+    from agent_host.adapters.tools.browse_web.resource_limits import BoundedExecutor
+    pool = BoundedExecutor(1, name="test-browse-capacity")
+    entered = threading.Event()
+    release = threading.Event()
+
+    def block():
+        entered.set()
+        release.wait(2)
+
+    future = pool.submit(block)
+    try:
+        assert entered.wait(1)
+        assert not future.cancel()
+        with pytest.raises(RuntimeError, match="capacity"):
+            pool.submit(lambda: None)
+    finally:
+        release.set()
+        future.result(timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_request_sends_keep_sequence_order_and_release_after_drain():
+    entered = threading.Event()
+    release = threading.Event()
+    sent = []
+
+    class SlowFirstJournal(Journal):
+        def save(self, entries):
+            if not entered.is_set():
+                entered.set()
+                release.wait(2)
+
+    class Client:
+        address = "c"
+
+        async def send(self, payload):
+            sent.append(json.loads(payload))
+
+    outbox = reliability.OutboundMessageQueue(SlowFirstJournal())
+    bridge = IPCBridge(server=None, active_tasks={}, cancelled_requests=set(), outbox=outbox)
+    client = Client()
+
+    async def send(text):
+        return await bridge.send_request_message(
+            client=client, request_id="r",
+            payload=json.dumps({"type": "result", "content": text}).encode(),
+            require_in_flight=False,
+        )
+
+    first = asyncio.create_task(send("first"))
+    second = None
+    cleanup = None
+    try:
+        for _ in range(100):
+            if entered.is_set():
+                break
+            await asyncio.sleep(.001)
+        assert entered.is_set()
+        second = asyncio.create_task(send("second"))
+        await asyncio.sleep(0)
+        cleanup = asyncio.create_task(bridge.release_request_state("r"))
+        await asyncio.sleep(0)
+        assert not cleanup.done()
+        release.set()
+        assert all(await asyncio.gather(first, second))
+        await cleanup
+        assert [row["content"] for row in sent] == ["first", "second"]
+        assert [row["meta"]["sequence"] for row in sent] == [1, 2]
+        assert not bridge._delivery_users
+        assert not bridge._delivery_idle
+        for row in sent:
+            assert await bridge.ack_message_async(row["meta"]["message_id"])
+        assert not outbox._sequences
+    finally:
+        release.set()
+        await asyncio.gather(*(task for task in (first, second, cleanup) if task is not None),
+                             return_exceptions=True)
