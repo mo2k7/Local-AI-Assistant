@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 /// The container owns workspace dimensions; only the capture panel requests a panel size.
 struct DesktopTaskLayout: ViewModifier {
@@ -21,6 +24,47 @@ struct DesktopTaskLayout: ViewModifier {
         }
     }
 }
+
+/// Read-only geometry: descendant intrinsic sizes never become a new viewport proposal.
+struct DesktopWorkspaceViewport<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        GeometryReader { viewport in
+            content()
+                .frame(width: viewport.size.width, height: viewport.size.height,
+                       alignment: .topLeading)
+                .clipped()
+                #if DEBUG && os(macOS)
+                .background(DesktopViewportGeometryProbe())
+                #endif
+        }
+    }
+}
+
+#if DEBUG && os(macOS)
+/// Geometry only; never logs session identifiers, text, paths or user content.
+private struct DesktopViewportGeometryProbe: NSViewRepresentable {
+    func makeNSView(context: Context) -> ProbeView { ProbeView() }
+    func updateNSView(_ view: ProbeView, context: Context) { view.report() }
+
+    final class ProbeView: NSView {
+        private var lastGeometry = ""
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func layout() { super.layout(); report() }
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); report() }
+        func report() {
+            guard let window else { return }
+            let geometry = "viewport=\(NSStringFromRect(convert(bounds, to: nil))) "
+                + "host=\(NSStringFromRect(window.contentView?.bounds ?? .zero)) "
+                + "contentLayout=\(NSStringFromRect(window.contentLayoutRect))"
+            guard geometry != lastGeometry else { return }
+            lastGeometry = geometry
+            NSLog("DesktopGeometry %@", geometry)
+        }
+    }
+}
+#endif
 
 #if os(macOS)
 
@@ -58,8 +102,13 @@ struct DesktopTaskSurface: View {
 
     var body: some View {
         if presentation.surface == surface {
-            MainPanelView(appState: appState,
-                presentation: surface == .workspace ? .workspace : .compactPanel)
+            if surface == .workspace {
+                DesktopWorkspaceViewport {
+                    MainPanelView(appState: appState, presentation: .workspace)
+                }
+            } else {
+                MainPanelView(appState: appState, presentation: .compactPanel)
+            }
         }
     }
 }
