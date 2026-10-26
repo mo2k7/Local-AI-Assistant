@@ -108,8 +108,31 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
+@pytest.fixture(scope="session")
+def isolated_webkit_program(tmp_path_factory):
+    """Discover/copy program code before per-test HOME changes; never launch here."""
+    from playwright.sync_api import sync_playwright
+    from tests.browser_runtime import copy_webkit_program
+
+    with sync_playwright() as driver:
+        installed = Path(driver.webkit.executable_path)
+    copied = None
+    if installed.name == "pw_run.sh" and installed.is_file():
+        base = tmp_path_factory.mktemp("webkit-program")
+        copied = copy_webkit_program(installed, base / installed.parent.name)
+
+    def executable_copy(executable: str) -> str:
+        path = Path(executable)
+        if (copied is not None and path.name == installed.name
+                and path.parent.name == installed.parent.name):
+            return str(copied)
+        return executable  # preserve genuine missing-install/fake-launch errors
+    return executable_copy
+
+
 @pytest.fixture(autouse=True)
-def isolate_writable_state(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> Path:
+def isolate_writable_state(monkeypatch: pytest.MonkeyPatch, tmp_path_factory,
+                           isolated_webkit_program) -> Path:
     """Block .env loading and point every writable store at a throwaway dir.
 
     Uses ``tmp_path_factory`` rather than ``tmp_path`` so the isolation dirs do
@@ -165,7 +188,7 @@ def isolate_writable_state(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) ->
     original_browser_launcher = browser_render._sandbox_launcher
 
     def isolated_browser_launcher(directory: Path, executable: str, port: int) -> Path:
-        launcher = original_browser_launcher(directory, executable, port)
+        launcher = original_browser_launcher(directory, isolated_webkit_program(executable), port)
         profile = directory / "network.sb"
         # Keep the real proxy-only network sandbox and add test-only native home
         # containment before any browser process can start, even on regression.
