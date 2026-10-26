@@ -2,14 +2,14 @@
 //  SettingsWindowView.swift
 //  AIAgentUI
 //
-//  Redesign (T11) Settings 1a "By setting type": a System Settings-style window. Sidebar
+//  Redesign (T11) Settings 1a "By setting type": an inline settings panel. Sidebar
 //  (General, Model | Permissions: Tool Permissions, Without Asking, Folders | Privacy),
 //  a 52 pt title bar with back / forward and the pane title, and the pane in a 620 pt
 //  column (reference/Settings.anatomy.md).
 //
 //  `SettingsRootView` is the live entry: it builds `PermissionStore` over
-//  `LivePermissionBackend` and is what `InlineSettingsView` (the panel overlay) and a
-//  `Settings {}` scene (T13) host. `SettingsWindowView` takes its store injected so
+//  `LivePermissionBackend` and is hosted by `InlineSettingsView` in the task surface.
+//  `SettingsWindowView` takes its store injected so
 //  Previews and tests can use `InMemoryPermissionBackend`.
 //
 
@@ -74,8 +74,7 @@ struct SettingsActions {
 
 // MARK: - Live root
 
-/// The live Settings window content. Host it in the panel overlay (`InlineSettingsView`) or in
-/// a `Settings {}` scene (T13). Pass a deep link to land on a rule or a tool.
+/// Live content for `InlineSettingsView`. Pass a deep link to land on a rule or a tool.
 struct SettingsRootView: View {
     @ObservedObject var appState: AppState
     @Binding var deepLink: SettingsDeepLink?
