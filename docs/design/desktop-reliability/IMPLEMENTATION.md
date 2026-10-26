@@ -1,116 +1,113 @@
 # Desktop reliability implementation evidence
 
-Branch: `codex/desktop-reliability`.
-Worktree: `/Users/muhammadabdullah/Developer/ai-agent-desktop-reliability`.
-Review base: `297eb54`. Main is unchanged; nothing was pushed or merged to main.
-This is a fast, scoped implementation pass, not completion of the entire release roadmap.
+Updated 2026-10-26. Integration branch: `codex/desktop-reliability`, inspected through
+`2f53a49` (including P2 foundations `1a5fb8a`, test isolation `44add39` and fixture
+corrections `029f174`, `93703d6`, `25b38bc`). This desktop track remains separate from main.
+Main has advanced independently through the owner's environment work and includes
+`e4a7046` / `ec987bd`. This page tracks the desktop integration branch.
 
-## Backend delivered
+The desktop changes are implemented in scoped packages. The release roadmap, broad regression
+suite, signed-owner-auth phase and task-receipt/undo phase are **not complete**.
 
-- Ordinary RPC handlers have eight per-connection slots, separate from 32 control/reverse
-  handlers. Busy/rate replies cannot block the reader. Authentication, ownership, framing,
-  role/realm checks and existing rate buckets remain enforced.
-- Prompt admission is eight globally and two per client. Preparation is registered before
-  DB/NLP awaits, cancellable by its owner, duplicate-ID safe, and atomically transferred to
-  execution. Even a cancellation-suppressing preparation dependency cannot later start tools.
-- Each client has a FIFO writer, including the frame currently sending: 64 messages / 4 MiB
-  ordinary capacity plus 16 messages / 256 KiB reserved for control. Five-second end-to-end
-  delivery timeout. A successful send still means actual transport completion. Capacity and
-  deadline failures revoke/close the peer explicitly; critical messages are not silently dropped.
-- Broadcast fanout sends to clients concurrently. Healthy peers receive that fanout without
-  first waiting for a slow peer. Subsequent lifecycle broadcasts still share a global lock.
-- Runtime blocking work has eight lifetime-owned slots. Timeout/cancellation stops the caller's
-  wait but does not release capacity until the underlying function exits. This bounds submitted
-  runtime work; it is not forced termination or complete model/database executor isolation.
-- Outbox preparation, fsync and ACK bookkeeping run off-loop with two admitted operations;
-  required durability is still awaited. Per-request delivery serialization preserves order.
-  Final request cleanup retires counters only after live sends and critical ACK obligations.
-- The periodic reliability health check now uses one bounded worker, avoiding an event-loop
-  lock wait behind journal persistence. Startup's pre-listener check remains synchronous.
-- Paged history is limited to 256 KiB of actual encoded wire data. Whole messages are retained
-  with an honest older cursor. An individually oversized record returns an explicit error.
-- Browser work shares six fetch slots, eight policy workers and two rendering lifetimes.
-  Batch timeout no longer waits for a nested local executor shutdown. Live work retains slots.
-- The local renderer SSRF proxy permits at most 32 active connections and two seconds for
-  request headers; unauthenticated slow peers cannot retain unlimited sockets/tasks.
+## Implemented behavior
 
-## Native work
+- **Control and transport:** bounded ordinary RPC dispatch has separate control/reverse capacity,
+  owner-cancellable prompt admission and connection-owned cleanup. Client FIFO writers have
+  bounded byte/message capacity, reserved control space and explicit delivery failure. Required
+  sends await actual transport completion. Ordered lifecycle admission enters each client's
+  bounded writer; a stalled peer no longer holds a global fanout delivery lock and delays later
+  healthy-peer events (`c51ba74`). Authentication, connection ownership and rate buckets remain.
+- **Worker ownership and durability:** model, tool and DB work have dedicated 2/3/3-thread lanes
+  with bounded waiting rooms of 8/8/16. Outbox persistence has a separate two-thread lane and
+  waiting room of 32. Cancellation retains capacity until the actual function ends; admission
+  refuses when full. Lifecycle registration/finish persistence runs off-loop, execution awaits
+  registration, and shutdown drains lifecycle tails before closing workers (`df50d28`, `291ee7a`).
+  Outbox cancellation retains delivery ownership through durable settlement. These are bounded
+  cooperative threads, not forced termination or proof that every legacy write is off-loop.
+- **Data and browser bounds:** paged history uses a 256 KiB encoded-wire budget with honest
+  continuation; a single oversized record returns an explicit error. Fetch/policy/render
+  admission and renderer-proxy connection/header limits bound browser work. Legacy unpaged
+  arrays, chunked oversized-message delivery and long-running cache profiles remain open.
+- **Computer-use safety:** the audit port is async and awaited through bounded storage work.
+  Normal actions and undo perceive/check again after durable audit before acting; changed
+  app/window/host, target, guard, scope, owner control or expiry refuses/replans. Typed and
+  credential text remain excluded from audit. This is integrated code with regressions
+  (`f5b3103`), not a completed live device/provider acceptance run.
+- **P1 approvals and usage:** real backend deadline handling, host resolution events and measured
+  per-prompt usage feed the native timeline. `system.approval_events` and `result.usage` are
+  advertised at composition (`291ee7a`); unavailable token counters remain absent. Independent
+  delivery deadlines and late-answer refusal have focused regressions.
+- **Native workspace:** the full window has an actual navigation sidebar for Timeline, Notes,
+  Outputs and Terminal, bounded session search, and a read-only context inspector (`baf2a21`).
+  It shares the task/session/draft with the compact panel. Pending decisions return to Timeline,
+  suppress covering inspector/navigation surfaces, and keep one actionable task surface.
+  AppKit owns the outer edge/shadow; semantic surfaces and accessibility fallbacks are present.
+  Auxiliary-window, Spaces, minimization and real-input behavior still need live QA.
 
-- The existing full window is now the launch/Dock workspace, with a native title bar and
-  toolbar. The compact panel remains summonable. A conditional task host instantiates the
-  established MainPanelView only on the selected task surface, sharing session, composer,
-  draft, attachments and task state rather than creating a second pipeline.
-- Native opaque window backgrounds own the outer boundary/shadow. Duplicate root SwiftUI
-  glass/stroke/shadow and saved alpha are removed. Semantic inner backgrounds and accessibility
-  appearance/motion fallbacks replace universal glass styling.
-- Pending decisions pin Timeline, prevent task-surface hide/close and palette/header covering,
-  and preserve the fallback summon route. Equal decisions, trusted state and Stop remain.
-- This is the existing task view plus a native toolbar, not a newly implemented sidebar or
-  inspector. Those parts of the page wireframe remain proposals. P2/P5/P8 capabilities remain
-  unavailable until their real dependencies are delivered.
-- The pre-existing Plan Review auxiliary window can still share an actionable apply model
-  with chat. The task panel/workspace exclusivity fix is not claimed to solve every auxiliary
-  presentation. Minimize/Spaces/system-level hiding and real input provenance require live QA.
-- Surface switching preserves shared state; transient local popovers/picker state is rebuilt.
+## Dependency-gated foundations
 
-## Verification completed
+- **P8:** canonical request/signature foundations and the isolated native key/presence/signing
+  service are integrated (`bdd5130`, `462f19a`). They are not wired into production request
+  authorization, enrollment/challenge verification or signed-by-default operation. The existing
+  asserted trust model remains. Backend nonce/replay enforcement, launch-secret enrollment,
+  hardware proof and complete call-site integration are still required. The signing report is
+  `docs/desktop-reliability/owner-signing-report.md`.
+- **P2:** checkpoint `1a5fb8a` provides task context, host-fact journal, sealed receipts and
+  persistence/recovery corrections following review, now integrated. Source recording and
+  lifecycle/composition integration, real RPC/Swift receipt consumers and persisted undo remain
+  unfinished. `system.task_events`, `task.list`, `task.receipt` and `files.undo` stay off.
+  Its evidence is `docs/desktop-reliability/receipt-foundations-report.md`. This is groundwork,
+  not a working receipt/history/undo feature.
+- **P5 and later dependencies:** live steering and the remaining planned surfaces are not
+  advertised as implemented. iPhone and remote pairing are outside this desktop track.
 
-- Final integrated Python selection: **121 passed in 9.20 seconds**. Includes runtime socket
-  startup/cancellation, new admission/control/worker/data bounds, proxy limits, lifecycle,
-  outbox privacy, home isolation and architecture rules.
-- Earlier corrected isolation recheck: **85 passed in 8.57 seconds**.
-- Resource lane independent selection: **196 passed in 3.21 seconds**.
-- Control lane independent selection: **175 passed in 22.35 seconds**; preparation-cancel fix
-  additionally passed its 18-test focused set. Selections overlap; counts must not be added.
-- Backend Ruff passed. Mypy passed across 216 source files, with its existing unchecked-body
-  informational note in `ipc/streaming.py`.
-- Native scoped selection: **39 passed in 0.543 seconds**, including observed red-then-green
-  Terminal and palette approval-navigation regressions. This compiles the native app/tests;
-  native debug build also passed in 12.51 seconds. The full native suite, release/Xcode
-  builds and live UI are not claimed. Native UI/foundation sources match the tested lane commit.
-- Page JS syntax check and 17 preference assertions passed: defaults, changes, save/reload,
-  preview switching, JSON/Markdown export, reset and malformed preference validation.
-- Local HTTP returned 200. The page was opened and visually inspected in Chrome. IAB browser
-  automation was unavailable; preference behavior was separately checked using a Node VM with
-  a synthetic DOM/storage, not claimed as an end-to-end browser export test.
-- Independent read-only review found preparation-cancel and periodic-check lock blockers.
-  Both were corrected with regressions and passed scoped re-review.
+## Verification and measured limits
 
-## Failed checks and corrected isolation
+| Evidence | Result and scope |
+|---|---|
+| Earlier integrated Python feature selection | **152 passed in 5.24 s**; `.build/remaining-feature-integration-final.log` covers deadlines, usage, resource bounds, prompt registration, owner-auth port, runtime/startup, canonicalization, wire docs and architecture. |
+| Integrated native debug build and selected tests | Build succeeded; **109 selected Swift tests passed in 0.532 s** after compilation. `/tmp/desktop-integrated-native.log` includes workspace/approval, usage and owner-signing foundation checks. This is not the full native/release/UI suite. |
+| Broad Python run | **6,938 passed, 8 skipped, 76 failed in 410.44 s**; `.build/desktop-broad-regression.log`. Two real-rendering files were excluded. A fresh all-tests run with no exclusions is now in progress in `.build/desktop-full-regression-final.log`; its result is not ready. The earlier broad run is not green or a full-suite clearance. |
+| Real local WebSocket load | **75 controls over three short cycles** with gated model/tool/DB work, a stalled peer and ordered lifecycle traffic. Control p95/p99 met 100/250 ms in these runs. Reported loop-lag p99 reached **102.144 ms**, missing the **50 ms** target. Twenty-five samples per cycle do not establish production tail latency. |
+| Latest focused integration checks | **80 receipt/architecture/IPC/harness checks passed in 10.59 s**; **15 native-home isolation checks passed in 1.27 s**; **20 CU benchmark checks passed in 5.95 s**. Backend Ruff and mypy passed (229 source files). Selections overlap and must not be added. |
+| Parser/fixture corrections | An intermediate selection had **136 passed, 2 failed**; both failures were fixture reads under the install deny. The corrected format selection then had **13 passed in 58.71 s**. That is not a completed full parser or repository rerun. |
+| Release build | Initial stable-SDK attempt failed on legacy `PushToTalk.__installTap` / `TimelineNodeViews` diagnostics. The current-SDK 27 release attempt is running; `/tmp/desktop-integrated-release-current-sdk.log` has no completed result at this snapshot. |
+| Decision page | Earlier JS/preference checks and local browser inspection passed. This status refresh changes prose only; preference controls, exports, CSP and application behavior are unchanged. |
 
-Legacy startup tests initially selected the owner's default audit path when constructing
-`Config(...)` directly, despite env-only test store overrides. Integrity checking failed before
-startup writes; no audit repair or rewrite was attempted. A regression reproduced this default
-path leak, then the fixture redirected Python home defaults into its disposable native home.
-Explicit synthetic HOME overrides in path-security tests remain honored. All 23 runtime tests
-passed afterward. The first 117-test integration run had one path-policy fixture incompatibility;
-honoring explicit HOME overrides fixed it, followed by the green 85- and 121-test runs.
+The latest focused logs are `.build/integrated-receipt-ipc-regression.log`,
+`.build/native-home-green.log`, `.build/cu-benchmark-regression.log` and
+`.build/parser-format-fixtures-green.log`. The load source is
+`.build/load-completion-report.md` in the load-completion worktree;
+computer-use evidence is its `.build/async-computer-audit-report.md`. The final broad load run
+also missed loop p99 (52.565 ms). Earlier misses remain recorded. Compiler contention is a
+possible contributor, not a confirmed cause. A two-hour soak and warm-summon/local-Stop UI
+measurements remain separate gates. Branch Ruff/mypy selections passed; they do not override
+failing broader tests or establish live behavior.
 
-Twenty-two real WebKit rendering/containment checks failed at browser launch because native
-home containment denies the installed Playwright executable under the owner's Library cache.
-The original rendering implementation failed identically in an isolated baseline check.
-Containment was not relaxed. Those checks remain unverified, not passed.
+## Launch blocker and remaining gates
 
-## Open work and release gates
+The signed app bundle was assembled and launched in the coordinated integration run. Backend
+startup then failed closed on the existing legacy audit-chain mismatch at **event 10175**.
+This prevents a successful live task/receipt acceptance run. Old audit history was left untouched;
+no repair, truncation or replacement was authorized. The owner's choice about a separate branch
+journal is pending. This is not evidence that the backend ran successfully after launch.
 
-- Signed owner authentication (P8), durable task receipts/undo (P2), live steering (P5), and
-  their dependencies remain real implementation work. No new feature advertisement or fake
-  stub completion was added. iPhone and remote pairing are outside this desktop track.
-- Lifecycle/active-request and other legacy audit writes can still block the loop. The global
-  lifecycle broadcast lock still waits for a fanout, bounded by transport timeout. A shared
-  default executor and waiting callers are not fully isolated by the new admission controls.
-- Python threads and arbitrary coroutine cancellation remain cooperative. A blocked native
-  call can finish later or delay executor shutdown; this pass adds bounds, not a process-kill
-  architecture. Outbox cancellation/retirement interleavings deserve extended stress coverage.
-- Legacy unpaged history/session arrays and a chunk API/UI for a single oversized message are
-  not implemented. Long-running memory, terminal, attachment and render-cache profiling remain.
-- No product-app launch, global display-setting change, live provider call, production Keychain
-  test, two-hour soak, complete full-suite pass, or live p95/p99 measurement is claimed.
-- The all-app black-outline cause remains unconfirmed. Native composition cleanup is a plausible
-  app-local correction, not evidence that a system-wide artifact is fixed.
+Tests previously selected owner-default audit paths or tried to read fixtures from the protected
+install folder. Disposable native/Python homes, exact read-only runtime test access and copying
+reader samples into `tmp_path` correct those fixture assumptions (`44add39`, `029f174`). The
+install deny remains enforced. These fixes do not erase the recorded broad-run failures; a new
+completed run is required. Real WebKit rendering remains unverified under the existing native-home
+containment of the installed Playwright cache; containment was not relaxed to obtain a pass.
 
-Proposed targets remain targets: warm summon p95 100 ms, local Stop 50 ms, control p95/p99
-100/250 ms, loop lag p99 50 ms, and bounded two-hour mixed-load recovery.
+Still required: finish the all-tests run and resolve any remaining failures; complete P2/P8/P5
+dependencies; finish the current release attempt and full native checks; live keyboard/approval/accessibility/display matrix; extended mixed
+load and recovery; and remaining legacy storage/oversized-data work. Threads can still finish
+late or delay shutdown, even while their admission remains bounded.
 
-Raw logs remain in `.build/` in this worktree and the two backend lane worktrees. The static
-server serves only this page directory, so raw logs and repository/owner files are not exposed.
+The system-wide black-outline cause remains **unconfirmed**. Native chrome cleanup is an app-local
+change; neither the launch nor build/test results establish that an all-app display artifact is
+fixed. No global display setting change is claimed.
+
+This static server serves only the decision-page directory. Raw logs, repository files and owner
+data are not exposed by the page. Save/Export only records planning preferences and grants no
+permissions or approval.
