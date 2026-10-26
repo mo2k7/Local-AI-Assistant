@@ -9,8 +9,8 @@
 //    - `PlanReviewWindowController`: T04's plan review (1100 × 720, min 960 × 560).
 //    - `ReceiptWindowController`: T10's receipt window with Task History.
 //    - `OnboardingWindowController`: T12's first-run setup (720 × 520, fixed).
-//  Each window has a transparent, full-size-content title bar: the views keep space for the
-//  system traffic lights and draw no fake ones.
+//  The workspace uses native titlebar/content bounds. Other windows retain transparent,
+//  full-size-content titlebars with space for the system traffic lights.
 //
 
 import AppKit
@@ -18,21 +18,29 @@ import SwiftUI
 
 @MainActor
 enum RedesignWindow {
-    /// A titled window with a transparent, full-size-content title bar.
+    /// Configure native or full-size chrome before SwiftUI negotiates content bounds.
     static func make<Content: View>(
-        title: String, size: CGSize, minSize: CGSize, resizable: Bool = true, content: Content
+        title: String, size: CGSize, minSize: CGSize, resizable: Bool = true,
+        nativeChrome: Bool = false, content: Content
     ) -> NSWindow {
-        var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
+        var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
+        if !nativeChrome { style.insert(.fullSizeContentView) }
         if resizable { style.insert(.resizable) }
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: style,
                               backing: .buffered, defer: false)
-        window.contentViewController = NSHostingController(rootView: content)
         window.title = title
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
-        window.isMovableByWindowBackground = true
+        window.titleVisibility = nativeChrome ? .visible : .hidden
+        window.titlebarAppearsTransparent = !nativeChrome
+        window.isMovableByWindowBackground = !nativeChrome
+        if nativeChrome {
+            window.backgroundColor = .windowBackgroundColor
+            window.isOpaque = true
+            window.toolbarStyle = .unified
+        }
         window.isReleasedWhenClosed = false
         window.minSize = minSize
+        // Install SwiftUI only after the titlebar/content-area contract is final.
+        window.contentViewController = NSHostingController(rootView: content)
         window.setContentSize(size)
         window.center()
         return window
@@ -87,15 +95,7 @@ final class AgentWindowController: NSObject, NSWindowDelegate {
         if window == nil {
             let made = RedesignWindow.make(
                 title: "AI Agent", size: Self.size, minSize: Self.minSize,
-                content: AgentWindowView(model: model, appState: appState))
-            // Let AppKit compose the title bar, toolbar, outer edge and shadow.
-            made.styleMask.remove(.fullSizeContentView)
-            made.titleVisibility = .visible
-            made.titlebarAppearsTransparent = false
-            made.isMovableByWindowBackground = false
-            made.backgroundColor = .windowBackgroundColor
-            made.isOpaque = true
-            made.toolbarStyle = .unified
+                nativeChrome: true, content: AgentWindowView(model: model, appState: appState))
             made.delegate = self
             window = made
         }
