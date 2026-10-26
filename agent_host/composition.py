@@ -137,7 +137,8 @@ def _build_async_plugins() -> dict[str, Any]:
 
 
 def build_approval_wiring(
-    ipc_bridge: Any, pending_tool_confirmations: dict, *, timeout_s: float
+    ipc_bridge: Any, pending_tool_confirmations: dict, *, timeout_s: float,
+    clock: Any = None, audit: Any = None, timeout_exempt: Any = None, audit_record: Any = None,
 ) -> tuple[Any, dict[str, tuple[str, bool]], Any]:
     """Owner approvals (T0): the port, its shared answer table and the per-action
     request_permission classifier. Tools register their classes on the classifier."""
@@ -146,7 +147,9 @@ def build_approval_wiring(
 
     approval_responses: dict[str, tuple[str, bool]] = {}
     port = IPCApprovalPort(
-        ipc_bridge, pending_tool_confirmations, approval_responses, timeout_s=timeout_s
+        ipc_bridge, pending_tool_confirmations, approval_responses, timeout_s=timeout_s,
+        clock=clock, audit=audit, audit_record=audit_record,
+        **({"timeout_exempt": timeout_exempt} if timeout_exempt is not None else {}),
     )
     classifier = PluginPermissionClassifier()
     classifier.register("files", FilesPlugin.permission_class)

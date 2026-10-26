@@ -718,3 +718,25 @@ class RuntimeSelfCheck:
                 name for name, state in circuits.items() if state.get("opened_at")
             ],
         }
+
+
+def resolve_approval_timeout_s(raw: str | None, *, warn: Callable[[str], None]) -> float:
+    """D-02: one bounded owner-approval window, resolved from launch environment."""
+    import math
+    from agent_host.contracts.types.approval import (
+        APPROVAL_TIMEOUT_DEFAULT_S, APPROVAL_TIMEOUT_ENV,
+        APPROVAL_TIMEOUT_MAX_S, APPROVAL_TIMEOUT_MIN_S,
+    )
+    if raw is None or not raw.strip():
+        return APPROVAL_TIMEOUT_DEFAULT_S
+    try:
+        value = float(raw.strip())
+    except ValueError:
+        value = float("nan")
+    if not math.isfinite(value):
+        result = APPROVAL_TIMEOUT_DEFAULT_S
+    else:
+        result = max(APPROVAL_TIMEOUT_MIN_S, min(APPROVAL_TIMEOUT_MAX_S, value))
+    if result != value:
+        warn(f"{APPROVAL_TIMEOUT_ENV}={raw[:32]!r}; using {result:g}s")
+    return result
