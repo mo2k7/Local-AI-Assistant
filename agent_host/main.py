@@ -441,7 +441,13 @@ async def run_server(
         # tools allowed in Plan Mode can follow the permission protocol.
         "request_permission",
     }
-    confirmation_timeout_seconds = 60.0
+    from agent_host.core.reliability import resolve_approval_timeout_s, exempt_from_prompt_timeout
+    from agent_host.contracts.types.approval import APPROVAL_TIMEOUT_ENV
+    from agent_host.memory.clock import SystemClock
+    approval_clock = SystemClock()
+    confirmation_timeout_seconds = resolve_approval_timeout_s(
+        os.environ.get(APPROVAL_TIMEOUT_ENV), warn=logger.warning,
+    )
     db_timeout_seconds = _safe_env_float("AI_AGENT_DB_TIMEOUT_SECONDS", 20.0)
     model_timeout_seconds = _safe_env_float("AI_AGENT_MODEL_TIMEOUT_SECONDS", 180.0)
     deep_think_model_timeout_multiplier = _safe_env_float(
@@ -520,7 +526,8 @@ async def run_server(
     from agent_host.composition import build_approval_wiring, register_shell
 
     approval_port, approval_responses, permission_classifier = build_approval_wiring(
-        ipc_bridge, pending_tool_confirmations, timeout_s=confirmation_timeout_seconds
+        ipc_bridge, pending_tool_confirmations, timeout_s=confirmation_timeout_seconds,
+        clock=approval_clock, audit=audit_logger, timeout_exempt=exempt_from_prompt_timeout,
     )
 
     orchestrator = PromptOrchestrator(

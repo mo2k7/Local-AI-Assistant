@@ -553,6 +553,15 @@ class PromptOrchestrator:
             method=request.method,
             browse_profile=browse_profile,
         )
+        from agent_host.core.services.usage_meter import UsageMeter
+        from agent_host.contracts.types.usage import bind_usage_sink, reset_usage_sink
+        usage_meter = UsageMeter(key=request_id, mode=execution_mode.value, deep_think=deep_think)
+        usage_token = bind_usage_sink(usage_meter)
+
+        def _final_result(content: str, tool_calls: list[dict[str, Any]] | None = None) -> bytes:
+            return ResultMessage.create(request_id, content, tool_calls,
+                                        usage=usage_meter.freeze().to_wire()).to_bytes()
+
         provider_cancel = threading.Event()
         ephemeral_delivery = False
         request_retention: object | None = None
@@ -791,7 +800,7 @@ class PromptOrchestrator:
                                 await self._ipc_bridge.send_request_message(
                                     client=client,
                                     request_id=request_id,
-                                    payload=ResultMessage.create(request_id, clarification_text).to_bytes(),
+                                    payload=_final_result(clarification_text),
                                     require_in_flight=True,
                                 )
                                 if self._ipc_bridge.is_request_in_flight(request_id):
@@ -891,7 +900,7 @@ class PromptOrchestrator:
                         await self._ipc_bridge.send_request_message(
                             client=client,
                             request_id=request_id,
-                            payload=ResultMessage.create(request_id, clarification_text).to_bytes(),
+                            payload=_final_result(clarification_text),
                             require_in_flight=True,
                         )
                         if self._ipc_bridge.is_request_in_flight(request_id):
@@ -1418,11 +1427,9 @@ class PromptOrchestrator:
                         await self._ipc_bridge.send_request_message(
                             client=client,
                             request_id=request_id,
-                            payload=ResultMessage.create(
-                                request_id,
-                                text,
+                            payload=_final_result(text,
                                 result_tool_calls,
-                            ).to_bytes(),
+                            ),
                             require_in_flight=True,
                         )
                         final_assistant_response = text
@@ -1524,7 +1531,7 @@ class PromptOrchestrator:
                         await self._ipc_bridge.send_request_message(
                             client=client,
                             request_id=request_id,
-                            payload=ResultMessage.create(request_id, fallback_text).to_bytes(),
+                            payload=_final_result(fallback_text),
                             require_in_flight=True,
                         )
                         final_assistant_response = fallback_text
@@ -2663,11 +2670,9 @@ class PromptOrchestrator:
                     await self._ipc_bridge.send_request_message(
                         client=client,
                         request_id=request_id,
-                        payload=ResultMessage.create(
-                            request_id,
-                            plan_mode_result_override,
+                        payload=_final_result(plan_mode_result_override,
                             [tool_call_payload] if tool_call_payload else None,
-                        ).to_bytes(),
+                        ),
                         require_in_flight=True,
                     )
                     final_assistant_response = plan_mode_result_override
@@ -2679,11 +2684,9 @@ class PromptOrchestrator:
                     await self._ipc_bridge.send_request_message(
                         client=client,
                         request_id=request_id,
-                        payload=ResultMessage.create(
-                            request_id,
-                            execution_content,
+                        payload=_final_result(execution_content,
                             [tool_call_payload] if tool_call_payload else None,
-                        ).to_bytes(),
+                        ),
                         require_in_flight=True,
                     )
                     final_assistant_response = execution_content
@@ -2733,11 +2736,9 @@ class PromptOrchestrator:
                     await self._ipc_bridge.send_request_message(
                         client=client,
                         request_id=request_id,
-                        payload=ResultMessage.create(
-                            request_id,
-                            final_assistant_response,
+                        payload=_final_result(final_assistant_response,
                             [tool_call_payload] if tool_call_payload else None,
-                        ).to_bytes(),
+                        ),
                         require_in_flight=True,
                     )
                 elif chain_depth >= self._max_tool_chain_depth:
@@ -2751,7 +2752,7 @@ class PromptOrchestrator:
                     await self._ipc_bridge.send_request_message(
                         client=client,
                         request_id=request_id,
-                        payload=ResultMessage.create(request_id, final_assistant_response).to_bytes(),
+                        payload=_final_result(final_assistant_response),
                         require_in_flight=True,
                     )
 
@@ -2864,4 +2865,6 @@ class PromptOrchestrator:
                 pass
             except Exception:
                 logger.warning("Memory request cleanup failed: request_id=%s", request_id)
+            usage_meter.freeze()
+            reset_usage_sink(usage_token)
             reset_request_context(context_tokens)

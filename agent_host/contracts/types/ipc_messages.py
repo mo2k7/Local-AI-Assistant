@@ -16,6 +16,7 @@ import json
 import re
 import uuid
 
+from agent_host.contracts.types.approval import HOST_CARD_KEYS
 from agent_host.contracts.types.json_values import copy_json_object
 
 # JSON-RPC version
@@ -253,11 +254,14 @@ class ThoughtSummary(IPCMessage):
         return cls(id=request_id, thought={"text": text, "done": done})
 
 
-def _without_approval_id(arguments: Any) -> Any:
+def _without_host_keys(arguments: Any) -> Any:
     """Model tool arguments minus any ``approval_id`` key (Ruling 21)."""
-    if isinstance(arguments, dict) and "approval_id" in arguments:
-        return {k: v for k, v in arguments.items() if k != "approval_id"}
+    if isinstance(arguments, dict) and not HOST_CARD_KEYS.isdisjoint(arguments):
+        return {k: v for k, v in arguments.items() if k not in HOST_CARD_KEYS}
     return arguments
+
+
+_without_approval_id = _without_host_keys
 
 
 @dataclass
@@ -362,6 +366,7 @@ class ResultMessage(IPCMessage):
         request_id: str,
         content: str,
         tool_calls: Optional[list[dict[str, Any]]] = None,
+        *, usage: Optional[Mapping[str, Any]] = None,
     ) -> "ResultMessage":
         """Creates a result message."""
         result_data: dict[str, Any] = {"content": content}
@@ -372,6 +377,8 @@ class ResultMessage(IPCMessage):
                 if isinstance(call, dict) and "arguments" in call else call
                 for call in tool_calls
             ]
+        if usage is not None:
+            result_data["usage"] = dict(usage)
         return cls(id=request_id, result=result_data)
 
 
