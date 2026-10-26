@@ -16,6 +16,7 @@ import secrets
 import shlex
 import time
 from collections.abc import Callable, Sequence
+from urllib.parse import urlparse
 
 from agent_host.contracts.types.agent_environment import (
     AccessMode,
@@ -36,7 +37,18 @@ _SUBSHELL = re.compile(r"(\$\(|`)[^)`]*\bmac\b")
 _INNER_SHELL = re.compile(r"(^|[;&|(]\s*)mac(\s|$)")
 _KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "!", "{"}
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# Constructs shlex can't model the way bash does. Data inside a heredoc must never look
+# like a command position (that would mint a ticket for words that are only text).
+_UNMODELED = re.compile(r"<<|<\(|>\(|\\\r?\n")
+_MAC_WORD = re.compile(r"\bmac\b")
 BUILTINS = {"open", "clipboard", "notify", "screen", "port"}
+# Targets `open` would launch or run rather than show.
+_LAUNCHABLE = re.compile(
+    r"\.(app|command|tool|terminal|sh|bash|zsh|csh|py|rb|pl|workflow|action|scpt|scptd"
+    r"|applescript|shortcut|pkg|mpkg|dmg|prefpane|saver|kext|osax|plugin|bundle|jar"
+    r"|inetloc|fileloc|webloc|url|definition)/?$",
+    re.IGNORECASE,
+)
 
 
 class DynamicMacCall(ValueError):
@@ -55,6 +67,10 @@ def extract_mac_invocations(command: str) -> tuple[tuple[str, ...], ...]:
     """Every literal ``mac ...`` call at a command position, as argv after ``mac``."""
     if _SUBSHELL.search(command):
         raise DynamicMacCall("mac inside $(...) or backticks; write the mac command out in full.")
+    if _UNMODELED.search(command) and _MAC_WORD.search(command):
+        raise DynamicMacCall(
+            "mac can't be combined with heredocs, <(...) or line continuations; "
+            "run the mac command on its own.")
     lexer = shlex.shlex(command.replace("\n", ";"), posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     try:
@@ -160,9 +176,31 @@ class TicketBook:
         self._epoch += 1
 
 
+def _open_capability(targets: Sequence[str], is_granted_path: Callable[[str], bool],
+                     ) -> Capability:
+    """`mac open` shows one web page or one file in a granted folder. Anything that
+    could launch code (flags like -a, other URL schemes, apps, scripts, installers) or
+    reach outside the folders is a host command, which only Full Access allows."""
+    if len(targets) != 1 or targets[0].startswith("-"):
+        return Capability.HOST_COMMAND
+    target = targets[0]
+    scheme = urlparse(target).scheme.lower()
+    if scheme in {"http", "https"}:
+        return Capability.HOST_ACTION
+    if scheme or _LAUNCHABLE.search(target.rstrip("/")) or not is_granted_path(target):
+        return Capability.HOST_COMMAND
+    return Capability.HOST_ACTION
+
+
 def route(mode: AccessMode, argv: Sequence[str], *,
-          is_read_only: Callable[[Sequence[str]], bool]) -> BridgeDecision:
-    """Where one ``mac`` call runs and whether the mode allows it."""
+          is_read_only: Callable[[Sequence[str]], bool],
+          is_granted_path: Callable[[str], bool]) -> BridgeDecision:
+    """Where one ``mac`` call runs and whether the mode allows it.
+
+    ``is_granted_path`` must resolve the path (symlinks included) and say whether it lies
+    inside a granted folder. ``mac screen`` acts are routed here but their target app is
+    checked by the computer-use Guard at act time (approved apps only below Full Access).
+    """
     if not argv:
         return BridgeDecision(None, PolicyDecision(Verdict.REFUSE, "mac needs a command."))
     head = argv[0]
@@ -173,8 +211,15 @@ def route(mode: AccessMode, argv: Sequence[str], *,
                 return BridgeDecision(None, PolicyDecision(Verdict.REFUSE, "usage: mac port N"))
             capability = Capability.LOCAL_SERVICE
         elif head == "screen":
-            capability = (Capability.SCREEN_READ if len(argv) > 1 and argv[1] == "read"
+            capability = (Capability.SCREEN_READ if list(argv[1:]) == ["read"]
                           else Capability.SCREEN_ACT)
+        elif head == "open":
+            capability = _open_capability(argv[1:], is_granted_path)
+        elif head == "clipboard":
+            # Writing from stdin is a host action; reading takes the owner's data from
+            # outside the folders; anything else isn't a clipboard call.
+            capability = {(): Capability.HOST_ACTION, ("read",): Capability.OUTSIDE_FOLDERS}.get(
+                tuple(argv[1:]), Capability.HOST_COMMAND)
         else:
             capability = Capability.HOST_ACTION
         decision = decide(mode, capability, guard)

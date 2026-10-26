@@ -27,6 +27,10 @@ def ro(argv: object) -> bool:
     return list(argv)[0] in {"ls", "cat", "defaults"}  # type: ignore[call-overload]
 
 
+def granted(path: str) -> bool:
+    return path.startswith("/mac/") or not path.startswith("/")
+
+
 @pytest.mark.parametrize(
     ("command", "calls"),
     [
@@ -116,38 +120,71 @@ def test_ticket_from_other_book_is_forged() -> None:
 
 
 def test_commands_route_to_hidden_mac_below_full_and_host_in_full() -> None:
-    assert route(E, ["xcodebuild", "build"], is_read_only=ro).route is BridgeRoute.HIDDEN_MAC
-    assert route(F, ["xcodebuild", "build"], is_read_only=ro).route is BridgeRoute.HOST
-    assert route(R, ["ls", "/mac"], is_read_only=ro).route is BridgeRoute.HIDDEN_MAC
-    refused = route(R, ["xcodebuild", "build"], is_read_only=ro)
+    assert route(E, ["xcodebuild", "build"], is_read_only=ro, is_granted_path=granted).route is BridgeRoute.HIDDEN_MAC
+    assert route(F, ["xcodebuild", "build"], is_read_only=ro, is_granted_path=granted).route is BridgeRoute.HOST
+    assert route(R, ["ls", "/mac"], is_read_only=ro, is_granted_path=granted).route is BridgeRoute.HIDDEN_MAC
+    refused = route(R, ["xcodebuild", "build"], is_read_only=ro, is_granted_path=granted)
     assert refused.route is None and refused.decision.verdict is Verdict.REFUSE
 
 
 def test_builtins_reach_the_real_mac_scaled_by_mode() -> None:
-    assert route(R, ["open", "x"], is_read_only=ro).route is None
-    assert route(E, ["open", "x"], is_read_only=ro).route is BridgeRoute.HOST
-    assert route(R, ["screen", "read"], is_read_only=ro).route is BridgeRoute.HOST
-    assert route(R, ["screen", "click"], is_read_only=ro).route is None
-    port = route(E, ["port", "11434"], is_read_only=ro)
+    assert route(R, ["open", "x"], is_read_only=ro, is_granted_path=granted).route is None
+    assert route(E, ["open", "x"], is_read_only=ro, is_granted_path=granted).route is BridgeRoute.HOST
+    assert route(R, ["screen", "read"], is_read_only=ro, is_granted_path=granted).route is BridgeRoute.HOST
+    assert route(R, ["screen", "click"], is_read_only=ro, is_granted_path=granted).route is None
+    port = route(E, ["port", "11434"], is_read_only=ro, is_granted_path=granted)
     assert port.route is BridgeRoute.HOST and port.decision.verdict is Verdict.ASK
-    assert route(F, ["port", "11434"], is_read_only=ro).decision.verdict is Verdict.ALLOW
-    assert route(F, ["port", "99999"], is_read_only=ro).route is None
+    assert route(F, ["port", "11434"], is_read_only=ro, is_granted_path=granted).decision.verdict is Verdict.ALLOW
+    assert route(F, ["port", "99999"], is_read_only=ro, is_granted_path=granted).route is None
 
 
 def test_sudo_only_in_full_access_as_root() -> None:
-    assert route(E, ["sudo", "softwareupdate", "-l"], is_read_only=ro).route is None
-    full = route(F, ["sudo", "softwareupdate", "-l"], is_read_only=ro)
+    assert route(E, ["sudo", "softwareupdate", "-l"], is_read_only=ro, is_granted_path=granted).route is None
+    full = route(F, ["sudo", "softwareupdate", "-l"], is_read_only=ro, is_granted_path=granted)
     assert full.route is BridgeRoute.HOST_ROOT and full.decision.verdict is Verdict.ALLOW
 
 
 def test_harm_guards_apply_through_the_bridge_in_full_access() -> None:
-    decision = route(F, ["security", "find-generic-password", "-w"], is_read_only=ro).decision
+    decision = route(F, ["security", "find-generic-password", "-w"], is_read_only=ro, is_granted_path=granted).decision
     assert decision.verdict is Verdict.TOUCH_ID and decision.guard is HarmGuard.CREDENTIAL
-    send = route(F, ["osascript", "-e", 'tell application "Mail" to send m'], is_read_only=ro)
+    send = route(F, ["osascript", "-e", 'tell application "Mail" to send m'], is_read_only=ro, is_granted_path=granted)
     assert send.decision.guard is HarmGuard.SEND
-    read_key = route(R, ["cat", "/mac/.ssh/id_rsa"], is_read_only=ro).decision
+    read_key = route(R, ["cat", "/mac/.ssh/id_rsa"], is_read_only=ro, is_granted_path=granted).decision
     assert read_key.verdict is Verdict.TOUCH_ID
 
 
 def test_empty_argv_refused() -> None:
-    assert route(F, [], is_read_only=ro).decision.verdict is Verdict.REFUSE
+    assert route(F, [], is_read_only=ro, is_granted_path=granted).decision.verdict is Verdict.REFUSE
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["cat <<EOF\nmac open x\nEOF", "cat <<<'mac ls'", "diff <(mac ls) b", "mac open \\\nx"],
+)
+def test_constructs_shlex_cannot_model_are_refused(command: str) -> None:
+    with pytest.raises(DynamicMacCall, match="on its own"):
+        extract_mac_invocations(command)
+
+
+def test_heredoc_without_mac_is_fine() -> None:
+    assert extract_mac_invocations("cat <<EOF\nhello\nEOF") == ()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["open", "-a", "Terminal"], ["open", "evil.command"], ["open", "/Applications/Calculator.app"],
+     ["open", "x-apple.systempreferences:com.apple.preference.security"],
+     ["open", "file:///etc/passwd"], ["open", "/Users/me/secret.txt"], ["open", "a.html", "b.html"],
+     ["open", "Install.pkg"], ["open", "run.sh"], ["clipboard", "read"], ["clipboard", "--x"]],
+)
+def test_open_and_clipboard_cannot_escape_below_full_access(argv: list[str]) -> None:
+    edit = route(E, argv, is_read_only=ro, is_granted_path=granted)
+    assert edit.route is None and edit.decision.verdict is Verdict.REFUSE
+    assert route(F, argv, is_read_only=ro, is_granted_path=granted).route is BridgeRoute.HOST
+
+
+@pytest.mark.parametrize("argv", [["open", "dist/index.html"], ["open", "https://example.com"],
+                                  ["open", "/mac/site/report.pdf"], ["clipboard"]])
+def test_safe_host_actions_allowed_in_edit(argv: list[str]) -> None:
+    decision = route(E, argv, is_read_only=ro, is_granted_path=granted)
+    assert decision.route is BridgeRoute.HOST and decision.decision.verdict is Verdict.ALLOW
