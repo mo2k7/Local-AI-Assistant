@@ -327,3 +327,53 @@ displayed to the owner. The real wire adds the host-minted `approval_id`.
   "requires_owner_auth": true
 }
 ```
+
+## 13. Owner approval deadlines and resolutions (P1)
+
+`system.approval_events` advertises T0 deadline and resolution support. The app checks this
+feature before consuming deadline fields or host resolutions. A positive `expires_at_ms` is
+Unix milliseconds; `timeout_ms` describes the host's window. The app displays a countdown and
+never approves, denies or sends a message because the countdown reached zero. The default
+launch-environment window is 120 seconds, clamped to 30–600. The approval port exempts its wait
+from the prompt timeout; a prompt's total exempt T0 approval wait is capped at 15 minutes.
+Legacy `request_permission` and computer-use task approval keep their existing envelopes.
+
+<!-- example: approval.deadline -->
+```json
+{"approval_id":"approval-123","title":"Run command","detail":"pwd","reasons":[],"risk":"medium","offers_always":false,"requires_owner_auth":false,"expires_at_ms":1793000120000,"timeout_ms":120000}
+```
+
+Each T0 card gets one request-scoped `approval.resolved` attempt after the audit write and before
+the tool receives its result. Delivery is best effort after disconnect. It carries the prompt
+id as envelope id, a task sequence and no lifecycle sequence. Decisions are `once`, `always`,
+`deny`, `timedOut`, `disconnected` and `undelivered`; `via` is `card`, `stop` or `host` in P1
+(`plan_review` is reserved for P5). An audit failure changes an approval to `deny`/`host`.
+A host denial supersedes the app's optimistic owner answer. Existing tools still receive the
+Ruling 82d `timeout`/`undelivered` distinctions, so unanswered cards never become sticky denials.
+The event and audit contain ids, enums, counts and timings; they never contain card details.
+
+<!-- example: approval.resolved -->
+```json
+{"jsonrpc":"2.0","id":"req-42","type":"system","system":{"event":"lifecycle","domain":"approval","action":"resolved","payload":{"approval_id":"approval-123","decision":"timedOut","via":"host","at_ms":1793000120000,"task_seq":2}}}
+```
+
+Only the host can set `approval_id`, `expires_at_ms`, `timeout_ms`, `task_id`, `action_id`,
+`digest`, `preapproved`, `via` and `ref` in card arguments. All model-authored tool notifications
+and result tool argument maps strip these keys. `plan_id` remains a real tool argument.
+
+## 14. Final prompt usage (P1)
+
+`result.usage` advertises usage support; the app gates on it. Successful sync, async and
+streamed Gemini generations report into one context-bound, thread-safe meter, including thinking
+and computer-use generations. Failed calls and embeddings are excluded. The final result freezes
+the meter, and late worker completions cannot change it. A token field is omitted if no provider
+call supplied it; a reported zero is retained. `model_calls` counts successful generations and
+`calls_reported` counts calls supplying at least one counter. Distinct host-selected model ids
+are capped at eight. `duration_ms` uses a monotonic clock. P1 supplies no task receipt, persisted
+task usage or step counts; these remain dependent work in P2/P5. The timeline shows known usage,
+labelled “reported tokens” when any token category is missing.
+
+<!-- example: result.usage -->
+```json
+{"jsonrpc":"2.0","id":"req-42","type":"result","result":{"content":"Done.","usage":{"model_calls":1,"calls_reported":1,"model":"gemini-test","models":["gemini-test"],"tokens_in":100,"tokens_out":20,"tokens_thinking":5,"duration_ms":250,"mode":"direct","deep_think":false}}}
+```
