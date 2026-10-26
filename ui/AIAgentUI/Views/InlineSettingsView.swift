@@ -3,15 +3,13 @@
 //  AIAgentUI
 //
 //  Created for Personal macOS AI Agent
-//  Status: Active - Settings 1a (T11) shown within the main floating panel
+//  Status: Active - Settings 1a (T11) inside the workspace or compact panel
 //
 
 import SwiftUI
 
-/// The Settings sheet shown inside the floating panel (an overlay, because `.sheet()` on the
-/// NSPanel is invisible). Redesign (T11): it hosts Settings 1a "By setting type"
-/// (`SettingsRootView`) with a Done button (Esc). The same root goes into a `Settings {}`
-/// scene (T13).
+/// Settings inside the current task surface. The overlay also works in the compact NSPanel,
+/// where a native sheet is invisible. It hosts `SettingsRootView` with a Done button (Esc).
 struct InlineSettingsView: View {
 
     @ObservedObject var appState: AppState

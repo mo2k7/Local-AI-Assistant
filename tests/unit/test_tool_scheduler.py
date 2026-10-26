@@ -225,3 +225,198 @@ def test_cost_model_learns() -> None:
     model.record("npm build", 40.0)
     model.record("npm build", 20.0)
     assert model.expected("npm build") == 30.0
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('second_path', ['/shared', '/disjoint'])
+async def test_overlapping_runs_namespace_identical_public_ids(second_path):
+    scheduler = ToolScheduler()
+    first_entered, second_entered, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    events = []
+    async def job(entered, value):
+        entered.set()
+        await release.wait()
+        return value
+    first = asyncio.create_task(scheduler.run([
+        (inv('browse_web#0', ToolKind.FILES, path('/shared')), lambda: job(first_entered, 'first'))],
+        on_event=lambda c, s, d: events.append((c, s, d))))
+    second = None
+    try:
+        await asyncio.wait_for(first_entered.wait(), 1)
+        second = asyncio.create_task(scheduler.run([
+            (inv('browse_web#0', ToolKind.FILES, path(second_path)),
+             lambda: job(second_entered, 'second'))],
+            on_event=lambda c, s, d: events.append((c, s, d))))
+        await asyncio.wait_for(second_entered.wait(), .1)
+        release.set()
+        left, right = await asyncio.gather(first, second)
+        assert left[0].call_id == right[0].call_id == 'browse_web#0'
+        assert left[0].value == 'first' and right[0].value == 'second'
+        assert all(call == 'browse_web#0' for call, _, _ in events)
+        assert scheduler.locks.holders == ()
+    finally:
+        release.set()
+        await asyncio.gather(*(t for t in (first, second) if t), return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('dedupe', ['', 'same-read'])
+async def test_duplicate_ids_within_run_refused_before_factory(dedupe):
+    tracker = Tracker()
+    scheduler = ToolScheduler()
+    with pytest.raises(ValueError, match='Duplicate'):
+        await scheduler.run([
+            (inv('same', ToolKind.FILES, dedupe_key=dedupe), tracker.job('one')),
+            (inv('same', ToolKind.FILES, dedupe_key=dedupe), tracker.job('two')),
+        ])
+    assert not tracker.log and scheduler.locks.holders == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('constraint', ['weight', 'host', 'path'])
+async def test_overlapping_runs_share_caps_and_conflicting_path_locks(constraint):
+    scheduler = ToolScheduler(ConcurrencyGovernor(GovernorConfig(baseline=1)), per_host_limit=1)
+    first_entered, second_entered, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    if constraint == 'weight':
+        kind, claims = ToolKind.SHELL, ()
+    elif constraint == 'host':
+        kind, claims = ToolKind.WEB, (ResourceClaim(ClaimKind.HOST, 'example.com'),)
+    else:
+        kind, claims = ToolKind.FILES, (path('/shared', ClaimMode.WRITE),)
+    events = []
+    async def job(entered):
+        entered.set()
+        await release.wait()
+    first = asyncio.create_task(scheduler.run([(inv('first', kind, *claims),
+                                               lambda: job(first_entered))]))
+    second = None
+    try:
+        await asyncio.wait_for(first_entered.wait(), 1)
+        second = asyncio.create_task(scheduler.run([(inv('second', kind, *claims),
+                                                    lambda: job(second_entered))],
+            on_event=lambda c, s, d: events.append((c, s, d))))
+        await asyncio.sleep(.01)
+        assert not second_entered.is_set() and not second.done()
+        release.set()
+        await asyncio.wait_for(asyncio.gather(first, second), 1)
+        assert second_entered.is_set() and not scheduler.locks.holders
+        if constraint == 'path':
+            assert ('second', 'waiting_lock', {'blocked_by': ['first']}) in events
+    finally:
+        release.set()
+        await asyncio.gather(*(t for t in (first, second) if t), return_exceptions=True)
+
+@pytest.mark.asyncio
+async def test_cancelling_waiting_run_preserves_other_run_resources():
+    scheduler = ToolScheduler(ConcurrencyGovernor(GovernorConfig(baseline=1)))
+    entered, release, second_entered = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    async def first_job():
+        entered.set()
+        await release.wait()
+    async def second_job():
+        second_entered.set()
+    first = asyncio.create_task(scheduler.run([(inv('same'), first_job)]))
+    await entered.wait()
+    second = asyncio.create_task(scheduler.run([(inv('same'), second_job)]))
+    try:
+        await asyncio.sleep(.01)
+        second.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await second
+        assert not second_entered.is_set()
+        assert scheduler._in_use == 1 and len(scheduler.locks.holders) == 1
+        release.set()
+        await first
+        assert scheduler._in_use == 0 and not scheduler.locks.holders
+        assert (await scheduler.run([(inv('same'), second_job)]))[0].ok
+    finally:
+        release.set()
+        await asyncio.gather(first, second, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_repeated_cancel_retains_resources_until_resistant_job_finishes():
+    scheduler = ToolScheduler(ConcurrencyGovernor(GovernorConfig(baseline=1)))
+    entered, cancelled, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    async def resistant():
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            await release.wait()
+    task = asyncio.create_task(scheduler.run([(inv('same'), resistant)]))
+    try:
+        await entered.wait()
+        task.cancel()
+        await cancelled.wait()
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done() and scheduler._in_use == 1
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert scheduler._in_use == 0 and not scheduler.locks.holders
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_factory_error_rolls_back_shared_resources():
+    scheduler = ToolScheduler()
+    def broken():
+        raise RuntimeError('factory failed')
+    with pytest.raises(RuntimeError, match='factory failed'):
+        await scheduler.run([(inv('same', ToolKind.SHELL,
+            path('/shared', ClaimMode.WRITE), ResourceClaim(ClaimKind.HOST, 'example.com')), broken)])
+    assert scheduler._in_use == 0 and not scheduler._hosts
+    assert not scheduler.locks.holders and not scheduler._public_lock_ids
+
+@pytest.mark.asyncio
+async def test_cancel_one_same_id_run_does_not_release_other_runs_lock():
+    scheduler = ToolScheduler()
+    first_entered, second_entered, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    async def job(entered):
+        entered.set()
+        await release.wait()
+    invocation = inv('same', ToolKind.FILES, path('/shared'))
+    first = asyncio.create_task(scheduler.run([(invocation, lambda: job(first_entered))]))
+    await first_entered.wait()
+    second = asyncio.create_task(scheduler.run([(invocation, lambda: job(second_entered))]))
+    try:
+        await asyncio.wait_for(second_entered.wait(), .1)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert scheduler._in_use == .25 and len(scheduler.locks.holders) == 1
+        release.set()
+        assert (await second)[0].ok
+        assert scheduler._in_use == 0 and not scheduler.locks.holders
+    finally:
+        release.set()
+        await asyncio.gather(first, second, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_cross_run_equal_cost_waiters_keep_arrival_order():
+    scheduler = ToolScheduler(ConcurrencyGovernor(GovernorConfig(baseline=1)))
+    entered, release = asyncio.Event(), asyncio.Event()
+    order = []
+    async def hold():
+        entered.set()
+        await release.wait()
+    async def record(name):
+        order.append(name)
+    first = asyncio.create_task(scheduler.run([(inv('first'), hold)]))
+    await entered.wait()
+    second = asyncio.create_task(scheduler.run([(inv('second'), lambda: record('second'))]))
+    await asyncio.sleep(0)
+    third = asyncio.create_task(scheduler.run([(inv('third'), lambda: record('third'))]))
+    try:
+        await asyncio.sleep(.01)
+        release.set()
+        await asyncio.wait_for(asyncio.gather(first, second, third), 1)
+        assert order == ['second', 'third']
+    finally:
+        release.set()
+        await asyncio.gather(first, second, third, return_exceptions=True)

@@ -9,8 +9,8 @@
 //    - `PlanReviewWindowController`: T04's plan review (1100 × 720, min 960 × 560).
 //    - `ReceiptWindowController`: T10's receipt window with Task History.
 //    - `OnboardingWindowController`: T12's first-run setup (720 × 520, fixed).
-//  Each window has a transparent, full-size-content title bar: the views keep space for the
-//  system traffic lights and draw no fake ones.
+//  The workspace uses native titlebar/content bounds. Other windows retain transparent,
+//  full-size-content titlebars with space for the system traffic lights.
 //
 
 import AppKit
@@ -18,21 +18,34 @@ import SwiftUI
 
 @MainActor
 enum RedesignWindow {
-    /// A titled window with a transparent, full-size-content title bar.
+    /// Configure native or full-size chrome before SwiftUI negotiates content bounds.
     static func make<Content: View>(
-        title: String, size: CGSize, minSize: CGSize, resizable: Bool = true, content: Content
+        title: String, size: CGSize, minSize: CGSize, resizable: Bool = true,
+        nativeChrome: Bool = false, content: Content
     ) -> NSWindow {
-        var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
+        var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
+        if !nativeChrome { style.insert(.fullSizeContentView) }
         if resizable { style.insert(.resizable) }
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: style,
                               backing: .buffered, defer: false)
-        window.contentViewController = NSHostingController(rootView: content)
         window.title = title
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
-        window.isMovableByWindowBackground = true
+        window.titleVisibility = nativeChrome ? .visible : .hidden
+        window.titlebarAppearsTransparent = !nativeChrome
+        window.isMovableByWindowBackground = !nativeChrome
+        if nativeChrome {
+            window.backgroundColor = .windowBackgroundColor
+            window.isOpaque = true
+            window.toolbarStyle = .unified
+        }
         window.isReleasedWhenClosed = false
         window.minSize = minSize
+        // Install SwiftUI only after the titlebar/content-area contract is final.
+        let host = NSHostingController(rootView: content)
+        if nativeChrome {
+            // AppKit owns window dimensions; child ideal/minimum sizes cannot resize it.
+            host.sizingOptions = []
+        }
+        window.contentViewController = host
         window.setContentSize(size)
         window.center()
         return window
@@ -48,13 +61,21 @@ enum RedesignWindow {
 
 @MainActor
 final class AgentWindowModel: ObservableObject {
-    @Published private var requestedTab: TerminalWindowTab = .timeline
+    @Published private var requestedSection: AgentWorkspaceSection = .timeline
+    @Published var sidebarVisibility: NavigationSplitViewVisibility = .all
+    @Published var showsInspector = false
+    @Published var sessionQuery = ""
+
+    var section: AgentWorkspaceSection {
+        get { DesktopTaskPresentation.hasPendingApproval ? .timeline : requestedSection }
+        set { requestedSection = newValue }
+    }
 
     /// A pending decision always has a visible route. Restore the requested tab
     /// after the host resolves it; selecting Terminal never answers a card.
     var tab: TerminalWindowTab {
-        get { DesktopTaskPresentation.hasPendingApproval ? .timeline : requestedTab }
-        set { requestedTab = newValue }
+        get { section == .terminal ? .terminal : .timeline }
+        set { section = newValue == .terminal ? .terminal : .timeline }
     }
 }
 
@@ -79,19 +100,19 @@ final class AgentWindowController: NSObject, NSWindowDelegate {
         if window == nil {
             let made = RedesignWindow.make(
                 title: "AI Agent", size: Self.size, minSize: Self.minSize,
-                content: AgentWindowView(model: model, appState: appState))
-            // Let AppKit compose the title bar, toolbar, outer edge and shadow.
-            made.styleMask.remove(.fullSizeContentView)
-            made.titleVisibility = .visible
-            made.titlebarAppearsTransparent = false
-            made.isMovableByWindowBackground = false
-            made.backgroundColor = .windowBackgroundColor
-            made.isOpaque = true
-            made.toolbarStyle = .unified
+                nativeChrome: true, content: AgentWindowView(model: model, appState: appState))
             made.delegate = self
             window = made
         }
         bringForward()
+    }
+
+    /// Reuse the single task surface, and never cover its pending approval with Settings.
+    func showSettings(appState: AppState = .shared, link: SettingsDeepLink? = nil) {
+        show(tab: .timeline, appState: appState)
+        if DesktopWorkspacePolicy.openSettings(model: model, navigation: .shared) {
+            AppNavigation.shared.inlineSettingsDeepLink = link
+        }
     }
 
     func bringForward() {
@@ -111,60 +132,48 @@ struct AgentWindowView: View {
     @ObservedObject var model: AgentWindowModel
     @ObservedObject var appState: AppState
     @ObservedObject var chatState: ChatState = .shared
-    @ObservedObject var shellState: ShellState = .shared
 
     var body: some View {
-        Group {
-            switch model.tab {
-            case .terminal:
-                TerminalPanelView(
-                    state: shellState,
-                    chat: chatState,
-                    approvalResponder: appState.approvalResponder,
-                    executionMode: appState.executionMode,
-                    sessionId: appState.activeSessionId,
-                    onOpenShellRules: { AppNavigation.shared.openSettingsWindow(.pane(.withoutAsking)) })
-            case .timeline:
-                DesktopTaskSurface(surface: .workspace, appState: appState)
-            }
-        }
-        .frame(minWidth: AgentWindowController.minSize.width, minHeight: AgentWindowController.minSize.height)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .environment(\.nativeWorkspace, true)
-        .background {
-            // Timeline owns this driver through MainPanelView. Keep recording while
-            // Terminal is selected as well, even though the panel task view is absent.
-            if model.tab == .terminal {
-                TimelineRecorderDriver(appState: appState, chatState: chatState,
-                                       connectionState: .shared, recorder: .shared)
-            }
-        }
-        .toolbar {
-            ToolbarItem(placement: .navigation) {
-                Picker("Workspace", selection: $model.tab) {
-                    Text("Timeline").tag(TerminalWindowTab.timeline)
-                    Text("Terminal").tag(TerminalWindowTab.terminal)
+        DesktopWorkspaceView(model: model, appState: appState)
+            .frame(minWidth: AgentWindowController.minSize.width,
+                   minHeight: AgentWindowController.minSize.height)
+            .background(Color(nsColor: .windowBackgroundColor))
+            .environment(\.nativeWorkspace, true)
+            .background {
+                if model.section != .timeline {
+                    TimelineRecorderDriver(appState: appState, chatState: chatState,
+                                           connectionState: .shared, recorder: .shared)
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 200)
-                .disabled(DesktopTaskPresentation.hasPendingApproval)
-                .help(DesktopTaskPresentation.hasPendingApproval ? "Answer the visible decision first" : "Workspace view")
             }
-            ToolbarItem(placement: .primaryAction) {
-                Button("Compact Panel", systemImage: "rectangle.compress.vertical") {
-                    FloatingPanelController.shared.show()
+            .onChange(of: DesktopTaskPresentation.hasPendingApproval) { _, pending in
+                if pending { PlanReviewWindowController.shared.revealPendingDecision() }
+            }
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Task Details", systemImage: "sidebar.trailing") {
+                        model.showsInspector.toggle()
+                    }
+                    .disabled(DesktopTaskPresentation.hasPendingApproval)
+                    .keyboardShortcut("i", modifiers: [.command, .option])
+                    .help("Show context and connection details")
                 }
-                .disabled(DesktopTaskPresentation.hasPendingApproval)
-                .help("Answer a pending decision before changing surfaces")
-            }
-            ToolbarItem(placement: .primaryAction) {
-                if chatState.status.isBusy || appState.isSendingPrompt {
-                    Button("Stop", systemImage: "stop.fill") {
-                        Task { @MainActor in await appState.cancel() }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Compact Panel", systemImage: "rectangle.compress.vertical") {
+                        FloatingPanelController.shared.show()
+                    }
+                    .disabled(DesktopTaskPresentation.hasPendingApproval)
+                    .help(DesktopTaskPresentation.hasPendingApproval
+                        ? "Answer the visible decision first" : "Continue in the compact panel")
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    if chatState.status.isBusy || appState.isSendingPrompt {
+                        Button("Stop", systemImage: "stop.fill") {
+                            Task { @MainActor in await appState.cancel() }
+                        }
+                        .help("Stop the current task")
                     }
                 }
             }
-        }
     }
 }
 
@@ -182,6 +191,10 @@ final class PlanReviewWindowController: NSObject, NSWindowDelegate {
     private weak var shownModel: PlanReviewModel?
 
     func show(_ model: PlanReviewModel) {
+        guard !DesktopTaskPresentation.hasPendingApproval else {
+            revealTaskSurface()
+            return
+        }
         if window == nil || shownModel !== model {
             window?.delegate = nil
             window?.close()
@@ -195,6 +208,21 @@ final class PlanReviewWindowController: NSObject, NSWindowDelegate {
             shownModel = model
         }
         if let window { RedesignWindow.bringForward(window) }
+    }
+
+    /// A live decision belongs to the shared task surface, never the detail window.
+    func revealPendingDecision() {
+        guard window?.isVisible == true else { return }
+        window?.orderOut(nil)
+        revealTaskSurface()
+    }
+
+    private func revealTaskSurface() {
+        if DesktopTaskPresentation.shared.surface == .workspace {
+            AgentWindowController.shared.bringForward()
+        } else {
+            FloatingPanelController.shared.show()
+        }
     }
 
     func close() {

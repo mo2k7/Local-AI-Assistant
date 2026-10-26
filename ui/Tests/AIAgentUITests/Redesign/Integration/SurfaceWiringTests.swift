@@ -170,9 +170,13 @@ struct SurfaceWiringTests {
 
     // MARK: Settings (T11)
 
-    @Test func theSettingsSceneHostsSettingsOneAAndTheOldTabsAreGone() throws {
+    @Test func settingsUsesTheInlineHostAndTheOldTabsAreGone() throws {
         let app = try IntegrationSource.read("App/AIAgentUIApp.swift")
-        #expect(app.contains("SettingsSceneView(appState: appState)"))
+        #expect(app.range(of: #"(?m)^\s*Settings\s*\{"#, options: .regularExpression) == nil)
+        #expect(!app.contains("struct SettingsSceneView"))
+        let panel = try IntegrationSource.read("Views/MainPanelView.swift")
+        #expect(panel.contains("InlineSettingsView("))
+        #expect(panel.contains("deepLink: $navigation.inlineSettingsDeepLink"))
         for old in ["struct SettingsView", "struct GeneralSettingsView", "struct ConnectionSettingsView",
                     "struct AppearanceSettingsView", "private enum LaunchAtLoginController"] {
             #expect(!app.contains(old), "\(old)")
@@ -180,10 +184,10 @@ struct SurfaceWiringTests {
         let general = try IntegrationSource.read("Views/Settings/GeneralSettingsPane.swift")
         #expect(!general.contains("enum LoginItemSetting"))
         #expect(general.contains("LaunchAtLoginController.setEnabled(enabled)"))
-        // Setup reads the same permission store the Settings window does.
+        // Setup still uses the live permissions store.
         let delegate = try IntegrationSource.read("App/AppDelegate.swift")
         #expect(delegate.contains("model: .live(appState: appState, folders: AppSettingsStores.shared.permissions)"))
-        #expect(app.contains("permissions: stores.permissions"))
+        #expect(app.contains("LivePermissionBackend(shell: appState.shellAllowListService)"))
     }
 
     // MARK: Stubs

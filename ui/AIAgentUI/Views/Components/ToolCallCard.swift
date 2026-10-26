@@ -149,6 +149,7 @@ struct ToolCallLifecycleIcon: View {
     let status: ToolCallStatus
     var size: CGFloat = 16
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isSpinning = false
     @State private var isPulsing = false
     @State private var isSuccessScaled = false
@@ -163,6 +164,9 @@ struct ToolCallLifecycleIcon: View {
                     .frame(width: size + 8, height: size + 8)
                     .scaleEffect(isPulsing ? 1.15 : 0.82)
                     .opacity(isPulsing ? 0.2 : 0.6)
+                    .animation(reduceMotion ? nil
+                        : .easeInOut(duration: 0.9).repeatForever(autoreverses: true),
+                        value: isPulsing)
 
                 Image(systemName: "clock.fill")
                     .font(.system(size: size, weight: .semibold))
@@ -173,6 +177,9 @@ struct ToolCallLifecycleIcon: View {
                     .font(.system(size: size, weight: .semibold))
                     .foregroundColor(.statusToolCall)
                     .rotationEffect(.degrees(isSpinning ? 360 : 0))
+                    .animation(reduceMotion ? nil
+                        : .linear(duration: 1.1).repeatForever(autoreverses: false),
+                        value: isSpinning)
 
             case .success:
                 Image(systemName: "checkmark.circle.fill")
@@ -180,12 +187,17 @@ struct ToolCallLifecycleIcon: View {
                     .foregroundColor(.statusComplete)
                     .scaleEffect(isSuccessScaled ? 1.0 : 0.7)
                     .opacity(isSuccessScaled ? 1 : 0.7)
+                    .animation(reduceMotion ? nil : .spring(duration: 0.36, bounce: 0.28),
+                               value: isSuccessScaled)
 
             case .failed:
                 Image(systemName: "xmark.octagon.fill")
                     .font(.system(size: size + 1, weight: .semibold))
                     .foregroundColor(.statusError)
                     .offset(x: failureOffset)
+                    .animation(reduceMotion ? nil
+                        : .easeInOut(duration: 0.07).repeatCount(5, autoreverses: true),
+                        value: failureOffset)
             }
         }
         .frame(width: size + 12, height: size + 12)
@@ -195,39 +207,34 @@ struct ToolCallLifecycleIcon: View {
         .onChange(of: status) { _, newStatus in
             applyAnimation(for: newStatus)
         }
+        .onChange(of: reduceMotion) { _, _ in applyAnimation(for: status) }
+        .onDisappear {
+            isSpinning = false
+            isPulsing = false
+        }
     }
 
     private func applyAnimation(for status: ToolCallStatus) {
         switch status {
         case .pending:
-            isPulsing = false
-            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-                isPulsing = true
-            }
+            isPulsing = !reduceMotion
             isSpinning = false
             isSuccessScaled = false
             failureOffset = 0
         case .executing:
-            isSpinning = false
-            withAnimation(.linear(duration: 1.1).repeatForever(autoreverses: false)) {
-                isSpinning = true
-            }
+            isSpinning = !reduceMotion
             isPulsing = false
             isSuccessScaled = false
             failureOffset = 0
         case .success:
             isSuccessScaled = false
-            withAnimation(.spring(duration: 0.36, bounce: 0.28)) {
-                isSuccessScaled = true
-            }
+            isSuccessScaled = true
             isSpinning = false
             isPulsing = false
             failureOffset = 0
         case .failed:
             failureOffset = -3
-            withAnimation(.easeInOut(duration: 0.07).repeatCount(5, autoreverses: true)) {
-                failureOffset = 3
-            }
+            failureOffset = reduceMotion ? 0 : 3
             isSpinning = false
             isPulsing = false
             isSuccessScaled = false

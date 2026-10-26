@@ -115,44 +115,24 @@ struct AIAgentUIApp: App {
     // MARK: - Body
     
     var body: some Scene {
-        // Settings 1a (T11) in its own window. The floating panel is the main surface; its
-        // gear opens the same panes in an overlay (`InlineSettingsView`).
-        Settings {
-            SettingsSceneView(appState: appState)
-        }
-        
-        // Menu bar extra (optional - for status icon)
         MenuBarExtra("AI Agent", systemImage: "brain") {
             MenuBarView()
                 .environmentObject(appState)
         }
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") {
+                    AgentWindowController.shared.showSettings(appState: appState)
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
+        }
     }
 }
 
-// MARK: - Settings window
+// MARK: - Shared settings models
 
-/// The `Settings {}` scene's content (T11 Q1): the 1a window over the app's shared
-/// `PermissionStore`, the same store first-run setup reads (T13 wiring table). It is what
-/// `SettingsRootView` builds, with the store shared. Every control of the old tabbed
-/// `SettingsView` lives in its panes (handoff/status/T11.md).
-struct SettingsSceneView: View {
-    @ObservedObject var appState: AppState
-    @ObservedObject var navigation: AppNavigation = .shared
-    let stores: AppSettingsStores = .shared
-
-    var body: some View {
-        SettingsWindowView(
-            appState: appState,
-            permissions: stores.permissions,
-            toolModel: stores.toolModel,
-            capabilities: .live,
-            deepLink: $navigation.settingsWindowDeepLink
-        )
-        .frame(minWidth: 720, idealWidth: 980, minHeight: 500, idealHeight: 660)
-    }
-}
-
-/// The permission view model the Settings window and first-run setup share. A view model over
+/// The permission view model shared by settings consumers and first-run setup. A view model over
 /// backend IPC (C4): it keeps nothing of its own.
 @MainActor
 final class AppSettingsStores {

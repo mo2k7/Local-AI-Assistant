@@ -30,6 +30,7 @@ struct MainPanelView: View {
     // MARK: - State
     
     @ObservedObject var appState: AppState
+    var presentation: DesktopTaskLayout.Presentation = .compactPanel
     @ObservedObject var chatState: ChatState = .shared
     @ObservedObject var themeState: UIThemeState = .shared
     @ObservedObject var connectionState: ConnectionState = .shared
@@ -121,14 +122,7 @@ struct MainPanelView: View {
             }
             .motionAnimation(Motion.rise, value: isContextPopoverOpen)
             #if os(macOS)
-            .frame(
-                minWidth: Theme.Size.panelMinWidth,
-                idealWidth: Theme.Size.panelIdealWidth,
-                maxWidth: .infinity,
-                minHeight: Theme.Size.panelMinHeight,
-                idealHeight: Theme.Size.panelIdealHeight,
-                maxHeight: .infinity
-            )
+            .modifier(DesktopTaskLayout(presentation: presentation))
             .background(Color(nsColor: .windowBackgroundColor))
             .overlay(
                 RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous)
@@ -235,6 +229,7 @@ struct MainPanelView: View {
         #if os(macOS)
         .onChange(of: hasPendingDecision, initial: true) { _, pending in
             guard pending else { return }
+            PlanReviewWindowController.shared.revealPendingDecision()
             navigation.palette.close()
             navigation.isInlineSettingsPresented = false
             navigation.isLogPresented = false

@@ -157,10 +157,14 @@ struct ApprovalWiringTests {
         // The host passes it to the card; the card's row is the only key binding.
         let host = try IntegrationSource.read("Views/Approval/ApprovalCardView.swift")
         #expect(host.contains("ApprovalCardView(model: model, style: style, escapeTriggersDeny: escapeTriggersDeny,"))
-        // The full window shows one tab at a time, so it never holds the timeline's and the
-        // terminal's card together.
+        // The full window hosts one shared workspace. Its destination switch never
+        // instantiates Timeline and Terminal together.
         let window = try IntegrationSource.read("Window/RedesignWindowControllers.swift")
-        #expect(window.contains("switch model.tab {"))
+        #expect(window.contains("DesktopWorkspaceView(model: model, appState: appState)"))
+        let workspace = try IntegrationSource.read("Window/DesktopWorkspaceView.swift")
+        #expect(workspace.contains("switch model.section {"))
+        #expect(workspace.contains("DesktopTaskSurface(surface: .workspace, appState: appState)"))
+        #expect(workspace.contains("case .terminal:"))
     }
 
     @Test func aPromptStaysUpWhileAnotherSurfaceStillShowsTheCard() {

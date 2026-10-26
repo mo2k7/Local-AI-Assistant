@@ -506,12 +506,15 @@ class PromptOrchestrator:
     ) -> tuple[list[types.Part], str]:
         """Run parallel-safe calls together; one function response per call, in order."""
 
+        # Scheduler children must retain the exact parent prompt's delivery authority.
+        # The bound sender rechecks ownership/cancellation after durable preparation.
+        send_card = self._ipc_bridge.bind_request_sender(
+            client=client, request_id=request_id, require_in_flight=True,
+        ) if show_tool_call_card else None
+
         async def _card(payload: Any) -> None:
-            if show_tool_call_card:
-                await self._ipc_bridge.send_request_message(
-                    client=client, request_id=request_id, payload=payload.to_bytes(),
-                    require_in_flight=True,
-                )
+            if send_card is not None:
+                await send_card(payload.to_bytes())
 
         async def run_one(call: Any) -> tuple[dict[str, Any], str]:
             try:
@@ -571,6 +574,14 @@ class PromptOrchestrator:
         return types.Content(role="model", parts=[
             types.Part.from_function_call(name=call.name, args=call.arguments) for call in calls
         ])
+
+    @staticmethod
+    def _unanswered_tool_parts(response: Any, calls: list[Any]) -> list[types.Part]:
+        """Balance a replayed model turn without executing its additional calls."""
+        replayed = isinstance(response, dict) and isinstance(
+            response.get("model_content"), types.Content)
+        return [types.Part.from_function_response(name=name, response=payload)
+                for name, payload in unanswered_payloads(calls[1:] if replayed else [])]
 
     @staticmethod
     def _model_content_for_tool_call(response: Any, tool_call: Any) -> types.Content:
@@ -1799,7 +1810,8 @@ class PromptOrchestrator:
                                         "ok": False,
                                         "output": {"error": validation_error_text},
                                     },
-                                )
+                                ),
+                                *self._unanswered_tool_parts(response, all_tool_calls),
                             ],
                         )
                     )
@@ -1828,7 +1840,8 @@ class PromptOrchestrator:
                                 types.Part.from_function_response(
                                     name=tool_call.name,
                                     response=_permission,
-                                )
+                                ),
+                                *self._unanswered_tool_parts(response, all_tool_calls),
                             ],
                         )
                     )
@@ -1860,7 +1873,8 @@ class PromptOrchestrator:
                                             "Call `files` with action=propose now, using "
                                             "what you have found."
                                         )}},
-                                    )
+                                    ),
+                                    *self._unanswered_tool_parts(response, all_tool_calls),
                                 ],
                             )
                         )
@@ -2033,7 +2047,8 @@ class PromptOrchestrator:
                                             "output": _cu_refusal_text,
                                             "actions_executed": 0,
                                         },
-                                    )
+                                    ),
+                                    *self._unanswered_tool_parts(response, all_tool_calls),
                                 ],
                             )
                         )
@@ -2210,7 +2225,10 @@ class PromptOrchestrator:
                             )
                         )
                     conversation_history.append(
-                        types.Content(role="user", parts=_parts)
+                        types.Content(
+                            role="user",
+                            parts=[*_parts, *self._unanswered_tool_parts(response, all_tool_calls)],
+                        )
                     )
 
                     # Send tool card to frontend
@@ -2305,7 +2323,8 @@ class PromptOrchestrator:
                             parts=[
                                 types.Part.from_function_response(
                                     name=tool_call.name, response=_shell_execution,
-                                )
+                                ),
+                                *self._unanswered_tool_parts(response, all_tool_calls),
                             ],
                         )
                     )
@@ -2434,7 +2453,8 @@ class PromptOrchestrator:
                                 types.Part.from_function_response(
                                     name=tool_call.name,
                                     response=_cu_execution,
-                                )
+                                ),
+                                *self._unanswered_tool_parts(response, all_tool_calls),
                             ],
                         )
                     )
@@ -2542,7 +2562,8 @@ class PromptOrchestrator:
                                         "ok": bool(note_execution.get("ok")),
                                         "output": note_execution.get("output"),
                                     },
-                                )
+                                ),
+                                *self._unanswered_tool_parts(response, all_tool_calls),
                             ],
                         )
                     )
@@ -2851,13 +2872,7 @@ class PromptOrchestrator:
                 )
                 # When the original model turn is replayed it holds every call it made;
                 # answer the ones that weren't run so call and response counts match.
-                _replayed = isinstance(response, dict) and isinstance(
-                    response.get("model_content"), types.Content)
-                unanswered = [
-                    types.Part.from_function_response(name=name, response=payload)
-                    for name, payload in unanswered_payloads(
-                        all_tool_calls[1:] if _replayed else [])
-                ]
+                unanswered = self._unanswered_tool_parts(response, all_tool_calls)
                 conversation_history.append(
                     types.Content(role="user", parts=[function_response, *unanswered])
                 )

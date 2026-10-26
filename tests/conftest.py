@@ -108,8 +108,31 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
+@pytest.fixture(scope="session")
+def isolated_webkit_program(tmp_path_factory):
+    """Discover/copy program code before per-test HOME changes; never launch here."""
+    from playwright.sync_api import sync_playwright
+    from tests.browser_runtime import copy_webkit_program
+
+    with sync_playwright() as driver:
+        installed = Path(driver.webkit.executable_path)
+    copied = None
+    if installed.name == "pw_run.sh" and installed.is_file():
+        base = tmp_path_factory.mktemp("webkit-program")
+        copied = copy_webkit_program(installed, base / installed.parent.name)
+
+    def executable_copy(executable: str) -> str:
+        path = Path(executable)
+        if (copied is not None and path.name == installed.name
+                and path.parent.name == installed.parent.name):
+            return str(copied)
+        return executable  # preserve genuine missing-install/fake-launch errors
+    return executable_copy
+
+
 @pytest.fixture(autouse=True)
-def isolate_writable_state(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> Path:
+def isolate_writable_state(monkeypatch: pytest.MonkeyPatch, tmp_path_factory,
+                           isolated_webkit_program) -> Path:
     """Block .env loading and point every writable store at a throwaway dir.
 
     Uses ``tmp_path_factory`` rather than ``tmp_path`` so the isolation dirs do
@@ -135,31 +158,29 @@ def isolate_writable_state(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) ->
     native_home.mkdir()
     # Direct Config(...) uses dataclass factories rather than Config.from_env.
     # Environment-only store overrides therefore do not isolate its defaults.
-    # Resolve Python home defaults into the same disposable native home before
-    # any test constructs config, so startup tests cannot inspect owner state.
-    inherited_home = os.environ.get("HOME")
-    original_python_home = Path.home
-
-    def isolated_python_home(_cls) -> Path:
-        # Tests that explicitly replace HOME still exercise their synthetic
-        # path-policy cases; ordinary startup defaults use the disposable home.
-        if os.environ.get("HOME") != inherited_home:
-            return original_python_home()
-        return native_home
-
-    monkeypatch.setattr(Path, "home", classmethod(isolated_python_home))
+    # Use a real temporary HOME so Python defaults, subprocesses and native
+    # frameworks agree. Tests can still replace HOME with their synthetic paths.
+    monkeypatch.setenv("HOME", str(native_home))
     monkeypatch.setenv("CFFIXED_USER_HOME", str(native_home))
     monkeypatch.setenv("__CFPREFERENCES_AVOID_DAEMON", "1")
     owner_home = pwd.getpwuid(os.getuid()).pw_dir
-    # realpath of the allowed interpreter needs metadata for its ancestors,
-    # but no directory listing or file contents outside the worktree.
-    ancestors = " ".join(f"(literal {json.dumps(str(p))})" for p in REPO_ROOT.parents)
+    # Worktrees may reuse the interpreter installed in a different checkout.
+    # Allow that exact environment's code read-only, never its parent checkout
+    # or owner data. Resolving its executable also needs ancestor metadata.
+    code_roots = {REPO_ROOT, Path(sys.prefix), Path(sys.prefix).resolve()}
+    metadata_roots = {parent for root in code_roots for parent in root.parents}
+    ancestors = " ".join(
+        f"(literal {json.dumps(str(p))})" for p in sorted(metadata_roots)
+    )
+    code_reads = "".join(
+        f'(allow file-read* (subpath {json.dumps(str(root))}))'
+        for root in sorted(code_roots)
+    )
     native_home_guard = (
         f'(deny file* (subpath {json.dumps(owner_home)}))'
-        f'(allow file-read* (subpath {json.dumps(str(REPO_ROOT))}))'
         f'(allow file-read-metadata {ancestors})'
         '(deny mach-lookup (global-name "com.apple.securityd"))'
-    )
+    ) + code_reads
     monkeypatch.setattr(
         file_process, "_NO_NETWORK_PROFILE",
         '(version 1)(allow default)(deny network*)' + native_home_guard,
@@ -167,7 +188,7 @@ def isolate_writable_state(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) ->
     original_browser_launcher = browser_render._sandbox_launcher
 
     def isolated_browser_launcher(directory: Path, executable: str, port: int) -> Path:
-        launcher = original_browser_launcher(directory, executable, port)
+        launcher = original_browser_launcher(directory, isolated_webkit_program(executable), port)
         profile = directory / "network.sb"
         # Keep the real proxy-only network sandbox and add test-only native home
         # containment before any browser process can start, even on regression.

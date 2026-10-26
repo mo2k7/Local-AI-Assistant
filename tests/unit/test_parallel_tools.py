@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 import time
 from typing import Any
+
+import pytest
 
 from agent_host.contracts.types.agent_environment import ClaimKind, ToolKind
 from agent_host.contracts.types.errors import ValidationFailedError
@@ -75,6 +78,11 @@ class _Bridge:
     async def send_request_message(self, *, payload: bytes, **_kw: Any) -> None:
         self.cards.append(payload.decode())
 
+    def bind_request_sender(self, **kwargs: Any) -> Any:
+        async def send(payload: bytes) -> None:
+            await self.send_request_message(payload=payload, **kwargs)
+        return send
+
 
 class _Validator:
     def validate_tool_call(self, name: str, args: dict[str, Any]) -> None:
@@ -139,6 +147,55 @@ def test_batch_model_turn_matches_the_responses() -> None:
     original = rebuilt.model_copy()
     assert PromptOrchestrator._model_content_for_tool_calls(
         {"model_content": original}, calls) is original
+
+
+@pytest.mark.parametrize("authority", ["active", "cancelled", "unregistered", "cancel_during"])
+def test_parallel_cards_use_real_parent_request_authority(authority: str) -> None:
+    from agent_host.core.services.ipc_bridge import IPCBridge
+
+    async def scenario() -> None:
+        cards: list[dict[str, Any]] = []
+        cancelled = {"r1"} if authority == "cancelled" else set()
+        active = {} if authority == "unregistered" else {"r1": asyncio.current_task()}
+
+        class Client:
+            address = "parallel-test"
+            async def send(self, payload: bytes) -> None:
+                cards.append(json.loads(payload))
+
+        orch, _ = _orchestrator(lambda name, args: {
+            "tool": name, "ok": True, "output": {"url": args["url"]}})
+        bridge = IPCBridge(server=None, active_tasks=active, cancelled_requests=cancelled)
+        orch._ipc_bridge = bridge
+        arrived = 0
+        ready = asyncio.Event()
+
+        async def execute_after_admission(*, func: Any, args: tuple[Any, ...], **_kw: Any) -> Any:
+            nonlocal arrived
+            arrived += 1
+            if arrived == 2:
+                if authority == "cancel_during":
+                    cancelled.add("r1")
+                ready.set()
+            await ready.wait()
+            return func(*args)
+
+        orch._run_blocking = execute_after_admission
+        parser = ToolCallParser()
+        calls = [parser.parse_response({"function_call": {"name": "browse_web", "args": {
+            "action": "fetch", "url": f"https://h{i}.example/"}}}) for i in range(2)]
+        try:
+            parts, _ = await orch._run_parallel_batch(
+                calls, client=Client(), request_id="r1", method="prompt", show_tool_call_card=True)
+            assert len(parts) == 2
+            statuses = [card["tool"]["status"] for card in cards]
+            assert statuses.count("executing") == (2 if authority in {"active", "cancel_during"} else 0)
+            assert statuses.count("success") == (2 if authority == "active" else 0)
+        finally:
+            await bridge.release_request_state("r1")
+            bridge._storage_workers.close()
+
+    asyncio.run(scenario())
 
 
 def test_batch_isolates_validation_failures_and_crashes() -> None:

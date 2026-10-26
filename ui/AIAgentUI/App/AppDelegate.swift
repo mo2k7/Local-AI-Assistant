@@ -130,7 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 AgentWindowController.shared.show(tab: .timeline, appState: self.appState)
             },
             onOpenSettings: { link in
-                AppNavigation.shared.openSettingsWindow(link)
+                AgentWindowController.shared.showSettings(link: link)
             }
         )
     }
@@ -571,16 +571,9 @@ extension AppDelegate {
     }
     
     @objc func showPreferences() {
-        // First activate the app to ensure windows can open properly
-        // This is especially important when running as a background agent (.accessory)
-        NSApp.activate(ignoringOtherApps: true)
-
-        // Open the settings scene (Settings 1a) on the next run-loop turn.
-        DispatchQueue.main.async {
-            AppNavigation.shared.openSettingsWindow()
-        }
+        AgentWindowController.shared.showSettings(appState: appState)
     }
-    
+
     @objc func showPermissions() {
         // Set the flag to show the permissions modal
         permissionsManager.showPermissionsModal = true

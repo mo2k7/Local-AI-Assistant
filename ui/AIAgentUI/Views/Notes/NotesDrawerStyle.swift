@@ -167,9 +167,15 @@ struct NotesFlowLayout: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = proposal.width ?? .infinity
         let lines = lines(for: subviews, width: width)
-        let usedWidth = lines.map { line in
-            line.map(\.size.width).reduce(0, +) + spacing * CGFloat(max(0, line.count - 1))
-        }.max() ?? 0
+        // Keep the arithmetic concrete: the nested key-path/map/reduce expression
+        // exceeds the stable compiler's inference budget on the full app target.
+        let lineWidths: [CGFloat] = lines.map { line -> CGFloat in
+            let itemWidths: [CGFloat] = line.map { item in item.size.width }
+            let itemWidth = itemWidths.reduce(CGFloat.zero, +)
+            let gapWidth = spacing * CGFloat(max(0, line.count - 1))
+            return itemWidth + gapWidth
+        }
+        let usedWidth: CGFloat = lineWidths.max() ?? 0
         return CGSize(width: proposal.width ?? usedWidth, height: visibleHeight(lines))
     }
 

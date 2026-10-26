@@ -538,6 +538,10 @@ async def run_server(
         audit_record=record_approval_audit,
     )
 
+    if advertise_feature := getattr(server, "advertise_feature", None):
+        advertise_feature("system.approval_events")
+        advertise_feature("result.usage")
+
     from agent_host.adapters.runtime.resource_sampler import MacResourceSampler
 
     orchestrator = PromptOrchestrator(
@@ -757,6 +761,8 @@ async def run_server(
             features=[
                 "auth.hello",
                 "shell.install_protection.v1",
+                "system.approval_events",
+                "result.usage",
                 "device.register",
                 "prompt",
                 "prompt.execution_mode",
@@ -1010,16 +1016,22 @@ async def run_server(
             await asyncio.gather(*active_prompt_tasks.values(), return_exceptions=True)
         await reload_manager.stop()
         await server.stop()
-        if audit_logger:
-            try:
-                audit_logger.log_event(
-                    EventType.SHUTDOWN,
-                    {
-                        "mode": "ipc_server",
-                    },
-                )
-            except AuditLogError as e:
-                logger.warning("Failed to write audit shutdown event: %s", e)
+        try:
+            # Disconnect/finished callbacks can still own durable lifecycle work.
+            # Drain that work before refusing new submissions on the isolated lanes.
+            await runtime.wait_lifecycle_cleanup()
+            if audit_logger:
+                try:
+                    await runtime.run_blocking_with_timeout(
+                        label="db.audit.shutdown", timeout_seconds=db_timeout_seconds,
+                        func=audit_logger.log_event,
+                        args=(EventType.SHUTDOWN, {"mode": "ipc_server"}),
+                        request_id="shutdown", method="shutdown",
+                    )
+                except (AuditLogError, RuntimeServices.RequestTimeoutError):
+                    logger.warning("Failed to persist the audit shutdown event")
+        finally:
+            runtime.close_workers()
         print_info("IPC Server stopped")
     
     return EXIT_SUCCESS

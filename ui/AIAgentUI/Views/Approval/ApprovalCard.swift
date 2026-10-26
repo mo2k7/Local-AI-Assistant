@@ -90,7 +90,7 @@ enum ApprovalCardCopy {
     static let timeoutNote = "You didn’t answer in time, so it was denied. Nothing ran."
     // Decision: Always Allow rules live in Settings › Without Asking (CLAUDE.md Redesign rule 4).
     static let editInSettings = "Edit in Settings › Without Asking"
-    // STUB(T05): feature advertisement awaits verified bridge deadline ownership — BACKEND.md R1.
+    // Older backends keep the honest fallback; capable hosts supply their deadline.
     static let noDeadline = "Denies itself if you don’t answer"
 
     static func alwaysNote(viaOwnerAuth: Bool) -> String {

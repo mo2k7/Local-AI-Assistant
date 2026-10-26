@@ -1173,7 +1173,8 @@ enum BackendError: Error, LocalizedError, Sendable {
         case .launchFailed(let reason):
             // Already actionable (re-wrapped from a state failure): keep the
             // reason first — the startup dialog only shows the opening lines.
-            if reason.hasPrefix(Self.apiKeyRejectedHint) { return reason }
+            if reason.hasPrefix(Self.auditIntegrityHint)
+                || reason.hasPrefix(Self.apiKeyRejectedHint) { return reason }
             return "Failed to start backend: \(reason)"
         case .socketTimeout(let details):
             return Self.compose(headline: "Backend server did not start in time", details: details)
@@ -1185,10 +1186,17 @@ enum BackendError: Error, LocalizedError, Sendable {
     static let apiKeyRejectedHint =
         "Google rejected the Gemini API key. Open Settings to enter a working key."
 
+    static let auditIntegrityHint =
+        "Audit history could not be verified. Backend stopped; original file preserved. Recovery is required."
+
     /// Actionable reason first, then the headline, then the raw stderr tail.
     private static func compose(headline: String, details: String) -> String {
         var parts: [String] = []
-        if isAPIKeyRejection(details) { parts.append(apiKeyRejectedHint) }
+        if details.contains("Audit hash-chain mismatch at event #") {
+            parts.append(auditIntegrityHint)
+        } else if isAPIKeyRejection(details) {
+            parts.append(apiKeyRejectedHint)
+        }
         parts.append(headline)
         if !details.isEmpty { parts.append(details) }
         return parts.joined(separator: "\n\n")
