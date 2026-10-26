@@ -97,6 +97,11 @@ public final class LinuxMachine: @unchecked Sendable {
         public var readOnlyShares: Bool = true
         /// NAT networking. Used to build the guest image; lanes get no network by default.
         public var networkEnabled: Bool = false
+        /// Mount each share at its host path (same absolute paths inside the guest), else
+        /// at /mac/<tag>.
+        public var mountAtHostPaths: Bool = false
+        /// The unprivileged lane user's uid.
+        public var laneUID: Int = 1000
 
         public init(kernel: URL, initialRamdisk: URL) {
             self.kernel = kernel
@@ -108,6 +113,7 @@ public final class LinuxMachine: @unchecked Sendable {
     private var vm: VZVirtualMachine?
     private var lanes: [LaneChannel] = []
     private let queue = DispatchQueue(label: "agentvm.machine")
+    private let pool = LanePool()
     public private(set) var bootSeconds: Double = 0
 
     public init(_ configuration: Configuration) {
@@ -183,9 +189,10 @@ public final class LinuxMachine: @unchecked Sendable {
         let nonce = LaneProtocol.newNonce()
         _ = try await lanes[0].exchange(
             LaneProtocol.bootstrap(lanes: lanes.count, nonce: nonce,
-                                   shares: configuration.sharedFolders.keys.sorted(),
+                                   shares: mountPoints(),
                                    readOnlyShares: configuration.readOnlyShares,
-                                   network: configuration.networkEnabled),
+                                   network: configuration.networkEnabled,
+                                   laneUID: configuration.laneUID),
             nonce: nonce,
             timeout: max(1, timeout - Date().timeIntervalSince(started)))
         for index in 1..<lanes.count {
@@ -195,7 +202,24 @@ public final class LinuxMachine: @unchecked Sendable {
             }
             guard ready else { throw AgentVMError.timedOut(lane: index, seconds: timeout) }
         }
+        await pool.reset(count: lanes.count)
         bootSeconds = Date().timeIntervalSince(started)
+    }
+
+    func mountPoints() -> [String: String] {
+        Dictionary(uniqueKeysWithValues: configuration.sharedFolders.map { tag, url in
+            (tag, configuration.mountAtHostPaths ? url.resolvingSymlinksInPath().path : "/mac/\(tag)")
+        })
+    }
+
+    /// A free lane, waiting for one if all are busy. Pair with `releaseLane`.
+    public func acquireLane() async -> Int { await pool.acquire() }
+    public func releaseLane(_ lane: Int) async { await pool.release(lane) }
+
+    /// Ctrl-C to the lane's foreground command (owner Stop, or a timed-out command).
+    public func interrupt(lane: Int) {
+        guard lanes.indices.contains(lane) else { return }
+        lanes[lane].toGuest.fileHandleForWriting.write(Data([0x03]))
     }
 
     /// Runs `command` in `lane` (root inside the guest, isolated namespaces by default).
@@ -212,6 +236,7 @@ public final class LinuxMachine: @unchecked Sendable {
             return CommandResult(exitCode: code, output: output,
                                  seconds: Date().timeIntervalSince(started))
         } catch AgentVMError.timedOut(_, _, let tail) {
+            interrupt(lane: lane)  // free the lane for the next command
             throw AgentVMError.timedOut(lane: lane, seconds: timeout, tail: tail)
         }
     }

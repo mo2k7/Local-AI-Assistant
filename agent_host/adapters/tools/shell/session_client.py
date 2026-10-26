@@ -350,6 +350,7 @@ class ShellSessionClient:
         git_argv: Sequence[str] = (),
         env_overrides: Mapping[str, str] | None = None,
         may_change_env: bool = True,
+        vm: bool = False,
         run_id: str | None = None,
         log_read_job_id: str | None = None,
         egress: ProxyHandle | None = None,
@@ -392,6 +393,9 @@ class ShellSessionClient:
         }
         if log_read_job_id is not None:
             payload["log_read_job_id"] = log_read_job_id
+        if vm:
+            # Agent environment: a card-free read-only run may use the agent's Linux VM.
+            payload["vm"] = True
         if egress is not None:
             session.egress[run_id] = egress
             payload["network_proxy_port"] = egress.port

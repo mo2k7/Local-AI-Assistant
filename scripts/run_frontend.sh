@@ -226,7 +226,10 @@ if SIGN_IDENTITY="$(_resolve_sign_identity)"; then
     [[ -d "${_nb}" ]] || continue
     codesign --force --sign "${SIGN_IDENTITY}" "${_nb}" >>"${LOG_FILE}" 2>&1 || _sign_ok=0
   done
+  # The agent's Linux VM needs com.apple.security.virtualization (and nothing else).
+  RUNTIME_ENTITLEMENTS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/ui/AIAgentUI/App/AIAgentRuntime.entitlements"
   if codesign --force --identifier "${SIGN_BUNDLE_ID}" --sign "${SIGN_IDENTITY}" \
+      --entitlements "${RUNTIME_ENTITLEMENTS}" \
       "${APP_BUNDLE}" >>"${LOG_FILE}" 2>&1 && [[ "${_sign_ok}" -eq 1 ]]; then
     echo "[frontend] Signed app bundle with '${SIGN_IDENTITY}' (id=${SIGN_BUNDLE_ID})"
   else

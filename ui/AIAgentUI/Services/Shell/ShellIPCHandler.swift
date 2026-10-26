@@ -694,6 +694,7 @@ struct ShellRunPayload {
         run.networkProxyPort = proxyPort
         run.gitArgv = gitArgv
         run.sharedTextRule = true      // Ruling 82a: the backend carded it under the same rule
+        run.vm = payload["vm"] as? Bool == true
         return .success(ShellRunPayload(sessionId: sessionId, allowedRoots: roots, home: home, basePath: basePath,
                                         hardDeniedWrites: hardDenied,
                                         cwd: payload["cwd"] as? String, run: run))

@@ -20,6 +20,8 @@ let package = Package(
         // Local shared package — Siri integration types + engine.  Must
         // also stay listed in project.yml for xcodegen-generated builds.
         .package(path: "AIAgentCore"),
+        // The agent's Linux VM runtime (agent environment).
+        .package(path: "../runtime/AgentVM"),
     ],
     targets: [
         // Main executable target with all UI components
@@ -27,6 +29,7 @@ let package = Package(
             name: "AIAgentApp",
             dependencies: [
                 .product(name: "AIAgentCore", package: "AIAgentCore"),
+                .product(name: "AgentVM", package: "AgentVM", condition: .when(platforms: [.macOS])),
             ],
             path: "AIAgentUI",
             exclude: [

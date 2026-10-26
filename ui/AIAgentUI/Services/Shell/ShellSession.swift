@@ -32,6 +32,9 @@ struct ShellRunRequest: Sendable {
     /// Internal log read: retain this session's pinned descriptor for the entire run.
     /// This adds no filesystem/network privilege and fails if the log expired.
     var logReadJobId: String? = nil
+    /// Wire `vm` (agent environment): the backend proved this run read-only and card-free,
+    /// so it may run in the agent's Linux VM with the granted folders mounted read-only.
+    var vm = false
 }
 
 struct ShellRunResult: Sendable, Equatable {
@@ -194,6 +197,8 @@ actor ShellSession {
     private var carriedEnv: [String: String] = [:]
     private var carriedPathExtras: [String] = []
     private var activeRunId: String?
+    /// The run currently in the agent's VM (Stop interrupts its lane).
+    private var vmRunId: String?
     private var active: (runId: String, process: ShellProcess, collector: RunCollector)?
     private var stopRequested = false
     /// S4b hook (M-1): stops for runs that haven't started yet, oldest first
@@ -334,6 +339,24 @@ actor ShellSession {
         }
         guard !r.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return refuse("The command is empty; nothing was run.")
+        }
+        // Agent environment ("safe now"): a card-free read-only run goes to the agent's Linux
+        // VM, the granted folders mounted read-only at the same paths. Its output takes the
+        // same capture and redaction as a host run. Not eligible, or no VM: the host engine.
+        if r.vm, !r.background, r.extraWritePaths.isEmpty, !r.allowNetwork, !r.allowOpen,
+           r.networkProxyPort == nil, r.envOverrides.isEmpty, r.logReadJobId == nil, r.gitArgv.isEmpty {
+            let (cwd, cwdNotice) = resolveWorkingDirectory()
+            activeRunId = r.runId
+            vmRunId = r.runId
+            stopRequested = false
+            defer { activeRunId = nil; vmRunId = nil }
+            let timeout = r.timeout.isFinite ? min(max(r.timeout, 0.1), Self.maxTimeout) : Self.maxTimeout
+            if let output = await AgentVMRunner.shared.run(runId: r.runId, command: r.command, cwd: cwd,
+                                                           allowedRoots: allowedRoots, timeout: timeout) {
+                let notice = [pendingNotice, cwdNotice].compactMap { $0 }.first
+                pendingNotice = nil
+                return vmResult(output, cwd: cwd, notice: notice, started: started, onOutput: onOutput)
+            }
         }
         activeRunId = r.runId
         stopRequested = false
@@ -485,6 +508,27 @@ actor ShellSession {
 
     /// Ruling 78h: the fixed, model-visible warning.
     static let rebaseExecWarning = "A rebase or cherry-pick is in progress with commands that will run when you continue."
+
+    /// A VM run's result: the raw output goes through a RunCollector exactly like a host
+    /// run's (Ruling 62h: one redaction pass over the raw capture, the cap applied).
+    private func vmResult(_ output: AgentVMRunner.Output, cwd: String, notice: String?, started: Date,
+                          onOutput: @escaping @Sendable (String) -> Void) -> ShellRunResult {
+        let queue = DispatchQueue(label: "com.aiagent.shell.vm-collect")
+        let collector = RunCollector(cap: outputCap, forward: onOutput, capture: false, detectPrompts: false,
+                                     queue: queue, completion: { _ in })
+        let end: RunCollector.End = output.timedOut ? .timeout : output.stopped ? .stopped : .exited
+        queue.sync {
+            collector.ingest(ArraySlice(Array(output.output.utf8)))
+            collector.finish(end)
+        }
+        return ShellRunResult(exitCode: end == .exited ? output.exitCode : nil,
+                              durationMs: Self.ms(since: started), cwd: cwd, timedOut: output.timedOut,
+                              stopped: output.stopped, refused: nil, truncatedBytes: collector.truncated,
+                              notice: notice, modelOutput: collector.modelOutput,
+                              modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes,
+                              modelOutputHasGaps: collector.modelOutputHasGaps,
+                              modelOutputOmittedBytes: collector.modelOutputOmittedBytes)
+    }
 
     /// Ruling 78h: the exec lines (redacted, at most 20) of a rebase or cherry-pick in
     /// progress in the repository `cwd` is in, for the drawer; nil when there are none. A
@@ -1022,6 +1066,11 @@ actor ShellSession {
     /// and that run never starts; one that lands after a background run's shell
     /// exited kills the job as soon as it is registered.
     func stop(runId: String) async {
+        if vmRunId == runId {
+            stopRequested = true
+            await AgentVMRunner.shared.stop(runId: runId)
+            return
+        }
         if activeRunId == runId {
             stopRequested = true
             if let active, active.runId == runId { active.process.queue.async { active.collector.finish(.stopped) } }

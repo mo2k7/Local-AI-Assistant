@@ -709,6 +709,11 @@ class ShellPlugin:
 
         # An owner-approved run has its own limit (timeout_s, up to 30 min), so it
         # doesn't count toward the prompt timeout; a card-less run does.
+        # Agent environment ("safe now"): only a card-free read-only run of Linux-portable
+        # programs may go to the agent's VM; everything else stays on the host engine.
+        vm = (decision == "auto_read_only" and not background and not plan.git_argv
+              and not plan.privileged_argv and not plan.extra_write_paths and not plan.allow_open
+              and not assessment.network and proxy is None and vm_portable(plan.executed))
         try:
             with (ctx.timeout_exempt() if carded else contextlib.nullcontext()):
                 outcome = await self._client.run(
@@ -731,6 +736,7 @@ class ShellPlugin:
                                    else {}),
                     may_change_env=not assessment.read_only,
                     egress=proxy,
+                    vm=vm,
                 )
         except asyncio.CancelledError:
             # M1 / Ruling 76f: the prompt went away mid-run (owner Stop, prompt timeout,
@@ -1171,3 +1177,38 @@ class ShellPlugin:
             "output_truncated_bytes": outcome.output_truncated_bytes,
             "git_quarantined": outcome.git_quarantined,  # Ruling 77e
         })
+
+
+# Programs that behave the same in the agent's Linux VM (GNU/busybox) as the task expects
+# for a read-only run. macOS-only tools (mdfind, defaults, plutil, open, …) and tools whose
+# flags differ between BSD and GNU (stat, date, ls -G, md5, …) stay on the host.
+VM_PORTABLE_PROGRAMS = frozenset({
+    "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "find", "sort", "uniq", "cut",
+    "tr", "diff", "cmp", "file", "du", "jq", "git", "echo", "printf", "pwd", "basename",
+    "dirname", "realpath", "nl", "tac", "rev", "comm", "join", "paste", "fold", "seq", "true",
+    "false", "test", "[", "awk", "md5sum", "sha256sum", "sha1sum", "od", "uname", "id",
+    "whoami", "which", "python3", "node",
+})
+_VM_SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", "|&"}
+
+
+def vm_portable(command: str) -> bool:
+    """True when every program the command runs is in VM_PORTABLE_PROGRAMS."""
+    import shlex
+    lexer = shlex.shlex(command.replace("\n", ";"), posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        words = list(lexer)
+    except ValueError:
+        return False
+    programs: list[str] = []
+    at_start = True
+    for word in words:
+        if word in _VM_SEPARATORS:
+            at_start = True
+        elif at_start:
+            if "=" in word.split("/", 1)[0]:
+                return False  # environment assignments: keep the host's semantics
+            programs.append(word.rsplit("/", 1)[-1])
+            at_start = False
+    return bool(programs) and all(p in VM_PORTABLE_PROGRAMS for p in programs)

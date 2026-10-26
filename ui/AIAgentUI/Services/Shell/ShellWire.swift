@@ -44,7 +44,7 @@ enum ShellWire {
     static let runFields: Set<String> = [
         "run_id", "session_id", "command", "timeout_s", "background", "extra_write_paths", "allow_network",
         "allow_open", "privileged", "privileged_argv", "env_overrides", "base_path", "allowed_roots", "home",
-        "cwd", "git_argv", "hard_denied_writes", "log_read_job_id", "network_proxy_port",
+        "cwd", "git_argv", "hard_denied_writes", "log_read_job_id", "network_proxy_port", "vm",
     ]
 
     /// Host-owned A-17 policy. A missing policy must never enable an older sandbox.

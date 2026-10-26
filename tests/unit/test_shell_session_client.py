@@ -355,9 +355,16 @@ async def test_protocol_doc_lists_exactly_the_shell_run_fields():
     task2, id2 = await start_run(client, app, session, allow_network=True, egress=proxy)
     client.handle_done(ADDR, done(id2))
     await task2
-    assert set(_table_fields("### 2.1 `shell.run`")) == set(app.events[0][1]) | set(app.events[1][1])
+    task3, id3 = await start_run(client, app, session, vm=True)
+    client.handle_done(ADDR, done(id3))
+    await task3
+    assert set(_table_fields("### 2.1 `shell.run`")) == (
+        set(app.events[0][1]) | set(app.events[1][1]) | set(app.events[2][1]))
     assert "network_proxy_port" not in app.events[0][1]
     assert "log_read_job_id" not in app.events[1][1]
+    # Agent environment: `vm` is sent only when set, so older apps see no new field.
+    assert "vm" not in app.events[0][1] and "vm" not in app.events[1][1]
+    assert app.events[2][1]["vm"] is True
 
 
 def test_protocol_doc_lists_every_shell_done_field_the_backend_reads():

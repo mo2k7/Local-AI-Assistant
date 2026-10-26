@@ -12,9 +12,13 @@ enum GuestImageBuilder {
     static func build(kernel: URL, bootInitramfs: URL, minirootfs: URL, outDir: URL) async throws {
         let fm = FileManager.default
         try fm.createDirectory(at: outDir, withIntermediateDirectories: true)
-        let staged = outDir.appendingPathComponent("minirootfs.tar.gz")
-        try? fm.removeItem(at: staged)
-        try fm.copyItem(at: minirootfs, to: staged)
+        // The guest gets a fresh, empty staging folder, never the folder holding the
+        // verified artifacts; only the packed image comes back, after checks.
+        let staging = fm.temporaryDirectory.appendingPathComponent("agentvm-build-\(UUID().uuidString)")
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false,
+                               attributes: [.posixPermissions: 0o700])
+        defer { try? fm.removeItem(at: staging) }
+        try fm.copyItem(at: minirootfs, to: staging.appendingPathComponent("minirootfs.tar.gz"))
 
         var config = LinuxMachine.Configuration(kernel: kernel, initialRamdisk: bootInitramfs)
         config.cpuCount = 4
@@ -22,10 +26,35 @@ enum GuestImageBuilder {
         config.laneCount = 1
         config.networkEnabled = true
         config.readOnlyShares = false
-        config.sharedFolders = ["build": outDir]
+        config.sharedFolders = ["build": staging]
         let machine = LinuxMachine(config)
         try await machine.start(timeout: 30)
-        defer { Task { await machine.stop() } }
+        do {
+            try await runSteps(machine)
+        } catch {
+            await machine.stop()
+            throw error
+        }
+        await machine.stop()
+        try copyOutImage(from: staging, to: outDir)
+    }
+
+    /// Copies the packed image out only if it is a single-link regular file (no symlink).
+    static func copyOutImage(from staging: URL, to outDir: URL) throws {
+        let source = staging.appendingPathComponent("agent-rootfs.cpio.gz")
+        var info = stat()
+        guard lstat(source.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_nlink == 1 else {
+            throw AgentVMError.startFailed("the built image is not a regular file")
+        }
+        let fd = open(source.path, O_RDONLY | O_NOFOLLOW)
+        guard fd >= 0 else { throw AgentVMError.startFailed("the built image could not be opened") }
+        let data = FileHandle(fileDescriptor: fd, closeOnDealloc: true).readDataToEndOfFile()
+        let destination = outDir.appendingPathComponent("agent-rootfs.cpio.gz")
+        try? FileManager.default.removeItem(at: destination)
+        try data.write(to: destination, options: .withoutOverwriting)
+    }
+
+    static func runSteps(_ machine: LinuxMachine) async throws {
 
         let steps: [(String, String, Double)] = [
             ("network", "ip -4 addr show eth0 | grep -q inet && wget -q -T 15 -O /dev/null "
