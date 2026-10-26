@@ -1,6 +1,7 @@
 """Real accurate OCR must work cold while preserving worker isolation."""
 
 import os
+import shutil
 from pathlib import Path
 import sys
 import time
@@ -29,14 +30,17 @@ def test_production_worker_preserves_explicit_native_home_without_secrets(tmp_pa
     assert not any(key.startswith("AI_AGENT_") for key in environment)
 
 
-def test_cold_accurate_ocr_and_next_worker_both_return_actual_fixture_text():
+def test_cold_accurate_ocr_and_next_worker_both_return_actual_fixture_text(tmp_path):
     native_home = Path(os.environ["CFFIXED_USER_HOME"])
     assert not (native_home / "Library").exists(), "The first worker must compile from a cold home"
-    plugin = FilesPlugin(plan_store=InMemoryPlanStore(), allowed_roots=[FIXTURE.parent])
+    # The production install deny also applies in tests; stage owner input elsewhere.
+    fixture = tmp_path / FIXTURE.name
+    shutil.copyfile(FIXTURE, fixture)
+    plugin = FilesPlugin(plan_store=InMemoryPlanStore(), allowed_roots=[tmp_path])
     timings = []
     for _ in range(2):
         started = time.monotonic()
-        result = plugin.execute({"action": "read", "path": str(FIXTURE)})
+        result = plugin.execute({"action": "read", "path": str(fixture)})
         timings.append(time.monotonic() - started)
         assert isinstance(result, Success)
         assert result.value["text"].strip() == "READER SAMPLE", (
