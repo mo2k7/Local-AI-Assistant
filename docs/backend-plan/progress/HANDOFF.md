@@ -1,35 +1,50 @@
-# Backend implementation handoff — 2026-10-26 five-minute checkpoint
+# Backend handoff — local main merge, 2026-10-26
 
-## Authoritative state
+## Current state
 
-- Worktree: `/Users/muhammadabdullah/Developer/ai-agent-backend` only.
-- Current branch: `codex/backend-p0-wp0.7-local-ipc-pairing`.
-- Current implementation HEAD: `a384884` (partial WP0.7, not shippable).
-- Integration branch: `codex/backend-plan`, verified main-sync commit `a691733`.
-- Main incorporated: `1d984a44b707af6a48952b81684efa5006b9c996`.
-- No push, merge into main, or product app launch occurred.
-- Overall P0–P8 is incomplete. Eight P0 packages are complete: WP0.1, 0.1b,
-  0.2, 0.3, 0.4, 0.5, 0.6, 0.8. WP0.7 remains partial; P1–P8 are outstanding.
-  The 62 UI stubs remain. Do not advertise pairing support or remove its stub.
-- The goal tracker still reports `paused`; continuation requests authorized this
-  work, but the tools cannot resume that tracker or install a five-minute deadline.
-  The requested five minutes were treated as a progress checkpoint, not evidence
-  that the complete backend can be implemented and verified in five minutes.
+The owner explicitly requested: "merge everything into main for now dont push".
+That supersedes the earlier prohibition on a local main merge for this snapshot.
+All current backend implementation work, including partial WP0.7 and the final
+endpoint fix, is merged into local main at **f40848b**. Its feature parent is
+**4c95026** on `codex/backend-p0-wp0.7-local-ipc-pairing`; the verified integration
+branch `codex/backend-plan` is also an ancestor. The previous main was `1d984a4`.
+This follow-up handoff is committed separately on main.
 
-## Changes preserved on the partial branch
+Nothing was pushed and no product app was launched. Existing owner changes to
+00-architecture.md, CODEX-PROMPT.md and README.md remain uncommitted, and the
+owner's new 10-phase9-access-levels-agent-home.md remains untracked, just as before.
+Their additions were preserved when restoring the temporary integration stash.
 
-- `cd28516`: merged verified integration/main sync into pairing work; retained
-  metadata-only trace privacy and paired listener/revocation behavior.
-- `b492b47`: TLS provisioning includes IPv6 loopback, works with macOS LibreSSL
-  SAN formatting, validates matching private keys, and replaces broken pairs.
-- `a384884`: reconnect fixes plus an uncomposed live-process pairing controller.
-  Controller review fixed exact enable intent, misleading audit naming, and
-  unbounded outstanding listener-start/drain work. Its real listener adapter,
-  durable restart authority and lifecycle composition do not exist yet.
+The owner's P9 amendments use A-24–A-33. To avoid an ID collision, the existing
+administrator-command policy is now **A-34**, with active references updated.
+Historical WP evidence retains the old A-24 numbering; behavior is unchanged.
+P9 is a pending owner plan, not implemented by this merge.
 
-## Verification completed
+## Completion and limitations
 
-Full main-sync verification is recorded in `MAIN-SYNC-2026-10-26.md`:
+Eight P0 packages are complete: WP0.1, WP0.1b, WP0.2, WP0.3, WP0.4, WP0.5,
+WP0.6 and WP0.8. **WP0.7 is partial. P1–P8 remain outstanding.** All 62 UI
+stubs remain; this merge does not mark the backend production-ready or expose
+an unfinished pairing feature.
+
+The partial pairing checkpoint includes per-launch secret handoff, sealed
+pairing storage, listener boundaries, metadata-only protocol traces, TLS
+provisioning repairs, reconnect generation fixes and a shared secure iPhone
+endpoint policy. Its generic live-process controller is deliberately uncomposed.
+
+Key source commits:
+
+- `cd28516`: bring verified integration/main sync into pairing branch, preserving
+  metadata-only traces, bounded parsing and credential-safe hashed identifiers.
+- `b492b47`: IPv6 TLS SANs, macOS LibreSSL compatibility and invalid cert/key repair.
+- `a384884`: reviewed uncomposed controller and authenticated reconnect preservation.
+- `4c95026`: tested secure remote endpoint policy and amendment ID reconciliation.
+- `f40848b`: owner-authorized local main merge of all current backend work.
+
+## Actual verification
+
+Full main-sync verification before the partial pairing follow-ups is documented
+in MAIN-SYNC-2026-10-26.md (all checks exited zero):
 
 ```text
 6826 passed, 8 skipped in 801.87s
@@ -39,93 +54,83 @@ Success: no issues found in 211 source files
 Debug/release Swift and Xcode builds succeeded
 ```
 
-Those results apply to the main-sync tree, not the current partial pairing WP.
-Latest focused pairing evidence under `.build/backend-evidence/`:
+Those full results describe the earlier integration tree, not this incomplete
+WP0.7 checkpoint. No final full Python/native/release/Xcode matrix was rerun for
+WP0.7 or this requested WIP merge.
+
+Latest native regression GREEN on the exact merged runtime sources (exit 0;
+.build/backend-evidence/wp0.7-native-sprint-green.log in the backend worktree):
 
 ```text
-wp0.7-trace-red.log: 3 failed, 13 deselected in 0.54s
-wp0.7-trace-green.log: 44 passed in 1.59s
-wp0.7-trace-runtime.log: 23 passed in 7.82s
-wp07-tls-san-red.txt: 2 failed in 1.11s
-wp07-tls-key-red.txt: 3 failed, 3 deselected in 1.66s
-wp07-tls-key-green.txt: 6 passed in 3.29s
-wp07-controller-intent-red.txt: 8 failed, 11 deselected in 0.62s
-wp07-controller-bound-red.txt: 2 failed, 19 deselected in 0.62s
-wp07-controller-tls-architecture-final.log: 55 passed in 5.34s
-wp07-sprint-ruff.log: All checks passed!
-wp07-sprint-mypy.log: Success: no issues found in 214 source files
+Build complete! (145.91 secs.)
+Test run with 34 tests passed after 2.511 seconds.
 ```
 
-The initial native RED reproduced both reconnect failures (31 tests, 4 issues).
-After fixes, `wp0.7-reconnect-green-ios-red.log` proved both complete reconnect
-and launcher suites passed, while new iPhone endpoint tests failed as intended:
+These tests cover complete reconnect/launcher suites and the remote endpoint
+policy, including a local plaintext server receiving no authentication message.
+The preceding RED really delivered a synthetic auth.hello to the local fixture.
+macOS tests do not compile the iOS-only connection wiring; iOS build verification
+remains outstanding. No real owner Keychain or app was used.
+
+Checks executed directly against the merged main checkout, using the backend
+Poetry environment, fake HOME and local fixtures:
 
 ```text
-Build complete! (164.38 secs.)
-Suite BackendFeatureSetTests passed after 0.242 seconds.
-Suite BackendStartupRegressionTests passed after 1.610 seconds.
-Test run with 34 tests failed after 1.919 seconds with 11 issues.
+Initial focused run: 1 failed, 175 passed in 7.86s
+Final focused run: 176 passed in 6.55s
+Ruff: All checks passed!
+Mypy: Success: no issues found in 214 source files
 ```
 
-A real local plaintext fixture received the synthetic pairing auth.hello. The
-shared iOS endpoint policy was then fixed before credential configuration,
-including saved startup, environment, Settings and reconnect paths. Mac local
-plain WebSocket behavior remains supported.
+The initial structural test failed because main retained eight empty untracked
+legacy tool directories, not because tracked sources differed. Each was checked
+to be empty, non-symlink and untracked, then moved without deleting content to:
 
-## Running verification — check first on resume
+`/Users/muhammadabdullah/Developer/ai-agent-backend/.build/backend-evidence/main-empty-tool-dirs-qmwssjkr/`
 
-Unified exec session **93446** is still running the endpoint GREEN verification
-at handoff. Log: `.build/backend-evidence/wp0.7-native-sprint-green.log`.
-It uses an isolated HOME, caches/scratch `.build/codex`, eight build jobs and
-serial tests, filtered to BackendFeatureSetTests, BackendStartupRegressionTests,
-and RemoteMacPairingTransportTests. It launches test fixtures, not the app.
-Do not claim GREEN or restart blindly: poll the existing session and read its
-actual exit status/log. No other verification remains running at handoff.
+The backup includes restore-map.json. No source/test was weakened. The same
+complete focused selection passed on rerun. Logs:
 
-Three endpoint files remain deliberately uncommitted pending that run:
+- `.build/backend-evidence/local-main-merge-focused.log`
+- `.build/backend-evidence/local-main-merge-focused-final.log`
 
-- `ui/AIAgentUI/State/AppState.swift`
-- `ui/AIAgentUI/Views/Settings/GeneralSettingsPane.swift`
-- `ui/Tests/AIAgentUITests/IPCTests/SocketManagerTests.swift`
+Earlier test-first trace/controller/TLS evidence remains in WP0.7.md and ignored
+.build/backend-evidence logs. The controller's 21 tests include exact owner intent,
+audit ordering, cancellation, serialized delayed disk writes and bounded start/drain
+work. A separate read-only review found no further concrete controller blocker in
+its narrow inspection; that does not validate the missing real listener adapter.
 
-All worker source changes are frozen. No credential-storage changes were made.
+Git ancestry checks proved both backend branches are included in main. A source
+diff proved main and the tested feature branch have identical agent_host, ui,
+tests, schemas, scripts and dependency files. Owner document edits are preserved.
+All verification processes have completed.
 
-## Required next work
+## Resume requirements
 
-1. Collect endpoint GREEN output; fix any actual failure tests-first and record
-   evidence in WP0.7.md. macOS policy tests do not compile the iOS-only wiring;
-   build the iOS scheme with isolated HOME and separate derived data, no launch.
-2. Replace iOS UserDefaults pairing credentials with a versioned atomic
-   endpoint+token device-only Keychain record, using injected fakes for tests.
-   Verify saved readback before removing legacy plaintext, fail closed on store
-   errors, preserve the previous valid record on update failure, and clear
-   reconnect authority on disconnect. Never use production Keychain in tests.
-3. Fix certificate identity: current Tailscale delegate anchors trust to the
-   peer-provided leaf and is not authenticated pinning. Local WSS uses normal
-   trust against a self-signed helper certificate and cannot normally connect.
-   Carry exact provisioned DER with the launch endpoint/generation; require
-   leaf identity plus hostname/date checks, handle reconnect/rotation/redirects,
-   and verify real hermetic TLS handshakes. Remote self-signed enrollment needs
-   an authenticated out-of-band identity, never trust-on-first-use. Preserve
-   remote functionality through complete tested enrollment, not silent trust
-   bypass or an unacknowledged disabled feature.
-4. PA-25 is still unanswered: should pairing continue via the existing background
-   daemon after the Mac app closes, or stop with the app? The pending owner
-   question is required before lifecycle/restoration work. Do not infer an
-   answer from generic continue/speed requests. Independent work can continue.
-5. Implement the controller's actual synchronous listener-fencing adapter and
-   composition, preserve immediate revoke and serialization of real in-flight
-   disk writes despite timeout/cancellation, and resolve durable restart
-   authority with the selected lifecycle. Do not wire a hypothetical fake port
-   or expose pairing RPC/features until real semantics are complete.
-6. Complete WP0.7 and its complete Python/Ruff/mypy/native debug+serial tests+
-   release/Xcode gates. Record real results, self-review, integrate only the
-   finished WP into codex/backend-plan; then P1 through P8 in order.
+1. Keep working in /Users/muhammadabdullah/Developer/ai-agent-backend. The separate
+   infra-audit worktree remains outside this task. Never push or launch the app.
+2. Read current CODEX-PROMPT.md, CLAUDE.md and binding plan/amendments. Owner P9
+   plan edits currently remain only in main's uncommitted working tree; preserve
+   them, and reconcile their authoritative status before implementing that plan.
+3. Complete iOS sealed credential migration: one versioned endpoint+token item in
+   device-only Keychain, injected fake tests first, verified readback before
+   deleting legacy UserDefaults, no plaintext fallback on failure, preserved
+   prior credentials on update failure and cleared reconnect authority on disconnect.
+4. Fix TLS identity. The existing remote delegate anchors a peer-supplied leaf;
+   it is not authenticated pinning. Local WSS needs the exact provisioned cert
+   carried with its launch endpoint/generation. Require leaf identity plus host/
+   date checks, test real hermetic handshakes, redirects, rotation and reconnect;
+   remote self-signed enrollment needs authenticated out-of-band identity, not TOFU.
+5. **PA-25 remains unanswered:** does pairing continue through the existing
+   background daemon after the Mac app closes, or stop with the app? The owner
+   question is pending. Generic continue/speed/merge requests are not an answer.
+   Do not choose lifecycle/restoration policy or silently remove background access.
+6. Implement the real synchronous listener-fencing adapter, cross-process/durable
+   authority and composition under that lifecycle. Fake-listener tests do not
+   establish restart safety; do not advertise pairing before actual completion.
+7. Build the iOS scheme with an isolated environment, no launch. Finish WP0.7,
+   run and record all required full verification gates, then proceed through the
+   remaining plan in order. The local snapshot merge does not waive quality gates.
 
-Read CODEX-PROMPT.md and binding plan/amendments on resume. Preserve user-approved
-A-24 sudo escalation policy. Never push, merge into main, launch the app, touch
-the infra-audit worktree, access owner stores/Keychain, or contact external sites.
-Use tests first for security; the time request does not waive the quality gates.
-A read-only Xcode scheme listing was inadvertently run once without fake HOME;
-no app, credentials or external service was intentionally accessed. All future
-native commands must use the isolated environment.
+The overarching goal tracker still reports paused; only user/system can resume
+its tracker state. The backend implementation objective has not been achieved.
