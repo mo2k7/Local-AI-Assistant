@@ -4,6 +4,7 @@ from agent_host.adapters.storage.in_memory_plan_store import InMemoryPlanStore
 
 
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -11,7 +12,7 @@ import pytest
 from agent_host.adapters.tools.files import FilesPlugin
 from agent_host.contracts.types.result import Failure, Success
 
-FIXTURES = Path(__file__).parents[1] / "fixtures/files"
+SOURCE_FIXTURES = Path(__file__).parents[1] / "fixtures/files"
 
 
 def read(plugin, path, **arguments):
@@ -21,8 +22,15 @@ def read(plugin, path, **arguments):
 
 
 @pytest.fixture
-def reader(tmp_path):
-    return FilesPlugin(plan_store=InMemoryPlanStore(), allowed_roots=[FIXTURES, tmp_path])
+def fixtures(tmp_path):
+    # Tool reads must use owner data outside the install folder. Test setup may copy
+    # tracked samples directly, but allowed_roots never lifts the install deny.
+    return shutil.copytree(SOURCE_FIXTURES, tmp_path / "fixtures")
+
+
+@pytest.fixture
+def reader(tmp_path, fixtures):
+    return FilesPlugin(plan_store=InMemoryPlanStore(), allowed_roots=[tmp_path])
 
 
 @pytest.mark.parametrize(
@@ -38,27 +46,27 @@ def reader(tmp_path):
         ("sample.png", "READER"),
     ],
 )
-def test_reads_each_document_type(reader, filename, expected):
-    result = read(reader, FIXTURES / filename)
+def test_reads_each_document_type(reader, fixtures, filename, expected):
+    result = read(reader, fixtures / filename)
     assert expected.casefold() in result["text"].casefold()
     assert result["kind"] and isinstance(result["truncated"], bool)
 
 
-def test_office_tables_kept(reader):
+def test_office_tables_kept(reader, fixtures):
     # Each table is sent once: docx/pptx in `tables` (marked in the text), xlsx as the text.
     for filename in ("sample.docx", "sample.pptx"):
-        result = read(reader, FIXTURES / filename)
+        result = read(reader, fixtures / filename)
         assert "|" in "\n".join(result["tables"]) and "Amount" in result["tables"][0]
         assert "[Table 1]" in result["text"]
-    result = read(reader, FIXTURES / "sample.xlsx")
+    result = read(reader, fixtures / "sample.xlsx")
     assert "|" in result["text"] and "Amount" in result["text"]
 
 
-def test_archive_listing_and_named_member(reader):
-    result = read(reader, FIXTURES / "sample.zip")
+def test_archive_listing_and_named_member(reader, fixtures):
+    result = read(reader, fixtures / "sample.zip")
     assert "inside.txt" in result["text"]
-    assert "Archive reader" in read(reader, FIXTURES / "sample.zip", member="inside.txt")["text"]
-    assert "Tar reader" in read(reader, FIXTURES / "sample.tar", member="inside.txt")["text"]
+    assert "Archive reader" in read(reader, fixtures / "sample.zip", member="inside.txt")["text"]
+    assert "Tar reader" in read(reader, fixtures / "sample.tar", member="inside.txt")["text"]
 
 
 def test_huge_file_returns_info_not_text(reader, tmp_path):
@@ -71,12 +79,12 @@ def test_huge_file_returns_info_not_text(reader, tmp_path):
     assert not result["text"]
 
 
-def test_encrypted_pdf_message(reader):
-    assert "password-protected" in read(reader, FIXTURES / "encrypted.pdf")["message"]
+def test_encrypted_pdf_message(reader, fixtures):
+    assert "password-protected" in read(reader, fixtures / "encrypted.pdf")["message"]
 
 
-def test_encrypted_zip_message(reader):
-    assert "password-protected" in read(reader, FIXTURES / "encrypted.zip")["message"]
+def test_encrypted_zip_message(reader, fixtures):
+    assert "password-protected" in read(reader, fixtures / "encrypted.zip")["message"]
 
 
 def test_binary_unknown_returns_metadata(reader, tmp_path):
@@ -103,10 +111,10 @@ def test_paging_next_token(reader, tmp_path):
     assert "".join(chunks) == content
 
 
-def test_pdf_page_selection(reader):
-    first = read(reader, FIXTURES / "sample.pdf", page=1)
+def test_pdf_page_selection(reader, fixtures):
+    first = read(reader, fixtures / "sample.pdf", page=1)
     assert first["pages"] == 2 and first["next"]["page"] == 2
-    second = read(reader, FIXTURES / "sample.pdf", page=2)
+    second = read(reader, fixtures / "sample.pdf", page=2)
     assert "Second page" in second["text"] and not second["truncated"]
 
 
@@ -121,16 +129,16 @@ def test_path_outside_roots_rejected(tmp_path):
         assert isinstance(plugin.execute({"action": "read", "path": str(path)}), Failure)
 
 
-def test_info_contains_required_metadata(reader):
-    result = reader.execute({"action": "info", "path": str(FIXTURES / "sample.txt")})
+def test_info_contains_required_metadata(reader, fixtures):
+    result = reader.execute({"action": "info", "path": str(fixtures / "sample.txt")})
     assert isinstance(result, Success)
     assert {"kind", "size", "created", "modified", "uti", "spotlight"} <= result.value.keys()
 
 
-def test_archive_traversal_and_decompression_bomb_refused(reader):
-    bad = read(reader, FIXTURES / "sample.zip", member="../secret.txt")
+def test_archive_traversal_and_decompression_bomb_refused(reader, fixtures):
+    bad = read(reader, fixtures / "sample.zip", member="../secret.txt")
     assert "unsafe" in bad["message"].lower()
-    bomb = read(reader, FIXTURES / "bomb.zip", member="bomb.txt")
+    bomb = read(reader, fixtures / "bomb.zip", member="bomb.txt")
     assert "limit" in bomb["message"].lower()
 
 
@@ -141,8 +149,8 @@ def test_non_regular_file_refused(reader, tmp_path):
     assert "regular file" in result["message"]
 
 
-def test_character_budget_includes_tables(reader):
-    result = read(reader, FIXTURES / "sample.docx", max_chars=12)
+def test_character_budget_includes_tables(reader, fixtures):
+    result = read(reader, fixtures / "sample.docx", max_chars=12)
     assert len(result["text"]) <= 12
     assert sum(len(table) for table in result.get("tables", [])) <= 12
 
