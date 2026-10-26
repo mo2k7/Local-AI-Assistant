@@ -5,6 +5,17 @@ import AgentVM
 import Foundation
 
 let args = CommandLine.arguments
+if args.count == 6, args[1] == "build-image" {
+    Task {
+        do {
+            try await GuestImageBuilder.build(
+                kernel: URL(fileURLWithPath: args[2]), bootInitramfs: URL(fileURLWithPath: args[3]),
+                minirootfs: URL(fileURLWithPath: args[4]), outDir: URL(fileURLWithPath: args[5]))
+            print("image built"); exit(0)
+        } catch { print("FAILED:", error); exit(1) }
+    }
+    RunLoop.main.run()
+}
 guard args.count >= 3 else {
     FileHandle.standardError.write(Data("usage: agentvm <Image> <initramfs> [lanes]\n".utf8))
     exit(2)
@@ -52,6 +63,12 @@ Task {
             print("granted folder in lane:", shared.output.split(separator: "\n").joined(separator: " | "))
         }
 
+        let tools = try await machine.run(
+            "python3 -c 'print(6*7)'; node -e 'console.log(6*7)'; git --version; "
+            + "rg --version | head -1; cd /tmp && git init -q demo && echo git-init-ok",
+            lane: 3 % machine.laneCount, timeout: 30)
+        print("tools in lane [exit \(tools.exitCode)]:",
+              tools.output.split(separator: "\n").joined(separator: " | "))
         let probe = try await machine.run(
             "echo uid=$(id -u); cat /dev/hvc0 </dev/null >/dev/null 2>&1 && echo CONSOLE-OPEN || echo CONSOLE-DENIED; "
             + "touch /tmp/x && echo TMP-OK; ls /proc | grep -c '^[0-9]'", lane: 1 % machine.laneCount, timeout: 10)

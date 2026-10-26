@@ -60,7 +60,7 @@ public enum LaneProtocol {
     /// Guest setup typed into lane 0 once: tools, /proc, /dev, then a shell on every
     /// other console port so each lane runs commands independently and in parallel.
     public static func bootstrap(lanes: Int, nonce: String, shares: [String] = [],
-                                 readOnlyShares: Bool = true) -> String {
+                                 readOnlyShares: Bool = true, network: Bool = false) -> String {
         var script = "printf '%s%s\\n' '__AIA_' 'BEGIN_\(nonce)'; "
             + "/bin/busybox --install -s 2>/dev/null; mkdir -p /proc /dev /tmp /sys; "
             + "mount -t proc proc /proc 2>/dev/null; mount -t devtmpfs dev /dev 2>/dev/null; "
@@ -76,6 +76,10 @@ public enum LaneProtocol {
         for tag in shares where isValidShareTag(tag) {
             script += "mkdir -p /mac/\(tag); mount -t virtiofs \(readOnlyShares ? "-o ro " : "")"
                 + "\(tag) /mac/\(tag); "
+        }
+        if network {
+            script += "modprobe virtio_net 2>/dev/null; ip link set lo up; ip link set eth0 up; "
+                + "udhcpc -i eth0 -q -n -t 10 >/dev/null 2>&1; "
         }
         for lane in 1..<max(1, lanes) {
             script += "setsid sh -c 'exec sh -i </dev/hvc\(lane) >/dev/hvc\(lane) 2>&1' & "

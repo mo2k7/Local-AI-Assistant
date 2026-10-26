@@ -95,6 +95,8 @@ public final class LinuxMachine: @unchecked Sendable {
         public var laneCount: Int = 4
         public var sharedFolders: [String: URL] = [:]  // tag -> host folder (VirtioFS)
         public var readOnlyShares: Bool = true
+        /// NAT networking. Used to build the guest image; lanes get no network by default.
+        public var networkEnabled: Bool = false
 
         public init(kernel: URL, initialRamdisk: URL) {
             self.kernel = kernel
@@ -126,6 +128,11 @@ public final class LinuxMachine: @unchecked Sendable {
                                 VZVirtualMachineConfiguration.minimumAllowedMemorySize)
         config.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
         config.memoryBalloonDevices = [VZVirtioTraditionalMemoryBalloonDeviceConfiguration()]
+        if configuration.networkEnabled {
+            let nic = VZVirtioNetworkDeviceConfiguration()
+            nic.attachment = VZNATNetworkDeviceAttachment()
+            config.networkDevices = [nic]
+        }
         lanes = (0..<max(1, configuration.laneCount)).map { _ in LaneChannel() }
         config.serialPorts = lanes.map { lane in
             let port = VZVirtioConsoleDeviceSerialPortConfiguration()
@@ -177,7 +184,8 @@ public final class LinuxMachine: @unchecked Sendable {
         _ = try await lanes[0].exchange(
             LaneProtocol.bootstrap(lanes: lanes.count, nonce: nonce,
                                    shares: configuration.sharedFolders.keys.sorted(),
-                                   readOnlyShares: configuration.readOnlyShares),
+                                   readOnlyShares: configuration.readOnlyShares,
+                                   network: configuration.networkEnabled),
             nonce: nonce,
             timeout: max(1, timeout - Date().timeIntervalSince(started)))
         for index in 1..<lanes.count {
