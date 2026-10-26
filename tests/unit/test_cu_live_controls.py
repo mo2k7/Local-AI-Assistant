@@ -547,7 +547,7 @@ async def test_undo_halts_on_stop_before_acting() -> None:
     blocker = Blocker()
     h = Harness([act("type_text", element_id=7, text="b"), blocker, done()],
                 [before, before, notes("ab")], results=[ok_result(after=typed)])
-    gated = GatedScreen(h.screen, hold_at=4)  # start, pre-check, post, then the undo's look
+    gated = GatedScreen(h.screen, hold_at=5)  # start, pre-check, audit check, post, undo
     h.session._screen = gated  # type: ignore[attr-defined]
     run = asyncio.create_task(h.run())
     await blocker.started.wait()
@@ -1061,7 +1061,7 @@ async def test_late_answer_audit_failure_keeps_steer_safe() -> None:
     blocker = Blocker()
     h = Harness([blocker, done()], [notes("x")])
 
-    def failing_audit(record: dict) -> None:
+    async def failing_audit(record: dict) -> None:
         h.audits.append(record)
         if record["type"] == "computer_ask_late_answer":
             raise OSError("disk full")
@@ -1174,7 +1174,7 @@ async def _two_clicks_with(fn: Callable[[SessionControls], None]) -> Harness:
     # start, pre-check, post | click #2: pre-check (owner acts here), ... | then done
     states = [bs(), bs(), bs("a"), bs("a"), bs("b"), bs("b"), bs("c")]
     h = Harness([act("click", element_id=3), act("click", element_id=3), done()], states)
-    h.session._screen = _ActAtPerceive(h, 4, fn)  # type: ignore[attr-defined]
+    h.session._screen = _ActAtPerceive(h, 5, fn)  # type: ignore[attr-defined]
     run = asyncio.create_task(h.run())
     try:
         await wait_until(lambda: _proposed(h) >= 1 or run.done(), timeout=2)

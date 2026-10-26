@@ -26,6 +26,7 @@ import json
 import math
 import time
 import uuid
+from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal, Protocol
@@ -529,6 +530,7 @@ class LiveSession:
         self._guard = guard
         self._prompt = guard_prompt
         self._audit = audit
+        self._pending_audit: deque[dict[str, Any]] = deque()
         self._policy = policy
         self._scope = scope or TaskScope()
         self.notebook: TaskNotebook | None = None
@@ -632,13 +634,17 @@ class LiveSession:
         if not message:
             return "empty"
         if ask_id is not None and ask_id != self._pending_ask_id:
-            try:
-                self._audit(
-                    {"type": "computer_ask_late_answer", "step": self._step, "ask_id": ask_id,
-                     "note": "late answer dropped", "text": {"answer": message}}
+            # Owner input is synchronous and must interrupt immediately. The
+            # session owns this bounded queue and awaits its drain before any
+            # later action and during final cleanup; no detached audit tasks.
+            if len(self._pending_audit) >= 32:
+                self.abort("Owner-input audit capacity exceeded")
+            else:
+                self._pending_audit.append(
+                    {"type": "computer_ask_late_answer", "step": self._step,
+                     "ask_id": ask_id, "note": "late answer dropped",
+                     "text": {"answer": message}}
                 )
-            except Exception:  # still dropped: never forwarded to the model
-                logger.warning("computer-use: late-answer audit failed", exc_info=True)
             return "dropped"
         self._steering.append(message)
         answered = self._pending_ask_id is not None
@@ -825,7 +831,22 @@ class LiveSession:
             final = "stopped"
             raise
         finally:
-            self._end_of_session(outcome, final)
+            # One session-owned cleanup task preserves the old synchronous
+            # audit's durability even if Stop/cancellation is repeated while the
+            # append is awaiting disk. It is always joined, never detached.
+            cleanup = asyncio.create_task(self._end_of_session(outcome, final),
+                                          name="computer-session-audit-cleanup")
+            cancelled_during_cleanup = False
+            while True:
+                try:
+                    await asyncio.shield(cleanup)
+                    break
+                except asyncio.CancelledError:
+                    if cleanup.cancelled():
+                        raise
+                    cancelled_during_cleanup = True
+            if cancelled_during_cleanup:
+                raise asyncio.CancelledError
         if self._saved_progress:
             outcome = replace(outcome, checkpoint_id=self._checkpoint_id)
             if not outcome.ok:
@@ -866,7 +887,7 @@ class LiveSession:
         self._checkpoint_writes += 1
         self._saved_progress = True
 
-    def _end_of_session(self, outcome: SessionOutcome | None, final: str) -> None:
+    async def _end_of_session(self, outcome: SessionOutcome | None, final: str) -> None:
         free_text = {
             "summary": outcome.summary if outcome else "",
             "evidence": outcome.evidence if outcome else "",
@@ -907,17 +928,21 @@ class LiveSession:
                 book.pending_steps() if book is not None else (),
             )
         try:
-            self._audit(record)
-        except Exception:  # the outcome stands; never mask it with an audit failure
-            logger.exception("computer-use: could not write the end-of-session audit record")
-        try:
-            self._guard.new_task()  # no "Allow for this task" outlives the session
-        except Exception:
-            logger.exception("computer-use: could not clear the guard's task allowances")
-        forget_decoded_image()  # Ruling 61: no decoded screenshot outlives the session
-        # Protocol C8 (Ruling 56): the session always ends in state "stopped"; success was
-        # already shown as ui.done{summary} and failure as ui.error{text}.
-        self._set_activity("stopped")
+            try:
+                await self._drain_pending_audit()
+                await self._audit(record)
+                await self._drain_pending_audit()
+            except Exception:  # the outcome stands; never mask it with an audit failure
+                logger.exception("computer-use: could not write the end-of-session audit record")
+        finally:
+            try:
+                self._guard.new_task()  # no "Allow for this task" outlives the session
+            except Exception:
+                logger.exception("computer-use: could not clear the guard's task allowances")
+            forget_decoded_image()  # Ruling 61: no decoded screenshot outlives the session
+            # Protocol C8 (Ruling 56): the session always ends in state "stopped"; success was
+            # already shown as ui.done{summary} and failure as ui.error{text}.
+            self._set_activity("stopped")
 
     def _receipt(self, reason: str) -> str | None:
         """``Stopped: <reason>. Done: ... Not finished: ...`` when a plan exists, else ``None``."""
@@ -988,7 +1013,7 @@ class LiveSession:
                     ))
                     self._emit_quietly("step", index=self._step, status="checking",
                                        text="Repeated cycle detected; inspecting and replanning")
-                    self._audit({"type": "computer_cycle_recovery", "step": self._step,
+                    await self._audit({"type": "computer_cycle_recovery", "step": self._step,
                                  "period": period})
                     await self._save_progress()
                     state, acted_last = None, False
@@ -1100,7 +1125,7 @@ class LiveSession:
                     raise _Stopped
                 try:
                     outcome = await self._finish(action, state)
-                except _OwnerHold:
+                except _Superseded:
                     await self._hold_backoff()
                     state = None  # look again after the hold; the model confirms done
                     continue
@@ -1147,7 +1172,7 @@ class LiveSession:
             if action.name == "ask_user":
                 try:
                     await self._ask_owner(action)
-                except Interrupted:
+                except (Interrupted, _Superseded):
                     pass
                 state = None
                 continue
@@ -1314,8 +1339,22 @@ class LiveSession:
             finally:
                 self._owner_wait += time.monotonic() - waited_from
 
+    async def _drain_pending_audit(self) -> None:
+        while self._pending_audit:
+            record = self._pending_audit[0]
+            try:
+                await self._audit(record)
+            except Exception as exc:
+                # This record describes a dropped late answer, never an action
+                # permission. Preserve the existing best-effort diagnostic rule;
+                # the independent before-act append must still succeed.
+                logger.warning("computer-use: late-answer audit failed (%s)",
+                               type(exc).__name__)
+            self._pending_audit.popleft()
+
     async def _checkpoint(self) -> bool:
         """Honour the owner's controls between steps. Returns whether to look again."""
+        await self._drain_pending_audit()
         look_again = False
         while True:
             if self.controls.stopped:
@@ -1340,7 +1379,10 @@ class LiveSession:
                 look_again = True
                 continue
             if self.controls.take_undo_request():
-                await self._undo()
+                try:
+                    await self._undo()
+                except _Superseded:
+                    pass  # owner input during audit invalidated this undo
                 look_again = True
                 continue
             if self._feedback_refresh:
@@ -1603,7 +1645,7 @@ class LiveSession:
             self._refused_in_row += 1
             self._history.append(HistoryItem(action, False, permission.reason))
             self._emit_quietly("step", index=self._step, text=permission.reason, status="skipped")
-            self._audit({"type": "computer_scope_denied", "action": action.name,
+            await self._audit({"type": "computer_scope_denied", "action": action.name,
                          "scope": self._scope.mode})
             if self._refused_in_row >= self._policy.max_refused_in_row:
                 raise _SessionBudget("Repeated actions outside the approved task scope; nothing further was done")
@@ -1624,13 +1666,13 @@ class LiveSession:
                 else self._guard.is_denied(verdict)
             )
         ):
-            self._refuse_previously_denied(action, verdict, secure=secure)
+            await self._refuse_previously_denied(action, verdict, secure=secure)
             return None
         decision: Decision | Literal["denied_before"] | None = None
         if verdict is not None:
             if permission.preapproved:
                 # Granted by the owner-approved scope, not a card: still audited.
-                self._audit_guard(verdict, "task", preallowed=True, secure=secure, scope=True)
+                await self._audit_guard(verdict, "task", preallowed=True, secure=secure, scope=True)
                 decision = "task"
             else:
                 decision = await self._decide(verdict, action, secure=secure)
@@ -1672,7 +1714,7 @@ class LiveSession:
             category=verdict.category.value if verdict is not None else None,
         )
 
-    def _refuse_previously_denied(
+    async def _refuse_previously_denied(
         self, action: PlannedAction, verdict: GuardVerdict | None, *, secure: bool = False
     ) -> None:
         """A proposal matching an earlier denial: refused without asking again."""
@@ -1693,7 +1735,7 @@ class LiveSession:
                 "what": verdict.full_what if verdict is not None else what,
                 "target_key": verdict.target_key if verdict is not None else "",
             }
-        self._audit(record)
+        await self._audit(record)
         self._history.append(HistoryItem(
             action, False,
             f"Not done: {what} is still denied: it was denied by the owner earlier in this "
@@ -1715,7 +1757,7 @@ class LiveSession:
         secure: bool = False,
     ) -> Decision | Literal["denied_before"]:
         if self._guard.is_preallowed(verdict):
-            self._audit_guard(verdict, "task", preallowed=True, secure=secure)
+            await self._audit_guard(verdict, "task", preallowed=True, secure=secure)
             return "task"
         if verdict.frame is not None:
             self._ui.emit("outline", frame=list(verdict.frame), color="red")
@@ -1736,10 +1778,10 @@ class LiveSession:
         except ValueError:  # e.g. "task" where it is not offered: fail closed
             decision = "deny"
             self._guard.record(verdict, decision)
-        self._audit_guard(verdict, decision, preallowed=False, secure=secure)
+        await self._audit_guard(verdict, decision, preallowed=False, secure=secure)
         return decision
 
-    def _audit_guard(
+    async def _audit_guard(
         self, verdict: GuardVerdict, decision: str, *, preallowed: bool, secure: bool = False,
         scope: bool = False,
     ) -> None:
@@ -1756,7 +1798,7 @@ class LiveSession:
             record["credential"] = True  # Ruling 83: no card text or label, not even hashed
         else:
             record["text"] = {"what": verdict.full_what, "target_key": verdict.target_key}
-        self._audit(record)
+        await self._audit(record)
 
     @staticmethod
     def _refusal_note(verdict: GuardVerdict, decision: str) -> str:
@@ -1774,7 +1816,8 @@ class LiveSession:
         return f"Not done: {what} was denied by the user. Do not try it again; find another way."
 
     async def _precheck(
-        self, action: PlannedAction, state: ScreenState, verdict: GuardVerdict | None
+        self, action: PlannedAction, state: ScreenState, verdict: GuardVerdict | None,
+        *, force: bool = False,
     ) -> tuple[ScreenState, PlannedAction | None]:
         """Just before acting, the screen must still be the one the decision was made on.
 
@@ -1800,7 +1843,8 @@ class LiveSession:
         that perceive.
         """
         if action.name in _NOT_SCREEN_RESOLVED:
-            if state.perceive_id < 0 or state.perceive_id == self._last_perceive_id:
+            if not force and (state.perceive_id < 0
+                              or state.perceive_id == self._last_perceive_id):
                 return state, action
             # A note in the same reply (complete_step) perceived after planning, and the app
             # refuses an act stamped with an older perceive (Ruling 86). Nothing here reads
@@ -1935,7 +1979,7 @@ class LiveSession:
         """The ``perceive_id`` of the screen an act was pre-checked against (Ruling 86)."""
         return {"perceive_id": state.perceive_id} if state.perceive_id >= 0 else {}
 
-    def _audit_action(
+    async def _audit_action(
         self, action: PlannedAction, payload: dict[str, Any], state: ScreenState,
         decision: str | None, *, category: str | None = None, secure: bool = False,
     ) -> None:
@@ -1960,7 +2004,7 @@ class LiveSession:
             # Rulings 71 and 83: recorded by length only: no hash, label, intent or key
             # combo (an unsalted hash of a short password, or the keys pressed into a
             # password field, give it away).
-            self._audit(self._bare_action_record(action, payload, bare))
+            await self._audit(self._bare_action_record(action, payload, bare))
             return
         record: dict[str, Any] = {
             "type": "computer_action",
@@ -1971,7 +2015,11 @@ class LiveSession:
             "screen": state.fingerprint(),
             "text": text,
         }
-        self._audit(record)
+        await self._audit(record)
+
+    def _ensure_agent_budget(self) -> None:
+        if time.monotonic() - self._started - self._owner_wait >= self._policy.max_agent_seconds:
+            raise _SessionBudget(self._governor_message("max_agent_seconds"))
 
     async def _send(
         self, action: PlannedAction, state: ScreenState, decision: str | None,
@@ -1980,11 +2028,30 @@ class LiveSession:
         self._ensure_current()  # never act on a plan an owner control has overtaken
         # Native bounded reads and waits inject nothing and cannot leave a partial mutation.
         self._in_flight = action.name not in {"read_text", "wait"}
-        await self._save_progress()
-        self._ensure_current()  # saving may yield to Stop, pause or owner input
         payload = to_payload(action)
-        # Audit BEFORE execute.
-        self._audit_action(action, payload, state, decision, category=category, secure=secure)
+        verdict = self._guard.check(action, state)
+        try:
+            await self._save_progress()
+            self._ensure_current()  # saving may yield to Stop, pause or owner input
+            # Audit BEFORE execute.
+            await self._drain_pending_audit()
+            await self._audit_action(action, payload, state, decision,
+                                     category=category, secure=secure)
+            self._ensure_current()
+            self._ensure_agent_budget()
+            fresh, targeted = await self._precheck(action, state, verdict, force=True)
+            self._ensure_current()
+            self._ensure_agent_budget()
+            if (targeted != action or fresh.fingerprint() != state.fingerprint()
+                    or _is_secure(_receiving_element(action, fresh)) != secure):
+                raise _Superseded
+            state = fresh
+        except BaseException:
+            # No actuator received this operation. Do not save a false uncertain
+            # in-flight marker when Stop, expiry or stale targets win during audit.
+            self._in_flight = False
+            await self._save_progress()
+            raise
         self._executed += 1
         self._last_step_acted = True
         self._refused_in_row = 0
@@ -2039,7 +2106,7 @@ class LiveSession:
             result = await self._send(action, state, decision, category=category, secure=secure)
         except _ActUnknown as unknown:
             if action.name == "run_shell":
-                self._audit_shell_result(action, None)
+                await self._audit_shell_result(action, None)
                 self._shell_cwd_uncertain = True
             self._uncertain_action = True
             self._recovery.record(action, state, ok=False, unknown=True)
@@ -2059,7 +2126,7 @@ class LiveSession:
                 raise _Stopped from None
             return None
         if action.name == "run_shell":
-            self._audit_shell_result(action, result)
+            await self._audit_shell_result(action, result)
             if result.shell is not None:
                 self._shell_cwd = result.shell.cwd  # the next command is classified from it
                 self._shell_cwd_uncertain = False
@@ -2272,7 +2339,7 @@ class LiveSession:
             return action, f"Not run: {problem}"
         return replace(action, args={**action.args, "rights": verdict.to_payload()}), None
 
-    def _audit_shell_result(self, action: PlannedAction, result: ActResult | None) -> None:
+    async def _audit_shell_result(self, action: PlannedAction, result: ActResult | None) -> None:
         """S7 / Ruling 75: after a ``run_shell`` act, how it ended: exit status or signal,
         duration, output size and truncation. Never the output; the command only under
         ``text`` (hashed unless the owner opted in). ``result`` is None when the outcome
@@ -2294,7 +2361,7 @@ class LiveSession:
             "text": {"command": str(action.args.get("command", ""))},
         }
         try:
-            self._audit(record)
+            await self._audit(record)
         except Exception:
             logger.exception("computer-use: could not write the shell result audit record")
 
@@ -2555,10 +2622,11 @@ class LiveSession:
         arrives as steering (``add_steering``, optionally carrying the ``ask_id``)."""
         question = str(action.args["question"])
         ask_id = uuid.uuid4().hex
-        self._audit(
+        await self._audit(
             {"type": "computer_ask", "step": self._step, "ask_id": ask_id,
              "text": {"question": question}}
         )
+        self._ensure_current()
         before = self._answers
         self._pending_ask_id = ask_id
         self._ui.emit("ask", ask_id=ask_id, question=question)
@@ -2678,11 +2746,11 @@ class LiveSession:
         note = "Tried to undo the last step with cmd+z (best effort; check the screen)."
         return undo_action, payload, note, _element_sig(_focused(fresh)), None
 
-    def _audit_undo(
+    async def _audit_undo(
         self, undo_action: PlannedAction, payload: dict[str, Any], name: str,
         decision: str | None, fresh: ScreenState,
     ) -> None:
-        self._audit(
+        await self._audit(
             {
                 "type": "computer_action",
                 "undo": True,
@@ -2799,6 +2867,7 @@ class LiveSession:
         undo_secure = _is_secure(_receiving_element(undo_action, fresh))
         bare = _bare_category(verdict.category.value if verdict else None, undo_secure)
         undo_generation = self.controls.generation
+        undo_mode_generation = self.controls.mode_generation
         self._in_flight = True
         await self._save_progress()
         if self.controls.stopped:
@@ -2808,11 +2877,44 @@ class LiveSession:
             await self._save_progress()
             self._undo_failed(entry, "Undo cancelled because owner control changed")
             return
-        if bare is not None:
-            self._audit(self._bare_action_record(
-                undo_action, payload, bare, undo=True, of=name))
-        else:
-            self._audit_undo(undo_action, payload, name, decision, fresh)
+        audited_fingerprint = fresh.fingerprint()
+        try:
+            await self._drain_pending_audit()
+            if bare is not None:
+                await self._audit(self._bare_action_record(
+                    undo_action, payload, bare, undo=True, of=name))
+            else:
+                await self._audit_undo(undo_action, payload, name, decision, fresh)
+            if self.controls.stopped:
+                raise _Stopped
+            self._ensure_agent_budget()
+            if (not self.controls.runnable or self.controls.generation != undo_generation
+                    or self.controls.mode_generation != undo_mode_generation):
+                raise _Superseded
+            # Audit durability may take arbitrarily long. Re-perceive and rebuild
+            # the exact undo after it; never restore text into a changed field.
+            fresh = await self._perceive(want_image=False)
+            again = self._undo_plan(entry, fresh)
+            if self.controls.stopped:
+                raise _Stopped
+            self._ensure_agent_budget()
+            if (not self.controls.runnable or self.controls.generation != undo_generation
+                    or self.controls.mode_generation != undo_mode_generation):
+                raise _Superseded
+            if (isinstance(again, str) or fresh.fingerprint() != audited_fingerprint
+                    or again[0] != undo_action or again[1] != payload
+                    or again[3] != focus
+                    or _verdict_key(self._guard.check(undo_action, fresh)) != _verdict_key(verdict)
+                    or not assess_permission(self._scope, undo_action, fresh, verdict).allowed
+                    or _is_secure(_receiving_element(undo_action, fresh)) != undo_secure):
+                self._in_flight = False
+                await self._save_progress()
+                self._undo_failed(entry, SCREEN_CHANGED_UNDO)
+                return
+        except BaseException:
+            self._in_flight = False
+            await self._save_progress()
+            raise
         self._executed += 1
         try:
             result = await asyncio.wait_for(
@@ -2896,7 +2998,7 @@ class LiveSession:
         if not exact and (not final.screenshot_png_b64 or final.fingerprint() != planned.fingerprint()):
             raise _SessionFailed("Completion evidence was not verified on the final screen; inspect remaining work")
         verified: Literal["exact", "visual"] = "exact" if exact else "visual"
-        self._audit(
+        await self._audit(
             {
                 "type": "computer_done",
                 "step": self._step,
@@ -2905,6 +3007,7 @@ class LiveSession:
                 "text": {"summary": summary, "evidence": evidence},
             }
         )
+        self._ensure_current()
         outcome = SessionOutcome(
             ok=True, summary=summary, evidence=evidence, steps=self._executed, error="",
             verified=verified,

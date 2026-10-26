@@ -273,6 +273,8 @@ def make_session(
     prompt = OwnerPrompt(scenario.decide, latency)
     ui = Ui(scenario.answers, latency)
     audits: list[dict[str, Any]] = []
+    async def audit(record: dict) -> None:
+        audits.append(copy.deepcopy(record))
     settings = {"settle_ms": mode.settle_ms, **scenario.policy, **(policy or {})}
     session = LiveSession(
         reasoner,
@@ -281,7 +283,7 @@ def make_session(
         ui,
         Guard(),
         prompt,
-        lambda r: audits.append(copy.deepcopy(r)),
+        audit,
         SessionPolicy(**settings),
         checkpoints=checkpoints,
         resume_id=resume_id,

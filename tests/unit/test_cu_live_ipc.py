@@ -67,6 +67,9 @@ class Audit:
 
 
 class Runtime:
+    async def run_blocking_with_timeout(self, *, func, args=(), kwargs=None, **options):
+        return await asyncio.to_thread(func, *args, **(kwargs or {}))
+
     def client_capabilities_for(self, address: str) -> set[str]:
         return {"shell.install_protection.v1"}
 
@@ -342,7 +345,7 @@ async def test_precheck_perceive_asks_the_app_for_no_image_over_ipc() -> None:
 
     perceives = [e["payload"] for e in app.sent if e["action"] == "perceive"]
     # plan screen, pre-check, post-act check, final verification (text only, C17)
-    assert [p.get("want_image", True) for p in perceives] == [True, False, True, False]
+    assert [p.get("want_image", True) for p in perceives] == [True, False, False, True, False]
     # Only an image-less perceive says so: a full one is the unchanged message.
     assert "want_image" not in perceives[0] and perceives[1]["want_image"] is False
     assert all(set(p) <= {"op_id", "max_elements", "want_image"} for p in perceives)
@@ -798,7 +801,7 @@ async def test_card_registered_after_a_stop_is_denied_unsent() -> None:
 
 
 @pytest.mark.asyncio
-async def test_timed_out_act_is_never_delivered_later() -> None:
+async def test_stalled_outline_prevents_act_after_freshness_timeout() -> None:
     model = Model([call("click", intent="Align", element_id=6), BLOCK])
     infra, app, audit, client = make(
         model, policy=SessionPolicy(settle_ms=0, perceive_timeout_s=1.0, act_timeout_s=0.3,
@@ -807,7 +810,9 @@ async def test_timed_out_act_is_never_delivered_later() -> None:
     app.stall = ("outline", 3.6)
     app.on_act = lambda action: None
     task = asyncio.create_task(run(infra, client))
-    await until(lambda: model.calls >= 2, timeout=8)  # the act timed out; next plan began
+    # The post-audit fresh screen is now requested before queuing the act.
+    # A blocked UI writer can expire that read first; either outcome refuses act.
+    await until(lambda: model.calls >= 2 or task.done(), timeout=8)
     await asyncio.sleep(0.2)
     await infra.handle_computer_stop(Req("stop", {}), client)
     await asyncio.wait_for(task, timeout=5)
@@ -1163,8 +1168,8 @@ async def test_act_payload_carries_precheck_perceive_id() -> None:
     typed_app(app)
     await run(infra, client)
     act = next(e["payload"] for e in app.sent if e["action"] == "act")
-    # perceive 1 planned the step; perceive 2 was its fresh pre-check.
-    assert act["perceive_id"] == 2
+    # perceive 1 planned; 2 prechecked; 3 rechecked after durable async audit.
+    assert act["perceive_id"] == 3
 
 
 @pytest.mark.asyncio

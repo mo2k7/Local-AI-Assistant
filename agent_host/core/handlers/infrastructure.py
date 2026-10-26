@@ -1009,10 +1009,15 @@ class InfrastructureHandlers:
         )
         return delivered is not False
 
-    def _computer_audit(self, record: dict) -> None:
+    async def _computer_audit(self, record: dict) -> None:
         """``Auditor`` for the live session: free text is hashed, screenshots never kept."""
         event, data = _live_audit_record(record, include_text=self._audit_include_prompt())
-        self._audit_logger.log_event(event, data)
+        await self._runtime.run_blocking_with_timeout(
+            label="db.computer_audit", timeout_seconds=self._db_timeout_seconds,
+            func=self._audit_logger.log_event, args=(event, data),
+            request_id=str(getattr(self, "_computer_request_id", "computer")),
+            method="computer.audit",
+        )
 
     def _computer_owner_error(self, client: Any) -> str | None:
         """Why ``client`` may not drive the running session (``None`` if it may)."""

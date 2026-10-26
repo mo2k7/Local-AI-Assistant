@@ -143,6 +143,8 @@ class FakeScreen:
         self.states = list(states)
         self.count = 0
         self.log = log
+        self.last_state: Any = None
+        self.audit_recheck: Any = None
         #: ``want_image`` of every perceive, in order (A2: only a capture that is read
         #: asks for the screenshot).
         self.want_image: list[bool] = []
@@ -155,7 +157,14 @@ class FakeScreen:
     async def perceive(self, *, want_image: bool = True) -> ScreenState:
         self.count += 1
         self.want_image.append(want_image)
-        item = self.states.pop(0) if len(self.states) > 1 else self.states[0]
+        if self.audit_recheck is not None:
+            # The async fake audit makes no external UI change. Explicitly
+            # provide its new durability-boundary freshness observation without
+            # consuming the script's next post-act screen.
+            item, self.audit_recheck = self.audit_recheck, None
+        else:
+            item = self.states.pop(0) if len(self.states) > 1 else self.states[0]
+        self.last_state = item
         if self.log is not None:
             self.log.add("perceive", item)
         if item == "hang":
@@ -266,9 +275,15 @@ class Harness:
             shell_output_redactor=shell_redactor,
         )
 
-    def audit(self, record: dict) -> None:
+    async def audit(self, record: dict) -> None:
         self.audits.append(record)
         self.log.add("audit", record)
+        if record["type"] == "computer_action":
+            target = self.screen
+            while hasattr(target, "inner"):
+                target = target.inner
+            if isinstance(target, FakeScreen):
+                target.audit_recheck = target.last_state
 
     async def run(self, task: str = "Add the reminder") -> SessionOutcome:
         return await asyncio.wait_for(self.session.run(task), timeout=10)
