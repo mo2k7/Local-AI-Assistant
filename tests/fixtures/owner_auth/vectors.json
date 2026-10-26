@@ -1,0 +1,185 @@
+{
+  "canonical": [
+    {
+      "name": "sorted_keys",
+      "input_json": "{\"b\":1,\"a\":[true,null,\"x\"],\"n\":-42}",
+      "canonical_utf8_hex": "7b2261223a5b747275652c6e756c6c2c2278225d2c2262223a312c226e223a2d34327d",
+      "sha256": "710e626ba2cd9eff37272c530fa75ffde125864d71c5684570a7c910103b56a6"
+    },
+    {
+      "name": "escapes",
+      "input_json": "{\"s\": \"\\\"\\\\\\b\\f\\n\\r\\t\\u0000\\u001f/\\u007f\\u2028\"}",
+      "canonical_utf8_hex": "7b2273223a225c225c5c5c625c665c6e5c725c745c75303030305c75303031662f7fe280a8227d",
+      "sha256": "0a322f8296e5d816e9de21a37f214ec885811f6d8e66f58b9ddc09d9cb5d05e8"
+    },
+    {
+      "name": "nfc_is_not_applied",
+      "input_json": "{\"name\":\"Cafe\u0301\"}",
+      "canonical_utf8_hex": "7b226e616d65223a2243616665cc81227d",
+      "sha256": "634bd4d757f1cec35511f9b16e082deb5be95d1b24cad4298e3b7ae9e2198d47"
+    },
+    {
+      "name": "max_safe_integer",
+      "input_json": "{\"n\":9007199254740991}",
+      "canonical_utf8_hex": "7b226e223a393030373139393235343734303939317d",
+      "sha256": "e1da48c6a6089f06ecb4e0a2259e658e3786b2420f52baccdf929ec6460d7b41"
+    },
+    {
+      "name": "nested_object",
+      "input_json": "{\"z\":{\"b\":false,\"a\":null}}",
+      "canonical_utf8_hex": "7b227a223a7b2261223a6e756c6c2c2262223a66616c73657d7d",
+      "sha256": "22219c2b6b95ffba060701b19aa7d924a0ea983e5729a2a099aeecc123f4559a"
+    },
+    {
+      "name": "empty_object",
+      "input_json": "{}",
+      "canonical_utf8_hex": "7b7d",
+      "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    }
+  ],
+  "rejected": [
+    {
+      "name": "float",
+      "input_json": "1.5"
+    },
+    {
+      "name": "float_integral",
+      "input_json": "1.0"
+    },
+    {
+      "name": "exponent",
+      "input_json": "1e3"
+    },
+    {
+      "name": "uppercase_key",
+      "input_json": "{\"Bad\":1}"
+    },
+    {
+      "name": "non_ascii_key",
+      "input_json": "{\"\u00e9\":1}"
+    },
+    {
+      "name": "leading_underscore_key",
+      "input_json": "{\"_a\":1}"
+    },
+    {
+      "name": "lone_surrogate",
+      "input_json": "\"\\ud800\""
+    },
+    {
+      "name": "integer_too_large",
+      "input_json": "9007199254740992"
+    },
+    {
+      "name": "too_deep",
+      "input_json": "[[[[[[[[[0]]]]]]]]]"
+    }
+  ],
+  "params": [
+    {
+      "name": "t0_card",
+      "params_json": "{\"allow\": true, \"approval_id\": \"approval-test\", \"correlation_id\": \"trace\", \"owner_authenticated\": true}",
+      "params_sha256": "64c3e13b573fbd6a946fc390b9f2414e9cd27fc02dbff5372a8aef9c1a903be7"
+    },
+    {
+      "name": "guard_once",
+      "params_json": "{\"action_digest\": \"test-action\", \"decision\": \"once\"}",
+      "params_sha256": "ca73a313b03f2a51a5745cd9fe54f1a4b4ed68d516dc0efd965cfd437c9fc7ae"
+    },
+    {
+      "name": "folders_add",
+      "params_json": "{\"mode\": \"read_only\", \"path\": \"/test/folder\"}",
+      "params_sha256": "fdbe4d9ad65e85a33f4b34f46850e5742284f4c79d83c7b3ffb5be3f9aa57818"
+    },
+    {
+      "name": "register_tofu",
+      "params_json": "{\"key_kind\": \"secure_enclave\", \"public_key\": \"TEST-PUBLIC\"}",
+      "params_sha256": "b26dc0e55644750402bf9e37c2ab814b5a32e0b205699066b58c16e7e2225f76"
+    }
+  ],
+  "payloads": [
+    {
+      "name": "t0_card",
+      "method": "tool.confirm",
+      "params_json": "{\"allow\": true, \"approval_id\": \"approval-test\", \"correlation_id\": \"trace\", \"owner_authenticated\": true}",
+      "nonce": "oan-AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "issued_at_ms": 1761223325000,
+      "payload_utf8": "{\"issued_at_ms\":1761223325000,\"method\":\"tool.confirm\",\"nonce\":\"oan-AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"params_sha256\":\"64c3e13b573fbd6a946fc390b9f2414e9cd27fc02dbff5372a8aef9c1a903be7\",\"v\":1}"
+    },
+    {
+      "name": "guard_once",
+      "method": "tool.confirm",
+      "params_json": "{\"action_digest\": \"test-action\", \"decision\": \"once\"}",
+      "nonce": "oan-AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "issued_at_ms": 1761223325000,
+      "payload_utf8": "{\"issued_at_ms\":1761223325000,\"method\":\"tool.confirm\",\"nonce\":\"oan-AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"params_sha256\":\"ca73a313b03f2a51a5745cd9fe54f1a4b4ed68d516dc0efd965cfd437c9fc7ae\",\"v\":1}"
+    },
+    {
+      "name": "folders_add",
+      "method": "folders.add",
+      "params_json": "{\"mode\": \"read_only\", \"path\": \"/test/folder\"}",
+      "nonce": "oan-AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "issued_at_ms": 1761223325000,
+      "payload_utf8": "{\"issued_at_ms\":1761223325000,\"method\":\"folders.add\",\"nonce\":\"oan-AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"params_sha256\":\"fdbe4d9ad65e85a33f4b34f46850e5742284f4c79d83c7b3ffb5be3f9aa57818\",\"v\":1}"
+    },
+    {
+      "name": "register_tofu",
+      "method": "owner_auth.register",
+      "params_json": "{\"key_kind\": \"secure_enclave\", \"public_key\": \"TEST-PUBLIC\"}",
+      "nonce": "oan-AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "issued_at_ms": 1761223325000,
+      "payload_utf8": "{\"issued_at_ms\":1761223325000,\"method\":\"owner_auth.register\",\"nonce\":\"oan-AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\",\"params_sha256\":\"b26dc0e55644750402bf9e37c2ab814b5a32e0b205699066b58c16e7e2225f76\",\"v\":1}"
+    }
+  ],
+  "signatures": {
+    "comment": "TEST ONLY. Public RFC6979 A.2.5 scalar; never use as an owner key. https://www.rfc-editor.org/rfc/rfc6979.html#appendix-A.2.5",
+    "private_scalar_hex": "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721",
+    "public_key_spki_b64": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYP7UuiVanTHJYet0xjVtaMBJuJI7Yfps5mliLmDyn7Z5A/4QCLi8maQa6elWKLxk8vGyDC1+n1F3o8KU1EYimQ==",
+    "key_fp": "5a7a78cca4a0f420d9bc62bb669c3c27",
+    "cases": [
+      {
+        "name": "python_signed_guard",
+        "payload_name": "guard_once",
+        "sig_der_b64": "MEQCIA8N1i4I6vy4DFO9jMMQ+uTU620DMVrkNsp7T8J3z/cHAiBKvDMlZmRtDdcMyv2rP2a0IDnLKjzJC6DsQbXTAgdD/A==",
+        "valid": true,
+        "signed_by": "python"
+      },
+      {
+        "name": "tampered_payload",
+        "payload_name": "guard_once",
+        "sig_der_b64": "MEQCIA8N1i4I6vy4DFO9jMMQ+uTU620DMVrkNsp7T8J3z/cHAiBKvDMlZmRtDdcMyv2rP2a0IDnLKjzJC6DsQbXTAgdD/A==",
+        "valid": false,
+        "signed_by": "tampered",
+        "tamper_payload": true
+      },
+      {
+        "name": "wrong_key",
+        "payload_name": "guard_once",
+        "sig_der_b64": "MEUCIQChEtfU+m8Difxc5oBbLajIm3+JdQgoXHaOrdEXFUkcagIgT4D2q7sLZXSGm83f23R6Y/V5kSAnw1/Y/9bI7GZGyVI=",
+        "valid": false,
+        "signed_by": "tampered"
+      },
+      {
+        "name": "raw_rs_not_der",
+        "payload_name": "guard_once",
+        "sig_der_b64": "Dw3WLgjq/LgMU72MwxD65NTrbQMxWuQ2yntPwnfP9wdKvDMlZmRtDdcMyv2rP2a0IDnLKjzJC6DsQbXTAgdD/A==",
+        "valid": false,
+        "signed_by": "tampered"
+      },
+      {
+        "name": "high_s_variant",
+        "payload_name": "guard_once",
+        "sig_der_b64": "MEUCIA8N1i4I6vy4DFO9jMMQ+uTU620DMVrkNsp7T8J3z/cHAiEAtUPM2ZmbkvMo8zUCVMCZS5ytL4NqTpLkB3gU7/pb4VU=",
+        "valid": true,
+        "signed_by": "python"
+      },
+      {
+        "name": "swift_signed_guard",
+        "payload_name": "guard_once",
+        "sig_der_b64": "MEUCIBKw4qGdYYFe0QG/zhjX5Ji4CTBC4GqtI8W/ZbUQ4S9iAiEAhfLMcG0JzewHCodT8n3j344E0I929sxwpVIyL8dw0os=",
+        "valid": true,
+        "signed_by": "swift"
+      }
+    ]
+  }
+}

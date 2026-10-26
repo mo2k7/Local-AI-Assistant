@@ -327,3 +327,30 @@ displayed to the owner. The real wire adds the host-minted `approval_id`.
   "requires_owner_auth": true
 }
 ```
+
+## Owner signatures: canonical form (P8 WP8.1 foundation)
+
+The shared Python/Swift contract is pinned by `tests/fixtures/owner_auth/vectors.json`.
+Decoded JSON values only: lowercase ASCII snake_case object keys (1–64 bytes), safe
+integers within ±(2^53−1), booleans, null, exact Unicode strings, arrays and objects.
+Floats, non-finite numbers, lone surrogates and other native types are refused. No Unicode
+normalization is performed. Keys sort by UTF-8 bytes; strings use the JSON short escapes
+and lowercase control-character escapes. Limits: depth 8, 1,000 items per array, 64 keys
+per object, 65,536 canonical UTF-8 bytes.
+
+Only top-level `correlation_id`, `owner_auth`, `owner_authenticated` and
+`previous_owner_auth` are excluded from the signed parameter digest. All other fields
+remain bound. The signing payload has exactly `v`, `method`, `params_sha256`, `nonce`
+and `issued_at_ms`. The key fingerprint is the first 16 bytes of SHA-256 of SPKI DER,
+encoded as 32 lowercase hex characters.
+
+Python and CryptoKit verify both languages' DER ECDSA P-256 signatures in the fixture,
+including a valid high-S variant. Tampered payloads, wrong keys and raw r||s bytes fail.
+The fixture private scalar is explicitly TEST ONLY, published in
+[RFC 6979 A.2.5](https://www.rfc-editor.org/rfc/rfc6979.html#appendix-A.2.5).
+`scripts/owner_auth_vectors.py` regenerates only `python_signed_*`; the native recorder
+is opt-in with `AIAGENT_UI_RECORD_OWNER_AUTH_VECTORS=1` and never writes files.
+
+This foundation advertises no owner-auth feature and changes no production approval
+authority. Signed verification, nonce/enrollment storage and live Secure Enclave service
+remain the later P8 work packages and their stated dependencies.
