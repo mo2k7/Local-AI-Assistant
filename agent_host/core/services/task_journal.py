@@ -7,11 +7,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import PurePath
-from typing import Any, Iterator, Literal, cast
+from typing import Any, Iterator, Literal, TypeVar, cast
 
 from agent_host.contracts.ports.clock import Clock
 from agent_host.contracts.ports.receipt_retention import ReceiptRetentionPolicy
@@ -35,6 +35,8 @@ from agent_host.core.services.receipt_rules import (
 _log = logging.getLogger(__name__)
 # Byte admission keeps pathological paths/command rows from growing past a sealed file's cap.
 _ENTRY_BYTES = 8 * 1024 * 1024
+_DISCOVERY_BATCH_SIZE = 64
+_Result = TypeVar("_Result")
 
 
 @dataclass
@@ -82,6 +84,7 @@ class TaskJournal:
         self._ready = asyncio.Event()
         self._jobs: list[asyncio.Task[None]] = []
         self._unsupported_index = False
+        self._damaged_files: set[str] = set()
 
     @property
     def store_state(self) -> Literal['loading', 'ok', 'damaged', 'unavailable']:
@@ -96,39 +99,80 @@ class TaskJournal:
     async def wait_ready(self) -> None:
         await self._ready.wait()
 
+    async def _settled(self, operation: Coroutine[Any, Any, _Result]) -> _Result:
+        """Own a complete persistence transaction until its physical worker has settled.
+
+        Cancelling a to_thread await does not stop its worker. Defer even repeated caller
+        cancellation instead of releasing the write lane while that worker can still land.
+        The event loop stays free; only the cancelled persistence caller waits longer.
+        """
+        pending = asyncio.create_task(operation)
+        cancelled = False
+        while not pending.done():
+            try:
+                await asyncio.shield(pending)
+            except asyncio.CancelledError:
+                if pending.cancelled():
+                    raise
+                cancelled = True
+        result = pending.result()
+        if cancelled:
+            raise asyncio.CancelledError
+        return result
+
     async def _startup(self) -> None:
         try:
-            if self._store:
-                index = await asyncio.to_thread(self._store.load_index)
-                self._unsupported_index = index.state == 'unsupported'
-                self._state = 'damaged' if index.state in ('damaged', 'unsupported') else 'ok'
-                ids = await asyncio.to_thread(self._store.stored_task_ids)
-                rows = {}
-                for task_id in ids[:ReceiptLimits.MAX_RECEIPTS]:
-                    loaded = await asyncio.to_thread(self._store.load, task_id)
-                    if loaded.state != 'ok' or loaded.record is None:
-                        continue
-                    record = loaded.record
-                    if record.state == 'running':
-                        before = record.counts.performed
-                        record = await asyncio.to_thread(self._recover, record)
-                        await asyncio.to_thread(self._store.save, record)
-                        await self._audit_event('task_recovered', {'task_id': task_id,
-                            'recovered_ops': record.counts.performed - before})
-                    rows[task_id] = summary(record, now_ms=self._clock.wall_ms())
-                with self._lock:
-                    self._index.update(rows)
-                if index.state in ('damaged', 'unsupported'):
-                    await self._audit_event('receipt_store_damaged',
-                                            {'file': 'index', 'state': index.state})
-                if not self._unsupported_index:
-                    await self._save_index()
-        except Exception:
-            self._state = 'unavailable'
-            _log.warning('Receipt startup unavailable')
+            await self._settled(self._initialize())
         finally:
             self._ready.set()
-        await self.purge()
+
+    async def _initialize(self) -> None:
+        async with self._write_lock:
+            try:
+                if self._store:
+                    index = await asyncio.to_thread(self._store.load_index)
+                    self._unsupported_index = index.state == 'unsupported'
+                    self._state = 'damaged' if index.state in ('damaged', 'unsupported') else 'ok'
+                    await self._discover_files()
+                    if index.state in ('damaged', 'unsupported'):
+                        await self._audit_event('receipt_store_damaged',
+                                                {'file': 'index', 'state': index.state})
+                    # Apply capacity/retention before persisting an index; capacity never
+                    # acts as a filename scan limit.
+                    await self._purge_locked()
+                    await self._save_index()
+            except Exception:
+                self._state = 'unavailable'
+                _log.warning('Receipt startup unavailable')
+
+    async def _discover_files(self) -> None:
+        if self._store is None:
+            return
+        ids = await asyncio.to_thread(self._store.stored_task_ids)
+        rows: dict[str, TaskSummary] = {}
+        damaged = set()
+        for offset in range(0, len(ids), _DISCOVERY_BATCH_SIZE):
+            # Only one decrypted record is retained at a time. A batch is a scheduling
+            # boundary, not a list of up to 64 sixteen-megabyte decrypted documents.
+            for task_id in ids[offset:offset + _DISCOVERY_BATCH_SIZE]:
+                loaded = await asyncio.to_thread(self._store.load, task_id)
+                if loaded.state != 'ok' or loaded.record is None:
+                    if loaded.state == 'damaged':
+                        damaged.add(task_id)
+                    continue  # Future schemas remain opaque and are never purge candidates.
+                record = loaded.record
+                if record.state == 'running':
+                    before = record.counts.performed
+                    record = await asyncio.to_thread(self._recover, record)
+                    await asyncio.to_thread(self._store.save, record)
+                    await self._audit_event('task_recovered', {'task_id': task_id,
+                        'recovered_ops': record.counts.performed - before})
+                rows[task_id] = summary(record, now_ms=self._clock.wall_ms())
+            await asyncio.sleep(0)
+        with self._lock:
+            # Discovery reconciles missing files too. A current live task wins over disk.
+            self._index = rows
+            self._damaged_files = damaged
 
     def _recover(self, record: ReceiptRecord) -> ReceiptRecord:
         # Runs on a worker. Recovery records only journaled host mutations and never mints
@@ -545,11 +589,19 @@ class TaskJournal:
     async def _save_index(self) -> None:
         if self._store and not self._unsupported_index:
             with self._lock:
-                entries = tuple(self._index.values())
+                # Protected recent receipts can temporarily exceed the capacity. Keep
+                # their files, persist the newest bounded cache, and rediscover every
+                # file at startup rather than forgetting overflow files.
+                entries = tuple(sorted(self._index.values(),
+                    key=lambda row: (row.started_at_ms, row.task_id), reverse=True)
+                    [:ReceiptLimits.MAX_RECEIPTS])
             await asyncio.to_thread(self._store.save_index, entries)
 
     async def flush(self) -> None:
         await self.wait_ready()
+        await self._settled(self._flush())
+
+    async def _flush(self) -> None:
         async with self._write_lock:
             for task_id, live in list(self._live.items()):
                 with self._lock:
@@ -583,8 +635,10 @@ class TaskJournal:
                        if live.record.state == 'finished' and not live.saved]
             drop = set(unsaved[:-64])
             for key, live in self._live.items():
-                if live.record.state == 'finished' and live.saved and not live.writers and (
-                        live.record.ended_at_ms is not None and now - live.record.ended_at_ms > 600_000):
+                if (live.record.state == 'finished' and live.saved and not live.writers
+                        and not live.dirty and not live.finishing
+                        and live.record.ended_at_ms is not None
+                        and now - live.record.ended_at_ms > 600_000):
                     drop.add(key)
             for key in drop:
                 live = self._live.pop(key)
@@ -609,31 +663,73 @@ class TaskJournal:
             await self.purge()
 
     async def purge(self) -> int:
+        await self.wait_ready()
+        return await self._settled(self._purge())
+
+    async def _purge(self) -> int:
+        async with self._write_lock:
+            return await self._purge_locked()
+
+    async def _purge_locked(self) -> int:
         if self._store is None or self._retention.suspended():
             return 0
         days = RETENTION_DAYS[self._retention.current()]
         now = self._clock.wall_ms()
         cutoff = now - days * 86400000 if days is not None else None
-        async with self._write_lock:
-            rows = sorted(self._index.values(), key=lambda r: r.started_at_ms)
-            candidates = [r for r in rows if r.state == 'finished' and r.ended_at_ms is not None
-                          and r.ended_at_ms < now - UNDO_WINDOW_MS
-                          and (cutoff is not None and r.ended_at_ms < cutoff)]
-            count = 0
-            for row in candidates:
+        rows = sorted(self._index.values(), key=lambda row: (
+            row.ended_at_ms if row.ended_at_ms is not None else now, row.task_id))
+        candidates: list[TaskSummary] = []
+        for row in rows:
+            if (row.state != 'finished' or row.ended_at_ms is None
+                    or row.ended_at_ms >= now - UNDO_WINDOW_MS):
+                continue
+            live = self._live.get(row.task_id)
+            if live and (live.writers or live.dirty or live.record.state != 'finished'):
+                continue
+            # Re-read before deleting: late work can carry a newer undo window, or
+            # another version may have replaced a file with a future schema.
+            loaded = await asyncio.to_thread(self._store.load, row.task_id)
+            record = loaded.record
+            if (loaded.state != 'ok' or record is None or record.state != 'finished'
+                    or record.ended_at_ms is None or record.ended_at_ms >= now - UNDO_WINDOW_MS):
+                continue
+            if any(op.undo and op.undo.until_ms >= now for op in record.ops):
+                continue
+            retention_due = cutoff is not None and record.ended_at_ms < cutoff
+            capacity_due = len(rows) - len(candidates) > ReceiptLimits.MAX_RECEIPTS
+            if retention_due or capacity_due:
+                candidates.append(row)
+        count = 0
+        for row in candidates:
+            try:
+                await asyncio.to_thread(self._store.delete, row.task_id)
+            except AdapterError:
+                continue
+            with self._lock:
+                self._index.pop(row.task_id, None)
+                self._live.pop(row.task_id, None)
+            count += 1
+        if cutoff is not None:
+            for task_id in tuple(self._damaged_files):
+                mtime = await asyncio.to_thread(self._store.file_mtime_ms, task_id)
+                if mtime is None or mtime >= cutoff:
+                    continue
+                # Never infer an age from an unreadable future-schema document.
+                loaded = await asyncio.to_thread(self._store.load, task_id)
+                if loaded.state != 'damaged':
+                    self._damaged_files.discard(task_id)
+                    continue
                 try:
-                    await asyncio.to_thread(self._store.delete, row.task_id)
+                    await asyncio.to_thread(self._store.delete, task_id)
                 except AdapterError:
                     continue
-                with self._lock:
-                    self._index.pop(row.task_id, None)
-                    self._live.pop(row.task_id, None)
+                self._damaged_files.discard(task_id)
                 count += 1
-            if count:
-                await self._save_index()
-                await self._audit_event('receipts_purged',
-                    {'count': count, 'retention': self._retention.current()})
-            return count
+        if count:
+            await self._save_index()
+            await self._audit_event('receipts_purged',
+                {'count': count, 'retention': self._retention.current()})
+        return count
 
     async def _audit_event(self, name: str, data: dict[str, object]) -> None:
         try:

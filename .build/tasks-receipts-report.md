@@ -32,3 +32,29 @@ Required next package before any advertisement:
 Do not advertise `system.task_events`, `task.list`, `task.receipt` or `files.undo` from this checkpoint. Original audit history is untouched.
 
 Second increment corrects the P1/P2 usage typing mismatch using a failing real `Usage.to_wire()` roundtrip: P1 includes `model` and `models: list[str]`. Receipt usage accepts the actual mapping shape with strict known-field validation. Batch recorder dirty counts now advance by the operation count. Recovery regression failed first with no reader call, then passed after offset reconciliation was added.
+
+## Review blocker corrections — follow-up package
+
+Two review blockers were reproduced before fixing:
+
+- Cancelling a blocked `flush()` released the asyncio write lock although the `to_thread(store.save)` worker could still replace the file. The regression then queued newer undo state or purge. The original implementation failed because the cancelled caller had already completed while the physical old writer remained blocked.
+- Startup used `ids[:MAX_RECEIPTS]`, and capacity purge did not exist. Tests with an intentionally small cap left old overflow files undeleted and never discovered the newest files.
+
+Corrections:
+
+- The public flush, purge and startup entry points now own a shielded **whole persistence transaction**. Repeated caller cancellation is deferred until the transaction (task save, index save, delete and matching in-memory state) actually settles. All startup recovery/index writes share the same write lane. The event loop remains available. A shutdown `wait_for(flush, 5)` is consequently a soft deadline when an actual filesystem worker is already running; receipt privacy/integrity takes precedence over abandoning that worker.
+- Eviction does not drop a newer dirty version while its older snapshot finishes saving.
+- Startup inspects every validated filename, decrypting only one record at a time and yielding at each 64-file scheduling boundary. The existing store API still returns a filename snapshot; this package does not add a streaming directory API or claim a global metadata-memory proof.
+- Retention and capacity run before writing the rebuilt index. Capacity removes oldest eligible finished receipts, preserving running/dirty writer state, the first 24 hours after completion, and any later open undo window found in the sealed record. Opaque future schemas are never candidates. Old damaged files may be removed only by their verified file age under the retention rule.
+- If protected receipts alone exceed capacity, their files remain intact; the sealed index caches at most the newest `MAX_RECEIPTS` summaries. Startup always rediscovers the full file set, so overflow remains visible and is eligible for later age-safe maintenance rather than being permanently forgotten. This is a soft on-disk capacity while every excess entry is protected, as required by the no-open-window-purge rule.
+
+New regressions cover: blocked task and index saves, repeated cancellation, queued newer undo state, queued purge, blocked delete followed by stale flush, the shutdown-style `wait_for(flush)` timeout, discovery of 68 files across the 64-file scheduling boundary with cap 2, forever-retention capacity order, future-schema byte preservation, late open undo windows, and protected overflow rediscovery after restart.
+
+Latest verification:
+
+- `/Users/muhammadabdullah/Developer/Personal AI Agent/.venv/bin/python -m pytest tests/unit/test_task_context.py tests/unit/test_receipt_store.py tests/unit/test_task_journal.py tests/unit/test_receipt_rules.py tests/unit/test_receipt_persistence_ownership.py tests/unit/test_receipt_discovery_retention.py tests/unit/test_architecture_rules.py --no-cov -q` → **67 passed in 9.10s**.
+- Ruff over all added source/tests → **All checks passed**.
+- `mypy agent_host` → **Success: no issues found in 229 source files**, with the same existing untyped-body note.
+- `git diff --check` → clean.
+
+No source recording, orchestrator/composition wiring, transport, runtime, UI, feature advertisement or production state was changed. This package fixes the two supplied review blockers; it does not complete WP2.1/WP2.2. Earlier remaining-work items still apply except that age-safe capacity eviction and complete startup file discovery are now implemented and tested.
