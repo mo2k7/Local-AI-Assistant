@@ -1873,7 +1873,8 @@ class PromptOrchestrator:
                                             "Call `files` with action=propose now, using "
                                             "what you have found."
                                         )}},
-                                    )
+                                    ),
+                                    *self._unanswered_tool_parts(response, all_tool_calls),
                                 ],
                             )
                         )
@@ -2046,7 +2047,8 @@ class PromptOrchestrator:
                                             "output": _cu_refusal_text,
                                             "actions_executed": 0,
                                         },
-                                    )
+                                    ),
+                                    *self._unanswered_tool_parts(response, all_tool_calls),
                                 ],
                             )
                         )
@@ -2223,7 +2225,10 @@ class PromptOrchestrator:
                             )
                         )
                     conversation_history.append(
-                        types.Content(role="user", parts=_parts)
+                        types.Content(
+                            role="user",
+                            parts=[*_parts, *self._unanswered_tool_parts(response, all_tool_calls)],
+                        )
                     )
 
                     # Send tool card to frontend
@@ -2318,7 +2323,8 @@ class PromptOrchestrator:
                             parts=[
                                 types.Part.from_function_response(
                                     name=tool_call.name, response=_shell_execution,
-                                )
+                                ),
+                                *self._unanswered_tool_parts(response, all_tool_calls),
                             ],
                         )
                     )
@@ -2447,7 +2453,8 @@ class PromptOrchestrator:
                                 types.Part.from_function_response(
                                     name=tool_call.name,
                                     response=_cu_execution,
-                                )
+                                ),
+                                *self._unanswered_tool_parts(response, all_tool_calls),
                             ],
                         )
                     )
@@ -2555,7 +2562,8 @@ class PromptOrchestrator:
                                         "ok": bool(note_execution.get("ok")),
                                         "output": note_execution.get("output"),
                                     },
-                                )
+                                ),
+                                *self._unanswered_tool_parts(response, all_tool_calls),
                             ],
                         )
                     )
