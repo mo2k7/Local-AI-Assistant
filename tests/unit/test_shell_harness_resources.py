@@ -2,6 +2,7 @@
 
 import builtins
 import os
+import shlex
 import sys
 
 import pytest
@@ -22,7 +23,12 @@ def test_harness_close_releases_both_pipes(tmp_path, already_exited):
             "        break\n"
         )
     )
-    executable.write_text(f"#!{sys.executable}\n" + body)
+    body_path = tmp_path / "fixture worker body.py"
+    body_path.write_text(body)
+    executable.write_text(
+        "#!/bin/sh\nexec " + shlex.quote(sys.executable) + " "
+        + shlex.quote(str(body_path)) + ' "$@"\n'
+    )
     executable.chmod(0o700)
     app = workload.HarnessApp(
         executable,
