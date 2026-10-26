@@ -40,6 +40,8 @@ class _RequestRetention:
     """Mutable lease shared with a request's already-running storage worker."""
 
     mode: MemoryMode
+    session_id: str
+    request_id: str
 
 
 class MemoryManager:
@@ -181,6 +183,29 @@ class MemoryManager:
     # ------------------------------------------------------------------
     # prompt preparation and persistence
     # ------------------------------------------------------------------
+    def begin_request(
+        self, *, session_id: str, memory_mode: MemoryMode, request_id: str,
+    ) -> object:
+        """Capture a RAM-only lease before storage work enters a thread queue."""
+        with self._retention_lock:
+            key = (session_id, request_id)
+            lease = self._request_retention.setdefault(
+                key, _RequestRetention(memory_mode, session_id, request_id),
+            )
+            lease.mode = self._strictest_mode(lease.mode, memory_mode)
+            return lease
+
+    def _request_lease(
+        self, session_id: str, request_id: str | None, supplied: object | None,
+    ) -> _RequestRetention | None:
+        if supplied is None:
+            return (self._request_retention.get((session_id, request_id))
+                    if request_id is not None else None)
+        if (not isinstance(supplied, _RequestRetention)
+                or supplied.session_id != session_id or supplied.request_id != request_id):
+            raise ValueError("Memory retention lease does not match this request")
+        return supplied
+
     def prepare_prompt_context(
         self,
         *,
@@ -248,24 +273,27 @@ class MemoryManager:
 
     def record_progress(
         self, *, session_id: str, memory_mode: MemoryMode, request_id: str,
-        event_id: str, content: str,
+        event_id: str, content: str, request_retention: object | None = None,
     ) -> None:
         """Persist bounded, redacted checkpoints without waiting for completion."""
         # Capture the lease before waiting on a writer. Closure invalidates the
         # shared object even if a timed-out worker already holds this reference.
         key = (session_id, request_id)
-        lease = self._request_retention.get(key)
+        lease = self._request_lease(session_id, request_id, request_retention)
         with self._retention_lock:
             if event_id == "request_closed":
-                lease = self._request_retention.pop(key, None)
                 if lease is not None:
                     lease.mode = MemoryMode.OFF
+                    if self._request_retention.get(key) is lease:
+                        del self._request_retention[key]
                 return
             from agent_host.redaction import redact_value
 
             memory_mode = self._effective_write_mode(session_id, memory_mode)
             if event_id == "request" and lease is None:
-                lease = self._request_retention.setdefault(key, _RequestRetention(memory_mode))
+                lease = self._request_retention.setdefault(
+                    key, _RequestRetention(memory_mode, session_id, request_id),
+                )
             if lease is not None:
                 lease.mode = self._strictest_mode(memory_mode, lease.mode)
                 memory_mode = lease.mode
@@ -401,9 +429,9 @@ class MemoryManager:
         assistant_response: str,
         model_name: str,
         request_id: str | None = None,
+        request_retention: object | None = None,
     ) -> None:
-        lease = (self._request_retention.get((session_id, request_id))
-                 if request_id is not None else None)
+        lease = self._request_lease(session_id, request_id, request_retention)
         with self._retention_lock:
             memory_mode = self._effective_write_mode(session_id, memory_mode)
             if lease is not None:
@@ -439,6 +467,7 @@ class MemoryManager:
                 self.record_progress(
                     session_id=session_id, memory_mode=memory_mode, request_id=request_id,
                     event_id="complete", content="Final reply saved; task success is not implied.",
+                    request_retention=lease,
                 )
 
 

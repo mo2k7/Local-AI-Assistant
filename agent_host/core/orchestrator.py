@@ -555,10 +555,16 @@ class PromptOrchestrator:
         )
         provider_cancel = threading.Event()
         ephemeral_delivery = False
+        request_retention: object | None = None
 
         try:
             if not self._ipc_bridge.bind_request_session(request_id, session_id):
                 return
+            # Capture before any to_thread dispatch. A delayed worker must hold
+            # the same revocable lease after request cleanup removes active state.
+            request_retention = self._memory_manager.begin_request(
+                session_id=session_id, memory_mode=memory_mode, request_id=str(request_id),
+            )
 
             async def _sync_delivery_retention() -> None:
                 nonlocal ephemeral_delivery
@@ -582,7 +588,7 @@ class PromptOrchestrator:
                     args=(),
                     kwargs={"session_id": session_id, "memory_mode": memory_mode,
                             "request_id": str(request_id), "event_id": event_id,
-                            "content": content},
+                            "content": content, "request_retention": request_retention},
                     request_id=request_id, method=request.method,
                 )
 
@@ -801,6 +807,7 @@ class PromptOrchestrator:
                                             "assistant_response": clarification_text,
                                             "model_name": model or self._config.model_name,
                                             "request_id": str(request_id),
+                                            "request_retention": request_retention,
                                         },
                                         request_id=request_id,
                                         method=request.method,
@@ -900,6 +907,7 @@ class PromptOrchestrator:
                                     "assistant_response": clarification_text,
                                     "model_name": model or self._config.model_name,
                                     "request_id": str(request_id),
+                                    "request_retention": request_retention,
                                 },
                                 request_id=request_id,
                                 method=request.method,
@@ -1493,6 +1501,7 @@ class PromptOrchestrator:
                                         "assistant_response": failure_text,
                                         "model_name": model or self._config.model_name,
                                         "request_id": str(request_id),
+                                        "request_retention": request_retention,
                                     },
                                     request_id=request_id,
                                     method=request.method,
@@ -1564,6 +1573,7 @@ class PromptOrchestrator:
                                 "assistant_response": rejection,
                                 "model_name": model or self._config.model_name,
                                 "request_id": str(request_id),
+                                "request_retention": request_retention,
                             },
                             request_id=request_id,
                             method=request.method,
@@ -1940,6 +1950,7 @@ class PromptOrchestrator:
                                     "assistant_response": timeout_text,
                                     "model_name": model or self._config.model_name,
                                     "request_id": str(request_id),
+                                    "request_retention": request_retention,
                                 },
                                 request_id=request_id,
                                 method=request.method,
@@ -1980,6 +1991,7 @@ class PromptOrchestrator:
                                     "assistant_response": denied_text,
                                     "model_name": model or self._config.model_name,
                                     "request_id": str(request_id),
+                                    "request_retention": request_retention,
                                 },
                                 request_id=request_id,
                                 method=request.method,
@@ -2756,6 +2768,7 @@ class PromptOrchestrator:
                         "assistant_response": final_assistant_response,
                         "model_name": model or self._config.model_name,
                         "request_id": str(request_id),
+                        "request_retention": request_retention,
                     },
                     request_id=request_id,
                     method=request.method,
@@ -2844,7 +2857,8 @@ class PromptOrchestrator:
             try:
                 # Release the request's in-memory retention latch on every exit,
                 # including cancellation before a final assistant turn is saved.
-                await asyncio.shield(_save_progress("request_closed", ""))
+                if request_retention is not None:
+                    await asyncio.shield(_save_progress("request_closed", ""))
             except asyncio.CancelledError:
                 # The shielded cleanup still runs if cancellation is repeated.
                 pass
