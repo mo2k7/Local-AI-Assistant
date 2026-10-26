@@ -36,6 +36,7 @@ import hashlib
 import json
 import os
 import random
+import shlex
 import statistics
 import sys
 import tempfile
@@ -338,6 +339,10 @@ def build_workload(base: Path) -> Workload:
     home = base / "home"
     outside = base / "outside"
     outside.mkdir(parents=True)
+    # The frozen cp case was recorded with /tmp/x as an existing directory.
+    # Own that directory inside the fixture instead of depending on a global
+    # path's type/existence (and never create or alter the real /tmp/x).
+    (outside / "snapshot-tmp-x").mkdir()
     _build_home(home)
     project = _build_test_layout(home, outside)
     app = home / "code" / "app"
@@ -391,8 +396,11 @@ def load_corpus(path: Path = CORPUS_PATH) -> list[CorpusEntry]:
 
 
 def run_entry(workload: Workload, entry: CorpusEntry) -> CommandAssessment:
+    command = entry.command.replace(BASE_MARK, str(workload.base))
+    if command == "cp .env /tmp/x":
+        command = "cp .env " + shlex.quote(str(workload.outside / "snapshot-tmp-x"))
     return classify(
-        entry.command.replace(BASE_MARK, str(workload.base)),
+        command,
         cwd=workload.cwd(entry.cwd),
         allowed_roots=[workload.home],
         home=workload.home,
@@ -402,6 +410,8 @@ def run_entry(workload: Workload, entry: CorpusEntry) -> CommandAssessment:
 def normalize(result: CommandAssessment, base: Path) -> dict[str, object]:
     """Every field of the assessment, with the temporary root made portable."""
     text = json.dumps(asdict(result), sort_keys=True)
+    # Preserve the original reference spelling without changing the snapshot.
+    text = text.replace(str(base / "outside" / "snapshot-tmp-x"), "/private/tmp/x")
     return json.loads(text.replace(str(base), BASE_MARK))  # type: ignore[no-any-return]
 
 
