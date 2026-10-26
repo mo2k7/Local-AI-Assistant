@@ -166,9 +166,10 @@ final class BackendLauncher {
     /// result is idempotent.  Invoked from `start()` so the cached value
     /// is ready before the user opens Settings.
     func primeTailscaleIdentity() {
+        guard let provider = tailscaleIdentityProvider else { return }
         Task { [weak self] in
             let identity = await Task.detached(priority: .utility) {
-                Self.detectTailscaleIdentity()
+                provider()
             }.value
             await MainActor.run {
                 self?.cachedTailscaleIdentity = identity
@@ -342,6 +343,9 @@ final class BackendLauncher {
     
     private let environmentResolver: (@Sendable () async throws -> (String, String))?
     private let authTokenProvider: (@Sendable () throws -> String)?
+    // The app supplies host discovery. Fixture launchers never consult the
+    // owner's Tailscale process or network interfaces implicitly.
+    private let tailscaleIdentityProvider: (@Sendable () -> TailscaleIdentity?)?
 
     /// Resolves the Gemini API key handed to the backend child process.
     /// nil = hand over no key (the backend falls back to its own config). The
@@ -358,11 +362,13 @@ final class BackendLauncher {
         environmentResolver: (@Sendable () async throws -> (String, String))? = nil,
         authTokenProvider: (@Sendable () throws -> String)? = nil,
         apiKeyProvider: (@Sendable () async -> String?)? = nil,
+        tailscaleIdentityProvider: (@Sendable () -> TailscaleIdentity?)? = nil,
         logFile: BackendLogFile? = nil
     ) {
         self.environmentResolver = environmentResolver
         self.authTokenProvider = authTokenProvider
         self.apiKeyProvider = apiKeyProvider
+        self.tailscaleIdentityProvider = tailscaleIdentityProvider
         self.logFile = logFile
     }
     
@@ -400,6 +406,14 @@ final class BackendLauncher {
     }
 
     private func launch(customEndpointURL: String?, attemptID: UUID) async throws {
+        // Reject a nonlocal/ambiguous launch address before credentials, host
+        // discovery, environment lookup or TLS provisioning can have effects.
+        // Automatic port selection uses blocking socket APIs off the main actor.
+        let endpoint = try await Task.detached(priority: .userInitiated) {
+            try Self.resolveEndpointURL(customEndpointURL)
+        }.value
+        try Task.checkCancellation()
+        guard launchID == attemptID else { throw CancellationError() }
         let generatedAuthToken = try authTokenProvider?() ?? Self.generateLocalAuthToken()
 
         // Resolve the Tailscale identity off the main thread so opening
@@ -415,18 +429,9 @@ final class BackendLauncher {
             (pythonPath, projectPath) = try await findPythonEnvironment()
         }
 
-        // Set up arguments. `resolveEndpointURL` may call
-        // `findAvailableLoopbackPort()`, which runs blocking
-        // Darwin.socket/bind/getsockname/close — move it off the
-        // MainActor so `start()` never stalls the UI before its first
-        // real await (M-6).
-        let resolvedCustomEndpointURL = customEndpointURL
-        let endpoint = try await Task.detached(priority: .userInitiated) {
-            try Self.resolveEndpointURL(resolvedCustomEndpointURL)
-        }.value
         try Task.checkCancellation()
         guard launchID == attemptID else { throw CancellationError() }
-        let host = endpoint.host ?? "127.0.0.1"
+        let host = endpoint.host == "[::1]" ? "::1" : (endpoint.host ?? "127.0.0.1")
         let port = endpoint.port ?? 8765
         let args = [
             "-m", "agent_host.main",
@@ -562,13 +567,7 @@ final class BackendLauncher {
     }
 
     private nonisolated static func shouldEnableTLS(for endpoint: URL) -> Bool {
-        if endpoint.scheme?.lowercased() == "wss" {
-            return true
-        }
-        guard let host = endpoint.host?.lowercased() else {
-            return false
-        }
-        return !["127.0.0.1", "localhost"].contains(host)
+        endpoint.scheme?.lowercased() == "wss"
     }
 
     nonisolated static func generateLocalAuthToken() throws -> String {
@@ -896,13 +895,25 @@ final class BackendLauncher {
     }
 
     private nonisolated static func resolveEndpointURL(_ rawURL: String?) throws -> URL {
-        if let rawURL, !rawURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            guard let endpoint = URL(string: rawURL),
-                  let scheme = endpoint.scheme?.lowercased(),
+        if let rawURL = rawURL?.trimmingCharacters(in: .whitespacesAndNewlines), !rawURL.isEmpty {
+            let invalid = BackendError.launchFailed(
+                "Use a loopback WebSocket address with no credentials, path, query or fragment.")
+            guard var parts = URLComponents(string: rawURL),
+                  let scheme = parts.scheme?.lowercased(),
                   ["ws", "wss"].contains(scheme),
-                  endpoint.host != nil else {
-                throw BackendError.launchFailed("Invalid backend endpoint URL: \(rawURL)")
-            }
+                  let rawHost = parts.host?.lowercased(),
+                  parts.user == nil, parts.password == nil,
+                  parts.path.isEmpty || parts.path == "/",
+                  parts.query == nil, parts.fragment == nil else { throw invalid }
+            let host = rawHost == "[::1]" ? "::1" : rawHost
+            let port = parts.port ?? 8765
+            guard ["127.0.0.1", "localhost", "::1"].contains(host),
+                  (1...65535).contains(port) else { throw invalid }
+            parts.scheme = scheme
+            parts.host = host == "::1" ? "[::1]" : "127.0.0.1"
+            parts.port = port
+            parts.path = ""
+            guard let endpoint = parts.url else { throw invalid }
             return endpoint
         }
 

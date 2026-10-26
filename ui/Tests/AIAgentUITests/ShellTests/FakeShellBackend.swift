@@ -38,12 +38,15 @@ final class FakeShellBackend: @unchecked Sendable {
     /// Optional wire replies for IPC compatibility tests. The fake supplies the
     /// real request id, so replies exercise the client's pending-RPC path.
     private let rpcResponses: [String: [String: Any]]
+    private let ignoredMethods: Set<String>
     private(set) var port: UInt16 = 0
 
     init(features: [String] = FakeShellBackend.features,
-         rpcResponses: [String: [String: Any]] = [:]) throws {
+         rpcResponses: [String: [String: Any]] = [:],
+         ignoredMethods: Set<String> = []) throws {
         backendFeatures = features
         self.rpcResponses = rpcResponses
+        self.ignoredMethods = ignoredMethods
         let parameters = NWParameters.tcp
         let websocket = NWProtocolWebSocket.Options()
         websocket.autoReplyPing = true
@@ -138,6 +141,7 @@ final class FakeShellBackend: @unchecked Sendable {
               let id = object["id"] as? String, let method = object["method"] as? String else { return }
         let params = object["params"] as? [String: Any] ?? [:]
         lock.withLock { requests.append(Request(method: method, params: params)) }
+        if ignoredMethods.contains(method) { return }
         if var response = rpcResponses[method] {
             response["jsonrpc"] = "2.0"
             response["id"] = id

@@ -65,12 +65,22 @@ silently retain a wildcard/legacy-token bypass. The existing daemon script is un
 will now be refused by the primary listener's loopback rule; this is an incomplete migration,
 not a finished user flow. The sealed credential wrapper is not yet composed into main.
 
-Review notes to finish: configuration of the native IPCClient currently retains the old
-rotation token across a bootstrap-token change; add a regression and clear it when the launch
-credential changes. Check custom IPv6 endpoint spelling and validate local-only launch before
-any TLS helper/child startup. Full matrix, final diff review, production wiring and WP note
-completion are still mandatory before integration. Real Mac/iOS/Tailscale validation remains
-owner-run under the no-app/no-external-network constraint.
+Follow-up fixes now clear the native client's rotation token, authenticated state and pending
+hello when its bootstrap credential changes, and bind asynchronous hello acceptance/cleanup to
+that credential generation. Unchanged normalized credentials retain reconnect behavior. Local
+launch validation now runs before credentials/environment/TLS setup, canonicalizes localhost,
+supports a clean IPv6 child host and uses the same explicit port in the child and client URL.
+Host identity discovery is injected by the Mac composition root; fixture launchers do not
+implicitly query the owner's Tailscale process/interfaces. The non-Mac construction site keeps
+its unavailable stub initializer. These changes have focused verification only.
+
+Review still needed: `connect(toWebSocketURL:)` currently moved the socket-connect await into
+its authentication catch, which could disconnect an existing connection on an invalid new
+URL. Preserve the original socket-error behavior and add a regression before declaring this
+package complete. Add explicit WSS-preservation and malformed-port/fragment cases to the
+endpoint tests. Full matrix, final diff review, production wiring and WP note completion
+remain mandatory before integration. Real Mac/iOS/Tailscale validation remains owner-run
+under the no-app/no-external-network constraint.
 
 ## Tests first — real output
 
@@ -201,3 +211,38 @@ The latter run used fake HOME/CFFIXED_USER_HOME and elevated ResourceWarning and
 PytestUnraisableExceptionWarning to errors. WP0.8's full verification is recorded
 in its own note; it does not establish full verification of this partial pairing
 branch. PA-25 is still unanswered.
+
+Credential/endpoint regressions before the fixes (`native-credential-endpoint-red`, exit 1):
+
+```text
+✘ Test run with 26 tests failed after 4.313 seconds with 26 issues.
+```
+
+They reproduced old rotation-token reuse, stale authenticated features, a pending hello
+timing out instead of being invalidated, and unsafe endpoints reaching credential setup.
+The expanded shape checks (`native-endpoint-shapes-red`, exit 1) additionally reproduced
+localhost/default-port disagreement and plain IPv6 loopback incorrectly invoking TLS setup:
+
+```text
+✘ Test run with 28 tests failed after 5.372 seconds with 30 issues.
+```
+
+After the fixes (`native-credential-endpoint-green`, exit 0), the same two complete suites
+passed over loopback fakes/harmless child fixtures:
+
+```text
+✔ Test run with 28 tests passed after 2.089 seconds.
+```
+
+Latest partial lint/type checks (`followup-ruff`, `followup-mypy`, both exit 0):
+
+```text
+All checks passed!
+agent_host/ipc/streaming.py:197: note: By default the bodies of untyped functions are not checked, consider using --check-untyped-defs  [annotation-unchecked]
+Success: no issues found in 212 source files
+```
+
+No new Swift file, IPC method, advertised feature or stub removal was introduced. The full
+pairing package is still **not Done and not integrated**. At this checkpoint the goal tracker
+reports `usageLimited`; no verification command is still running. The lifecycle question,
+remaining review items and full verification must be resolved on resume.

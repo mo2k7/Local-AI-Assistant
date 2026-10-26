@@ -97,6 +97,77 @@ struct BackendFeatureSetTests {
         #expect(digest == "cb4158166173b17400db42ce294f9a98628a828a2d233423dc5c6b8c54bfe26e")
     }
 
+    @Test func launchCredentialChangeDropsTheOldRotationToken() async throws {
+        try await checkRotationAfterConfiguration(["second-token"], expected: nil,
+                                                  bootstrap: "second-token")
+    }
+
+    @Test func unchangedNormalizedCredentialKeepsItsReconnectToken() async throws {
+        try await checkRotationAfterConfiguration(["  first-token\n"], expected: "fixture-rotation")
+    }
+
+    @Test func clearingAndRestoringCredentialsCannotRestoreOldRotationAuthority() async throws {
+        try await checkRotationAfterConfiguration([nil, "first-token"], expected: nil)
+    }
+
+    @Test func changingCredentialsImmediatelyInvalidatesTheAuthenticatedTransport() async throws {
+        let backend = try FakeShellBackend(features: FakeShellBackend.features + ["permissions.list"])
+        let client = IPCClient()
+        defer { client.disconnect(); backend.stop() }
+        client.configureAuthToken("first-token")
+        try await client.connect(toWebSocketURL: backend.start())
+        #expect(client.supports("permissions.list"))
+        client.configureAuthToken("second-token")
+        #expect(!client.isConnected)
+        #expect(client.backendFeatures.isEmpty)
+        #expect(client.negotiatedProtocolVersion == nil)
+    }
+
+    @Test func changingCredentialsCancelsAnUnfinishedHello() async throws {
+        let backend = try FakeShellBackend(ignoredMethods: ["auth.hello"])
+        let client = IPCClient()
+        defer { client.disconnect(); backend.stop() }
+        client.configureAuthToken("first-token")
+        let url = try await backend.start()
+        let connecting = Task { try await client.connect(toWebSocketURL: url) }
+        #expect(await eventually(2) { backend.requests("auth.hello").count == 1 })
+        client.configureAuthToken("second-token")
+        do {
+            try await connecting.value
+            Issue.record("The old hello must be cancelled when its credential changes")
+        } catch let error as IPCRequestError {
+            guard case .disconnected = error else {
+                Issue.record("Expected immediate disconnection, got \(error)")
+                return
+            }
+        }
+        #expect(!client.isConnected)
+        #expect(client.backendFeatures.isEmpty)
+    }
+
+    private func checkRotationAfterConfiguration(_ tokens: [String?], expected: String?,
+                                                 bootstrap: String = "first-token") async throws {
+        let payload: [String: Any] = ["authenticated": true, "protocol_version": "2.0.0",
+                                     "features": FakeShellBackend.features,
+                                     "rotation_token": "fixture-rotation"]
+        let content = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
+        let first = try FakeShellBackend(rpcResponses: [
+            "auth.hello": ["type": "result", "result": ["content": content]],
+        ])
+        let second = try FakeShellBackend()
+        let client = IPCClient()
+        defer { client.disconnect(); first.stop(); second.stop() }
+        client.configureAuthToken("first-token")
+        try await client.connect(toWebSocketURL: first.start())
+        client.disconnect()
+        for token in tokens { client.configureAuthToken(token) }
+        try await client.connect(toWebSocketURL: second.start())
+        let hello = try #require(second.requests("auth.hello").first)
+        #expect(hello.params["auth_token"] as? String == bootstrap)
+        #expect(hello.params["rotation_token"] as? String == expected)
+        #expect(client.isConnected)
+    }
+
     @Test func appStateForwardsFeatureAccessors() throws {
         // AppState's singleton starts product services. Inspect these two pure
         // forwarding accessors instead of initializing it in an isolated test.

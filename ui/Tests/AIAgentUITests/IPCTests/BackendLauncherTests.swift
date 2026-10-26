@@ -87,6 +87,67 @@ struct BackendStartupRegressionTests {
         return (executable.path, root.path)
     }
 
+    @Test(arguments: [
+        "ws://0.0.0.0:8765", "ws://192.0.2.10:8765", "wss://remote.example:8765",
+        "ws://[::]:8765", "ws://127.0.0.1.example.test:8765", "ws://127:8765",
+        "ws://127.0.0.1:8765/other", "ws://127.0.0.1:8765?token=PRIVATE_URL_CREDENTIAL",
+        "ws://user:PRIVATE_URL_CREDENTIAL@127.0.0.1:8765", "http://127.0.0.1:8765",
+    ])
+    func invalidLocalEndpointIsRejectedBeforeAnyLaunchSetup(endpoint: String) async {
+        let launcher = BackendLauncher(
+            environmentResolver: { throw BackendError.pythonNotFound },
+            authTokenProvider: { throw BackendError.launchFailed("fixture credential provider reached") }
+        )
+        defer { launcher.terminate() }
+        do {
+            try await launcher.start(customEndpointURL: endpoint)
+            Issue.record("Invalid/nonlocal launch endpoint must be refused")
+        } catch {
+            #expect(error.localizedDescription.contains("loopback"))
+            #expect(!error.localizedDescription.contains("PRIVATE_URL_CREDENTIAL"))
+            #expect(!error.localizedDescription.contains("credential provider reached"))
+        }
+        #expect(launcher.state.isFailed)
+        #expect(!launcher.isRunning)
+        #expect(launcher.authToken == nil)
+    }
+
+    @Test(arguments: ["ws://127.0.0.1:43210", "ws://LOCALHOST", "ws://[::1]:43211", "ws://[::1]"])
+    func localEndpointUsesTheSameHostAndPortInTheChildAndClient(endpoint: String) async throws {
+        let expected = [
+            "ws://127.0.0.1:43210": ("127.0.0.1", "43210", "ws://127.0.0.1:43210"),
+            "ws://LOCALHOST": ("127.0.0.1", "8765", "ws://127.0.0.1:8765"),
+            "ws://[::1]:43211": ("::1", "43211", "ws://[::1]:43211"),
+            "ws://[::1]": ("::1", "8765", "ws://[::1]:8765"),
+        ]
+        let wanted = try #require(expected[endpoint])
+        let (python, root) = try fakeBackend("""
+        [ -n "$AI_AGENT_TLS_CERT" ] && { echo 'ERROR: plain loopback requested TLS' >&2; exit 3; }
+        printf '%s\\n' "$@" > received-argv
+        printf 'IPC Server started on ws://127.0.0.1:8765\\n' >&2; exec sleep 30
+        """)
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let launcher = BackendLauncher(environmentResolver: { (python, root) },
+            authTokenProvider: { "fixture-token-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" })
+        defer { launcher.terminate() }
+        try await launcher.start(customEndpointURL: endpoint)
+        let args = try String(contentsOfFile: root + "/received-argv", encoding: .utf8)
+            .split(separator: "\n").map(String.init)
+        let hostIndex = try #require(args.firstIndex(of: "--host"))
+        let portIndex = try #require(args.firstIndex(of: "--port"))
+        #expect(args[hostIndex + 1] == wanted.0)
+        #expect(args[portIndex + 1] == wanted.1)
+        #expect(launcher.endpointURL == wanted.2)
+    }
+
+    @Test func hostIdentityComesFromTheInjectedProvider() async {
+        let fixture = TailscaleIdentity(dnsName: "fixture.test", ipAddress: "100.64.0.1")
+        let launcher = BackendLauncher(tailscaleIdentityProvider: { fixture })
+        #expect(launcher.tailscaleIdentity == nil)
+        launcher.primeTailscaleIdentity()
+        #expect(await eventually(2) { launcher.tailscaleIdentity == fixture })
+    }
+
     @Test
     func recognizesFragmentedReadyMessageOnStderr() async throws {
         let (python, root) = try fakeBackend("printf 'IPC Server ' >&2; sleep 0.05; printf 'started on ws://127.0.0.1:8765\\n' >&2; exec sleep 30")

@@ -798,10 +798,15 @@ final class AppState: ObservableObject {
         #else
         self.geminiService = IOSGeminiService()
         #endif
+        #if os(macOS)
         self.backendLauncher = BackendLauncher(
             apiKeyProvider: { await APIKeyStore.shared.resolve() },
+            tailscaleIdentityProvider: { BackendLauncher.detectTailscaleIdentity() },
             logFile: BackendLogFile.shared
         )
+        #else
+        self.backendLauncher = BackendLauncher()
+        #endif
         self.selectedModelId = Self.loadSelectedModel()
         self.memoryMode = Self.loadMemoryMode()
         self.responseVerbosity = Self.loadResponseVerbosity()

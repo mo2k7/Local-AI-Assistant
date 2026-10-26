@@ -359,6 +359,7 @@ final class IPCClient: ObservableObject {
     /// One-time rotation token issued by the backend on auth success.
     /// Survives disconnect so reconnects can use it instead of the static bootstrap token.
     private var rotationToken: String?
+    private var authConfigurationGeneration: UInt64 = 0
 
     /// Whether transport-level auth/version negotiation has completed.
     private var isAuthenticatedTransport: Bool = false
@@ -528,15 +529,24 @@ final class IPCClient: ObservableObject {
 
     func configureAuthToken(_ token: String?) {
         let trimmed = token?.trimmingCharacters(in: .whitespacesAndNewlines)
-        authToken = (trimmed?.isEmpty == false) ? trimmed : nil
+        let normalized = (trimmed?.isEmpty == false) ? trimmed : nil
+        guard authToken != normalized else { return }
+        authToken = normalized
+        authConfigurationGeneration &+= 1
+        rotationToken = nil
+        // A fresh launch credential defines a new authority. Drop the previous
+        // authenticated transport and pending replies before a new hello.
+        disconnect()
     }
     
     /// Connects to the backend using the configured WebSocket endpoint.
     func connect() async {
+        let generation = authConfigurationGeneration
         do {
             try await socketManager.connect()
-            try await authenticateAndNegotiate()
+            try await authenticateAndNegotiate(generation: generation)
         } catch {
+            guard generation == authConfigurationGeneration else { return }
             socketManager.disconnect()
             handleError(error.localizedDescription)
         }
@@ -545,11 +555,12 @@ final class IPCClient: ObservableObject {
     /// Connects to a specific WebSocket endpoint URL.
     /// - Parameter url: Fully qualified `ws://` or `wss://` endpoint.
     func connect(toWebSocketURL url: String) async throws {
-        try await socketManager.connect(toURLString: url)
+        let generation = authConfigurationGeneration
         do {
-            try await authenticateAndNegotiate()
+            try await socketManager.connect(toURLString: url)
+            try await authenticateAndNegotiate(generation: generation)
         } catch {
-            socketManager.disconnect()
+            if generation == authConfigurationGeneration { socketManager.disconnect() }
             throw error
         }
     }
@@ -1089,7 +1100,8 @@ final class IPCClient: ObservableObject {
         await connect()
     }
 
-    private func authenticateAndNegotiate() async throws {
+    private func authenticateAndNegotiate(generation: UInt64) async throws {
+        guard generation == authConfigurationGeneration else { throw IPCRequestError.disconnected }
         guard let authToken, !authToken.isEmpty else {
             throw IPCRequestError.authConfigMissing
         }
@@ -1108,6 +1120,9 @@ final class IPCClient: ObservableObject {
             method: "auth.hello",
             params: authParams
         )
+        // A reply already queued before configureAuthToken must not restore
+        // authority from the previous launch, or supply its reconnect token.
+        guard generation == authConfigurationGeneration else { throw IPCRequestError.disconnected }
         let auth = try decodeJSONPayload(content, as: IPCAuthHelloResponse.self)
         guard auth.authenticated else {
             throw IPCRequestError.backend(message: "Backend rejected auth.hello", code: nil)
