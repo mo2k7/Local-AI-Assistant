@@ -1,0 +1,131 @@
+"""Token usage per prompt (D-16). Stdlib only.
+
+The model client reports one ``ModelCallUsage`` per successful generation through
+``report_model_usage``. Whoever owns the running prompt (the orchestrator, P1) or task (P2)
+binds a ``UsageSink`` in the current context; with no sink bound, reports are dropped.
+Counts only: no prompt, response or model text ever enters these types.
+"""
+
+from __future__ import annotations
+
+import contextvars
+import logging
+from dataclasses import dataclass
+from typing import Final, Literal, Protocol
+
+UsageMode = Literal["direct", "plan", "teacher"]
+MAX_MODELS: Final = 8
+MAX_MODEL_ID_CHARS: Final = 120
+logger = logging.getLogger(__name__)
+
+
+def _count(value: object) -> int | None:
+    """A token counter as the SDK may report it: a non-negative int, else unknown."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+@dataclass(frozen=True)
+class ModelCallUsage:
+    model: str                        # the model id the host called (never model output)
+    prompt_tokens: int | None = None      # usage_metadata.prompt_token_count
+    candidates_tokens: int | None = None  # usage_metadata.candidates_token_count
+    thoughts_tokens: int | None = None    # usage_metadata.thoughts_token_count
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.model, str) or not self.model.strip():
+            raise ValueError("model id required")
+        if len(self.model) > MAX_MODEL_ID_CHARS:
+            raise ValueError("model id too long")
+        for name in ("prompt_tokens", "candidates_tokens", "thoughts_tokens"):
+            value = getattr(self, name)
+            if value is not None and _count(value) is None:
+                raise ValueError(f"{name} must be an int >= 0 or None")
+
+    @classmethod
+    def from_counters(cls, model: str, prompt: object, candidates: object,
+                      thoughts: object) -> "ModelCallUsage":
+        """Coerces whatever the SDK returned: anything not a non-negative int is unknown."""
+        return cls(model=model.strip()[:MAX_MODEL_ID_CHARS], prompt_tokens=_count(prompt),
+                   candidates_tokens=_count(candidates), thoughts_tokens=_count(thoughts))
+
+    @property
+    def reported(self) -> bool:
+        return any(v is not None for v in
+                   (self.prompt_tokens, self.candidates_tokens, self.thoughts_tokens))
+
+
+@dataclass(frozen=True)
+class Usage:
+    """Summed usage for one prompt (P1) or task (P2). Wire: ``to_wire``."""
+
+    model_calls: int
+    calls_reported: int
+    models: tuple[str, ...]           # distinct, first-use order, at most MAX_MODELS
+    tokens_in: int | None             # Σ prompt_tokens over calls that reported it
+    tokens_out: int | None            # Σ candidates_tokens
+    tokens_thinking: int | None       # Σ thoughts_tokens
+    duration_ms: int
+    mode: UsageMode
+    deep_think: bool
+    steps_run: int | None = None      # P5 (D-13); absent until then
+    steps_total: int | None = None    # P5, Plan Mode only
+
+    def __post_init__(self) -> None:
+        if self.calls_reported > self.model_calls or self.model_calls < 0:
+            raise ValueError("calls_reported must be <= model_calls")
+        if (self.model_calls == 0) != (len(self.models) == 0):
+            raise ValueError("models is empty iff no model call was made")
+        if len(self.models) > MAX_MODELS:
+            raise ValueError("too many models")
+        if self.mode not in ("direct", "plan", "teacher"):
+            raise ValueError("unknown mode")
+
+    def to_wire(self) -> dict[str, object]:
+        wire: dict[str, object] = {
+            "model_calls": self.model_calls,
+            "calls_reported": self.calls_reported,
+            "duration_ms": self.duration_ms,
+            "mode": self.mode,
+            "deep_think": self.deep_think,
+        }
+        if self.models:
+            wire["model"] = self.models[0]
+            wire["models"] = list(self.models)
+        for key, value in (("tokens_in", self.tokens_in), ("tokens_out", self.tokens_out),
+                           ("tokens_thinking", self.tokens_thinking),
+                           ("steps_run", self.steps_run), ("steps_total", self.steps_total)):
+            if value is not None:
+                wire[key] = value
+        return wire
+
+
+class UsageSink(Protocol):
+    def record(self, call: ModelCallUsage) -> None:
+        """Called from any thread. Must not block or raise."""
+        ...
+
+
+_USAGE_SINK: contextvars.ContextVar[UsageSink | None] = contextvars.ContextVar(
+    "usage_sink", default=None
+)
+
+
+def bind_usage_sink(sink: UsageSink) -> contextvars.Token[UsageSink | None]:
+    return _USAGE_SINK.set(sink)
+
+
+def reset_usage_sink(token: contextvars.Token[UsageSink | None]) -> None:
+    _USAGE_SINK.reset(token)
+
+
+def report_model_usage(call: ModelCallUsage) -> None:
+    """Never raises: usage accounting must not break a model call."""
+    sink = _USAGE_SINK.get()
+    if sink is None:
+        return
+    try:
+        sink.record(call)
+    except Exception as exc:  # a broken sink loses usage, never an answer
+        logger.warning("usage sink failed: %s", type(exc).__name__)

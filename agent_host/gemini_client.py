@@ -677,9 +677,11 @@ class GeminiClient:
         delay = self.retry_delay
         for attempt in range(self.max_retries + 1):
             try:
-                return await self._client.aio.models.generate_content(
+                response = await self._client.aio.models.generate_content(
                     model=model_name, contents=contents, config=config,
                 )
+                self._report_usage(model_name, response)
+                return response
             except genai_errors.APIError as e:
                 code = getattr(e, "code", None)
                 msg = getattr(e, "message", None) or str(e)
@@ -904,6 +906,19 @@ class GeminiClient:
             time.sleep(chunk)
             remaining -= chunk
 
+    def _report_usage(self, model_name: str, response: Any) -> None:
+        from agent_host.contracts.types.usage import ModelCallUsage, report_model_usage
+        metadata = getattr(response, "usage_metadata", None)
+        try:
+            call = ModelCallUsage.from_counters(
+                model_name, getattr(metadata, "prompt_token_count", None),
+                getattr(metadata, "candidates_token_count", None),
+                getattr(metadata, "thoughts_token_count", None),
+            )
+        except ValueError:
+            return
+        report_model_usage(call)
+
     def _execute_stream(
         self,
         *,
@@ -981,6 +996,7 @@ class GeminiClient:
             result = self._parse_response(complete_response)
             if result["text"] is None and result["function_call"] is None:
                 raise GeminiClientError("Incomplete model stream: no answer or tool call returned")
+            self._report_usage(model_name, complete_response)
             return result
         except GeminiClientError:
             raise
@@ -1042,6 +1058,7 @@ class GeminiClient:
                     config=config,
                 )
                 
+                self._report_usage(model_name, response)
                 return self._parse_response(response)
                 
             except genai_errors.APIError as e:

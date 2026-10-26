@@ -8,13 +8,26 @@ owner_authenticated}``. Older apps that send only ``approved`` get ``"once"``/``
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import math
+import time
+from contextlib import AbstractContextManager
+from dataclasses import replace
+from agent_host.contracts.ports.clock import Clock
+from agent_host.contracts.ports.audit import AuditPort
 import logging
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, cast
 
 from agent_host.contracts.types.approval import (
     DECISIONS,
+    APPROVAL_TIMEOUT_DEFAULT_S,
+    ApprovalOutcome,
+    ApprovalOutcomeSink,
+    ApprovalResolution,
+    ApprovalVia,
+    current_approval_wait_budget,
     ApprovalDecision,
     ApprovalRequest,
     ApprovalRequester,
@@ -35,61 +48,137 @@ APPROVAL_TIMEOUT: ApprovalDecision = cast(ApprovalDecision, "timeout")
 APPROVAL_UNDELIVERED: ApprovalDecision = cast(ApprovalDecision, "undelivered")
 
 
+class _Clock:
+    def wall_ms(self) -> int:
+        return time.time_ns() // 1_000_000
+
+    def monotonic_ms(self) -> int:
+        return time.monotonic_ns() // 1_000_000
+
+
 class IPCApprovalPort:
-    def __init__(
-        self,
-        ipc_bridge: Any,
-        pending_tool_confirmations: dict[str, tuple[str, asyncio.Future[bool]]],
-        approval_responses: dict[str, tuple[str, bool]],
-        *,
-        timeout_s: float = 60.0,
-    ) -> None:
-        self._bridge = ipc_bridge
-        self._pending = pending_tool_confirmations
-        self._responses = approval_responses
+    def __init__(self, ipc_bridge: Any,
+                 pending_tool_confirmations: dict[str, tuple[str, asyncio.Future[bool]]],
+                 approval_responses: dict[str, tuple[str, bool]], *,
+                 timeout_s: float = APPROVAL_TIMEOUT_DEFAULT_S, clock: Clock | None = None,
+                 timeout_exempt: Callable[[], AbstractContextManager] = contextlib.nullcontext,
+                 audit: AuditPort | None = None,
+                 audit_record: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
+                 outcome_sink: ApprovalOutcomeSink | None = None) -> None:
+        if not math.isfinite(timeout_s) or timeout_s <= 0:
+            raise ValueError("approval timeout must be finite and positive")
+        self._bridge, self._pending, self._responses = (ipc_bridge, pending_tool_confirmations,
+                                                        approval_responses)
         self._timeout_s = timeout_s
+        self._clock = clock if clock is not None else _Clock()
+        self._timeout_exempt, self._audit, self._outcome_sink = timeout_exempt, audit, outcome_sink
+        self._audit_record = audit_record
 
     def requester(self, *, client: Any, request_id: str) -> ApprovalRequester:
-        async def ask(approval: ApprovalRequest) -> ApprovalDecision:
-            return await self._ask(client, request_id, approval)
+        # Owned by this prompt's requester, not a process-global request-id registry.
+        # Reserve before awaiting so concurrent cards also respect M5's total cap.
+        current_budget = current_approval_wait_budget()
+        remaining_ms = current_budget if current_budget is not None else [900_000]
 
+        async def ask(approval: ApprovalRequest) -> ApprovalDecision:
+            return await self._ask(client, request_id, approval, remaining_ms)
         return ask
 
-    async def _ask(self, client: Any, request_id: str, approval: ApprovalRequest) -> ApprovalDecision:
+    async def _ask(self, client: Any, request_id: str, approval: ApprovalRequest,
+                   budget: list[int]) -> ApprovalDecision:
         approval_id = f"approval-{uuid.uuid4()}"
+        timeout_ms = min(max(1, round(self._timeout_s * 1000)), budget[0])
+        budget[0] -= timeout_ms
+        started_ms = self._clock.monotonic_ms()
+        expires_at_ms = self._clock.wall_ms() + timeout_ms
         future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         self._pending[approval_id] = (str(getattr(client, "address", "")), future)
+        resolution: tuple[ApprovalResolution, ApprovalVia] | None = None
+        cancelled: asyncio.CancelledError | None = None
+        approved = False
         try:
-            delivered = await self._bridge.send_request_message(
-                client=client,
-                request_id=request_id,
-                payload=ToolCallNotification.approval_request(
-                    request_id,
-                    approval.tool,
-                    {
-                        "approval_id": approval_id,
-                        "title": approval.title,
-                        "detail": approval.detail,
-                        "reasons": list(approval.reasons),
-                        "risk": approval.risk,
-                        "offers_always": approval.offers_always,
-                        "requires_owner_auth": approval.requires_owner_auth,
-                    },
-                    result=approval.title,
-                ).to_bytes(),
-                require_in_flight=True,
-            )
-            if not delivered:
-                return APPROVAL_UNDELIVERED
-            approved = await asyncio.wait_for(future, timeout=self._timeout_s)
-        except asyncio.TimeoutError:
-            return APPROVAL_TIMEOUT
+            with self._timeout_exempt():
+                if timeout_ms <= 0:
+                    resolution = ("timedOut", "host")
+                else:
+                    delivered = await self._bridge.send_request_message(
+                        client=client, request_id=request_id,
+                        payload=ToolCallNotification.approval_request(request_id, approval.tool, {
+                            "approval_id": approval_id, "title": approval.title,
+                            "detail": approval.detail, "reasons": list(approval.reasons),
+                            "risk": approval.risk, "offers_always": approval.offers_always,
+                            "requires_owner_auth": approval.requires_owner_auth,
+                            "expires_at_ms": expires_at_ms, "timeout_ms": timeout_ms,
+                        }, result=approval.title).to_bytes(), require_in_flight=True)
+                    if not delivered:
+                        resolution = ("undelivered", "host")
+                    else:
+                        remaining = max(0, started_ms + timeout_ms - self._clock.monotonic_ms()) / 1000
+                        approved = await asyncio.wait_for(future, timeout=remaining)
+        except TimeoutError:
+            resolution = ("timedOut", "host")
         except ConnectionError:
-            return APPROVAL_UNDELIVERED
+            resolution = ("disconnected", "host")
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+            if not self._bridge.client_is_connected(client):
+                resolution = ("disconnected", "host")
+            elif self._bridge.is_request_cancelled(request_id):
+                resolution = ("deny", "stop")
+            else:
+                resolution = ("deny", "host")
+        except Exception as exc:
+            # Includes outbox/persistence errors: never leave an actionable card pending.
+            logger.warning("approval delivery failed: %s", type(exc).__name__)
+            resolution = ("undelivered", "host")
         finally:
             self._pending.pop(approval_id, None)
             answer = self._responses.pop(approval_id, None)
-        return _decide(approval, approved, answer)
+            waited = max(0, self._clock.monotonic_ms() - started_ms)
+            budget[0] += max(0, timeout_ms - waited)
+        decision, via = resolution or (_decide(approval, approved, answer), "card")
+        outcome = ApprovalOutcome(approval_id, request_id, approval.tool, decision, via,
+                                  bool(answer and answer[1] and decision in ("once", "always")),
+                                  self._clock.wall_ms(), waited, timeout_ms)
+        if self._audit is not None or self._audit_record is not None:
+            try:
+                if self._audit_record is not None:
+                    await self._audit_record("approval_resolved", outcome.to_audit(risk=approval.risk))
+                elif self._audit is not None:
+                    self._audit.log_event("approval_resolved", outcome.to_audit(risk=approval.risk))
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+                outcome = replace(outcome, decision="deny", via="host", owner_authenticated=False)
+            except Exception as exc:
+                logger.warning("approval audit failed: %s", type(exc).__name__)
+                if outcome.decision in ("once", "always"):
+                    outcome = replace(outcome, decision="deny", via="host", owner_authenticated=False)
+        if self._outcome_sink is not None:
+            try:
+                self._outcome_sink(outcome, approval)
+            except Exception as exc:
+                logger.warning("approval outcome sink failed: %s", type(exc).__name__)
+
+        async def emit() -> None:
+            try:
+                await self._bridge.send_task_event(client=client, request_id=request_id,
+                    domain="approval", action="resolved", payload=outcome.to_wire(),
+                    require_in_flight=False)
+            except Exception as exc:
+                logger.warning("approval resolution send failed: %s", type(exc).__name__)
+        if cancelled is not None:
+            try:
+                await asyncio.shield(asyncio.create_task(emit()))
+            except asyncio.CancelledError:
+                pass
+            raise cancelled
+        await emit()
+        # Preserve Ruling 82d's caller distinctions (timeouts are never sticky denials).
+        if outcome.decision == "timedOut":
+            return APPROVAL_TIMEOUT
+        if outcome.decision in ("disconnected", "undelivered"):
+            return APPROVAL_UNDELIVERED
+        return outcome.effective
 
 
 def _decide(
