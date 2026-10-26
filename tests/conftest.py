@@ -135,31 +135,29 @@ def isolate_writable_state(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) ->
     native_home.mkdir()
     # Direct Config(...) uses dataclass factories rather than Config.from_env.
     # Environment-only store overrides therefore do not isolate its defaults.
-    # Resolve Python home defaults into the same disposable native home before
-    # any test constructs config, so startup tests cannot inspect owner state.
-    inherited_home = os.environ.get("HOME")
-    original_python_home = Path.home
-
-    def isolated_python_home(_cls) -> Path:
-        # Tests that explicitly replace HOME still exercise their synthetic
-        # path-policy cases; ordinary startup defaults use the disposable home.
-        if os.environ.get("HOME") != inherited_home:
-            return original_python_home()
-        return native_home
-
-    monkeypatch.setattr(Path, "home", classmethod(isolated_python_home))
+    # Use a real temporary HOME so Python defaults, subprocesses and native
+    # frameworks agree. Tests can still replace HOME with their synthetic paths.
+    monkeypatch.setenv("HOME", str(native_home))
     monkeypatch.setenv("CFFIXED_USER_HOME", str(native_home))
     monkeypatch.setenv("__CFPREFERENCES_AVOID_DAEMON", "1")
     owner_home = pwd.getpwuid(os.getuid()).pw_dir
-    # realpath of the allowed interpreter needs metadata for its ancestors,
-    # but no directory listing or file contents outside the worktree.
-    ancestors = " ".join(f"(literal {json.dumps(str(p))})" for p in REPO_ROOT.parents)
+    # Worktrees may reuse the interpreter installed in a different checkout.
+    # Allow that exact environment's code read-only, never its parent checkout
+    # or owner data. Resolving its executable also needs ancestor metadata.
+    code_roots = {REPO_ROOT, Path(sys.prefix), Path(sys.prefix).resolve()}
+    metadata_roots = {parent for root in code_roots for parent in root.parents}
+    ancestors = " ".join(
+        f"(literal {json.dumps(str(p))})" for p in sorted(metadata_roots)
+    )
+    code_reads = "".join(
+        f'(allow file-read* (subpath {json.dumps(str(root))}))'
+        for root in sorted(code_roots)
+    )
     native_home_guard = (
         f'(deny file* (subpath {json.dumps(owner_home)}))'
-        f'(allow file-read* (subpath {json.dumps(str(REPO_ROOT))}))'
         f'(allow file-read-metadata {ancestors})'
         '(deny mach-lookup (global-name "com.apple.securityd"))'
-    )
+    ) + code_reads
     monkeypatch.setattr(
         file_process, "_NO_NETWORK_PROFILE",
         '(version 1)(allow default)(deny network*)' + native_home_guard,
