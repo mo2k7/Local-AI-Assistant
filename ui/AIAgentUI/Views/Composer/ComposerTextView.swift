@@ -52,7 +52,8 @@ struct ComposerTextView: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let textView = ComposerNSTextView()
+        let textView = ComposerNSTextView(frame: NSRect(x: 0, y: 0, width: 1,
+                                                      height: ComposerTextMetrics.minTextHeight))
         textView.delegate = context.coordinator
         textView.isRichText = false
         textView.importsGraphics = false
@@ -62,10 +63,12 @@ struct ComposerTextView: NSViewRepresentable {
         textView.textContainerInset = .zero
         textView.textContainer?.lineFragmentPadding = 0
         textView.textContainer?.widthTracksTextView = true
-        textView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        textView.textContainer?.containerSize = NSSize(width: 1, height: CGFloat.greatestFiniteMagnitude)
         textView.isHorizontallyResizable = false
         textView.isVerticallyResizable = true
         textView.autoresizingMask = [.width]
+        textView.minSize = .zero
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.isContinuousSpellCheckingEnabled = true
         textView.isAutomaticQuoteSubstitutionEnabled = true
         textView.isAutomaticDashSubstitutionEnabled = true
@@ -75,9 +78,9 @@ struct ComposerTextView: NSViewRepresentable {
         textView.setAccessibilityLabel(placeholder)
         Self.applyTypingAttributes(to: textView)
 
-        let scrollView = NSScrollView()
+        let scrollView = ComposerScrollView()
         scrollView.documentView = textView
-        scrollView.hasVerticalScroller = true
+        scrollView.hasVerticalScroller = false
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
@@ -85,6 +88,10 @@ struct ComposerTextView: NSViewRepresentable {
         scrollView.scrollerStyle = .overlay
 
         context.coordinator.textView = textView
+        context.coordinator.scrollView = scrollView
+        scrollView.geometryDidChange = { [weak coordinator = context.coordinator] in
+            coordinator?.scheduleMeasurement()
+        }
         update(textView, coordinator: context.coordinator)
         return scrollView
     }
@@ -108,12 +115,22 @@ struct ComposerTextView: NSViewRepresentable {
         }
     }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView,
+                      context: Context) -> CGSize? {
+        let proposedWidth = proposal.width ?? nsView.bounds.width
+        let width = proposedWidth.isFinite ? max(0, proposedWidth) : max(0, nsView.bounds.width)
+        let clamped = min(max(height, ComposerTextMetrics.minTextHeight),
+                          ComposerTextMetrics.maxTextHeight)
+        return CGSize(width: width, height: clamped)
+    }
+
     private func update(_ textView: ComposerNSTextView, coordinator: Coordinator) {
-        if textView.string != text {
+        if textView.string != text && !textView.hasMarkedText() {
             textView.string = text
-            // Not during the view update: the height is SwiftUI state.
-            DispatchQueue.main.async { coordinator.recalculateHeight() }
         }
+        // Also reconcile empty initial and width-only layouts. Coalesce outside
+        // the SwiftUI update so measurement never publishes reentrant state.
+        coordinator.scheduleMeasurement()
         textView.isEditable = isEditable
         textView.isSelectable = true
         textView.placeholder = placeholder
@@ -142,6 +159,8 @@ struct ComposerTextView: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: ComposerTextView
         weak var textView: ComposerNSTextView?
+        weak var scrollView: NSScrollView?
+        private var measurementScheduled = false
         var lastFocusRequest: Int
 
         init(_ parent: ComposerTextView) {
@@ -152,20 +171,62 @@ struct ComposerTextView: NSViewRepresentable {
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
             parent.text = textView.string
-            recalculateHeight()
+            scheduleMeasurement()
         }
 
         func textDidBeginEditing(_ notification: Notification) { parent.isFocused = true }
         func textDidEndEditing(_ notification: Notification) { parent.isFocused = false }
 
+        func scheduleMeasurement() {
+            guard !measurementScheduled else { return }
+            measurementScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.measurementScheduled = false
+                self.recalculateHeight()
+            }
+        }
+
         func recalculateHeight() {
-            guard let textView, let layout = textView.layoutManager, let container = textView.textContainer
-            else { return }
+            guard let textView, let scrollView, let layout = textView.layoutManager,
+                  let container = textView.textContainer else { return }
+            let width = scrollView.contentSize.width
+            guard width.isFinite, width > 0 else { return }
+            if abs(container.containerSize.width - width) > 0.5 {
+                container.containerSize = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+            }
             layout.ensureLayout(for: container)
-            let used = layout.usedRect(for: container).height
-            let clamped = min(max(used, ComposerTextMetrics.minTextHeight), ComposerTextMetrics.maxTextHeight)
+            let contentHeight = max(ceil(layout.usedRect(for: container).height),
+                                    ComposerTextMetrics.minTextHeight)
+            let clamped = min(contentHeight, ComposerTextMetrics.maxTextHeight)
+            let needsScroller = contentHeight > ComposerTextMetrics.maxTextHeight
+            if scrollView.hasVerticalScroller != needsScroller {
+                scrollView.hasVerticalScroller = needsScroller
+            }
+            let documentSize = NSSize(width: width,
+                                      height: max(contentHeight, scrollView.contentSize.height))
+            if abs(textView.frame.width - documentSize.width) > 0.5
+                || abs(textView.frame.height - documentSize.height) > 0.5 {
+                textView.setFrameSize(documentSize)
+            }
             if abs(parent.height - clamped) > 0.5 { parent.height = clamped }
         }
+    }
+}
+
+/// Native scrolling contributes no content-derived ideal width to SwiftUI.
+/// Width changes are observed locally; no window geometry is written back.
+final class ComposerScrollView: NSScrollView {
+    var geometryDidChange: (() -> Void)?
+    private var measuredSize = NSSize.zero
+
+    override func layout() {
+        super.layout()
+        let size = contentSize
+        guard abs(size.width - measuredSize.width) > 0.5
+            || abs(size.height - measuredSize.height) > 0.5 else { return }
+        measuredSize = size
+        geometryDidChange?()
     }
 }
 
