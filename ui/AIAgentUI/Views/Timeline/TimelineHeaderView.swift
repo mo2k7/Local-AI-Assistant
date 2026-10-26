@@ -27,6 +27,11 @@ struct TimelineRing: View {
                 .strokeBorder(color, lineWidth: 1.5)
                 .scaleEffect(animates && pulsing ? 1.15 : 1)
                 .opacity(animates && pulsing ? 0.7 : 0.35)
+                // Only this ring animates; lifecycle updates carry no repeating
+                // transaction into the hosting view's layout or its siblings.
+                .animation(animates
+                    ? .easeInOut(duration: 0.8).repeatForever(autoreverses: true) : nil,
+                    value: pulsing)
             Circle()
                 .strokeBorder(color, lineWidth: 1.2)
                 .opacity(0.55)
@@ -37,18 +42,14 @@ struct TimelineRing: View {
         .frame(width: size, height: size)
         .onAppear { startPulse() }
         .onChange(of: animates) { _, _ in startPulse() }
+        .onDisappear { pulsing = false }
         .accessibilityHidden(true)
     }
 
     private var animates: Bool { isActive && !reduceMotion }
 
     private func startPulse() {
-        guard animates else {
-            pulsing = false
-            return
-        }
-        pulsing = false
-        withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { pulsing = true }
+        pulsing = animates
     }
 }
 
