@@ -5,14 +5,16 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import inspect
 import json
+from collections.abc import Coroutine
 from typing import Any
 
 import pytest
 
 from agent_host.computer_use.actions import PlannedAction, validate_action
 from agent_host.computer_use.guard import Guard
-from agent_host.computer_use.live_session import SessionOutcome
+from agent_host.computer_use.live_session import SessionOutcome, _OwnerHold, _Stopped
 from agent_host.computer_use.ports import (
     ActResult,
     PerceptionError,
@@ -271,6 +273,47 @@ async def test_invalid_turn_counter_resets_after_a_valid_action() -> None:
     )
     outcome = await h.run()
     assert outcome.ok
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupt", ["stop", "pause", "take_over", "feedback", "cancel"])
+async def test_perceive_interrupted_before_start_closes_its_coroutine(
+    monkeypatch: pytest.MonkeyPatch, interrupt: str
+) -> None:
+    h = Harness([done()], [notes("x")])
+    original = h.screen.perceive
+    created: list[Coroutine[Any, Any, ScreenState]] = []
+    loop = asyncio.get_running_loop()
+
+    def perceive(*, want_image: bool = True) -> Coroutine[Any, Any, ScreenState]:
+        coroutine = original(want_image=want_image)
+        created.append(coroutine)
+        # Queue the owner control before the new perception task can execute.
+        # No sleep or wall-clock race: call_soon callbacks run in FIFO order.
+        if interrupt == "cancel":
+            loop.call_soon(request.cancel)
+        elif interrupt == "feedback":
+            loop.call_soon(h.session.controls.begin_feedback, "correction-1")
+        else:
+            loop.call_soon(getattr(h.session.controls, interrupt))
+        return coroutine
+
+    monkeypatch.setattr(h.screen, "perceive", perceive)
+    request = asyncio.create_task(h.session._perceive())
+    expected = (asyncio.CancelledError if interrupt == "cancel"
+                else _Stopped if interrupt == "stop" else _OwnerHold)
+    try:
+        with pytest.raises(expected):
+            await request
+        assert len(created) == 1
+        assert inspect.getcoroutinestate(created[0]) == inspect.CORO_CLOSED
+        assert h.screen.count == 0
+        assert h.reasoner.calls == []
+        assert h.actuator.payloads == []
+    finally:
+        # Keep a failing regression from itself leaking an unawaited coroutine.
+        for coroutine in created:
+            coroutine.close()
 
 
 @pytest.mark.asyncio
