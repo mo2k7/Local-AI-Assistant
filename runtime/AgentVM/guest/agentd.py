@@ -49,6 +49,14 @@ CONFIG_PATH = RUN_DIR + "/config.json"
 LANES_PATH = RUN_DIR + "/lanes"
 PREPARED_PATH = RUN_DIR + "/prepared"
 CGROUP_ROOT = "/sys/fs/cgroup/agentd"
+# The lanes' root: an overlay whose lower layer is the image (agentd's own root, never
+# writable through it) and whose upper layer keeps what the agent installs. Every run
+# pivots into it, so agentd, its interpreter and /run/agentd are out of every lane's reach.
+ENV_ROOT = RUN_DIR + "/env"
+ENV_UPPER = RUN_DIR + "/envstore"
+SHARES_DIR = RUN_DIR + "/shares"
+OLD_ROOT = "/.oldroot"
+PYTHON_FLAGS = ("-I", "-S")  # never load site-packages (.pth files) into agentd
 
 BASE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 # Set by agentd only; a run's env can't override them.
@@ -344,7 +352,13 @@ def parse_config(text: str) -> GuestConfig:
 
 MS_RDONLY, MS_NOSUID, MS_NODEV, MS_NOEXEC = 1, 2, 4, 8
 MS_REMOUNT, MS_BIND, MS_REC, MS_PRIVATE = 32, 4096, 16384, 1 << 18
+MNT_DETACH = 2
+SYS_PIVOT_ROOT = 41  # aarch64 (the guest is always arm64)
 PR_CAPBSET_DROP, PR_SET_NO_NEW_PRIVS = 24, 38
+EINVAL = 22
+# A run's /dev, by allowlist: (name, major, minor). Nothing else (no consoles, no disks).
+DEV_NODES = (("null", 1, 3), ("zero", 1, 5), ("full", 1, 7), ("random", 1, 8),
+             ("urandom", 1, 9), ("tty", 5, 0))
 # Dropped from a privileged run's bounding set: each could undo the masks or reach the
 # kernel (mounts, ptrace, modules, raw devices, open_by_handle_at, bpf, reboot, ...).
 DROPPED_CAPS = (2, 9, 12, 16, 17, 19, 21, 22, 25, 27, 30, 32, 33, 34, 38, 39)
@@ -396,22 +410,32 @@ def _write(path: str, text: str) -> None:
 
 
 def prepare_guest(cfg: GuestConfig) -> str | None:
-    """Clock, lane user, shares and cgroups. Returns the cgroup root, or None when cgroups
-    are unavailable (runs then go without limits)."""
+    """Clock, lane user, the environment overlay, shares and cgroups. Returns the cgroup
+    root, or None when cgroups are unavailable (runs then go without limits)."""
     with contextlib.suppress(OSError):
         _set_clock(cfg.time)
     uid = cfg.lane_uid
     with open("/etc/passwd", encoding="utf-8") as handle:
         has_lane = any(line.startswith("lane:") for line in handle)
-    if not has_lane:
+    if not has_lane:  # before the overlay: lanes see it through the lower layer
         with open("/etc/passwd", "a", encoding="utf-8") as handle:
             handle.write(f"lane:x:{uid}:{uid}:lane:/tmp:/bin/sh\n")
         with open("/etc/group", "a", encoding="utf-8") as handle:
             handle.write(f"lane:x:{uid}:\n")
+    os.makedirs(OLD_ROOT, mode=0o700, exist_ok=True)
+    for path in (ENV_ROOT, ENV_UPPER, SHARES_DIR):
+        os.makedirs(path, mode=0o700, exist_ok=True)
+    _mount("envstore", ENV_UPPER, "tmpfs", MS_NOSUID | MS_NODEV, "mode=0700")
+    for sub in ("upper", "work"):
+        os.makedirs(f"{ENV_UPPER}/{sub}", mode=0o755, exist_ok=True)
+    _mount("agentenv", ENV_ROOT, "overlay", 0,
+           f"lowerdir=/,upperdir={ENV_UPPER}/upper,workdir={ENV_UPPER}/work")
     for mount in cfg.mounts:
-        os.makedirs(mount.path, mode=0o755, exist_ok=True)
+        source = f"{SHARES_DIR}/{mount.tag}"
+        os.makedirs(source, mode=0o700, exist_ok=True)
         flags = MS_NOSUID | MS_NODEV | (MS_RDONLY if mount.read_only else 0)
-        _mount(mount.tag, mount.path, "virtiofs", flags)
+        _mount(mount.tag, source, "virtiofs", flags)
+        os.makedirs(ENV_ROOT + mount.path, mode=0o755, exist_ok=True)
     _write(LANES_PATH, f"{cfg.lanes}\n")
     try:
         root = "/sys/fs/cgroup"
@@ -469,25 +493,53 @@ def _report(fd: int, text: str) -> None:
         os.write(fd, text.encode("utf-8", "replace"))
 
 
-def _setup_lane_namespace(lane: int) -> None:
-    """Inside the run's fresh mount namespace (as its PID 1)."""
+def _read_only_bind(path: str) -> None:
+    _mount(path, path, None, MS_BIND)
+    _mount(None, path, None, MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV)
+
+
+def _setup_lane_namespace(lane: int, mounts: tuple[Mount, ...]) -> None:
+    """Inside the run's fresh mount namespace (as its PID 1): build the lane's root on the
+    environment overlay, then pivot into it and detach agentd's root for good."""
+    import stat
+
+    root = ENV_ROOT
     _mount(None, "/", None, MS_REC | MS_PRIVATE)
-    _mount("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC)
+    _mount("proc", root + "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC)
     # Kernel knobs read-only: a privileged run must not set core_pattern, the modprobe
     # path or a uevent helper (each runs a program as full root outside the lane).
-    for path in ("/proc/sys", "/proc/sysrq-trigger", "/sys"):
-        if os.path.exists(path):
-            _mount(path, path, None, MS_BIND)
-            _mount(None, path, None, MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV)
-    _mount("lanetmp", "/tmp", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777,size=512m")
-    if os.path.isdir(RUN_DIR):
-        _mount("agentd-mask", RUN_DIR, "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_RDONLY,
-               "mode=0755,size=4k")
-    for name in sorted(os.listdir("/dev")):
-        if name.startswith("hvc"):
-            _mount("/dev/null", "/dev/" + name, None, MS_BIND)
+    for path in ("/proc/sys", "/proc/sysrq-trigger"):
+        _read_only_bind(root + path)
+    _mount("sysfs", root + "/sys", "sysfs", MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_RDONLY)
+    _mount("lanetmp", root + "/tmp", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777,size=512m")
+    # A fresh /dev by allowlist: no consoles, no disks, no kernel memory.
+    dev = root + "/dev"
+    _mount("lanedev", dev, "tmpfs", MS_NOSUID | MS_NOEXEC, "mode=0755,size=64k")
+    for name, major, minor in DEV_NODES:
+        os.mknod(f"{dev}/{name}", stat.S_IFCHR | 0o666, os.makedev(major, minor))
+        os.chmod(f"{dev}/{name}", 0o666)
+    for sub, mode in (("pts", 0o755), ("shm", 0o1777)):
+        os.mkdir(f"{dev}/{sub}", mode)
+    os.chmod(f"{dev}/shm", 0o1777)
+    _mount("devpts", f"{dev}/pts", "devpts", MS_NOSUID | MS_NOEXEC,
+           "newinstance,ptmxmode=0666,mode=0620")
+    _mount("laneshm", f"{dev}/shm", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777,size=64m")
+    for link, target in (("ptmx", "pts/ptmx"), ("fd", "/proc/self/fd"),
+                         ("stdin", "/proc/self/fd/0"), ("stdout", "/proc/self/fd/1"),
+                         ("stderr", "/proc/self/fd/2")):
+        os.symlink(target, f"{dev}/{link}")
+    for mount in mounts:  # the owner's folders, at their own paths
+        target = root + mount.path
+        _mount(f"{SHARES_DIR}/{mount.tag}", target, None, MS_BIND | MS_REC)
+        if mount.read_only:
+            _mount(None, target, None, MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV)
+    libc = _libc()
+    _check(libc.syscall(SYS_PIVOT_ROOT, root.encode(), (root + OLD_ROOT).encode()),
+           "pivot_root")
+    os.chdir("/")
+    _check(libc.umount2(OLD_ROOT.encode(), MNT_DETACH), "umount old root")
     host = f"lane-{lane}".encode()
-    _check(_libc().sethostname(host, len(host)), "sethostname")
+    _check(libc.sethostname(host, len(host)), "sethostname")
 
 
 def _child_command(run: proto.RunRequest, env: dict[str, str], uid: int, out_w: int,
@@ -509,8 +561,12 @@ def _child_command(run: proto.RunRequest, env: dict[str, str], uid: int, out_w: 
             os.setuid(uid)
             _check(_libc().prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), "no_new_privs")
         else:
+            import ctypes
+
             for cap in DROPPED_CAPS:
-                _libc().prctl(PR_CAPBSET_DROP, cap, 0, 0, 0)  # EINVAL: cap unknown here
+                if _libc().prctl(PR_CAPBSET_DROP, cap, 0, 0, 0) != 0 \
+                        and ctypes.get_errno() != EINVAL:  # EINVAL: cap unknown to this kernel
+                    raise OSError(ctypes.get_errno(), f"could not drop capability {cap}")
         os.chdir(run.cwd)
         os.execve("/bin/sh", ["sh", "-c", run.command], env)
     except BaseException as exc:  # noqa: BLE001 - the child must never return
@@ -518,13 +574,13 @@ def _child_command(run: proto.RunRequest, env: dict[str, str], uid: int, out_w: 
     os._exit(126)
 
 
-def _child_init(run: proto.RunRequest, lane: int, env: dict[str, str], uid: int, out_w: int,
-                err_w: int, status_w: int) -> NoReturn:
+def _child_init(run: proto.RunRequest, lane: int, env: dict[str, str], uid: int,
+                mounts: tuple[Mount, ...], out_w: int, err_w: int, status_w: int) -> NoReturn:
     """PID 1 of the run's namespaces: sets them up, starts the command, forwards INT/TERM
     to its process group and reports its status. Its exit ends the whole namespace."""
     line = b"x 126\n"
     try:
-        _setup_lane_namespace(lane)
+        _setup_lane_namespace(lane, mounts)
         child = os.fork()
         if child == 0:
             os.close(status_w)
@@ -553,8 +609,8 @@ def _child_init(run: proto.RunRequest, lane: int, env: dict[str, str], uid: int,
 
 
 def _child_holder(run: proto.RunRequest, lane: int, env: dict[str, str], uid: int,
-                  cgroup: str | None, out_w: int, err_w: int, status_w: int,
-                  pid_w: int) -> NoReturn:
+                  mounts: tuple[Mount, ...], cgroup: str | None, out_w: int, err_w: int,
+                  status_w: int, pid_w: int) -> NoReturn:
     """Forked from agentd: joins the run's cgroup, unshares the namespaces and forks their
     PID 1, whose pid it reports to agentd before waiting for it."""
     code = 127
@@ -571,7 +627,7 @@ def _child_holder(run: proto.RunRequest, lane: int, env: dict[str, str], uid: in
         init = os.fork()
         if init == 0:
             os.close(pid_w)
-            _child_init(run, lane, env, uid, out_w, err_w, status_w)
+            _child_init(run, lane, env, uid, mounts, out_w, err_w, status_w)
         os.write(pid_w, struct.pack(">i", init))
         for fd in (pid_w, out_w, err_w, status_w):
             os.close(fd)
@@ -669,8 +725,10 @@ async def _remove_cgroup(path: str) -> None:
 
 
 class LinuxSpawner:
-    def __init__(self, *, lane_uid: int, reaper: ChildReaper, cgroup_root: str | None) -> None:
+    def __init__(self, *, lane_uid: int, reaper: ChildReaper, cgroup_root: str | None,
+                 mounts: tuple[Mount, ...]) -> None:
         self.lane_uid, self.reaper, self.cgroup_root = lane_uid, reaper, cgroup_root
+        self.mounts = mounts
         self._serial = 0
 
     def _cgroup_for(self, lane: int, run: proto.RunRequest) -> str | None:
@@ -702,7 +760,8 @@ class LinuxSpawner:
         if holder == 0:
             for fd in (out_r, err_r, status_r, pid_r):
                 os.close(fd)
-            _child_holder(run, lane, env, self.lane_uid, cgroup, out_w, err_w, status_w, pid_w)
+            _child_holder(run, lane, env, self.lane_uid, self.mounts, cgroup, out_w, err_w,
+                          status_w, pid_w)
         holder_status = self.reaper.register(holder)
         for fd in (out_w, err_w, status_w, pid_w):
             os.close(fd)
@@ -765,7 +824,8 @@ def main() -> None:
     with open(SECRET_PATH, encoding="ascii") as handle:
         secret = bytes.fromhex(handle.read().strip())
     reaper = ChildReaper()
-    spawner = LinuxSpawner(lane_uid=cfg.lane_uid, reaper=reaper, cgroup_root=cgroup_root)
+    spawner = LinuxSpawner(lane_uid=cfg.lane_uid, reaper=reaper, cgroup_root=cgroup_root,
+                           mounts=cfg.mounts)
     server = AgentServer(secret, spawner)
 
     async def run() -> None:
@@ -782,4 +842,4 @@ if __name__ == "__main__":
     except BaseException:  # noqa: BLE001
         traceback.print_exc()
         time.sleep(1)
-    os.execv(sys.executable, [sys.executable, "-I", os.path.realpath(__file__)])
+    os.execv(sys.executable, [sys.executable, *PYTHON_FLAGS, os.path.realpath(__file__)])
