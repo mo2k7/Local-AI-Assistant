@@ -3,6 +3,7 @@
 import bz2
 import gzip
 import lzma
+import shutil
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,14 @@ LOG = "".join(f"2026-10-22 12:{i % 60:02}:00 INFO request {i} served in {i % 97}
 @pytest.fixture
 def reader(tmp_path: Path) -> FilesPlugin:
     return FilesPlugin(plan_store=InMemoryPlanStore(), allowed_roots=[tmp_path])
+
+
+@pytest.fixture
+def sample_files(tmp_path: Path) -> Path:
+    # Real parser fixtures must be outside the always-blocked install folder.
+    return Path(shutil.copytree(
+        Path(__file__).parents[1] / "fixtures/files", tmp_path / "samples",
+    ))
 
 
 def _read(reader: FilesPlugin, path: Path, **arguments) -> dict:
@@ -164,12 +173,10 @@ def test_parser_worker_has_no_secrets_and_no_network(tmp_path: Path, monkeypatch
     assert report["net"] != "connected"
 
 
-def test_isolated_worker_still_reads_every_format(reader) -> None:
-    fixtures = Path(__file__).parents[1] / "fixtures/files"
+def test_isolated_worker_still_reads_every_format(reader, sample_files) -> None:
     for name, expected in [("sample.pdf", "PDF reader"), ("sample.docx", "Document reader"),
                            ("sample.png", "READER"), ("sample.zip", "inside.txt")]:
-        result = _read(FilesPlugin(plan_store=InMemoryPlanStore(), allowed_roots=[fixtures]),
-                       fixtures / name)
+        result = _read(reader, sample_files / name)
         assert expected.casefold() in result["text"].casefold(), (name, result)
 
 
@@ -193,10 +200,8 @@ def test_repetitive_real_docx_is_not_mistaken_for_a_bomb(reader, tmp_path: Path)
     assert result["text"].startswith("Consent form")
 
 
-def test_zip_ratio_bomb_still_refused(reader) -> None:
-    fixtures = Path(__file__).parents[1] / "fixtures/files"
-    plugin = FilesPlugin(plan_store=InMemoryPlanStore(), allowed_roots=[fixtures])
-    assert "limit" in _read(plugin, fixtures / "bomb.zip")["message"].lower()
+def test_zip_ratio_bomb_still_refused(reader, sample_files) -> None:
+    assert "limit" in _read(reader, sample_files / "bomb.zip")["message"].lower()
 
 
 def test_read_result_names_its_file(reader, tmp_path: Path) -> None:

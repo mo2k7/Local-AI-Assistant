@@ -81,9 +81,12 @@ BASELINE = Mode(
 )
 
 #: Lane A changes the baseline run does NOT reproduce (they run with today's code in both
-#: modes). Each one makes the baseline look better than it was, so the gains the benchmark
-#: reports (work counted exactly, times modelled) are a lower bound.
+#: modes). These are limits on historical comparisons, not measured historical runs.
 BASELINE_GAPS = (
+    "Post-audit freshness: both modes use today's mandatory fresh perception before an "
+    "act. The capture-always baseline takes images for these additional looks even when "
+    "want_image=False, so its capture count exceeds the historical baseline. The send-form "
+    "Lane A absolute capture budget retains its original 16 * 0.6 limit.",
     "A8 (history meaning): today's history text (typed text shown, refusals folded) is used "
     "in both modes; the baseline's history wording is not reproduced.",
     "A9 (honest done): a done with open plan steps is refused and the session goes on in "

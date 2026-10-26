@@ -300,7 +300,10 @@ def test_each_change_pays_for_itself_on_its_own_metric() -> None:
 
 #: send_form (6 acts) in the baseline configuration: model calls and screenshots captured.
 SEND_FORM_MODEL_CALLS_BEFORE = 11
-SEND_FORM_IMAGE_CAPTURES_BEFORE = 16
+SEND_FORM_IMAGE_CAPTURES_BEFORE = 23
+# The capture-always baseline now includes mandatory post-audit freshness looks.
+# Keep the original absolute Lane A budget; a costlier baseline cannot relax it.
+SEND_FORM_ORIGINAL_IMAGE_CAPTURES = 16
 
 
 def test_step_cost_before_after() -> None:
@@ -312,6 +315,6 @@ def test_step_cost_before_after() -> None:
     )
     assert after["success"] and before["success"]
     assert after["model_calls"] <= SEND_FORM_MODEL_CALLS_BEFORE // 2
-    assert after["image_captures"] <= SEND_FORM_IMAGE_CAPTURES_BEFORE * 0.6
+    assert after["image_captures"] <= SEND_FORM_ORIGINAL_IMAGE_CAPTURES * 0.6
     assert after["acts"] <= before["acts"]
     assert after["prompt_text_bytes"] < before["prompt_text_bytes"]
