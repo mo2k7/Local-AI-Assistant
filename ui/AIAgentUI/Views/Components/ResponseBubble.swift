@@ -19,6 +19,19 @@ enum ResponseBubblePresentation: Sendable {
     case timeline
 }
 
+/// Geometry is needed only by a visible wave-reveal mask. Completed and timeline
+/// replies must remain outside the geometry-to-state feedback path while they wrap.
+enum ResponseBubbleMeasurementPolicy {
+    static func shouldMeasure(
+        isTimeline: Bool, isActiveStreamingRow: Bool, isWaveReveal: Bool,
+        reduceMotion: Bool, guardedStreamingEffects: Bool,
+        showPlainTextStreamingContent: Bool
+    ) -> Bool {
+        !isTimeline && isActiveStreamingRow && isWaveReveal && !reduceMotion
+            && !guardedStreamingEffects && !showPlainTextStreamingContent
+    }
+}
+
 /// Displays a message bubble with style-aware markdown rendering and streaming animations.
 struct ResponseBubble: View {
 
@@ -355,16 +368,13 @@ struct ResponseBubble: View {
                 // when wave-reveal is active during streaming.
                 textBlocks
                     .background {
-                        if !showPlainTextStreamingContent {
+                        if shouldMeasureTextHeight {
                             textHeightReader
                         }
                     }
                     .modifier(
                         WaveRevealMaskModifier(
-                            isActive: isActiveStreamingRow
-                                && effectiveStreamingStyle == .waveReveal
-                                && !reduceMotion
-                                && !guardedStreamingEffects,
+                            isActive: shouldMeasureTextHeight,
                             maskHeight: revealMaskHeight,
                             featherSize: 22
                         )
@@ -533,14 +543,11 @@ struct ResponseBubble: View {
                 .preference(key: TextHeightPreferenceKey.self, value: proxy.size.height)
         }
         .onPreferenceChange(TextHeightPreferenceKey.self) { newHeight in
+            // A queued preference may arrive after streaming or the mask has ended.
+            guard shouldMeasureTextHeight, newHeight.isFinite, newHeight >= 0,
+                  fullTextHeight != newHeight else { return }
             fullTextHeight = newHeight
-            if isActiveStreamingRow && effectiveStreamingStyle == .waveReveal && !guardedStreamingEffects {
-                animateRevealMask(to: newHeight)
-            } else {
-                // Not streaming — show everything instantly
-                revealMaskHeight = newHeight
-                revealTargetHeight = newHeight
-            }
+            animateRevealMask(to: newHeight)
         }
     }
 
@@ -1213,6 +1220,16 @@ struct ResponseBubble: View {
         return message.content.count > 8_000
             || streamVelocity > 0.72
             || isCancellationInFlight
+    }
+
+    private var shouldMeasureTextHeight: Bool {
+        ResponseBubbleMeasurementPolicy.shouldMeasure(
+            isTimeline: presentation == .timeline,
+            isActiveStreamingRow: isActiveStreamingRow,
+            isWaveReveal: effectiveStreamingStyle == .waveReveal,
+            reduceMotion: reduceMotion,
+            guardedStreamingEffects: guardedStreamingEffects,
+            showPlainTextStreamingContent: showPlainTextStreamingContent)
     }
 
     private var showPlainTextStreamingContent: Bool {
