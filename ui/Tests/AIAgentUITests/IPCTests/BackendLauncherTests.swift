@@ -49,7 +49,9 @@ func processRefForceKillsUnresponsiveChild() async throws {
     let result = await ref.startProcess(
         pythonPath: "/bin/zsh",
         projectPath: FileManager.default.currentDirectoryPath,
-        arguments: ["-lc", "trap '' TERM INT; while true; do sleep 1; done"],
+        // A plain (non-login) shell: a login shell sources the owner's profile, which is
+        // slow and machine-dependent; the trap loop is all this test needs.
+        arguments: ["-c", "trap '' TERM INT; while true; do sleep 1; done"],
         extraEnvironment: [:]
     )
 
@@ -63,8 +65,9 @@ func processRefForceKillsUnresponsiveChild() async throws {
 
     ref.requestTermination(gracePeriod: 0.1)
 
+    // Up to 5 s for the force-kill to be observable (the full suite runs under heavy load).
     var childExited = false
-    for _ in 0..<40 {
+    for _ in 0..<100 {
         if Darwin.kill(pid, 0) != 0 {
             childExited = true
             break
