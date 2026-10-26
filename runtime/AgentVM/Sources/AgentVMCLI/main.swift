@@ -1,0 +1,54 @@
+// agentvm: boots the agent's Linux machine and proves lanes run commands in parallel.
+// Usage: agentvm <kernel Image> <initramfs> [lanes]
+// The binary must be signed with com.apple.security.virtualization (see runtime/AgentVM/README.md).
+import AgentVM
+import Foundation
+
+let args = CommandLine.arguments
+guard args.count >= 3 else {
+    FileHandle.standardError.write(Data("usage: agentvm <Image> <initramfs> [lanes]\n".utf8))
+    exit(2)
+}
+var config = LinuxMachine.Configuration(kernel: URL(fileURLWithPath: args[1]),
+                                        initialRamdisk: URL(fileURLWithPath: args[2]))
+config.laneCount = args.count > 3 ? max(1, Int(args[3]) ?? 4) : 4
+let machine = LinuxMachine(config)
+
+Task {
+    do {
+        try await machine.start()
+        print(String(format: "booted with %d lanes in %.3f s", machine.laneCount, machine.bootSeconds))
+
+        let identity = try await machine.run("uname -sr; id -u; echo pid=$$", lane: 0)
+        print("lane 0 [exit \(identity.exitCode)]:", identity.output.split(separator: "\n").joined(separator: " | "))
+
+        // Same 1-second job on every lane at once: parallel lanes finish in ~1 s, not N s.
+        let started = Date()
+        let results = try await withThrowingTaskGroup(of: (Int, CommandResult).self) { group in
+            for lane in 0..<machine.laneCount {
+                group.addTask { (lane, try await machine.run("sleep 1; echo lane-\(lane) done", lane: lane)) }
+            }
+            return try await group.reduce(into: [(Int, CommandResult)]()) { $0.append($1) }
+        }
+        let wall = Date().timeIntervalSince(started)
+        for (lane, result) in results.sorted(by: { $0.0 < $1.0 }) {
+            print(String(format: "lane %d: exit %d, %.3f s, %@", lane, result.exitCode, result.seconds,
+                         result.output.trimmingCharacters(in: .whitespacesAndNewlines)))
+        }
+        print(String(format: "%d x 1 s jobs in parallel: wall %.3f s", results.count, wall))
+
+        let failing = try await machine.run("echo oops >&2; exit 7", lane: 1 % machine.laneCount)
+        print("exit code passthrough:", failing.exitCode, failing.output.trimmingCharacters(in: .whitespacesAndNewlines))
+
+        let isolated = try await machine.run("echo pid=$$; ls /proc | grep -c '^[0-9]'", lane: 0)
+        print("isolated lane sees:", isolated.output.split(separator: "\n").joined(separator: " | "))
+
+        await machine.stop()
+        print("stopped")
+        exit(0)
+    } catch {
+        print("FAILED:", error)
+        exit(1)
+    }
+}
+RunLoop.main.run()

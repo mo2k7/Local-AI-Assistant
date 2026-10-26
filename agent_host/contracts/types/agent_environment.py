@@ -146,6 +146,40 @@ class BridgeTicket:
 
 
 @dataclass(frozen=True)
+class PathFacts:
+    """What the host saw at a path, resolved (symlinks followed) by the executor."""
+
+    real_path: str
+    inside_granted: bool
+    symlink_in_path: bool
+    executable: bool
+    is_dir: bool
+    is_bundle: bool = False
+
+
+class OpenKind(StrEnum):
+    """How ``mac open`` may act below Full Access. None of these launches code.
+
+    - WEB_PAGE: the http(s) URL goes to the default browser as a URL, never a path.
+    - VIEW_COPY: the executor re-checks the path at use, reads it through a descriptor
+      opened with O_NOFOLLOW, copies it to an app-owned folder and shows that copy in a
+      viewer, so a file swapped after the check is never the one opened.
+    - REVEAL: the folder is selected in Finder; nothing in it is opened.
+    """
+
+    WEB_PAGE = "web_page"
+    VIEW_COPY = "view_copy"
+    REVEAL = "reveal"
+
+
+@dataclass(frozen=True)
+class OpenPlan:
+    kind: OpenKind
+    target: str
+
+
+@dataclass(frozen=True)
 class BridgeDecision:
     route: BridgeRoute | None
     decision: PolicyDecision
+    open_plan: OpenPlan | None = None

@@ -16,6 +16,7 @@ import secrets
 import shlex
 import time
 from collections.abc import Callable, Sequence
+from pathlib import PurePosixPath
 from urllib.parse import urlparse
 
 from agent_host.contracts.types.agent_environment import (
@@ -24,6 +25,9 @@ from agent_host.contracts.types.agent_environment import (
     BridgeRoute,
     BridgeTicket,
     Capability,
+    OpenKind,
+    OpenPlan,
+    PathFacts,
     PolicyDecision,
     Verdict,
 )
@@ -42,13 +46,13 @@ _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _UNMODELED = re.compile(r"<<|<\(|>\(|\\\r?\n")
 _MAC_WORD = re.compile(r"\bmac\b")
 BUILTINS = {"open", "clipboard", "notify", "screen", "port"}
-# Targets `open` would launch or run rather than show.
-_LAUNCHABLE = re.compile(
-    r"\.(app|command|tool|terminal|sh|bash|zsh|csh|py|rb|pl|workflow|action|scpt|scptd"
-    r"|applescript|shortcut|pkg|mpkg|dmg|prefpane|saver|kext|osax|plugin|bundle|jar"
-    r"|inetloc|fileloc|webloc|url|definition)/?$",
-    re.IGNORECASE,
-)
+# An allowlist, not a denylist: only inert document types a viewer shows.
+_VIEWABLE = frozenset({
+    "pdf", "png", "jpg", "jpeg", "gif", "heic", "webp", "tiff", "bmp", "txt", "md", "csv",
+    "tsv", "json", "log", "html", "htm", "mp4", "mov", "m4a", "mp3", "wav",
+})
+# A strict absolute web URL: host, optional port, no whitespace or control characters.
+_WEB_URL = re.compile(r"^https?://[A-Za-z0-9.-]+(?::\d{1,5})?(?:[/?#][^\s\x00-\x1f\x7f]*)?$")
 
 
 class DynamicMacCall(ValueError):
@@ -176,30 +180,46 @@ class TicketBook:
         self._epoch += 1
 
 
-def _open_capability(targets: Sequence[str], is_granted_path: Callable[[str], bool],
-                     ) -> Capability:
-    """`mac open` shows one web page or one file in a granted folder. Anything that
-    could launch code (flags like -a, other URL schemes, apps, scripts, installers) or
-    reach outside the folders is a host command, which only Full Access allows."""
-    if len(targets) != 1 or targets[0].startswith("-"):
-        return Capability.HOST_COMMAND
+def plan_open(targets: Sequence[str],
+              inspect_path: Callable[[str], PathFacts | None]) -> OpenPlan | None:
+    """The safe way to honour ``mac open`` below Full Access, or None (a host command).
+
+    One strict http(s) URL goes to the browser. One file must resolve inside a granted
+    folder with no symlink anywhere in its path, no executable bit, and an allowlisted
+    document type; it is shown as a host-owned copy (OpenKind.VIEW_COPY). A plain folder
+    is only revealed in Finder; a bundle folder (``.app`` and the like) never is.
+    """
+    if len(targets) != 1:
+        return None
     target = targets[0]
-    scheme = urlparse(target).scheme.lower()
-    if scheme in {"http", "https"}:
-        return Capability.HOST_ACTION
-    if scheme or _LAUNCHABLE.search(target.rstrip("/")) or not is_granted_path(target):
-        return Capability.HOST_COMMAND
-    return Capability.HOST_ACTION
+    if _WEB_URL.match(target):
+        parsed = urlparse(target)
+        if parsed.scheme in {"http", "https"} and parsed.hostname:
+            return OpenPlan(OpenKind.WEB_PAGE, target)
+        return None
+    if target.startswith("-") or ":" in target.split("/", 1)[0]:
+        return None  # a flag, or anything scheme-like that `open` might read as a URL
+    facts = inspect_path(target)
+    if facts is None or not facts.inside_granted or facts.symlink_in_path:
+        return None
+    if facts.is_dir:
+        return None if facts.is_bundle else OpenPlan(OpenKind.REVEAL, facts.real_path)
+    if facts.executable:
+        return None
+    if PurePosixPath(facts.real_path).suffix.lower().lstrip(".") not in _VIEWABLE:
+        return None
+    return OpenPlan(OpenKind.VIEW_COPY, facts.real_path)
 
 
 def route(mode: AccessMode, argv: Sequence[str], *,
           is_read_only: Callable[[Sequence[str]], bool],
-          is_granted_path: Callable[[str], bool]) -> BridgeDecision:
+          inspect_path: Callable[[str], PathFacts | None]) -> BridgeDecision:
     """Where one ``mac`` call runs and whether the mode allows it.
 
-    ``is_granted_path`` must resolve the path (symlinks included) and say whether it lies
-    inside a granted folder. ``mac screen`` acts are routed here but their target app is
-    checked by the computer-use Guard at act time (approved apps only below Full Access).
+    ``inspect_path`` resolves a path on the host and reports :class:`PathFacts`; the
+    executor must repeat the check at use (see :class:`OpenKind`). ``mac screen`` acts
+    are routed here but their target app is checked by the computer-use Guard at act
+    time (approved apps only below Full Access).
     """
     if not argv:
         return BridgeDecision(None, PolicyDecision(Verdict.REFUSE, "mac needs a command."))
@@ -214,7 +234,15 @@ def route(mode: AccessMode, argv: Sequence[str], *,
             capability = (Capability.SCREEN_READ if list(argv[1:]) == ["read"]
                           else Capability.SCREEN_ACT)
         elif head == "open":
-            capability = _open_capability(argv[1:], is_granted_path)
+            plan = plan_open(argv[1:], inspect_path)
+            if plan is None:
+                decision = decide(mode, Capability.HOST_COMMAND, guard)
+                return BridgeDecision(
+                    None if decision.verdict is Verdict.REFUSE else BridgeRoute.HOST, decision)
+            decision = decide(mode, Capability.HOST_ACTION, guard)
+            return BridgeDecision(
+                None if decision.verdict is Verdict.REFUSE else BridgeRoute.HOST, decision,
+                plan if decision.verdict is not Verdict.REFUSE else None)
         elif head == "clipboard":
             # Writing from stdin is a host action; reading takes the owner's data from
             # outside the folders; anything else isn't a clipboard call.
