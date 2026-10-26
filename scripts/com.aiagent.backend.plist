@@ -12,7 +12,8 @@
     <key>ProgramArguments</key>
     <array>
         <string>/bin/bash</string>
-        <string>__PROJECT_DIR__/scripts/start-backend.sh</string>
+        <string>__PROJECT_DIR__/scripts/start_latest_app.sh</string>
+        <string>daemon</string>
     </array>
 
     <key>RunAtLoad</key>

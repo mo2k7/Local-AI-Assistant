@@ -1,164 +1,225 @@
 #!/usr/bin/env bash
-# start_latest_app.sh — Fresh-build startup for the AI Agent.
+# start_latest_app.sh — the AI Agent's one launcher.
 #
-# Guarantees every launch runs against freshly compiled code with no
-# stale threads, listeners or Python caches from previous runs. The Swift
-# build is incremental (SwiftPM recompiles what changed); --clean wipes it.
+#   ./scripts/start_latest_app.sh [start] [flags]   fresh build + launch (default)
+#   ./scripts/start_latest_app.sh frontend [flags]  build, assemble, sign, verify, launch the app
+#   ./scripts/start_latest_app.sh backend [flags]   run the Python backend
+#   ./scripts/start_latest_app.sh daemon            launchd backend for iOS (TLS, pairing token)
+#   ./scripts/start_latest_app.sh stop              stop this checkout's app and backend
+#   ./scripts/start_latest_app.sh vm-image          build the agent VM guest image if missing
+#   source scripts/start_latest_app.sh [--run-id X] environment only (library mode)
 #
-# iCloud:  The checkout lives in iCloud Drive, which offloads files and makes
-#          reads of them block. Swift build output and toolchain caches go to
-#          ~/Library/Caches, the Python env to .venv.nosync (iCloud skips
-#          *.nosync), and Python env checks run under a timeout.
+# start flags:    --run-id <id> --clean --external-backend --skip-backend --keep-artifacts
+#                 --no-healthcheck --healthcheck-timeout <ms>
+# frontend flags: --run-id <id> --skip-build --background --pid-file <f> --app-managed --assemble-only
+# backend flags:  --run-id <id> --background --pid-file <f>
 #
-# Safety:  SIGTERM first, SIGKILL only after grace period.
-#          Checkout-owned process cleanup, including its descendants.
-#          Lock-file prevents concurrent startup races.
-# Perf:   Parallel poetry-install + swift-clean when both are needed.
-#          Artifact rotation keeps disk bounded.
+# Guarantees: freshly compiled code (incremental SwiftPM build, one clean retry on failure),
+# no stale processes of THIS checkout (ownership-checked, SIGTERM then SIGKILL, never a
+# process group), one startup at a time per checkout (lock), a stable signing identity
+# (never ad-hoc: TCC and Keychain grants survive rebuilds), a verified bundle before launch.
+# Compatible with macOS /bin/bash 3.2.
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
+_log() { printf '[%s] %s\n' "$1" "${*:2}"; }
+_err() { printf '[%s] %s\n' "$1" "${*:2}" >&2; }
+_die() { _err "$1" "FATAL: ${*:2}"; exit 1; }
+
 # ──────────────────────────────────────────────────────────────
-# Arguments
+# Environment (library mode exposes exactly this)
 # ──────────────────────────────────────────────────────────────
-RUN_ID=""
-SKIP_BACKEND=0
-# Default: the app manages its own backend (start/restart/stop, Settings API
-# key, free port, own token). --external-backend restores the old flow where
-# this script launches the backend and the app only connects to it.
-APP_MANAGED=1
-KEEP_ARTIFACTS=0
-CLEAN_BUILD=0
-RUN_HEALTHCHECK=1
-# Per-check upper bound (each phase polls until healthy or this elapses).
-HEALTHCHECK_TIMEOUT_MS="${AI_AGENT_HEALTHCHECK_TIMEOUT_MS:-30000}"
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --run-id)
-      RUN_ID="${2:-}"
-      shift 2
-      ;;
-    --skip-backend)
-      SKIP_BACKEND=1
-      shift
-      ;;
-    --keep-artifacts)
-      KEEP_ARTIFACTS=1
-      shift
-      ;;
-    --clean)
-      CLEAN_BUILD=1
-      shift
-      ;;
-    --external-backend)
-      APP_MANAGED=0
-      shift
-      ;;
-    --no-healthcheck)
-      RUN_HEALTHCHECK=0
-      shift
-      ;;
-    --healthcheck-timeout)
-      HEALTHCHECK_TIMEOUT_MS="${2:-30000}"
-      shift 2
-      ;;
-    *)
-      echo "Unknown argument: $1" >&2
-      echo "Usage: bash scripts/start_latest_app.sh [--run-id <id>] [--clean] [--external-backend] [--skip-backend] [--keep-artifacts] [--no-healthcheck] [--healthcheck-timeout <ms>]" >&2
-      exit 1
-      ;;
-  esac
-done
-
-if [[ -n "${RUN_ID}" ]]; then
-  # shellcheck disable=SC1091
-  source "${SCRIPT_DIR}/dev_env.sh" --run-id "${RUN_ID}"
-else
-  # shellcheck disable=SC1091
-  source "${SCRIPT_DIR}/dev_env.sh"
-fi
-
-export AI_AGENT_BOOTSTRAPPED=1
-
-_resolve_poetry_bin() {
-  if command -v poetry >/dev/null 2>&1; then
-    command -v poetry
-    return 0
+_setup_env() {
+  local run_id=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) run_id="${2:-}"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  [[ -n "${run_id}" ]] || run_id="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+  local safe_run_id artifact_root
+  safe_run_id="$(printf "%s" "${run_id}" | tr -cs 'A-Za-z0-9._-' '-')"
+  artifact_root="${AI_AGENT_ARTIFACT_ROOT:-${PROJECT_ROOT}/artifacts}"
+  export AI_AGENT_RUN_ID="${safe_run_id}"
+  export AI_AGENT_RUN_DIR="${AI_AGENT_RUN_DIR:-${artifact_root}/${safe_run_id}}"
+  export AI_AGENT_BACKEND_HOST="${AI_AGENT_BACKEND_HOST:-127.0.0.1}"
+  export AI_AGENT_BACKEND_PORT="${AI_AGENT_BACKEND_PORT:-8765}"
+  export AI_AGENT_BACKEND_URL="${AI_AGENT_BACKEND_URL:-ws://${AI_AGENT_BACKEND_HOST}:${AI_AGENT_BACKEND_PORT}}"
+  # Derived here, never inherited: an inherited value may belong to another checkout.
+  AI_AGENT_CHECKOUT_ID="$(printf '%s' "${PROJECT_ROOT}" | shasum -a 256 | awk '{print $1}')"
+  export AI_AGENT_CHECKOUT_ID
+  # Build output, toolchain caches and the app bundle live per checkout, outside it.
+  export AI_AGENT_LOCAL_CACHE_ROOT="${AI_AGENT_LOCAL_CACHE_ROOT:-${HOME}/Library/Caches/com.aiagent.AIAgentApp}"
+  export AI_AGENT_CHECKOUT_CACHE_ROOT="${AI_AGENT_LOCAL_CACHE_ROOT}/checkouts/${AI_AGENT_CHECKOUT_ID}"
+  export AI_AGENT_SWIFT_BUILD_DIR="${AI_AGENT_SWIFT_BUILD_DIR:-${AI_AGENT_CHECKOUT_CACHE_ROOT}/swift-build}"
+  export AI_AGENT_ARTIFACT_DIR="${AI_AGENT_RUN_DIR}"
+  export AI_AGENT_DEBUG_JSON_LOGS="${AI_AGENT_DEBUG_JSON_LOGS:-0}"
+  export AI_AGENT_DEBUG_PROTOCOL_TRACE="${AI_AGENT_DEBUG_PROTOCOL_TRACE:-0}"
+  export AI_AGENT_DEBUG_DB_METRICS="${AI_AGENT_DEBUG_DB_METRICS:-0}"
+  export AI_AGENT_DEBUG_DB_METRICS_INTERVAL_SECONDS="${AI_AGENT_DEBUG_DB_METRICS_INTERVAL_SECONDS:-15}"
+  export AI_AGENT_DEBUG_FRONTEND_LOGS="${AI_AGENT_DEBUG_FRONTEND_LOGS:-0}"
+  export AI_AGENT_IPC_MAX_CLIENTS="${AI_AGENT_IPC_MAX_CLIENTS:-64}"
+  export PYTHONASYNCIODEBUG="${PYTHONASYNCIODEBUG:-0}"
+  export PYTHONFAULTHANDLER="${PYTHONFAULTHANDLER:-1}"
+  export PYTHONUNBUFFERED="${PYTHONUNBUFFERED:-1}"
+APP_BUNDLE="${AI_AGENT_APP_BUNDLE:-${AI_AGENT_CHECKOUT_CACHE_ROOT}/AIAgent.app}"
+CACHE_ROOT="${AI_AGENT_CHECKOUT_CACHE_ROOT}/toolchain-cache"
+LOCK_FILE="${AI_AGENT_LOCK_FILE:-/tmp/ai-agent-start-latest-${AI_AGENT_CHECKOUT_ID}.lock}"
+  SIGN_BUNDLE_ID="${AI_AGENT_SIGN_BUNDLE_ID:-com.aiagent.AIAgentApp}"
+  VM_ASSET_DIR="${AI_AGENT_VM_ASSET_DIR:-${HOME}/Library/Application Support/AIAgent/agentvm}"
+  if [[ -d "${PROJECT_ROOT}/.venv/bin" ]]; then
+    case ":${PATH}:" in
+      *":${PROJECT_ROOT}/.venv/bin:"*) ;;
+      *) export PATH="${PROJECT_ROOT}/.venv/bin:${PATH}" ;;
+    esac
   fi
-  if [[ -x "${HOME}/.local/bin/poetry" ]]; then
-    printf "%s\n" "${HOME}/.local/bin/poetry"
-    return 0
-  fi
-  if [[ -x "${HOME}/.poetry/bin/poetry" ]]; then
-    printf "%s\n" "${HOME}/.poetry/bin/poetry"
-    return 0
-  fi
-  return 1
+  mkdir -p "${AI_AGENT_RUN_DIR}"
+  env | grep -E '^(AI_AGENT_(RUN_ID|RUN_DIR|BACKEND_(HOST|PORT|URL)|ARTIFACT_DIR|SWIFT_BUILD_DIR|DEBUG_[A-Z_]+|IPC_MAX_CLIENTS)|PYTHON(ASYNCIODEBUG|FAULTHANDLER|UNBUFFERED))=' \
+    | sort > "${AI_AGENT_RUN_DIR}/env.snapshot" || true
 }
 
-# Run "$@" with a hard time limit (macOS ships no `timeout`). The alarm
-# survives exec, so the command itself is killed by SIGALRM when time is up.
+# ──────────────────────────────────────────────────────────────
+# Toolchain helpers
+# ──────────────────────────────────────────────────────────────
 TIMED_OUT_RC=142  # 128 + SIGALRM
+# A hard time limit (macOS ships no `timeout`); the alarm survives exec.
 _run_with_timeout() {
-  local secs="$1"
-  shift
+  local secs="$1"; shift
   perl -e 'alarm shift; exec @ARGV or exit 127' "${secs}" "$@"
 }
 
-_resolve_runtime_python() {
-  if [[ -x "${PROJECT_ROOT}/.venv/bin/python" ]]; then
-    printf "%s\n" "${PROJECT_ROOT}/.venv/bin/python"
-    return 0
-  fi
-  if [[ -n "${VIRTUAL_ENV:-}" ]] && [[ -x "${VIRTUAL_ENV}/bin/python" ]]; then
-    printf "%s\n" "${VIRTUAL_ENV}/bin/python"
-    return 0
-  fi
-  if command -v python3 >/dev/null 2>&1; then
-    command -v python3
-    return 0
-  fi
+_resolve_poetry_bin() {
+  local candidate
+  for candidate in "$(command -v poetry 2>/dev/null || true)" "${HOME}/.local/bin/poetry" "${HOME}/.poetry/bin/poetry"; do
+    [[ -n "${candidate}" && -x "${candidate}" ]] && { printf '%s\n' "${candidate}"; return 0; }
+  done
   return 1
 }
 
-RUNTIME_PYTHON="$(_resolve_runtime_python || true)"
+_resolve_runtime_python() {
+  if [[ -x "${PROJECT_ROOT}/.venv/bin/python" ]]; then printf '%s\n' "${PROJECT_ROOT}/.venv/bin/python"; return 0; fi
+  if [[ -n "${VIRTUAL_ENV:-}" && -x "${VIRTUAL_ENV}/bin/python" ]]; then printf '%s\n' "${VIRTUAL_ENV}/bin/python"; return 0; fi
+  command -v python3 2>/dev/null && return 0
+  return 1
+}
 
-POETRY_BIN=""
-if POETRY_BIN="$(_resolve_poetry_bin)"; then
-  :
-elif [[ "${SKIP_BACKEND}" -eq 0 ]] && [[ -z "${RUNTIME_PYTHON}" ]]; then
-  if ! command -v python3 >/dev/null 2>&1; then
-    echo "[prereq] Poetry missing and python3 unavailable for Poetry install." >&2
-    exit 1
-  fi
-  echo "[prereq] Poetry not found; installing Poetry..." >&2
+_ensure_poetry() {
+  POETRY_BIN="$(_resolve_poetry_bin || true)"
+  [[ -n "${POETRY_BIN}" ]] && return 0
+  command -v python3 >/dev/null 2>&1 || _die prereq "Poetry is missing and python3 is unavailable to install it."
+  _err prereq "Poetry not found; installing Poetry…"
   python3 -m pip install --user "poetry>=1.8,<2.0" >&2
   hash -r
-  if ! POETRY_BIN="$(_resolve_poetry_bin)"; then
-    echo "[prereq] Poetry install completed but poetry binary is still unavailable." >&2
-    exit 1
+  POETRY_BIN="$(_resolve_poetry_bin || true)"
+  [[ -n "${POETRY_BIN}" ]] || _die prereq "Poetry installed but its binary is still unavailable."
+}
+
+_compute_file_sha256() {
+  if [[ -f "$1" ]]; then shasum -a 256 "$1" | awk '{print $1}'; else printf 'missing\n'; fi
+}
+
+_compute_poetry_deps_fingerprint() {
+  local poetry_version python_version
+  poetry_version="$("${POETRY_BIN:-poetry-missing}" --version 2>/dev/null | tr -s ' ' || printf 'unknown')"
+  python_version="$([[ -n "${RUNTIME_PYTHON:-}" ]] && _run_with_timeout 20 "${RUNTIME_PYTHON}" \
+    -c "import sys; print('.'.join(map(str, sys.version_info[:3])))" 2>/dev/null || printf 'unknown')"
+  printf 'poetry=%s\npython=%s\nlock=%s\npyproject=%s\n' "${poetry_version}" "${python_version}" \
+    "$(_compute_file_sha256 "${PROJECT_ROOT}/poetry.lock")" "$(_compute_file_sha256 "${PROJECT_ROOT}/pyproject.toml")"
+}
+
+PY_ENV_CHECK_TIMEOUT_S="${AI_AGENT_PY_ENV_CHECK_TIMEOUT_S:-60}"
+# 0 = ready, 1 = deps missing (a Poetry sync fixes it), 2 = timed out (a blocked import).
+_poetry_env_check() {
+  [[ -n "${RUNTIME_PYTHON:-}" ]] || return 1
+  local rc=0
+  ( cd "${PROJECT_ROOT}" && _run_with_timeout "${PY_ENV_CHECK_TIMEOUT_S}" "${RUNTIME_PYTHON}" -c "import importlib; [importlib.import_module(name) for name in ('agent_host','google.genai','jsonschema','dotenv','cryptography','bs4','websockets','pypdf','trafilatura','playwright','docx','openpyxl','pptx','charset_normalizer','httpx')]" ) >/dev/null 2>&1 || rc=$?
+  [[ "${rc}" -eq 0 ]] && return 0
+  [[ "${rc}" -eq "${TIMED_OUT_RC}" ]] && return 2
+  return 1
+}
+
+# iCloud offloads files in a synced .venv and imports then block; keep the env in
+# .venv.nosync (never synced) behind a .venv symlink.
+_ensure_venv_outside_icloud() {
+  [[ "${PROJECT_ROOT}" == "${HOME}/Library/Mobile Documents/"* ]] || return 0
+  local venv="${PROJECT_ROOT}/.venv" real="${PROJECT_ROOT}/.venv.nosync" stale base_python
+  shopt -s nullglob
+  for stale in "${PROJECT_ROOT}"/.venv.icloud-old-*; do nohup rm -rf "${stale}" >/dev/null 2>&1 & done
+  shopt -u nullglob
+  [[ -L "${venv}" ]] && return 0
+  base_python="$(command -v python3.13 || true)"
+  [[ -n "${base_python}" ]] || { _err env "WARNING: python3.13 not found; leaving the env inside iCloud sync."; return 0; }
+  if [[ -e "${venv}" ]]; then
+    _log env "One-time move: rebuilding the Python env outside iCloud sync (.venv.nosync)…"
+    stale="${PROJECT_ROOT}/.venv.icloud-old-$(date +%s)"
+    mv "${venv}" "${stale}"
+    nohup rm -rf "${stale}" >/dev/null 2>&1 &
   fi
-fi
+  [[ -x "${real}/bin/python" ]] || { rm -rf "${real}"; "${base_python}" -m venv "${real}"; }
+  ln -s ".venv.nosync" "${venv}"
+}
+
+# Ready the Python env: reuse it when it imports cleanly, else `poetry install --sync`.
+# With $1 = background, the sync runs in the background and PYTHON_SYNC_PID is set.
+_prepare_python_env() {
+  local mode="${1:-foreground}" stamp="${PROJECT_ROOT}/.ai-agent-cache/poetry-deps.stamp" status=0
+  mkdir -p "${PROJECT_ROOT}/.ai-agent-cache"
+  _ensure_venv_outside_icloud
+  RUNTIME_PYTHON="$(_resolve_runtime_python || true)"
+  PYTHON_SYNC_PID=""
+  _poetry_env_check || status=$?
+  if [[ "${status}" -eq 2 ]]; then
+    _err python "The env check didn't finish within ${PY_ENV_CHECK_TIMEOUT_S}s (files likely offloaded by iCloud)."
+    _die python "Recreate it: rm -rf .venv .venv.nosync && ./scripts/start_latest_app.sh"
+  fi
+  if [[ "${status}" -eq 0 ]]; then
+    _compute_poetry_deps_fingerprint > "${stamp}"
+    _log python "Environment ready (reused)."
+    return 0
+  fi
+  _ensure_poetry
+  _log python "Syncing dependencies (poetry install --sync)…"
+  if [[ "${mode}" == background ]]; then
+    ( cd "${PROJECT_ROOT}" && "${POETRY_BIN}" install --no-interaction --sync ) \
+      > "${AI_AGENT_RUN_DIR}/poetry_install.log" 2>&1 &
+    PYTHON_SYNC_PID=$!
+  else
+    ( cd "${PROJECT_ROOT}" && "${POETRY_BIN}" install --no-interaction --sync ) \
+      > "${AI_AGENT_RUN_DIR}/poetry_install.log" 2>&1 \
+      || _die python "Dependency sync failed — see ${AI_AGENT_RUN_DIR}/poetry_install.log"
+    RUNTIME_PYTHON="$(_resolve_runtime_python || true)"
+    _compute_poetry_deps_fingerprint > "${stamp}"
+  fi
+}
+
+_wait_python_env() {
+  [[ -n "${PYTHON_SYNC_PID:-}" ]] || return 0
+  wait "${PYTHON_SYNC_PID}" || _die python "Dependency sync failed — see ${AI_AGENT_RUN_DIR}/poetry_install.log"
+  PYTHON_SYNC_PID=""
+  RUNTIME_PYTHON="$(_resolve_runtime_python || true)"
+  _compute_poetry_deps_fingerprint > "${PROJECT_ROOT}/.ai-agent-cache/poetry-deps.stamp"
+  _log python "Dependencies synced."
+}
+
+# A TCP probe without spawning a process (bash's /dev/tcp; loopback answers at once).
+_tcp_open() {
+  (exec 3<>"/dev/tcp/$1/$2") 2>/dev/null
+}
 
 # ──────────────────────────────────────────────────────────────
-# Lock file — prevent concurrent startup races
+# Process ownership: only this checkout's processes and their descendants
 # ──────────────────────────────────────────────────────────────
-LOCK_FILE="${AI_AGENT_LOCK_FILE:-/tmp/ai-agent-start-latest-${AI_AGENT_CHECKOUT_ID}.lock}"
+TARGET_PIDS=()
 
 _read_lock_pid() {
   local raw
   raw="$(cat "${LOCK_FILE}" 2>/dev/null || true)"
-  raw="${raw%%[^0-9]*}"
-  printf "%s" "${raw}"
+  printf '%s' "${raw%%[^0-9]*}"
 }
-
-# ──────────────────────────────────────────────────────────────
-# PID collection — checkout-owned processes and their descendants only
-# ──────────────────────────────────────────────────────────────
-TARGET_PIDS=()
 
 _pid_command() {
   local pid="${1:-}"
@@ -170,6 +231,7 @@ _is_agent_process_command() {
   local cmd="${1:-}"
   [[ -z "${cmd}" ]] && return 1
   local script interpreter invocation
+  # run_backend.sh / run_frontend.sh: launchers of older checkouts may still be running.
   for script in start_latest_app.sh run_backend.sh run_frontend.sh; do
     invocation="${PROJECT_ROOT}/scripts/${script}"
     [[ "${cmd}" == "${invocation}" || "${cmd}" == "${invocation} "* ]] && return 0
@@ -186,8 +248,7 @@ _is_agent_process_command() {
 
 _pid_has_checkout_marker() {
   [[ -n "${AI_AGENT_CHECKOUT_ID:-}" ]] || return 1
-  # Process environments can contain credentials. Reduce them directly to an
-  # exit status; never print, persist, or include them in a diagnostic.
+  # Process environments can hold credentials: reduce them to an exit status only.
   ps eww -p "$1" -o command= 2>/dev/null | awk -v marker="AI_AGENT_CHECKOUT_ID=${AI_AGENT_CHECKOUT_ID}" '
     { for (i = 1; i <= NF; i++) if ($i == marker) found = 1 }
     END { exit !found }
@@ -195,8 +256,7 @@ _pid_has_checkout_marker() {
 }
 
 _has_target_pid() {
-  local needle="$1"
-  local pid
+  local needle="$1" pid
   for pid in "${TARGET_PIDS[@]:-}"; do
     [[ "${pid}" == "${needle}" ]] && return 0
   done
@@ -229,24 +289,20 @@ _add_target_pid_if_agent() {
 }
 
 _collect_pids_from_pid_files() {
-  local pid_file pid
+  local pid_file
   shopt -s nullglob
   for pid_file in "${PROJECT_ROOT}"/artifacts/*/*.pid; do
-    pid="$(cat "${pid_file}" 2>/dev/null || true)"
-    _add_target_pid_if_agent "${pid}"
+    _add_target_pid_if_agent "$(cat "${pid_file}" 2>/dev/null || true)"
   done
   shopt -u nullglob
-  if [[ -f "${LOCK_FILE}" ]]; then
-    _add_target_pid_if_agent "$(_read_lock_pid)"
-  fi
+  [[ -f "${LOCK_FILE}" ]] && _add_target_pid_if_agent "$(_read_lock_pid)"
   return 0
 }
 
 _collect_pids_by_substring() {
   local needle="$1"
   local pid cmd
-  # ps right-aligns PIDs with leading spaces. read separates the PID while
-  # retaining spaces inside the command/path.
+  # ps right-aligns PIDs; read splits the PID and keeps spaces inside the command.
   while read -r pid cmd; do
     [[ "${pid}" =~ ^[1-9][0-9]*$ ]] || continue
     [[ "${cmd}" == *"${needle}"* ]] && _add_target_pid_if_agent "${pid}"
@@ -254,13 +310,13 @@ _collect_pids_by_substring() {
   return 0
 }
 
-# Collect descendants of every collected PID (recursive BFS).
 _collect_child_pids() {
   local queue=("${TARGET_PIDS[@]:-}")
   local parent child
   while [[ ${#queue[@]} -gt 0 ]]; do
     parent="${queue[0]}"
     queue=("${queue[@]:1}")
+    [[ -z "${parent}" ]] && continue
     while IFS= read -r child; do
       child="${child//[^0-9]/}"
       [[ -z "${child}" ]] && continue
@@ -293,36 +349,23 @@ _collect_related_pids() {
   _collect_pids_by_substring "scripts/run_backend.sh"
   _collect_pids_by_substring "scripts/run_frontend.sh"
   _collect_pids_by_substring "-m agent_host.main"
-  _collect_pids_by_substring "swift run --package-path ui AIAgentApp"
-  _collect_pids_by_substring "swift run AIAgentApp"
   _collect_pids_by_substring "AIAgentApp"
-  # Also catch poetry-spawned python subprocesses
   _collect_pids_by_substring "agent_host.main --server"
-  # Walk the process tree to catch nested children
   _collect_child_pids
   return 0
 }
 
-# ──────────────────────────────────────────────────────────────
-# Process termination — SIGTERM → grace → SIGKILL
-# ──────────────────────────────────────────────────────────────
+# SIGTERM, a grace period, then SIGKILL — per PID, never a shared process group.
 _terminate_collected_pids() {
-  local target_pids=()
-  local pid
-
+  local target_pids=() pid alive=()
   if [[ "${TARGET_PIDS+x}" == "x" ]]; then
     for pid in "${TARGET_PIDS[@]-}"; do
       [[ -n "${pid:-}" ]] && target_pids+=("${pid}")
     done
   fi
   [[ ${#target_pids[@]} -eq 0 ]] && return
-  # One owned process does not authorize signalling a shared process group.
-  if [[ ${#target_pids[@]} -gt 0 ]]; then
-    echo "[cleanup] Stopping ${#target_pids[@]} AI Agent process(es): ${target_pids[*]}"
-    kill "${target_pids[@]}" 2>/dev/null || true
-  fi
-
-  local alive=()
+  echo "[cleanup] Stopping ${#target_pids[@]} AI Agent process(es): ${target_pids[*]}"
+  kill "${target_pids[@]}" 2>/dev/null || true
   for _ in {1..30}; do
     alive=()
     for pid in ${target_pids[@]+"${target_pids[@]}"}; do
@@ -331,7 +374,6 @@ _terminate_collected_pids() {
     [[ ${#alive[@]} -eq 0 ]] && break
     sleep 0.2
   done
-
   if [[ ${#alive[@]} -gt 0 ]]; then
     echo "[cleanup] Force-killing stubborn processes: ${alive[*]}"
     kill -9 "${alive[@]}" 2>/dev/null || true
@@ -339,9 +381,6 @@ _terminate_collected_pids() {
   fi
 }
 
-# ──────────────────────────────────────────────────────────────
-# Listener cleanup
-# ──────────────────────────────────────────────────────────────
 _assert_backend_port_released() {
   command -v lsof >/dev/null 2>&1 || return 0
   local pid
@@ -353,129 +392,65 @@ _assert_backend_port_released() {
   return 0
 }
 
-# ──────────────────────────────────────────────────────────────
-# Python bytecache flush
-# ──────────────────────────────────────────────────────────────
 _clean_python_cache() {
-  # Prune the venv (and its .nosync home), git and build output: walking them
-  # under iCloud is slow and they hold no project bytecode.
+  # Prune trees that hold no project bytecode (fast on large checkouts).
   find "${PROJECT_ROOT}" \
-    \( -name ".venv*" -o -name ".git" -o -name ".build" -o -name "artifacts" \) -prune -o \
-    -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
-  find "${PROJECT_ROOT}" \
-    \( -name ".venv*" -o -name ".git" -o -name ".build" -o -name "artifacts" \) -prune -o \
-    -name "*.pyc" -delete 2>/dev/null || true
+    \( -name ".venv*" -o -name ".git" -o -name ".build" -o -name "artifacts" -o -name "node_modules" \
+       -o -name ".ai-agent-cache" -o -name "ui" -o -name "runtime" -o -name "design" \) -prune -o \
+    \( -type d -name "__pycache__" -exec rm -rf {} + \) -o \( -name "*.pyc" -delete \) 2>/dev/null || true
   rm -rf "${PROJECT_ROOT}/.pytest_cache" "${PROJECT_ROOT}/.mypy_cache" "${PROJECT_ROOT}/.ruff_cache" 2>/dev/null || true
-  echo "[clean] Purged Python caches"
 }
 
-_clean_swift_build_dir() {
-  local build_dir="$1"
-  [[ -d "${build_dir}" ]] || return 0
-
-  local attempt
-  for attempt in {1..6}; do
-    rm -rf "${build_dir}" 2>/dev/null || true
-    if [[ ! -e "${build_dir}" ]]; then
-      return 0
-    fi
-    # If files were left read-only or created mid-delete, retry.
-    chmod -R u+w "${build_dir}" 2>/dev/null || true
-    sleep 0.2
-  done
-
-  echo "[build] FATAL: Unable to remove Swift build dir: ${build_dir}" >&2
-  return 1
-}
-
-# ──────────────────────────────────────────────────────────────
-# Artifact rotation — keep only the N most recent run dirs
-# ──────────────────────────────────────────────────────────────
 MAX_ARTIFACT_RUNS="${AI_AGENT_MAX_ARTIFACT_RUNS:-10}"
-
 _rotate_artifacts() {
-  [[ "${KEEP_ARTIFACTS}" -eq 1 ]] && return
-  local artifact_root="${PROJECT_ROOT}/artifacts"
-  [[ ! -d "${artifact_root}" ]] && return
-
-  local dirs=()
-  while IFS= read -r d; do
-    dirs+=("${d}")
-  done < <(ls -1dt "${artifact_root}"/*/ 2>/dev/null || true)
-
-  local count=${#dirs[@]}
-  if [[ ${count} -gt ${MAX_ARTIFACT_RUNS} ]]; then
-    local excess=$(( count - MAX_ARTIFACT_RUNS ))
-    echo "[clean] Rotating ${excess} old artifact dir(s)"
-    for (( i = count - excess; i < count; i++ )); do
-      rm -rf "${dirs[${i}]}"
-    done
+  [[ "${KEEP_ARTIFACTS:-0}" -eq 1 ]] && return
+  local artifact_root="${PROJECT_ROOT}/artifacts" dirs=() d i
+  [[ -d "${artifact_root}" ]] || return
+  while IFS= read -r d; do dirs+=("${d}"); done < <(ls -1dt "${artifact_root}"/*/ 2>/dev/null || true)
+  if [[ ${#dirs[@]} -gt ${MAX_ARTIFACT_RUNS} ]]; then
+    for (( i = MAX_ARTIFACT_RUNS; i < ${#dirs[@]}; i++ )); do rm -rf "${dirs[${i}]}"; done
   fi
 }
 
-# ──────────────────────────────────────────────────────────────
-# Full pre-launch cleanup
-# ──────────────────────────────────────────────────────────────
 _fresh_start_cleanup() {
   _collect_related_pids
   _terminate_collected_pids
-
   local pid_file
   shopt -s nullglob
   for pid_file in "${PROJECT_ROOT}"/artifacts/*/*.pid; do
     rm -f "${pid_file}"
   done
   shopt -u nullglob
-
   _assert_backend_port_released
   _clean_python_cache
   _rotate_artifacts
 }
 
-echo "================================================================"
-echo "  AI Agent — Fresh Build Startup"
-echo "================================================================"
-echo ""
-
-_fresh_start_cleanup
-
-# ──────────────────────────────────────────────────────────────
-# Startup lock acquisition
-# ──────────────────────────────────────────────────────────────
 _acquire_startup_lock() {
-  ( set -o noclobber; printf "%s\n" "$$" > "${LOCK_FILE}" ) 2>/dev/null
+  ( set -o noclobber; printf '%s\n' "$$" > "${LOCK_FILE}" ) 2>/dev/null
 }
 
-if ! _acquire_startup_lock; then
-  existing_pid="$(_read_lock_pid)"
-  if [[ -n "${existing_pid}" ]] && [[ "${existing_pid}" != "$$" ]] && kill -0 "${existing_pid}" 2>/dev/null; then
-    echo "[lock] FATAL: startup lock is held by a live process (pid=${existing_pid}); retry after it exits." >&2
-    exit 1
-  else
-    echo "[lock] Removing stale lock file."
-  fi
-
-  rm -f "${LOCK_FILE}"
+# One startup per checkout. A live holder is never signalled: wait for it to exit.
+_take_startup_lock() {
   if ! _acquire_startup_lock; then
-    echo "[lock] FATAL: Failed to acquire startup lock." >&2
-    exit 1
+    local existing_pid
+    existing_pid="$(_read_lock_pid)"
+    if [[ -n "${existing_pid}" ]] && [[ "${existing_pid}" != "$$" ]] && kill -0 "${existing_pid}" 2>/dev/null; then
+      echo "[lock] FATAL: startup lock is held by a live process (pid=${existing_pid}); retry after it exits." >&2
+      exit 1
+    fi
+    echo "[lock] Removing stale lock file."
+    rm -f "${LOCK_FILE}"
+    _acquire_startup_lock || { echo "[lock] FATAL: Failed to acquire startup lock." >&2; exit 1; }
   fi
-fi
-
-# ──────────────────────────────────────────────────────────────
-# Paths
-# ──────────────────────────────────────────────────────────────
-BACKEND_PID_FILE="${AI_AGENT_RUN_DIR}/startup_backend.pid"
-FRONTEND_PID_FILE="${AI_AGENT_RUN_DIR}/startup_frontend.pid"
-BUILD_LOG="${AI_AGENT_RUN_DIR}/startup_build.log"
+}
 
 cleanup() {
   set +e
   if [[ -f "${LOCK_FILE}" ]] && [[ "$(cat "${LOCK_FILE}" 2>/dev/null || true)" == "$$" ]]; then
     rm -f "${LOCK_FILE}"
   fi
-  # PID files can be stale. Apply the same ownership checks used at startup,
-  # including descendants, without signalling an unproven process group.
+  # PID files can be stale: same ownership checks as startup, never a process group.
   TARGET_PIDS=()
   if [[ -f "${FRONTEND_PID_FILE}" ]]; then
     _add_target_pid_if_agent "$(cat "${FRONTEND_PID_FILE}" 2>/dev/null || true)"
@@ -487,445 +462,295 @@ cleanup() {
   _terminate_collected_pids
   return 0
 }
-trap cleanup EXIT INT TERM
 
 # ──────────────────────────────────────────────────────────────
-# Prerequisites
+# Signing: one stable identity, never ad-hoc (TCC/Keychain grants key on it)
 # ──────────────────────────────────────────────────────────────
-if ! command -v swift >/dev/null 2>&1; then
-  echo "[prereq] swift is required but was not found in PATH." >&2
-  exit 1
-fi
-if [[ "${SKIP_BACKEND}" -eq 0 ]] && [[ -z "${POETRY_BIN}" ]] && [[ -z "${RUNTIME_PYTHON}" ]]; then
-  echo "[prereq] no usable Python runtime or Poetry toolchain was found." >&2
-  exit 1
-fi
-
-mkdir -p "${AI_AGENT_RUN_DIR}"
-echo "[config] run_id    = ${AI_AGENT_RUN_ID}"
-echo "[config] run_dir   = ${AI_AGENT_RUN_DIR}"
-echo "[config] backend   = ${AI_AGENT_BACKEND_URL}"
-echo "[config] build_log = ${BUILD_LOG}"
-
-# Code provenance — surface exactly which source revision this fresh build is
-# compiling, so "most up-to-date code" is verifiable rather than assumed.
-if command -v git >/dev/null 2>&1 && git -C "${PROJECT_ROOT}" rev-parse --git-dir >/dev/null 2>&1; then
-  _git_branch="$(git -C "${PROJECT_ROOT}" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
-  _git_head="$(git -C "${PROJECT_ROOT}" rev-parse --short HEAD 2>/dev/null || echo '?')"
-  _git_dirty="$(git -C "${PROJECT_ROOT}" status --porcelain 2>/dev/null | wc -l | tr -d '[:space:]')"
-  if [[ "${_git_dirty}" == "0" ]]; then
-    echo "[config] code      = ${_git_branch}@${_git_head} (clean working tree)"
-  else
-    echo "[config] code      = ${_git_branch}@${_git_head} (+${_git_dirty} uncommitted change(s) — building working-tree state)"
-  fi
-fi
-
-PROJECT_CACHE_ROOT="${PROJECT_ROOT}/.ai-agent-cache"
-POETRY_DEPS_STAMP="${PROJECT_CACHE_ROOT}/poetry-deps.stamp"
-mkdir -p "${PROJECT_CACHE_ROOT}"
-
-_compute_file_sha256() {
-  local path="$1"
-  if [[ -f "${path}" ]]; then
-    shasum -a 256 "${path}" | awk '{print $1}'
-    return 0
-  fi
-  printf "missing\n"
-}
-
-_compute_poetry_deps_fingerprint() {
-  local poetry_version python_version lock_hash pyproject_hash
-  poetry_version="$("${POETRY_BIN:-poetry-missing}" --version 2>/dev/null | tr -s ' ' || printf "unknown")"
-  python_version="$(
-    cd "${PROJECT_ROOT}" \
-      && [[ -n "${RUNTIME_PYTHON}" ]] \
-      && _run_with_timeout 20 "${RUNTIME_PYTHON}" -c "import sys; print('.'.join(map(str, sys.version_info[:3])))" 2>/dev/null \
-      || printf "unknown"
-  )"
-  lock_hash="$(_compute_file_sha256 "${PROJECT_ROOT}/poetry.lock")"
-  pyproject_hash="$(_compute_file_sha256 "${PROJECT_ROOT}/pyproject.toml")"
-  printf "poetry=%s\npython=%s\nlock=%s\npyproject=%s\n" \
-    "${poetry_version}" "${python_version}" "${lock_hash}" "${pyproject_hash}"
-}
-
-PY_ENV_CHECK_TIMEOUT_S="${AI_AGENT_PY_ENV_CHECK_TIMEOUT_S:-60}"
-
-# 0 = ready, 1 = deps missing (a Poetry sync fixes it), 2 = timed out (an
-# import blocked, almost always on a file iCloud offloaded).
-_poetry_env_check() {
-  [[ -n "${RUNTIME_PYTHON}" ]] || return 1
-  local rc=0
-  (
-    cd "${PROJECT_ROOT}" \
-      && _run_with_timeout "${PY_ENV_CHECK_TIMEOUT_S}" "${RUNTIME_PYTHON}" -c "import importlib; [importlib.import_module(name) for name in ('agent_host','google.genai','jsonschema','dotenv','cryptography','bs4','websockets','pypdf','trafilatura','playwright','docx','openpyxl','pptx','charset_normalizer','httpx')]"
-  ) >/dev/null 2>&1 || rc=$?
-  [[ "${rc}" -eq 0 ]] && return 0
-  [[ "${rc}" -eq "${TIMED_OUT_RC}" ]] && return 2
-  return 1
-}
-
-# iCloud offloads files in a synced .venv, and an import of an offloaded file
-# blocks until it downloads. Keep the env in .venv.nosync (iCloud never syncs a
-# *.nosync name) behind a .venv symlink, so .venv/bin/python, Poetry's
-# in-project env and the app's BackendLauncher all keep working unchanged.
-_ensure_venv_outside_icloud() {
-  [[ "${PROJECT_ROOT}" == "${HOME}/Library/Mobile Documents/"* ]] || return 0
-  local venv="${PROJECT_ROOT}/.venv"
-  local real="${PROJECT_ROOT}/.venv.nosync"
-  local stale
-
-  # Old envs moved aside by an earlier launch whose background delete didn't finish.
-  shopt -s nullglob
-  for stale in "${PROJECT_ROOT}"/.venv.icloud-old-*; do
-    nohup rm -rf "${stale}" >/dev/null 2>&1 &
-  done
-  shopt -u nullglob
-
-  [[ -L "${venv}" ]] && return 0
-
-  local base_python
-  base_python="$(command -v python3.13 || true)"
-  if [[ -z "${base_python}" ]]; then
-    echo "[env] WARNING: python3.13 not found; leaving the Python env inside iCloud sync." >&2
-    return 0
-  fi
-
-  if [[ -e "${venv}" ]]; then
-    echo "[env] One-time move: rebuilding the Python env outside iCloud sync (.venv.nosync)…"
-    # A rename is instant even when iCloud has offloaded the files; deleting the
-    # synced copy is slow, so it runs in the background.
-    stale="${PROJECT_ROOT}/.venv.icloud-old-$(date +%s)"
-    mv "${venv}" "${stale}"
-    nohup rm -rf "${stale}" >/dev/null 2>&1 &
-  fi
-  if [[ ! -x "${real}/bin/python" ]]; then
-    rm -rf "${real}"
-    "${base_python}" -m venv "${real}"
-  fi
-  ln -s ".venv.nosync" "${venv}"
-}
-
-if [[ "${SKIP_BACKEND}" -eq 0 ]]; then
-  _ensure_venv_outside_icloud
-  RUNTIME_PYTHON="$(_resolve_runtime_python || true)"
-fi
-
-# Toolchain caches sit next to the Swift build output, outside iCloud, and
-# persist across runs like the build itself (--clean wipes both).
-CACHE_ROOT="${AI_AGENT_CHECKOUT_CACHE_ROOT}/toolchain-cache"
-CLANG_CACHE_DIR="${CACHE_ROOT}/clang-module-cache"
-SWIFT_CACHE_DIR="${CACHE_ROOT}/swift-module-cache"
-export CLANG_MODULE_CACHE_PATH="${CLANG_CACHE_DIR}"
-export SWIFT_MODULE_CACHE_PATH="${SWIFT_CACHE_DIR}"
-SWIFT_BUILD_DIR="${AI_AGENT_SWIFT_BUILD_DIR}"
-
-_wipe_swift_build() {
-  _clean_swift_build_dir "${SWIFT_BUILD_DIR}" && _clean_swift_build_dir "${CACHE_ROOT}"
-}
-
-_swift_build() {
-  mkdir -p "${CLANG_CACHE_DIR}" "${SWIFT_CACHE_DIR}"
-  (
-    cd "${PROJECT_ROOT}"
-    swift build --package-path ui -c debug --scratch-path "${SWIFT_BUILD_DIR}" 2>&1
-  ) | tee -a "${BUILD_LOG}"
-}
-
-# A wedged asset-catalog daemon (ibtoold) left over from an earlier build makes every
-# build fail on the asset catalog ("Each TDDistiller instance can be distilled only one
-# time" / no permission to write assetcatalog_dependencies_thinned) — a clean rebuild
-# alone doesn't help. It is an Xcode helper that relaunches on demand, so restart it.
-ASSET_DAEMON_RESTARTED=0
-_recover_asset_compiler() {
-  if tail -n 400 "${BUILD_LOG}" 2>/dev/null | grep -qE "TDDistiller|assetcatalog_dependencies_thinned"; then
-    echo "[build] The asset-catalog compiler (ibtoold) is wedged; restarting it…"
-    pkill -x ibtoold 2>/dev/null || true
-    sleep 1
-    ASSET_DAEMON_RESTARTED=1
-  fi
-}
-
-# Products directory, asked from SwiftPM (layouts differ between toolchains).
-_swift_products_dir() {
-  local dir
-  dir="$(cd "${PROJECT_ROOT}" && swift build --package-path ui -c debug \
-    --scratch-path "${SWIFT_BUILD_DIR}" --show-bin-path 2>/dev/null || true)"
-  if [[ -n "${dir}" ]] && [[ -d "${dir}" ]]; then printf '%s' "${dir}"; else printf '%s' "${SWIFT_BUILD_DIR}/debug"; fi
-}
-
-# ──────────────────────────────────────────────────────────────
-# Phase 1: Build (parallel where possible)
-# ──────────────────────────────────────────────────────────────
-echo ""
-echo "[build] Starting build…"
-echo "[build] Swift build dir = ${SWIFT_BUILD_DIR}"
-BUILD_FAILED=0
-
-if [[ "${CLEAN_BUILD}" -eq 1 ]]; then
-  echo "[build] --clean: removing Swift build output and toolchain caches…"
-  if ! _wipe_swift_build; then
-    BUILD_FAILED=1
-  fi
-fi
-
-# Sync poetry deps in background while Swift builds
-POETRY_INSTALL_REQUIRED=0
-POETRY_DEPS_FINGERPRINT=""
-if [[ "${SKIP_BACKEND}" -eq 0 ]]; then
-  POETRY_DEPS_FINGERPRINT="$(_compute_poetry_deps_fingerprint)"
-  PY_ENV_STATUS=0
-  _poetry_env_check || PY_ENV_STATUS=$?
-  if [[ "${PY_ENV_STATUS}" -eq 2 ]]; then
-    echo "[build] FATAL: the Python env check didn't finish within ${PY_ENV_CHECK_TIMEOUT_S}s." >&2
-    echo "[build] Its files are most likely offloaded by iCloud. Recreate the env, then relaunch:" >&2
-    echo "[build]   rm -rf .venv .venv.nosync && ./scripts/start_latest_app.sh" >&2
-    exit 1
-  elif [[ "${PY_ENV_STATUS}" -eq 0 ]]; then
-    if [[ -f "${POETRY_DEPS_STAMP}" ]] \
-      && [[ "$(cat "${POETRY_DEPS_STAMP}")" == "${POETRY_DEPS_FINGERPRINT}" ]]; then
-      echo "[build] Python dependencies unchanged; using cached Poetry environment."
-    else
-      printf "%s" "${POETRY_DEPS_FINGERPRINT}" > "${POETRY_DEPS_STAMP}"
-      echo "[build] Python environment validated; reusing installed Poetry environment."
-    fi
-  else
-    POETRY_INSTALL_REQUIRED=1
-    echo "[build] Syncing Python dependencies (background)…"
-    (
-      cd "${PROJECT_ROOT}"
-      "${POETRY_BIN}" install --no-interaction --sync
-    ) > "${AI_AGENT_RUN_DIR}/poetry_install.log" 2>&1 &
-    POETRY_PID=$!
-  fi
-fi
-
-# Swift build (foreground — this is the long pole). An incremental build that
-# fails is retried once from clean, so stale build state can't wedge a launch.
-echo "[build] Compiling Swift frontend…"
-BUILD_START_TS=$(date +%s)
-if [[ "${BUILD_FAILED}" -eq 0 ]] && ! _swift_build; then
-  _recover_asset_compiler
-  if [[ "${CLEAN_BUILD}" -eq 0 ]]; then
-    echo "[build] Incremental build failed; retrying from clean…"
-    if ! { _wipe_swift_build && _swift_build; }; then
-      BUILD_FAILED=1
-    fi
-  elif [[ "${ASSET_DAEMON_RESTARTED}" -eq 1 ]]; then
-    echo "[build] Retrying after restarting the asset-catalog compiler…"
-    _swift_build || BUILD_FAILED=1
-  else
-    BUILD_FAILED=1
-  fi
-fi
-BUILD_END_TS=$(date +%s)
-BUILD_ELAPSED=$(( BUILD_END_TS - BUILD_START_TS ))
-echo "[build] Swift build finished in ${BUILD_ELAPSED}s"
-
-# Wait for poetry install if running
-if [[ "${SKIP_BACKEND}" -eq 0 ]] && [[ "${POETRY_INSTALL_REQUIRED}" -eq 1 ]] && [[ -n "${POETRY_PID:-}" ]]; then
-  if ! wait "${POETRY_PID}"; then
-    echo "[build] FATAL: poetry dependency sync failed — see ${AI_AGENT_RUN_DIR}/poetry_install.log" >&2
-    BUILD_FAILED=1
-  else
-    POETRY_DEPS_FINGERPRINT="$(_compute_poetry_deps_fingerprint)"
-    printf "%s" "${POETRY_DEPS_FINGERPRINT}" > "${POETRY_DEPS_STAMP}"
-    echo "[build] Python dependencies synced"
-  fi
-fi
-
-if [[ "${BUILD_FAILED}" -eq 1 ]]; then
-  echo ""
-  echo "[build] FATAL: build/bootstrap failed." >&2
-  echo "[build] See Swift log: ${BUILD_LOG}" >&2
-  if [[ "${SKIP_BACKEND}" -eq 0 ]]; then
-    echo "[build] See Poetry log: ${AI_AGENT_RUN_DIR}/poetry_install.log" >&2
-  fi
-  exit 1
-fi
-
-# ──────────────────────────────────────────────────────────────
-# Phase 3.5: Stable code signing
-#   SwiftPM emits an ad-hoc-signed binary whose designated requirement is its
-#   raw cdhash. The cdhash changes on every rebuild, so TCC grants (Screen
-#   Recording, Accessibility, …) are bound to a dead identity and silently
-#   reset each launch. Re-signing every build with ONE stable self-signed
-#   identity makes the designated requirement reference the certificate
-#   instead, so TCC grants persist across rebuilds. Grant once, keep forever.
-#
-#   Identity resolution (first match wins):
-#     1. $AI_AGENT_SIGN_IDENTITY (explicit override)
-#     2. a self-signed "AIAgent Local Dev" cert, if you made one
-#     3. the first available code-signing identity (e.g. your Apple Development cert)
-#   A missing or failing stable identity stops launch, preserving existing grants.
-#
-#   The identifier is pinned to "AIAgentApp" so the designated requirement is
-#   identical on every rebuild. After the FIRST run with a real identity, do the
-#   one-time grant: quit AI Agent, remove the stale "AI Agent" rows in
-#   System Settings → Privacy & Security (Screen Recording + Accessibility),
-#   relaunch, and grant once — it then sticks across rebuilds.
-# ──────────────────────────────────────────────────────────────
-# Must equal the app's CFBundleIdentifier — TCC keys Screen Recording /
-# Accessibility on the bundle id, and the codesign identifier should match it.
-SIGN_BUNDLE_ID="${AI_AGENT_SIGN_BUNDLE_ID:-com.aiagent.AIAgentApp}"
-SIGN_BINARY="$(_swift_products_dir)/AIAgentApp"
 _resolve_sign_identity() {
-  # Explicit override.
-  if [[ -n "${AI_AGENT_SIGN_IDENTITY:-}" ]]; then
-    printf '%s' "${AI_AGENT_SIGN_IDENTITY}"; return 0
-  fi
-  # Preferred self-signed dev cert.
+  if [[ -n "${AI_AGENT_SIGN_IDENTITY:-}" ]]; then printf '%s' "${AI_AGENT_SIGN_IDENTITY}"; return 0; fi
   if security find-identity -v -p codesigning 2>/dev/null | grep -qF "AIAgent Local Dev"; then
     printf '%s' "AIAgent Local Dev"; return 0
   fi
-  # Fall back to the first valid code-signing identity (e.g. Apple Development).
   local first
   first="$(security find-identity -v -p codesigning 2>/dev/null \
-    | sed -n 's/^[[:space:]]*[0-9][)][[:space:]]*[0-9A-F]\{40\}[[:space:]]*"\(.*\)"$/\1/p' \
-    | head -1)"
+    | sed -n 's/^[[:space:]]*[0-9][)][[:space:]]*[0-9A-F]\{40\}[[:space:]]*"\(.*\)"$/\1/p' | head -1)"
   [[ -n "${first}" ]] && { printf '%s' "${first}"; return 0; }
   return 1
 }
-if [[ -e "${SIGN_BINARY}" ]]; then
-  if SIGN_IDENTITY="$(_resolve_sign_identity)"; then
-    if [[ "${SIGN_IDENTITY}" == "-" ]]; then
-      echo "[sign] FATAL: a stable identity is required; ad-hoc signing resets credential access." >&2
-      exit 1
-    fi
-    echo "[sign] Signing with stable identity '${SIGN_IDENTITY}' (id=${SIGN_BUNDLE_ID})…"
-    if codesign --force --identifier "${SIGN_BUNDLE_ID}" --sign "${SIGN_IDENTITY}" \
-        "${SIGN_BINARY}" 2>"${AI_AGENT_RUN_DIR}/codesign.log"; then
-      _dr="$(codesign -d -r- "${SIGN_BINARY}" 2>&1 | sed -n 's/^designated => //p')"
-      echo "[sign]  ✓ Signed. TCC grants persist across rebuilds. DR: ${_dr:-<unknown>}"
-    else
-      echo "[sign] FATAL: stable signing failed — see ${AI_AGENT_RUN_DIR}/codesign.log." >&2
-      exit 1
-    fi
-  else
+
+# Fail fast, before minutes of building, when no stable identity exists.
+_require_stable_identity() {
+  if ! SIGN_IDENTITY="$(_resolve_sign_identity)"; then
     echo "[sign] FATAL: no stable code-signing identity found. Set AI_AGENT_SIGN_IDENTITY to an existing identity." >&2
     exit 1
   fi
-else
-  echo "[sign] FATAL: built binary not found at ${SIGN_BINARY}." >&2
-  exit 1
-fi
-
-# ──────────────────────────────────────────────────────────────
-# Phase 2: Launch backend
-# ──────────────────────────────────────────────────────────────
-export AI_AGENT_PING_TIMEOUT_MS="${AI_AGENT_PING_TIMEOUT_MS:-5000}"
-
-if [[ "${APP_MANAGED}" -eq 1 ]]; then
-  # The app launches the backend itself; nothing for this script to start or
-  # health-check on the backend side.
-  SKIP_BACKEND=1
-  echo ""
-  echo "[launch] App-managed backend: the app will start it (and restart it when you save a new API key in Settings)."
-fi
-
-# Generate IPC auth token for this run so both backend and frontend share it.
-if [[ "${APP_MANAGED}" -eq 0 ]] && [[ -z "${AI_AGENT_IPC_AUTH_TOKEN:-}" ]]; then
-  export AI_AGENT_IPC_AUTH_TOKEN
-  AI_AGENT_IPC_AUTH_TOKEN="$(uuidgen)"
-fi
-
-if [[ "${SKIP_BACKEND}" -eq 0 ]]; then
-  echo ""
-  echo "[launch] Starting Python backend…"
-  (
-    cd "${PROJECT_ROOT}"
-    bash scripts/run_backend.sh \
-      --run-id "${AI_AGENT_RUN_ID}" \
-      --background \
-      --pid-file "${BACKEND_PID_FILE}"
-  )
-  echo "[launch] Backend is ready"
-fi
-
-# ──────────────────────────────────────────────────────────────
-# Phase 3: Launch frontend (background so health checks can run)
-# ──────────────────────────────────────────────────────────────
-echo ""
-echo "[launch] Starting Swift frontend…"
-(
-  cd "${PROJECT_ROOT}"
-  _frontend_mode=()
-  [[ "${APP_MANAGED}" -eq 1 ]] && _frontend_mode=(--app-managed)
-  bash scripts/run_frontend.sh --run-id "${AI_AGENT_RUN_ID}" --skip-build \
-    --background --pid-file "${FRONTEND_PID_FILE}" ${_frontend_mode[@]+"${_frontend_mode[@]}"}
-)
-FRONTEND_PID="$(cat "${FRONTEND_PID_FILE}" 2>/dev/null || true)"
-FRONTEND_LOG="${AI_AGENT_RUN_DIR}/frontend.log"
-
-# ──────────────────────────────────────────────────────────────
-# Phase 4: Dynamic health verification
-#   Polls each service until healthy (or HEALTHCHECK_TIMEOUT_MS elapses),
-#   exercises the live RPC surface, and prints a pass/fail summary.
-# ──────────────────────────────────────────────────────────────
-HEALTH_CRITICAL_FAILED=0
-HEALTH_SUMMARY=()
-
-# _hc_record <ok:0|1> <critical:0|1> <label> [detail]
-_hc_record() {
-  local ok="$1" critical="$2" label="$3" detail="${4:-}"
-  if [[ "${ok}" -eq 0 ]]; then
-    echo "  [ ✓ ] ${label}${detail:+ — ${detail}}"
-    HEALTH_SUMMARY+=("✓ ${label}")
-  elif [[ "${critical}" -eq 1 ]]; then
-    echo "  [ ✗ ] ${label}${detail:+ — ${detail}}  (CRITICAL)"
-    HEALTH_SUMMARY+=("✗ ${label} (critical)")
-    HEALTH_CRITICAL_FAILED=1
-  else
-    echo "  [ ! ] ${label}${detail:+ — ${detail}}  (warning)"
-    HEALTH_SUMMARY+=("! ${label} (warning)")
+  if [[ "${SIGN_IDENTITY}" == "-" ]]; then
+    echo "[sign] FATAL: a stable identity is required; ad-hoc signing resets credential access." >&2
+    exit 1
   fi
 }
 
-# _hc_poll "<shell-cmd>" <timeout_ms> — 0 when cmd first succeeds, 1 on timeout
-_hc_poll() {
-  local cmd="$1" timeout_ms="$2"
-  local deadline=$(( SECONDS + (timeout_ms + 999) / 1000 ))
-  while :; do
-    if eval "${cmd}" >/dev/null 2>&1; then return 0; fi
-    [[ ${SECONDS} -ge ${deadline} ]] && return 1
-    sleep 0.25
+# ──────────────────────────────────────────────────────────────
+# Swift build
+# ──────────────────────────────────────────────────────────────
+_clean_swift_build_dir() {
+  local build_dir="$1" attempt
+  [[ -d "${build_dir}" ]] || return 0
+  for attempt in 1 2 3 4 5 6; do
+    rm -rf "${build_dir}" 2>/dev/null || true
+    [[ ! -e "${build_dir}" ]] && return 0
+    chmod -R u+w "${build_dir}" 2>/dev/null || true
+    sleep 0.2
   done
+  _err build "FATAL: Unable to remove Swift build dir: ${build_dir}"
+  return 1
 }
 
-_hc_tcp_open() {
-  python3 - "$1" "$2" <<'PY' >/dev/null 2>&1
-import socket, sys
-with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-    s.settimeout(0.3); s.connect((sys.argv[1], int(sys.argv[2])))
-PY
+_wipe_swift_build() {
+  _clean_swift_build_dir "${AI_AGENT_SWIFT_BUILD_DIR}" && _clean_swift_build_dir "${CACHE_ROOT}"
 }
 
-# Full WebSocket + JSON-RPC liveness: auth.hello → ping (both must return a
-# "result"); version is informational. Prints backend version/features.
+# The build's own status decides success: PIPESTATUS is read before anything else runs
+# (a trailing `|| true` would replace it with true's status and turn a dead build green).
+_swift_build_once() {
+  local status
+  mkdir -p "${CACHE_ROOT}/clang-module-cache" "${CACHE_ROOT}/swift-module-cache"
+  set +e
+  ( cd "${PROJECT_ROOT}" \
+    && CLANG_MODULE_CACHE_PATH="${CACHE_ROOT}/clang-module-cache" \
+       SWIFT_MODULE_CACHE_PATH="${CACHE_ROOT}/swift-module-cache" \
+       swift build --package-path ui -c debug --scratch-path "${AI_AGENT_SWIFT_BUILD_DIR}" 2>&1 ) \
+    | tee -a "${BUILD_LOG}" | grep -E "error:|warning: unreachable|Compiling AIAgentApp|Build complete"
+  status=${PIPESTATUS[0]}
+  set -e
+  return "${status}"
+}
+
+# Incremental build; on failure restart a wedged asset compiler and retry once from clean.
+_swift_build() {
+  local clean="${1:-0}"
+  if [[ "${clean}" -eq 1 ]]; then
+    _log build "--clean: removing Swift build output and toolchain caches…"
+    _wipe_swift_build || return 1
+  fi
+  _swift_build_once && return 0
+  if tail -n 400 "${BUILD_LOG}" 2>/dev/null | grep -qE "TDDistiller|assetcatalog_dependencies_thinned"; then
+    _log build "The asset-catalog compiler (ibtoold) is wedged; restarting it…"
+    pkill -x ibtoold 2>/dev/null || true
+    sleep 1
+  fi
+  _log build "Build failed; retrying once from clean…"
+  _wipe_swift_build && _swift_build_once
+}
+
+# The products directory, asked once from SwiftPM (layouts differ between toolchains).
+_products_dir() {
+  if [[ -z "${PRODUCTS_DIR:-}" ]]; then
+    PRODUCTS_DIR="$(cd "${PROJECT_ROOT}" && swift build --package-path ui -c debug \
+      --scratch-path "${AI_AGENT_SWIFT_BUILD_DIR}" --show-bin-path 2>/dev/null || true)"
+    [[ -n "${PRODUCTS_DIR}" && -d "${PRODUCTS_DIR}" ]] || PRODUCTS_DIR="${AI_AGENT_SWIFT_BUILD_DIR}/debug"
+  fi
+  printf '%s' "${PRODUCTS_DIR}"
+}
+
+# ──────────────────────────────────────────────────────────────
+# App bundle: assemble, sign, verify (a real .app via LaunchServices so TCC applies)
+# ──────────────────────────────────────────────────────────────
+_assemble_bundle() {
+  local products binary src_plist app_plist min_macos res nb bn key
+  products="$(_products_dir)"
+  binary="${products}/AIAgentApp"
+  [[ -x "${binary}" ]] || _die frontend "built binary not found at ${binary}"
+  rm -rf "${APP_BUNDLE}"
+  mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
+  cp "${binary}" "${APP_BUNDLE}/Contents/MacOS/AIAgentApp"
+  # SwiftPM resource bundles go in Contents/Resources: the generated Bundle.module has no
+  # build-dir fallback, so anywhere else traps the app on first use.
+  for res in "${products}"/*.bundle; do
+    [[ -e "${res}" ]] && cp -R "${res}" "${APP_BUNDLE}/Contents/Resources/"
+  done
+  # Info.plist from the app's source plist (the Xcode build's file), variables filled in.
+  src_plist="${PROJECT_ROOT}/ui/AIAgentUI/App/Info.plist"
+  app_plist="${APP_BUNDLE}/Contents/Info.plist"
+  min_macos="$(sed -n 's/.*\.macOS(\.v\([0-9][0-9]*\)).*/\1/p' "${PROJECT_ROOT}/ui/Package.swift" | head -1)"
+  cp "${src_plist}" "${app_plist}"
+  plutil -convert xml1 "${app_plist}"
+  plutil -replace CFBundleExecutable -string "AIAgentApp" "${app_plist}"
+  plutil -replace CFBundleIdentifier -string "${SIGN_BUNDLE_ID}" "${app_plist}"
+  plutil -replace CFBundleName -string "AI Agent" "${app_plist}"
+  plutil -replace CFBundlePackageType -string "APPL" "${app_plist}"
+  plutil -replace CFBundleDevelopmentRegion -string "en" "${app_plist}"
+  plutil -replace LSMinimumSystemVersion -string "${min_macos:-14}.0" "${app_plist}"
+  for key in NSMainStoryboardFile CFBundleIconFile; do
+    if [[ "$(plutil -extract "${key}" raw -o - "${app_plist}" 2>/dev/null)" == "" ]]; then
+      plutil -remove "${key}" "${app_plist}" 2>/dev/null || true
+    fi
+  done
+  if plutil -convert json -o - "${app_plist}" | grep -q '\$('; then
+    _die frontend "Info.plist still has an unfilled \$(…) build variable."
+  fi
+  # A missing privacy usage string makes macOS SIGABRT the app on first use of it.
+  for key in NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription NSAppleEventsUsageDescription; do
+    plutil -extract "${key}" raw -o - "${app_plist}" >/dev/null 2>&1 \
+      || _die frontend "${key} missing from the app bundle — the app would crash when it uses that resource."
+  done
+  # Flat (older SwiftPM) resource bundles need an Info.plist to be signable.
+  for nb in "${APP_BUNDLE}"/Contents/Resources/*.bundle; do
+    [[ -d "${nb}" ]] || continue
+    if [[ ! -f "${nb}/Info.plist" ]] && [[ ! -f "${nb}/Contents/Info.plist" ]]; then
+      bn="$(basename "${nb}" .bundle)"
+      printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+        "<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>${SIGN_BUNDLE_ID}.${bn}</string>" \
+        '<key>CFBundlePackageType</key><string>BNDL</string></dict></plist>' > "${nb}/Info.plist"
+    fi
+  done
+  # codesign refuses extended attributes / resource forks.
+  xattr -cr "${APP_BUNDLE}" 2>/dev/null || true
+}
+
+# Sign with a stable identity so the TCC grant attaches and persists. Nested resource
+# bundles are signed before the outer app. The app gets exactly one entitlement:
+# com.apple.security.virtualization (the agent's Linux VM).
+_sign_and_verify_bundle() {
+  local identity sign_ok=1 nb assessment res_bundle
+  local entitlements="${RUNTIME_ENTITLEMENTS:-${PROJECT_ROOT:-.}/ui/AIAgentUI/App/AIAgentRuntime.entitlements}"
+  if ! identity="$(_resolve_sign_identity)"; then
+    echo "[frontend] FATAL: no stable code-signing identity found. Set AI_AGENT_SIGN_IDENTITY to an existing code-signing identity." >&2
+    exit 1
+  fi
+  if [[ "${identity}" == "-" ]]; then
+    echo "[frontend] FATAL: a stable signing identity is required; ad-hoc signing resets saved credential access." >&2
+    exit 1
+  fi
+  for nb in "${APP_BUNDLE}"/Contents/Resources/*.bundle; do
+    [[ -d "${nb}" ]] || continue
+    codesign --force --sign "${identity}" "${nb}" >>"${LOG_FILE}" 2>&1 || sign_ok=0
+  done
+  if codesign --force --identifier "${SIGN_BUNDLE_ID}" --sign "${identity}" \
+      --entitlements "${entitlements}" "${APP_BUNDLE}" >>"${LOG_FILE}" 2>&1 && [[ "${sign_ok}" -eq 1 ]]; then
+    echo "[frontend] Signed app bundle with '${identity}' (id=${SIGN_BUNDLE_ID})"
+  else
+    echo "[frontend] FATAL: stable app signing failed (see ${LOG_FILE}); refusing to launch with a changed identity." >&2
+    exit 1
+  fi
+  # Refuse a revoked certificate instead of changing identity and invalidating grants.
+  assessment="$(spctl -a -t exec -vv "${APP_BUNDLE}" 2>&1 || true)"
+  if [[ "${assessment}" == *CERT_REVOKED* ]]; then
+    echo "[frontend] FATAL: signing certificate '${identity}' is revoked; choose a valid stable identity." >&2
+    exit 1
+  fi
+  res_bundle="${APP_BUNDLE}/Contents/Resources/AIAgentUI_AIAgentApp.bundle"
+  if [[ ! -d "${res_bundle}" ]]; then
+    echo "[frontend] FATAL: ${res_bundle} is missing — the app would trap the first time it loads a resource." >&2
+    exit 1
+  fi
+  if [[ -z "$(find "${res_bundle}" -name secrets.json -type f 2>/dev/null | head -1)" ]]; then
+    echo "[frontend] FATAL: secrets.json is missing from ${res_bundle} — the shell's redactor can't load its patterns." >&2
+    exit 1
+  fi
+  if ! codesign --verify --deep --strict "${APP_BUNDLE}" >>"${LOG_FILE}" 2>&1; then
+    echo "[frontend] FATAL: signature verification failed for ${APP_BUNDLE} (see ${LOG_FILE})." >&2
+    exit 1
+  fi
+  echo "[frontend] App bundle verified (resources, Info.plist, privacy strings, signature)"
+}
+
+# The env the app needs (`open` does not inherit the shell's environment).
+_frontend_open_env() {
+  local k v
+  open_env=( --env "AI_AGENT_DISABLE_BOOTSTRAP_REEXEC=1" --env "AI_AGENT_BOOTSTRAPPED=1" )
+  if [[ "${APP_MANAGED}" -eq 1 ]]; then
+    # No backend URL/token: the app starts its own backend (and restarts it on a new key).
+    open_env+=( --env "AI_AGENT_PROJECT_ROOT=${PROJECT_ROOT}" )
+    unset AI_AGENT_BACKEND_URL AI_AGENT_IPC_AUTH_TOKEN
+  else
+    open_env+=( --env "AI_AGENT_BACKEND_URL=${AI_AGENT_BACKEND_URL}"
+                --env "AI_AGENT_IPC_AUTH_TOKEN=${AI_AGENT_IPC_AUTH_TOKEN:-}" )
+  fi
+  while IFS='=' read -r k v; do
+    case "${k}" in
+      AI_AGENT_BACKEND_URL|AI_AGENT_IPC_AUTH_TOKEN|AI_AGENT_DISABLE_BOOTSTRAP_REEXEC|AI_AGENT_BOOTSTRAPPED|AI_AGENT_PROJECT_ROOT) ;;
+      AI_AGENT_*) open_env+=( --env "${k}=${v}" ) ;;
+    esac
+  done < <(env | grep '^AI_AGENT_' || true)
+}
+
+_find_frontend_pid() {
+  local pid cmd
+  while read -r pid cmd; do
+    [[ "${pid}" =~ ^[1-9][0-9]*$ ]] || continue
+    if [[ "${cmd}" == "${APP_BUNDLE}/Contents/MacOS/AIAgentApp" \
+      || "${cmd}" == "${APP_BUNDLE}/Contents/MacOS/AIAgentApp "* ]]; then
+      printf '%s' "${pid}"
+      return 0
+    fi
+  done < <(ps -axo pid=,command= 2>/dev/null || true)
+  return 1
+}
+
+# Launch via LaunchServices (`open`): a bare binary gets no TCC attribution.
+_launch_frontend() {
+  local background="$1" pid_file="$2" pid=""
+  _frontend_open_env
+  _log frontend "Launching ${APP_BUNDLE}…"
+  if [[ "${background}" -eq 1 ]]; then
+    open -n "${open_env[@]}" "${APP_BUNDLE}" >>"${LOG_FILE}" 2>&1
+    for _ in $(seq 1 40); do
+      pid="$(_find_frontend_pid || true)"
+      [[ -n "${pid}" ]] && break
+      sleep 0.25
+    done
+    if [[ -n "${pid}" ]]; then
+      echo "${pid}" > "${pid_file}"
+      echo "frontend_pid=${pid}"
+    else
+      _err frontend "WARN: could not resolve the launched app's PID"
+    fi
+    return 0
+  fi
+  open -n -W "${open_env[@]}" "${APP_BUNDLE}" >>"${LOG_FILE}" 2>&1
+}
+
+# ──────────────────────────────────────────────────────────────
+# Backend
+# ──────────────────────────────────────────────────────────────
+_start_backend_background() {
+  local pid_file="$1" log="${AI_AGENT_RUN_DIR}/backend.log" pid deadline
+  [[ -n "${AI_AGENT_IPC_AUTH_TOKEN:-}" ]] || { AI_AGENT_IPC_AUTH_TOKEN="$(uuidgen)"; export AI_AGENT_IPC_AUTH_TOKEN; }
+  ( cd "${PROJECT_ROOT}" && exec "${RUNTIME_PYTHON}" -m agent_host.main --server \
+      --host "${AI_AGENT_BACKEND_HOST}" --port "${AI_AGENT_BACKEND_PORT}" --verbose ) >>"${log}" 2>&1 &
+  pid=$!
+  echo "${pid}" > "${pid_file}"
+  echo "backend_pid=${pid}"
+  deadline=$((SECONDS + 60))
+  while [[ ${SECONDS} -lt ${deadline} ]]; do
+    kill -0 "${pid}" 2>/dev/null || break
+    _tcp_open "${AI_AGENT_BACKEND_HOST}" "${AI_AGENT_BACKEND_PORT}" && return 0
+    sleep 0.1
+  done
+  if kill -0 "${pid}" 2>/dev/null; then
+    _err backend "Backend failed to listen within 60s: ${AI_AGENT_BACKEND_URL}"
+  else
+    _err backend "Backend exited before listening on ${AI_AGENT_BACKEND_URL}"
+  fi
+  tail -20 "${log}" 2>/dev/null || true
+  exit 1
+}
+
+# Full WebSocket + JSON-RPC liveness: auth.hello → ping; version is informational.
 _hc_rpc() {
-  [[ -z "${RUNTIME_PYTHON}" ]] && return 2
-  AI_AGENT_BACKEND_URL="${AI_AGENT_BACKEND_URL}" \
-  AI_AGENT_IPC_AUTH_TOKEN="${AI_AGENT_IPC_AUTH_TOKEN:-}" \
+  [[ -n "${RUNTIME_PYTHON:-}" ]] || return 2
+  AI_AGENT_BACKEND_URL="${AI_AGENT_BACKEND_URL}" AI_AGENT_IPC_AUTH_TOKEN="${AI_AGENT_IPC_AUTH_TOKEN:-}" \
   "${RUNTIME_PYTHON}" - <<'PY'
 import asyncio, json, os, sys
-try:
-    from websockets.asyncio.client import connect
-except Exception as exc:  # pragma: no cover
-    print(f"websockets import failed: {exc}", file=sys.stderr); sys.exit(4)
+from websockets.asyncio.client import connect
+URL, TOKEN = os.environ["AI_AGENT_BACKEND_URL"], (os.environ.get("AI_AGENT_IPC_AUTH_TOKEN") or "").strip()
 
-URL = os.environ["AI_AGENT_BACKEND_URL"]
-TOKEN = (os.environ.get("AI_AGENT_IPC_AUTH_TOKEN") or "").strip()
-PROTOCOL_VERSION = "2.0.0"
-
-async def rpc(ws, method, params=None, timeout=5.0):
+async def rpc(ws, method, params=None):
     rid = f"healthcheck-{method}"
-    msg = {"jsonrpc": "2.0", "id": rid, "method": method}
-    if params:
-        msg["params"] = params
-    await ws.send(json.dumps(msg))
-    raw = await asyncio.wait_for(ws.recv(), timeout=timeout)
-    if isinstance(raw, (bytes, bytearray)):
-        raw = raw.decode("utf-8")
-    resp = json.loads(raw)
+    await ws.send(json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, **({"params": params} if params else {})}))
+    resp = json.loads(await asyncio.wait_for(ws.recv(), timeout=5.0))
     if resp.get("id") != rid or resp.get("type") != "result":
         raise RuntimeError(f"{method} -> {resp}")
     return resp
@@ -933,25 +758,10 @@ async def rpc(ws, method, params=None, timeout=5.0):
 async def main():
     async with connect(URL, max_size=16 * 1_048_576) as ws:
         if TOKEN:
-            await rpc(ws, "auth.hello", {
-                "client_name": "healthcheck", "client_pid": os.getpid(),
-                "protocol_version": PROTOCOL_VERSION, "auth_token": TOKEN,
-            })
+            await rpc(ws, "auth.hello", {"client_name": "healthcheck", "client_pid": os.getpid(),
+                                          "protocol_version": "2.0.0", "auth_token": TOKEN})
         await rpc(ws, "ping")
-        # version is informational (its framing may differ across builds).
-        try:
-            await ws.send(json.dumps({"jsonrpc": "2.0", "id": "healthcheck-version", "method": "version"}))
-            raw = await asyncio.wait_for(ws.recv(), timeout=5.0)
-            if isinstance(raw, (bytes, bytearray)):
-                raw = raw.decode("utf-8")
-            v = json.loads(raw)
-            res = v.get("result") or v.get("system") or v
-            ver = (res or {}).get("version") or (res or {}).get("protocol_version") or PROTOCOL_VERSION
-            feats = (res or {}).get("features") or (res or {}).get("capabilities") or []
-            feats = ",".join(feats) if isinstance(feats, list) else str(feats)
-            print(f"v{ver} features=[{feats}]")
-        except Exception:
-            print("ping-ok (version info unavailable)")
+        print("ping-ok")
 
 try:
     asyncio.run(asyncio.wait_for(main(), timeout=12.0))
@@ -960,83 +770,248 @@ except Exception as exc:
 PY
 }
 
-if [[ "${RUN_HEALTHCHECK}" -eq 1 ]]; then
-  echo ""
+# ──────────────────────────────────────────────────────────────
+# Agent VM guest image (runtime/AgentVM): built once, in the background when missing
+# ──────────────────────────────────────────────────────────────
+_vm_image_present() {
+  [[ -s "${VM_ASSET_DIR}/Image" && -s "${VM_ASSET_DIR}/agent-rootfs.cpio.gz" ]]
+}
+
+_ensure_vm_image_background() {
+  [[ "${AI_AGENT_SKIP_VM_IMAGE:-0}" == 1 ]] && return 0
+  _vm_image_present && { _log vm "Guest image ready."; return 0; }
+  _log vm "Guest image missing; building it in the background (log: ${AI_AGENT_RUN_DIR}/vm_image.log)."
+  _log vm "Until it's ready, the shell runs everything on the host sandbox."
+  nohup bash "${PROJECT_ROOT}/runtime/AgentVM/scripts/build-guest-image.sh" "${VM_ASSET_DIR}" \
+    > "${AI_AGENT_RUN_DIR}/vm_image.log" 2>&1 &
+}
+
+# ──────────────────────────────────────────────────────────────
+# Commands
+# ──────────────────────────────────────────────────────────────
+_elapsed() { printf '%ss' "$(( SECONDS - $1 ))"; }
+
+cmd_start() {
+  RUN_ID=""; SKIP_BACKEND=0; APP_MANAGED=1; KEEP_ARTIFACTS=0; CLEAN_BUILD=0; RUN_HEALTHCHECK=1
+  HEALTHCHECK_TIMEOUT_MS="${AI_AGENT_HEALTHCHECK_TIMEOUT_MS:-30000}"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) RUN_ID="${2:-}"; shift 2 ;;
+      --skip-backend) SKIP_BACKEND=1; shift ;;
+      --keep-artifacts) KEEP_ARTIFACTS=1; shift ;;
+      --clean) CLEAN_BUILD=1; shift ;;
+      --external-backend) APP_MANAGED=0; shift ;;
+      --no-healthcheck) RUN_HEALTHCHECK=0; shift ;;
+      --healthcheck-timeout) HEALTHCHECK_TIMEOUT_MS="${2:-30000}"; shift 2 ;;
+      *) _die start "Unknown argument: $1 (see the header of scripts/start_latest_app.sh)" ;;
+    esac
+  done
+  local t0=${SECONDS} phase
+  _setup_env --run-id "${RUN_ID}"
+  export AI_AGENT_BOOTSTRAPPED=1
   echo "================================================================"
-  echo "  Health verification (≤ ${HEALTHCHECK_TIMEOUT_MS}ms per check)"
+  echo "  AI Agent — fresh build startup"
   echo "================================================================"
 
-  if [[ "${SKIP_BACKEND}" -eq 0 ]]; then
-    BPID="$(cat "${BACKEND_PID_FILE}" 2>/dev/null || true)"
-    if [[ -n "${BPID}" ]] && kill -0 "${BPID}" 2>/dev/null; then
-      _hc_record 0 1 "Backend process" "pid ${BPID}"
-    else
-      _hc_record 1 1 "Backend process" "not running"
-    fi
+  # Fail fast, before cleanup and the long build.
+  command -v swift >/dev/null 2>&1 || _die prereq "swift is required but was not found in PATH."
+  _require_stable_identity
 
-    if _hc_poll "_hc_tcp_open '${AI_AGENT_BACKEND_HOST}' '${AI_AGENT_BACKEND_PORT}'" "${HEALTHCHECK_TIMEOUT_MS}"; then
-      _hc_record 0 1 "Backend listener" "${AI_AGENT_BACKEND_HOST}:${AI_AGENT_BACKEND_PORT}"
-    else
-      _hc_record 1 1 "Backend listener" "no TCP listener within ${HEALTHCHECK_TIMEOUT_MS}ms"
-    fi
+  _fresh_start_cleanup
+  _take_startup_lock
+  BACKEND_PID_FILE="${AI_AGENT_RUN_DIR}/startup_backend.pid"
+  FRONTEND_PID_FILE="${AI_AGENT_RUN_DIR}/startup_frontend.pid"
+  BUILD_LOG="${AI_AGENT_RUN_DIR}/startup_build.log"
+  LOG_FILE="${AI_AGENT_RUN_DIR}/frontend.log"
+  trap cleanup EXIT INT TERM
 
-    RPC_OUT=""
-    if RPC_OUT="$(_hc_rpc 2>/dev/null)"; then
-      _hc_record 0 1 "Backend RPC (auth/ping/version)" "${RPC_OUT}"
+  _log config "run_dir = ${AI_AGENT_RUN_DIR}"
+  if git -C "${PROJECT_ROOT}" rev-parse --git-dir >/dev/null 2>&1; then
+    local dirty
+    dirty="$(git -C "${PROJECT_ROOT}" status --porcelain 2>/dev/null | wc -l | tr -d '[:space:]')"
+    _log config "code = $(git -C "${PROJECT_ROOT}" rev-parse --abbrev-ref HEAD)@$(git -C "${PROJECT_ROOT}" rev-parse --short HEAD) ($([[ "${dirty}" == 0 ]] && echo clean || echo "+${dirty} uncommitted"))"
+  fi
+
+  # Phase 1 (parallel): Python env sync and the VM image in the background, Swift build in front.
+  phase=${SECONDS}
+  _prepare_python_env background
+  _ensure_vm_image_background
+  _log build "Compiling the Swift frontend (log: ${BUILD_LOG})…"
+  _swift_build "${CLEAN_BUILD}" || _die build "Swift build failed — see ${BUILD_LOG}"
+  _wait_python_env
+  _log time "build $(_elapsed "${phase}")"
+
+  # Phase 2: assemble, sign, verify.
+  phase=${SECONDS}
+  _assemble_bundle
+  _sign_and_verify_bundle
+  _log time "package $(_elapsed "${phase}")"
+
+  # Phase 3: backend (external mode only) and frontend.
+  export AI_AGENT_PING_TIMEOUT_MS="${AI_AGENT_PING_TIMEOUT_MS:-5000}"
+  if [[ "${APP_MANAGED}" -eq 1 ]]; then
+    SKIP_BACKEND=1
+    _log launch "App-managed backend: the app starts it (and restarts it on a new API key)."
+  elif [[ "${SKIP_BACKEND}" -eq 0 ]]; then
+    _start_backend_background "${BACKEND_PID_FILE}"
+    _log launch "Backend is listening on ${AI_AGENT_BACKEND_URL}."
+  fi
+  _launch_frontend 1 "${FRONTEND_PID_FILE}"
+  local frontend_pid
+  frontend_pid="$(cat "${FRONTEND_PID_FILE}" 2>/dev/null || true)"
+
+  # Phase 4: health.
+  if [[ "${RUN_HEALTHCHECK}" -eq 1 ]]; then
+    local failed=0 deadline
+    if [[ -n "${frontend_pid}" ]] && kill -0 "${frontend_pid}" 2>/dev/null; then
+      echo "  [ ✓ ] Frontend process — pid ${frontend_pid}"
     else
-      sleep 1  # one retry — handshake can race a cold start
-      if RPC_OUT="$(_hc_rpc 2>/dev/null)"; then
-        _hc_record 0 1 "Backend RPC (auth/ping/version)" "${RPC_OUT}"
+      echo "  [ ✗ ] Frontend process — exited during startup (see ${LOG_FILE})"; failed=1
+    fi
+    if [[ "${SKIP_BACKEND}" -eq 0 ]]; then
+      deadline=$(( SECONDS + (HEALTHCHECK_TIMEOUT_MS + 999) / 1000 ))
+      until _tcp_open "${AI_AGENT_BACKEND_HOST}" "${AI_AGENT_BACKEND_PORT}" || [[ ${SECONDS} -ge ${deadline} ]]; do sleep 0.25; done
+      if _hc_rpc >/dev/null 2>&1 || { sleep 1; _hc_rpc >/dev/null 2>&1; }; then
+        echo "  [ ✓ ] Backend RPC — auth.hello + ping"
       else
-        _hc_record 1 1 "Backend RPC (auth/ping/version)" "no valid RPC response"
+        echo "  [ ✗ ] Backend RPC — no valid response"; failed=1
       fi
     fi
-  fi
-
-  if [[ -n "${FRONTEND_PID}" ]] && kill -0 "${FRONTEND_PID}" 2>/dev/null; then
-    _hc_record 0 1 "Frontend process" "pid ${FRONTEND_PID}"
-  else
-    _hc_record 1 1 "Frontend process" "exited during startup (see ${FRONTEND_LOG})"
-  fi
-
-  if [[ "${SKIP_BACKEND}" -eq 0 ]] && [[ -f "${FRONTEND_LOG}" ]]; then
-    if _hc_poll "grep -qiE 'connected|handshake|auth\\.hello|registered device' '${FRONTEND_LOG}'" "${HEALTHCHECK_TIMEOUT_MS}"; then
-      _hc_record 0 0 "Frontend↔backend link" "frontend reports connection"
-    else
-      _hc_record 1 0 "Frontend↔backend link" "no connection marker yet (may still be connecting)"
+    if [[ "${failed}" -eq 1 ]]; then
+      _err health "FATAL: a critical service did not come up. Logs: ${AI_AGENT_RUN_DIR}"
+      tail -20 "${AI_AGENT_RUN_DIR}/backend.log" 2>/dev/null || true
+      exit 1
     fi
   fi
+  _log time "startup total $(_elapsed "${t0}")"
+  _log run "App is live. Press Ctrl-C to stop it."
+  if [[ -n "${frontend_pid}" ]]; then
+    while kill -0 "${frontend_pid}" 2>/dev/null; do sleep 1; done
+    _log run "Frontend exited."
+  fi
+}
 
-  echo ""
-  echo "----------------------------------------------------------------"
-  for line in ${HEALTH_SUMMARY[@]+"${HEALTH_SUMMARY[@]}"}; do
-    echo "  ${line}"
+cmd_frontend() {
+  local run_id="" background=0 pid_file="" skip_build=0 assemble_only=0
+  APP_MANAGED=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) run_id="${2:-}"; shift 2 ;;
+      --background) background=1; shift ;;
+      --pid-file) pid_file="${2:-}"; shift 2 ;;
+      --skip-build) skip_build=1; shift ;;
+      --app-managed) APP_MANAGED=1; shift ;;
+      --assemble-only) assemble_only=1; shift ;;
+      *) _die frontend "Unknown argument: $1" ;;
+    esac
   done
-  echo "----------------------------------------------------------------"
+  _setup_env --run-id "${run_id}"
+  LOG_FILE="${AI_AGENT_RUN_DIR}/frontend.log"
+  BUILD_LOG="${LOG_FILE}"
+  _require_stable_identity
+  if [[ "${skip_build}" -eq 0 ]]; then
+    _log frontend "Building the Swift frontend…"
+    _swift_build 0 || _die frontend "Swift build failed. See ${LOG_FILE}"
+  fi
+  _assemble_bundle
+  _sign_and_verify_bundle
+  if [[ "${assemble_only}" -eq 1 ]]; then
+    echo "app_bundle=${APP_BUNDLE}"
+    return 0
+  fi
+  _launch_frontend "${background}" "${pid_file:-${AI_AGENT_RUN_DIR}/frontend.pid}"
+}
 
-  if [[ "${HEALTH_CRITICAL_FAILED}" -eq 1 ]]; then
-    echo ""
-    echo "[health] FATAL: one or more critical services did not come up healthy." >&2
-    echo "[health] Backend log:  ${AI_AGENT_RUN_DIR}/backend.log" >&2
-    echo "[health] Frontend log: ${FRONTEND_LOG}" >&2
-    tail -20 "${AI_AGENT_RUN_DIR}/backend.log" 2>/dev/null || true
+cmd_backend() {
+  local run_id="" background=0 pid_file=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) run_id="${2:-}"; shift 2 ;;
+      --background) background=1; shift ;;
+      --pid-file) pid_file="${2:-}"; shift 2 ;;
+      *) _die backend "Unknown argument: $1" ;;
+    esac
+  done
+  _setup_env --run-id "${run_id}"
+  _prepare_python_env foreground
+  [[ -n "${RUNTIME_PYTHON:-}" ]] || _die backend "no usable project Python runtime found."
+  echo "backend_url=${AI_AGENT_BACKEND_URL}"
+  echo "backend_log=${AI_AGENT_RUN_DIR}/backend.log"
+  if [[ "${background}" -eq 1 ]]; then
+    _start_backend_background "${pid_file:-${AI_AGENT_RUN_DIR}/backend.pid}"
+    return 0
+  fi
+  [[ -n "${AI_AGENT_IPC_AUTH_TOKEN:-}" ]] || { AI_AGENT_IPC_AUTH_TOKEN="$(uuidgen)"; export AI_AGENT_IPC_AUTH_TOKEN; }
+  cd "${PROJECT_ROOT}"
+  exec "${RUNTIME_PYTHON}" -m agent_host.main --server --host "${AI_AGENT_BACKEND_HOST}" \
+    --port "${AI_AGENT_BACKEND_PORT}" --verbose >>"${AI_AGENT_RUN_DIR}/backend.log" 2>&1
+}
+
+# launchd backend for iOS over Tailscale: TLS required, stable pairing token.
+cmd_daemon() {
+  local python="${PROJECT_ROOT}/.venv/bin/python3" host="0.0.0.0" port="8765"
+  local log_dir="${HOME}/Library/Logs/AIAgent" env_file="${PROJECT_ROOT}/scripts/.env"
+  local runtime_dir="${HOME}/Library/Application Support/AIAgent" token_file key value token
+  token_file="${runtime_dir}/pairing-auth-token"
+  mkdir -p "${log_dir}" "${runtime_dir}"
+  chmod 700 "${runtime_dir}" 2>/dev/null || true
+  if [[ -f "${env_file}" ]]; then set -a; source "${env_file}"; set +a; fi
+  # An API key is required, exported above or in the project .env (checked without printing).
+  if [[ -z "${GOOGLE_API_KEY:-}" ]] \
+    && ! grep -Eq '^[[:space:]]*(export[[:space:]]+)?GOOGLE_API_KEY=.+' "${PROJECT_ROOT}/.env" 2>/dev/null; then
+    echo "$(date): ERROR - GOOGLE_API_KEY not set. Create ${env_file} (chmod 600) with GOOGLE_API_KEY=…" >&2
     exit 1
   fi
-  echo ""
-  echo "[health] ✓ All critical services verified healthy."
-else
-  echo "[health] Health verification skipped (--no-healthcheck)."
+  if [[ ! -s "${token_file}" ]]; then
+    ( umask 077; uuidgen > "${token_file}" )
+  fi
+  token="$(tr -d '\r\n' < "${token_file}")"
+  [[ -n "${token}" ]] || { echo "$(date): ERROR - pairing token file is empty: ${token_file}" >&2; exit 1; }
+  export AI_AGENT_IPC_AUTH_TOKEN="${token}" AI_AGENT_IPC_HOST="${host}" AI_AGENT_ENV="production" PYTHONUNBUFFERED=1
+  # TLS for iOS ATS (wss://); never silently downgrade this remote path to ws://.
+  while IFS='=' read -r key value; do
+    case "${key}" in
+      TLS_CERT_PATH) export AI_AGENT_TLS_CERT="${value}" ;;
+      TLS_KEY_PATH) export AI_AGENT_TLS_KEY="${value}" ;;
+    esac
+  done < <("${PROJECT_ROOT}/scripts/ensure-backend-tls.sh")
+  if [[ -z "${AI_AGENT_TLS_CERT:-}" || -z "${AI_AGENT_TLS_KEY:-}" ]]; then
+    echo "$(date): ERROR - failed to provision backend TLS assets." >&2
+    exit 1
+  fi
+  export AI_AGENT_REQUIRE_TLS="1"
+  echo "$(date): Starting AI Agent backend on ${host}:${port} (PID $$)"
+  cd "${PROJECT_ROOT}"
+  exec "${python}" -m agent_host.main --server --host "${host}" --port "${port}"
+}
+
+cmd_stop() {
+  _setup_env "$@"
+  _collect_related_pids
+  _terminate_collected_pids
+  _log stop "Done."
+}
+
+cmd_vm_image() {
+  _setup_env "$@"
+  if _vm_image_present; then _log vm "Guest image ready: ${VM_ASSET_DIR}"; return 0; fi
+  bash "${PROJECT_ROOT}/runtime/AgentVM/scripts/build-guest-image.sh" "${VM_ASSET_DIR}"
+}
+
+# Library mode: `source scripts/start_latest_app.sh [--run-id X]` sets up the environment only.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  _setup_env "$@"
+  return 0
 fi
 
-# ──────────────────────────────────────────────────────────────
-# Block until the frontend exits (preserves Ctrl-C → trap cleanup).
-# The frontend is orphaned from run_frontend.sh, so poll-wait on its PID.
-# ──────────────────────────────────────────────────────────────
-echo ""
-echo "[run] App is live. Press Ctrl-C to stop the backend + frontend."
-if [[ -n "${FRONTEND_PID}" ]]; then
-  while kill -0 "${FRONTEND_PID}" 2>/dev/null; do
-    sleep 1
-  done
-  echo "[run] Frontend exited."
-fi
+case "${1:-start}" in
+  start) [[ $# -gt 0 ]] && shift; cmd_start "$@" ;;
+  frontend) shift; cmd_frontend "$@" ;;
+  backend) shift; cmd_backend "$@" ;;
+  daemon) shift; cmd_daemon "$@" ;;
+  stop) shift; cmd_stop "$@" ;;
+  vm-image) shift; cmd_vm_image "$@" ;;
+  help|-h|--help) sed -n '2,21p' "$0" ;;
+  --*) cmd_start "$@" ;;
+  *) _die start "Unknown command: $1 (try: help)" ;;
+esac

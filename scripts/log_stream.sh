@@ -29,10 +29,10 @@ done
 
 if [[ -n "${RUN_ID}" ]]; then
   # shellcheck disable=SC1091
-  source "${SCRIPT_DIR}/dev_env.sh" --run-id "${RUN_ID}"
+  source "${SCRIPT_DIR}/start_latest_app.sh" --run-id "${RUN_ID}"
 else
   # shellcheck disable=SC1091
-  source "${SCRIPT_DIR}/dev_env.sh"
+  source "${SCRIPT_DIR}/start_latest_app.sh"
 fi
 
 if [[ -z "${PID_FILE}" ]]; then

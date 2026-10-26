@@ -1,7 +1,6 @@
 """Evaluate launcher paths without building, signing, or launching the app."""
 
 import os
-import re
 import subprocess
 from pathlib import Path
 
@@ -16,16 +15,8 @@ def _paths(
 ) -> list[str]:
     scripts = tmp_path / name / "scripts"
     scripts.mkdir(parents=True)
-    setup = scripts / "dev_env.sh"
-    setup.write_text((ROOT / "scripts/dev_env.sh").read_text())
-    assignment = re.search(
-        r'^APP_BUNDLE=".*"$', (ROOT / "scripts/run_frontend.sh").read_text(), re.MULTILINE
-    )
-    assert assignment is not None
-    toolchain_assignment = re.search(
-        r'^CACHE_ROOT=".*"$', (ROOT / "scripts/start_latest_app.sh").read_text(), re.MULTILINE
-    )
-    assert toolchain_assignment is not None
+    setup = scripts / "start_latest_app.sh"
+    setup.write_text((ROOT / "scripts/start_latest_app.sh").read_text())
     env = {
         key: value
         for key, value in os.environ.items()
@@ -37,8 +28,8 @@ def _paths(
         env["AI_AGENT_SWIFT_BUILD_DIR"] = str(build_override)
     if bundle_override is not None:
         env["AI_AGENT_APP_BUNDLE"] = str(bundle_override)
-    command = 'source "$1" --run-id fixture\n' + assignment.group()
-    command += "\n" + toolchain_assignment.group()
+    # Library mode: sourcing the launcher only sets up the environment.
+    command = 'source "$1" --run-id fixture'
     command += '\nprintf "%s\\n%s\\n%s\\n" "$AI_AGENT_SWIFT_BUILD_DIR" "$APP_BUNDLE" "$CACHE_ROOT"'
     result = subprocess.run(
         ["/bin/bash", "-c", command, "fixture", str(setup)],

@@ -21,7 +21,7 @@ def _launcher_modules(script: Path) -> list[str]:
     return list(ast.literal_eval("(" + match.group(1) + ")"))
 
 
-@pytest.mark.parametrize("script", ["scripts/start_latest_app.sh", "scripts/run_backend.sh"])
+@pytest.mark.parametrize("script", ["scripts/start_latest_app.sh"])
 def test_launcher_dependency_check_imports_only_installed_modules(script: str) -> None:
     """A retired dependency in the check forces a Poetry sync on every launch."""
     modules = _launcher_modules(REPO / script)

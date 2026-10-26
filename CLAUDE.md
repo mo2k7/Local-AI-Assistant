@@ -15,8 +15,10 @@ poetry run pytest tests/unit/test_X.py   # single file
 poetry run ruff check .                  # lint
 poetry run mypy agent_host               # type-check (tests/ and ui/ excluded)
 
-./scripts/run_backend.sh                 # start Python WebSocket backend
-./scripts/run_frontend.sh                # build + launch SwiftUI app
+./scripts/start_latest_app.sh            # fresh build + launch (one launcher; `help` lists commands)
+./scripts/start_latest_app.sh frontend --assemble-only  # build, assemble, sign, verify; no launch
+./scripts/start_latest_app.sh backend    # Python WebSocket backend only
+./scripts/start_latest_app.sh stop       # stop this checkout's app and backend
 ./scripts/run_all.sh                     # stress harness (both sides)
 ./scripts/manage-daemon.sh {install|start|stop|status}  # launchd daemon (install renders the plist for this checkout)
 ```
@@ -120,16 +122,16 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   old project path after the folder moved), recreate it:
   `rm -rf .venv .venv.nosync && python3.13 -m venv .venv.nosync && ln -s .venv.nosync .venv && poetry install`
   (or delete both and let `start_latest_app.sh` rebuild it).
-- The app build (`start_latest_app.sh`/`run_frontend.sh`) writes to
+- The app build (`start_latest_app.sh`) writes to
   `~/Library/Caches/com.aiagent.AIAgentApp/checkouts/<checkout-id>/swift-build`, not `ui/.build`.
   The default app bundle and toolchain cache are also checkout-specific. `AI_AGENT_LOCAL_CACHE_ROOT`
   changes the cache base; `AI_AGENT_SWIFT_BUILD_DIR` and `AI_AGENT_APP_BUNDLE` explicitly override
   the build and assembled-bundle paths. The build is incremental; `--clean` wipes it, and a failed
   incremental build is retried once from clean.
-- The launch script assembles `AIAgent.app` itself (`scripts/run_frontend.sh`): SwiftPM resource bundles go in
+- The launch script assembles `AIAgent.app` itself (`scripts/start_latest_app.sh`): SwiftPM resource bundles go in
   `Contents/Resources` (the generated `Bundle.module` has no build-dir fallback on current toolchains, so anywhere
   else traps the app on first use), and `Info.plist` is generated from `ui/AIAgentUI/App/Info.plist`. The script
-  verifies both before launching; `--assemble-only` (with `AI_AGENT_APP_BUNDLE` / `AI_AGENT_SWIFT_BUILD_DIR`)
+  verifies both before launching; `frontend --assemble-only` (with `AI_AGENT_APP_BUNDLE` / `AI_AGENT_SWIFT_BUILD_DIR`)
   checks packaging without opening the app.
 - `.env` required (`GOOGLE_API_KEY`); see `.env.example` for all `AI_AGENT_*` flags.
   The backend validates the key at startup by listing models live, so it needs network

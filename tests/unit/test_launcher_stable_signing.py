@@ -10,12 +10,16 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _function(name: str) -> str:
+    source = (ROOT / "scripts/start_latest_app.sh").read_text()
+    match = re.search(r"^" + re.escape(name) + r"\(\) \{\n.*?^\}", source, re.M | re.S)
+    assert match is not None, name
+    return match.group()
+
+
 def _sign_frontend(tmp_path, *, identity=True, fail_sign=False, revoked=False, fail_verify=False):
-    source = (ROOT / "scripts/run_frontend.sh").read_text()
-    resolver = re.search(r"^_resolve_sign_identity\(\) \{\n.*?^\}", source, re.M | re.S)
-    assert resolver
-    block = source[source.index("# Sign with a stable identity"):
-                   source.index('echo "[frontend] App bundle verified')]
+    resolver = _function("_resolve_sign_identity")
+    block = _function("_sign_and_verify_bundle") + "\n_sign_and_verify_bundle\n"
     bundle = tmp_path / "fixture.app"
     resources = bundle / "Contents/Resources/AIAgentUI_AIAgentApp.bundle"
     resources.mkdir(parents=True)
@@ -33,7 +37,7 @@ codesign() {{
 }}
 spctl() {{ {'printf CERT_REVOKED; return 1' if revoked else 'return 0'}; }}
 '''
-    return subprocess.run(["/bin/bash", "-c", script + resolver.group() + "\n" + block],
+    return subprocess.run(["/bin/bash", "-c", script + resolver + "\n" + block],
                           env=env, text=True, capture_output=True, timeout=5)
 
 
@@ -51,21 +55,33 @@ def test_frontend_accepts_verified_stable_identity(tmp_path):
     assert "ADHOC_SELECTED" not in result.stdout + result.stderr
 
 
-@pytest.mark.parametrize("failure", ["missing", "sign", "binary", "adhoc"])
-def test_bootstrap_refuses_unstable_signing(tmp_path, failure):
-    source = (ROOT / "scripts/start_latest_app.sh").read_text()
-    block = source[source.index('if [[ -e "${SIGN_BINARY}" ]]'):
-                   source.index("# Phase 2: Launch backend")]
-    binary = tmp_path / "AIAgentApp"
-    if failure != "binary":
-        binary.touch()
-    env = dict(os.environ, SIGN_BINARY=str(binary), AI_AGENT_RUN_DIR=str(tmp_path),
-               SIGN_BUNDLE_ID="com.aiagent.AIAgentApp")
+@pytest.mark.parametrize("failure", ["missing", "adhoc"])
+def test_bootstrap_refuses_unstable_signing_before_building(failure):
+    """The launcher stops before the long build when no stable identity exists."""
     identity = "-" if failure == "adhoc" else "Fixture Dev"
     script = f"""set -euo pipefail
 _resolve_sign_identity() {{ printf '%s' '{identity}'; return {1 if failure == "missing" else 0}; }}
-codesign() {{ return {1 if failure == "sign" else 0}; }}
-"""
-    result = subprocess.run(["/bin/bash", "-c", script + block], env=env,
-                            text=True, capture_output=True, timeout=5)
-    assert result.returncode != 0, "Bootstrap must stop before launching an unstable identity"
+""" + _function("_require_stable_identity") + "\n_require_stable_identity\necho REACHED_BUILD\n"
+    result = subprocess.run(["/bin/bash", "-c", script], text=True, capture_output=True, timeout=5)
+    assert result.returncode != 0, "Bootstrap must stop before building with an unstable identity"
+    assert "REACHED_BUILD" not in result.stdout
+
+
+def test_bootstrap_accepts_a_stable_identity():
+    script = """set -euo pipefail
+_resolve_sign_identity() { printf '%s' 'Fixture Dev'; }
+""" + _function("_require_stable_identity") + "\n_require_stable_identity\necho REACHED_BUILD\n"
+    result = subprocess.run(["/bin/bash", "-c", script], text=True, capture_output=True, timeout=5)
+    assert result.returncode == 0 and "REACHED_BUILD" in result.stdout
+
+
+@pytest.mark.parametrize("output", ["", "error: something broke"])
+def test_a_failed_swift_build_is_never_reported_as_success(tmp_path, output):
+    """The build's own exit status decides, whatever the filtered output shows."""
+    script = f"""set -euo pipefail
+PROJECT_ROOT={str(tmp_path)!r}; CACHE_ROOT={str(tmp_path / "cache")!r}
+AI_AGENT_SWIFT_BUILD_DIR={str(tmp_path / "build")!r}; BUILD_LOG={str(tmp_path / "build.log")!r}
+swift() {{ printf '%s\\n' {output!r}; return 3; }}
+""" + _function("_swift_build_once") + "\nif _swift_build_once; then echo GREEN; else echo RED=$?; fi\n"
+    result = subprocess.run(["/bin/bash", "-c", script], text=True, capture_output=True, timeout=5)
+    assert "RED=3" in result.stdout, result.stdout + result.stderr

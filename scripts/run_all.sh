@@ -46,10 +46,10 @@ done
 
 if [[ -n "${RUN_ID}" ]]; then
   # shellcheck disable=SC1091
-  source "${SCRIPT_DIR}/dev_env.sh" --run-id "${RUN_ID}"
+  source "${SCRIPT_DIR}/start_latest_app.sh" --run-id "${RUN_ID}"
 else
   # shellcheck disable=SC1091
-  source "${SCRIPT_DIR}/dev_env.sh"
+  source "${SCRIPT_DIR}/start_latest_app.sh"
 fi
 
 _resolve_poetry_bin() {
@@ -113,7 +113,7 @@ trap cleanup EXIT INT TERM
 
 (
   cd "${PROJECT_ROOT}"
-  bash scripts/run_backend.sh --run-id "${AI_AGENT_RUN_ID}" --background --pid-file "${BACKEND_PID_FILE}"
+  bash scripts/start_latest_app.sh backend --run-id "${AI_AGENT_RUN_ID}" --background --pid-file "${BACKEND_PID_FILE}"
 )
 
 (
@@ -122,7 +122,7 @@ trap cleanup EXIT INT TERM
 )
 
 if [[ "${SKIP_FRONTEND}" -eq 0 ]]; then
-  FRONTEND_ARGS=(scripts/run_frontend.sh --run-id "${AI_AGENT_RUN_ID}" --background --pid-file "${FRONTEND_PID_FILE}")
+  FRONTEND_ARGS=(scripts/start_latest_app.sh frontend --run-id "${AI_AGENT_RUN_ID}" --background --pid-file "${FRONTEND_PID_FILE}")
   if [[ "${SKIP_FRONTEND_BUILD}" -eq 1 ]]; then
     FRONTEND_ARGS+=(--skip-build)
   fi

@@ -12,6 +12,12 @@ import pytest
 SOURCE = Path("scripts/start_latest_app.sh")
 
 
+def _function(name: str) -> str:
+    match = re.search(r"^" + re.escape(name) + r"\(\) \{\n.*?^\}", SOURCE.read_text(), re.M | re.S)
+    assert match is not None, name
+    return match.group()
+
+
 def run_helpers(body: str, tmp_path: Path):
     names = [
         "_pid_command",
@@ -170,7 +176,7 @@ printf '%s\\n' "${TARGET_PIDS[@]}"
 
 
 def test_env_setup_exports_the_checkout_identity_without_launching(tmp_path):
-    script = Path("scripts/dev_env.sh").resolve()
+    script = Path("scripts/start_latest_app.sh").resolve()
     env = dict(os.environ, AI_AGENT_RUN_DIR=str(tmp_path / "run"), AI_AGENT_CHECKOUT_ID="spoofed")
     result = subprocess.run(
         [
@@ -230,8 +236,7 @@ printf '%s\\n' "${TARGET_PIDS[@]}"
 
 @pytest.mark.parametrize("managed", ["0", "1"])
 def test_frontend_forwards_checkout_identity_without_launching(managed):
-    source = Path("scripts/run_frontend.sh").read_text()
-    block = source[source.index("open_env=(") : source.index('echo "[frontend] Launching')]
+    block = _function("_frontend_open_env") + "\n_frontend_open_env"
     env = dict(os.environ, AI_AGENT_CHECKOUT_ID="fixture-checkout-id")
     script = (
         f"APP_MANAGED={managed}; PROJECT_ROOT=/tmp/fixture; AI_AGENT_BACKEND_URL=ws://127.0.0.1:1\n"
@@ -269,8 +274,7 @@ cleanup
 
 
 def test_active_unowned_lock_is_not_permission_to_signal(tmp_path):
-    source = SOURCE.read_text()
-    block = source[source.index("if ! _acquire_startup_lock;") : source.index("BACKEND_PID_FILE=")]
+    block = _function("_take_startup_lock") + "\n_take_startup_lock\n"
     result = run_helpers(
         """
 _acquire_startup_lock() { return 1; }
@@ -286,11 +290,7 @@ LOCK_FILE=/tmp/fixture-do-not-create
 
 
 def test_frontend_pid_resolution_ignores_other_checkout(tmp_path):
-    source = Path("scripts/run_frontend.sh").read_text()
-    helper = re.search(r"^_find_frontend_pid\(\) \{\n.*?^\}", source, re.M | re.S)
-    # Execute the existing selection expression on RED, the helper on GREEN.
-    selection = re.search(r'^    FRONTEND_PID=".*"$', source, re.M)
-    assert selection is not None
+    helper = _function("_find_frontend_pid")
     script = """
 APP_BUNDLE='/tmp/owned checkout/AIAgent.app'
 pgrep() { printf '%s\\n' 99998; }
@@ -299,9 +299,7 @@ ps() {
   printf '%s\\n' ' 99998 /tmp/foreign/AIAgent.app/Contents/MacOS/AIAgentApp'
 }
 """
-    if helper is not None:
-        script += helper.group() + "\n"
-    script += selection.group() + '\nprintf "%s" "$FRONTEND_PID"'
+    script += helper + '\nFRONTEND_PID="$(_find_frontend_pid || true)"\nprintf "%s" "$FRONTEND_PID"'
     result = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, check=True)
     assert result.stdout == "99997"
 
