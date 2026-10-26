@@ -874,7 +874,7 @@ async def run_server(
     async def _runtime_self_check_reporter() -> None:
         while True:
             await asyncio.sleep(30.0)
-            snapshot = runtime_self_check.run_once()
+            snapshot = await runtime_self_check.run_once_async()
             logger.info(
                 "runtime_self_check",
                 extra={

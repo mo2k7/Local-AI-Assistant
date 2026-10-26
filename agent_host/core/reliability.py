@@ -700,6 +700,11 @@ class RuntimeSelfCheck:
         self._outbox = outbox
         self._active_store = active_store
         self._circuit_breaker = circuit_breaker
+        self._workers = BoundedBlockingWorkers(capacity=1)
+
+    async def run_once_async(self) -> dict[str, Any]:
+        """Never acquire a persistence lock on the event loop during a check."""
+        return await self._workers.run(self.run_once)
 
     def run_once(self) -> dict[str, Any]:
         active = self._active_store.list_active()
