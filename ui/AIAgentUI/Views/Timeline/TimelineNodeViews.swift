@@ -474,16 +474,19 @@ private struct TimelinePopIn: ViewModifier {
 /// The slow halo around the live node: scale 1 → 1.9, opacity .55 → 0, 1.6 s.
 struct TimelineHalo: View {
     let color: Color
+    @ReducedMotion private var reduceMotion
     @State private var expanded = false
 
     var body: some View {
         Circle()
             .strokeBorder(color, lineWidth: 1.5)
-            .scaleEffect(expanded ? 1.9 : 1)
-            .opacity(expanded ? 0 : 0.55)
-            .onAppear {
-                withAnimation(.easeOut(duration: 1.6).repeatForever(autoreverses: false)) { expanded = true }
-            }
+            .scaleEffect(!reduceMotion && expanded ? 1.9 : 1)
+            .opacity(!reduceMotion && expanded ? 0 : 0.55)
+            .animation(reduceMotion ? nil
+                : .easeOut(duration: 1.6).repeatForever(autoreverses: false), value: expanded)
+            .onAppear { expanded = !reduceMotion }
+            .onChange(of: reduceMotion) { _, reduced in expanded = !reduced }
+            .onDisappear { expanded = false }
             .allowsHitTesting(false)
     }
 }
@@ -499,14 +502,16 @@ struct TimelineSpinner: View {
         ZStack {
             Circle().stroke(color.tint(25), lineWidth: 1.6)
             Circle().trim(from: 0, to: 0.25).stroke(color, style: StrokeStyle(lineWidth: 1.6, lineCap: .butt))
-                .rotationEffect(.degrees(turning ? 360 : 0) - .degrees(45))
+                .rotationEffect(.degrees(!reduceMotion && turning ? 360 : 0) - .degrees(45))
+                .animation(reduceMotion ? nil
+                    : .linear(duration: Motion.spinnerPeriod).repeatForever(autoreverses: false),
+                    value: turning)
         }
         .frame(width: size - 1.6, height: size - 1.6)
         .frame(width: size, height: size)
-        .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.linear(duration: Motion.spinnerPeriod).repeatForever(autoreverses: false)) { turning = true }
-        }
+        .onAppear { turning = !reduceMotion }
+        .onChange(of: reduceMotion) { _, reduced in turning = !reduced }
+        .onDisappear { turning = false }
     }
 }
 
