@@ -51,6 +51,9 @@ async def connect_ip(ip: str, port: int) -> tuple[asyncio.StreamReader, asyncio.
 
 
 class SSRFProxy:
+    MAX_CONNECTIONS = 32
+    HEADER_TIMEOUT_SECONDS = 2.0
+
     def __init__(
         self,
         *,
@@ -129,6 +132,11 @@ class SSRFProxy:
                 self._listener_error = exc
                 self._close_listener()
                 return
+            # Register the bound before scheduling: unauthenticated slow peers
+            # must not create a task/socket for every accepted connection.
+            if len(self._tasks) >= self.MAX_CONNECTIONS:
+                connection.close()
+                continue
             try:
                 connection.setblocking(False)
                 coroutine = self._serve_connection(connection)
@@ -222,7 +230,9 @@ class SSRFProxy:
         replied = False
         try:
             async with asyncio.timeout(max(0.01, self.deadline - time.monotonic())):
-                header = await reader.readuntil(b"\r\n\r\n")
+                header = await asyncio.wait_for(
+                    reader.readuntil(b"\r\n\r\n"), timeout=self.HEADER_TIMEOUT_SECONDS,
+                )
                 if len(header) > 16384:
                     raise URLSecurityViolation("Proxy headers too large")
                 lines = header.decode("ascii").split("\r\n")

@@ -42,12 +42,16 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.parse import quote_plus, unquote, urljoin, urlparse
 
+from agent_host.adapters.tools.browse_web.resource_limits import BoundedExecutor
 from agent_host.adapters.tools.browse_web.search_merge import merge_rankings, query_engines
 from agent_host.adapters.tools.browse_web.render import RenderError, render_page, should_render
 from agent_host.tools.executor import ToolExecutionError
 from agent_host.observability import get_request_context
 
 logger = logging.getLogger(__name__)
+
+_FETCH_WORKERS = BoundedExecutor(6, name="browse-fetch")
+_POLICY_WORKERS = BoundedExecutor(8, name="browse-policy")
 
 # Module-level BeautifulSoup import with graceful fallback.
 try:
@@ -2763,11 +2767,14 @@ def _render_for_extraction(
     max_redirects: int,
 ) -> Any:
     # Policy may read robots.txt; keep it off the proxy/browser event loop.
-    pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="render-policy")
 
     async def run() -> Any:
         async def policy(target: str) -> None:
-            await asyncio.get_running_loop().run_in_executor(pool, check_policy, target)
+            try:
+                future = _POLICY_WORKERS.submit(check_policy, target)
+            except RuntimeError as exc:
+                raise RenderError(str(exc)) from exc
+            await asyncio.wrap_future(future)
 
         return await render_page(
             url,
@@ -2777,10 +2784,7 @@ def _render_for_extraction(
             max_redirects=max_redirects,
         )
 
-    try:
-        return asyncio.run(run())
-    finally:
-        pool.shutdown(wait=False, cancel_futures=True)
+    return asyncio.run(run())
 
 
 def _process_urls_parallel(
@@ -2807,29 +2811,6 @@ def _process_urls_parallel(
     engine_labels is an optional mapping of url -> engine name for
     multi-engine search results.
     """
-    if len(target_urls) == 1:
-        # Single URL — no threading overhead.
-        result = _process_single_url(
-            url=target_urls[0],
-            timeout_seconds=timeout_seconds,
-            follow_redirects=follow_redirects,
-            max_redirects=max_redirects,
-            include_raw_html=include_raw_html,
-            respect_robots_txt=respect_robots_txt,
-            use_cache=use_cache,
-            custom_headers=custom_headers,
-            verify_ssl=verify_ssl,
-            rate_limiter=rate_limiter,
-            robots_cache=robots_cache,
-            circuit_breaker=circuit_breaker,
-            response_cache=response_cache,
-            incident_monitor=incident_monitor,
-        )
-        if engine_labels and target_urls[0] in engine_labels:
-            result["search_engine"] = engine_labels[target_urls[0]]
-        return [result]
-
-    workers = min(_MAX_PARALLEL_WORKERS, len(target_urls))
     results: list[dict[str, Any]] = []
 
     # aiodns pre-resolution: resolve all unique hostnames concurrently
@@ -2856,58 +2837,43 @@ def _process_urls_parallel(
         except Exception as exc:
             logger.debug("aiodns pre-resolution failed (non-fatal): %s", exc)
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        future_to_url: dict[concurrent.futures.Future[dict[str, Any]], str] = {}
-        for url in target_urls:
-            future = pool.submit(
-                _process_single_url,
-                url=url,
-                timeout_seconds=timeout_seconds,
-                follow_redirects=follow_redirects,
-                max_redirects=max_redirects,
-                include_raw_html=include_raw_html,
-                respect_robots_txt=respect_robots_txt,
-                use_cache=use_cache,
-                custom_headers=custom_headers,
-                verify_ssl=verify_ssl,
-                rate_limiter=rate_limiter,
-                robots_cache=robots_cache,
-                circuit_breaker=circuit_breaker,
-                response_cache=response_cache,
+    future_to_url: dict[concurrent.futures.Future[dict[str, Any]], str] = {}
+    for url in target_urls:
+        try:
+            future = _FETCH_WORKERS.submit(
+                _process_single_url, url=url, timeout_seconds=timeout_seconds,
+                follow_redirects=follow_redirects, max_redirects=max_redirects,
+                include_raw_html=include_raw_html, respect_robots_txt=respect_robots_txt,
+                use_cache=use_cache, custom_headers=custom_headers, verify_ssl=verify_ssl,
+                rate_limiter=rate_limiter, robots_cache=robots_cache,
+                circuit_breaker=circuit_breaker, response_cache=response_cache,
                 incident_monitor=incident_monitor,
             )
+        except RuntimeError as exc:
+            results.append({"ok": False, "url": url, "error": str(exc),
+                            "error_class": "worker_capacity_exceeded"})
+        else:
             future_to_url[future] = url
 
-        for future in concurrent.futures.as_completed(
-            future_to_url,
-            timeout=max(timeout_seconds * 2, 30),  # Batch-level deadline.
-        ):
-            url = future_to_url[future]
+    deadline = max(timeout_seconds * 2, 30)
+    _done, unfinished = concurrent.futures.wait(future_to_url, timeout=deadline)
+    for future, url in future_to_url.items():
+        if future in unfinished:
+            # Cancellation cannot stop a running thread. Its shared slot remains
+            # owned until completion; returning never waits for executor shutdown.
+            future.cancel()
+            result = {"ok": False, "url": url,
+                      "error": f"Batch deadline exceeded ({deadline}s).",
+                      "error_class": "batch_deadline_exceeded"}
+        else:
             try:
                 result = future.result()
             except Exception as exc:
-                logger.error("Parallel fetch failed for %s: %s", url, exc)
-                result = {
-                    "ok": False,
-                    "url": url,
-                    "error": f"Parallel fetch error: {exc}",
-                    "error_class": "parallel_fetch_error",
-                }
-            if engine_labels and url in engine_labels:
-                result["search_engine"] = engine_labels[url]
-            results.append(result)
-
-        # Handle any futures that timed out at batch level.
-        for future, url in future_to_url.items():
-            if not future.done():
-                future.cancel()
-                results.append({
-                    "ok": False,
-                    "url": url,
-                    "error": f"Batch deadline exceeded ({timeout_seconds * 2}s).",
-                    "error_class": "batch_deadline_exceeded",
-                    "suggestion": "The URL took too long to process within the batch. Try fetching it individually.",
-                })
+                result = {"ok": False, "url": url, "error": f"Parallel fetch error: {exc}",
+                          "error_class": "parallel_fetch_error"}
+        if engine_labels and url in engine_labels:
+            result["search_engine"] = engine_labels[url]
+        results.append(result)
 
     return results
 

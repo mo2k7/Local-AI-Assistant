@@ -321,7 +321,52 @@ class SessionUseCases:
                 ).to_bytes()
             )
             return
-        await client.send(ResultMessage.create(request.id, json.dumps(payload)).to_bytes())
+        wire = await self._run_blocking(
+            label="db.encode_history_page", timeout_seconds=self._db_timeout,
+            func=self._history_page_bytes, args=(request.id, payload),
+            request_id=request.id, method=request.method,
+        )
+        await client.send(wire)
+
+    @staticmethod
+    def _history_page_bytes(request_id: str, payload: dict[str, Any]) -> bytes:
+        """Bound the actual doubly encoded wire frame; retain whole newest rows.
+
+        An individually oversized row is an explicit error, never a silent skip
+        or a cursor which would lose content on the next older-page request.
+        """
+        page = dict(payload)
+        rows = list(page.get("messages", []))
+        page["messages"] = []
+        # Count each row in its nested JSON representation once. Serializing
+        # the whole decreasing page repeatedly is quadratic for large histories.
+        overhead = len(ResultMessage.create(request_id, json.dumps(page)).to_bytes())
+        available = 256 * 1024 - overhead - 1024  # Cursor/boolean encoding reserve.
+        retained: list[dict[str, Any]] = []
+        used = 0
+        for row in reversed(rows):
+            row_bytes = len(json.dumps(json.dumps(row)).encode("utf-8")) - 2
+            if used + row_bytes + 2 > available:
+                break
+            retained.append(row)
+            used += row_bytes + 2
+        if rows and not retained:
+            return ErrorMessage.invalid_request(
+                request_id, "A history message exceeds the 256 KiB page limit; "
+                "this page cannot be returned without truncating content.",
+            ).to_bytes()
+        retained.reverse()
+        page["messages"] = retained
+        if len(retained) < len(rows):
+            page["has_older"] = True
+            page["oldest_turn_index"] = retained[0]["turn_index"]
+            page["newest_turn_index"] = retained[-1]["turn_index"]
+        wire = ResultMessage.create(request_id, json.dumps(page)).to_bytes()
+        if len(wire) > 256 * 1024:
+            return ErrorMessage.invalid_request(
+                request_id, "History page metadata exceeds the 256 KiB page limit",
+            ).to_bytes()
+        return wire
 
     # ------------------------------------------------------------------
     # session.set_mode

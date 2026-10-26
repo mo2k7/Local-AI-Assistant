@@ -13,10 +13,11 @@ import time
 from typing import Any, Callable
 
 from agent_host.core.reliability import (
-    RequestLifecycleError,
     RequestLifecycleTracker,
     RequestState,
 )
+
+from agent_host.core.services.blocking_workers import BlockingWorkers
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +121,22 @@ class RuntimeServices:
         self._pending_tool_confirmations = pending_tool_confirmations
         self._pending_screen_captures = pending_screen_captures
         self._lifecycle = lifecycle
+        self._lifecycle_ready: dict[str, asyncio.Task[None]] = {}
+        self._lifecycle_tails: dict[str, asyncio.Task[None]] = {}
+        self._worker_lanes = {
+            "model": BlockingWorkers(capacity=2, max_waiters=8, name="agent-model"),
+            "tool": BlockingWorkers(capacity=3, max_waiters=8, name="agent-tool"),
+            "db": BlockingWorkers(capacity=3, max_waiters=16, name="agent-db"),
+        }
+
+    def close_workers(self) -> None:
+        """Refuse new submissions at shutdown; live calls retain their slots."""
+        for lane in self._worker_lanes.values():
+            lane.close()
+
+    def _workers_for(self, label: str) -> BlockingWorkers:
+        prefix = label.split(".", 1)[0]
+        return self._worker_lanes[prefix if prefix in {"model", "tool"} else "db"]
 
     # ------------------------------------------------------------------
     # Cancelled-request bookkeeping
@@ -190,7 +207,7 @@ class RuntimeServices:
         started = time.perf_counter()
         try:
             result = await asyncio.wait_for(
-                asyncio.to_thread(func, *args, **(kwargs or {})),
+                self._workers_for(label).run(func, *args, **(kwargs or {})),
                 timeout=timeout_seconds,
             )
             elapsed_ms = (time.perf_counter() - started) * 1000.0
@@ -321,21 +338,25 @@ class RuntimeServices:
         self._active_prompt_tasks[request_id] = task
         self._client_prompt_index.setdefault(client.address, set()).add(request_id)
         if self._lifecycle is not None:
-            self._lifecycle.start(
-                request_id,
-                session_id=session_id,
-                method=method,
-                prompt_hash=prompt_hash,
-                correlation_id=correlation_id,
-            )
-            try:
-                self._lifecycle.transition(request_id, RequestState.RUNNING, phase="prompt")
-            except RequestLifecycleError:
-                logger.warning(
-                    "Failed to transition prompt request to running",
-                    extra={"request_id": request_id},
-                    exc_info=True,
-                )
+            registration_lifecycle = self._lifecycle
+            previous = self._lifecycle_tails.get(request_id)
+
+            async def initialize() -> None:
+                if previous is not None:
+                    await asyncio.shield(previous)
+                def start() -> None:
+                    registration_lifecycle.start(
+                        request_id, session_id=session_id, method=method,
+                        prompt_hash=prompt_hash, correlation_id=correlation_id,
+                    )
+                    registration_lifecycle.transition(
+                        request_id, RequestState.RUNNING, phase="prompt",
+                    )
+                await self._worker_lanes["db"].run(start)
+
+            registration = asyncio.create_task(initialize(), name="request-lifecycle-start")
+            self._lifecycle_ready[request_id] = registration
+            self._lifecycle_tails[request_id] = registration
 
         # Capture references for the callback closure
         active_prompt_tasks = self._active_prompt_tasks
@@ -348,29 +369,38 @@ class RuntimeServices:
 
         def _cleanup(_completed_task: asyncio.Task[None]) -> None:
             if lifecycle is not None:
-                try:
-                    # A handler may already have reported an error without raising.
-                    # Preserve that terminal outcome when the task's done callback runs.
-                    reported_state = lifecycle.state(request_id)
-                    if reported_state in {
-                        RequestState.COMPLETED, RequestState.ERROR, RequestState.CANCELLED,
-                    }:
-                        lifecycle.finish(request_id, reported_state)
-                        # Retrieve any exception even when an outcome was already reported.
-                        if not _completed_task.cancelled():
-                            _completed_task.exception()
-                    elif request_id in cancelled_prompt_requests or _completed_task.cancelled():
-                        lifecycle.finish(request_id, RequestState.CANCELLED)
-                    elif _completed_task.exception() is not None:
-                        lifecycle.finish(request_id, RequestState.ERROR)
-                    else:
-                        lifecycle.finish(request_id, RequestState.COMPLETED)
-                except RequestLifecycleError:
-                    logger.warning(
-                        "Failed to finish prompt request lifecycle",
-                        extra={"request_id": request_id},
-                        exc_info=True,
-                    )
+                registration = self._lifecycle_ready.pop(request_id, None)
+                was_cancelled = request_id in cancelled_prompt_requests or _completed_task.cancelled()
+                failure = (None if _completed_task.cancelled() else _completed_task.exception())
+
+                async def finish() -> None:
+                    if registration is not None:
+                        try:
+                            await asyncio.shield(registration)
+                        except Exception:
+                            logger.exception("Lifecycle registration failed",
+                                             extra={"request_id": request_id})
+                    def persist_finish() -> None:
+                        reported = lifecycle.state(request_id)
+                        terminal = {RequestState.COMPLETED, RequestState.ERROR,
+                                    RequestState.CANCELLED}
+                        outcome = (reported if reported in terminal else
+                                   RequestState.CANCELLED if was_cancelled else
+                                   RequestState.ERROR if failure is not None else
+                                   RequestState.COMPLETED)
+                        lifecycle.finish(request_id, outcome)
+                    await self._worker_lanes["db"].run(persist_finish)
+
+                cleanup = asyncio.create_task(finish(), name="request-lifecycle-finish")
+                self._lifecycle_tails[request_id] = cleanup
+                def cleanup_done(completed: asyncio.Task[None]) -> None:
+                    if self._lifecycle_tails.get(request_id) is completed:
+                        self._lifecycle_tails.pop(request_id, None)
+                    if not completed.cancelled() and completed.exception() is not None:
+                        logger.error("Failed to finish prompt request lifecycle",
+                                     extra={"request_id": request_id},
+                                     exc_info=completed.exception())
+                cleanup.add_done_callback(cleanup_done)
             active_prompt_tasks.pop(request_id, None)
             cancelled_prompt_requests.discard(request_id)
             pending_confirmation = pending_tool_confirmations.pop(request_id, None)
@@ -391,6 +421,17 @@ class RuntimeServices:
                 client_prompt_index.pop(client_address, None)
 
         task.add_done_callback(_cleanup)
+
+    async def wait_prompt_registration(self, request_id: str) -> None:
+        """Prompt execution waits for metadata persistence after atomic indexing."""
+        registration = self._lifecycle_ready.get(request_id)
+        if registration is not None:
+            await asyncio.shield(registration)
+
+    async def wait_lifecycle_cleanup(self) -> None:
+        """Shutdown/test barrier for all owned lifecycle persistence."""
+        while self._lifecycle_tails:
+            await asyncio.gather(*tuple(self._lifecycle_tails.values()))
 
     # ------------------------------------------------------------------
     # Client-scoped cancellation

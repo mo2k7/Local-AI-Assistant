@@ -192,6 +192,9 @@ struct MenuBarView: View {
             Divider()
             
             // Actions
+            Button(action: { AgentWindowController.shared.show(tab: .timeline) }) {
+                Label("Open Workspace", systemImage: "macwindow")
+            }
             Button(action: { FloatingPanelController.shared.toggle() }) {
                 Label(
                     appState.isPanelVisible ? "Hide Panel" : "Show Panel",

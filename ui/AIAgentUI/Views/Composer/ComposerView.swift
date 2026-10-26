@@ -246,8 +246,14 @@ struct ComposerView: View {
                 icon: .plus, size: 26, isActive: explicitMenu == .plus,
                 help: ComposerCopy.quickActionsTip
             ) { toggleMenu(.plus) }
+            #if os(macOS)
+            .disabled(state == .waiting)
+            #endif
 
             ComposerModePill(mode: mode) { toggleMenu(.mode) }
+            #if os(macOS)
+            .disabled(state == .waiting)
+            #endif
 
             // When the row has no room for both pill names (the 300 pt minimum panel, or the
             // mic's timer while talking), Deep Think drops to its icon so the mode pill keeps
@@ -304,6 +310,9 @@ struct ComposerView: View {
     }
 
     private var currentMenu: ComposerMenuKind? {
+        #if os(macOS)
+        if state == .waiting { return nil }
+        #endif
         if voice.isTalking { return nil }
         if let explicitMenu { return explicitMenu }
         #if DEBUG

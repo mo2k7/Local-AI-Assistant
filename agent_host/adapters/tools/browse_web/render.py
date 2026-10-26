@@ -12,6 +12,7 @@ import secrets
 import shlex
 import sys
 import tempfile
+import threading
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,6 +32,9 @@ from agent_host.adapters.tools.browse_web.ssrf_proxy import (
 from agent_host.contracts.types.errors import AdapterError
 
 logger = logging.getLogger(__name__)
+
+# Shared across the separate event loops used by concurrent extraction workers.
+_RENDER_SLOTS = threading.BoundedSemaphore(2)
 
 
 class RenderError(AdapterError):
@@ -203,7 +207,17 @@ def _sandbox_launcher(directory: Path, executable: str, port: int) -> Path:
     return launcher
 
 
-async def render_page(
+async def render_page(url: str, **kwargs: Any) -> RenderedPage:
+    """Admit at most two browser lifetimes globally, including their cleanup."""
+    if not _RENDER_SLOTS.acquire(blocking=False):
+        raise RenderError("JavaScript rendering capacity exhausted; retry later")
+    try:
+        return await _render_page(url, **kwargs)
+    finally:
+        _RENDER_SLOTS.release()
+
+
+async def _render_page(
     url: str,
     *,
     resolve: Resolver = resolve_doh,

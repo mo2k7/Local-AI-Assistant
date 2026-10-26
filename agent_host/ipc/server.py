@@ -23,8 +23,8 @@ import time
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Optional, Awaitable
-from dataclasses import dataclass
+from typing import Any, Callable, Optional, Awaitable, ClassVar
+from dataclasses import dataclass, field
 from websockets.asyncio.server import Server, ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 from websockets.protocol import State
@@ -36,6 +36,7 @@ from agent_host.ipc.protocol import (
     PROTOCOL_VERSION,
 )
 from agent_host.ipc.streaming import StreamingHandler
+from agent_host.ipc.flow_control import BoundedWriter, control_delivery
 from agent_host.contracts.types.ipc_errors import reason_error
 from agent_host.observability import (
     generate_correlation_id,
@@ -164,6 +165,12 @@ class _SlidingWindowRateLimiter:
 class ClientConnection:
     """Represents a connected client."""
 
+    SEND_TIMEOUT_SECONDS: ClassVar[float] = 5.0
+    MAX_OUTBOUND_MESSAGES: ClassVar[int] = 64
+    MAX_OUTBOUND_BYTES: ClassVar[int] = 4 * 1024 * 1024
+    RESERVED_CONTROL_MESSAGES: ClassVar[int] = 16
+    RESERVED_CONTROL_BYTES: ClassVar[int] = 256 * 1024
+
     websocket: ServerConnection
     address: str
     connected_at: float
@@ -173,6 +180,7 @@ class ClientConnection:
     peer_is_loopback: bool = False
     pairing_generation: int | None = None
     revoked: bool = False
+    _writer: BoundedWriter | None = field(default=None, init=False, repr=False)
 
     @property
     def is_local_owner(self) -> bool:
@@ -183,7 +191,17 @@ class ClientConnection:
         return not self.revoked and self.websocket.state is State.OPEN
 
     async def send(self, data: bytes) -> None:
-        """Sends data to the client."""
+        """Await actual transport completion, including capacity failure cleanup."""
+        if self._writer is None:
+            self._initialize_writer()
+        self._trace(data)
+        try:
+            assert self._writer is not None
+            await self._writer.send(data)
+        except ConnectionClosed as exc:
+            raise ConnectionError("IPC connection closed") from exc
+
+    def _trace(self, data: bytes) -> None:
         if self.revoked:
             raise ConnectionError("IPC connection revoked")
         if self.trace_outbound is not None:
@@ -191,17 +209,35 @@ class ClientConnection:
                 self.trace_outbound(data)
             except Exception:
                 logger.exception("Outbound trace hook failed for client %s", self.address)
-        try:
-            await self.websocket.send(data)
-        except ConnectionClosed as exc:
-            # Core sees a transport-neutral failure, never a false delivery ACK.
-            raise ConnectionError("IPC connection closed") from exc
+
+    def _initialize_writer(self) -> None:
+        self._writer = BoundedWriter(
+            self.websocket.send, self.websocket.close, self._revoke_transport,
+            max_messages=self.MAX_OUTBOUND_MESSAGES, max_bytes=self.MAX_OUTBOUND_BYTES,
+            reserved_messages=self.RESERVED_CONTROL_MESSAGES,
+            reserved_bytes=self.RESERVED_CONTROL_BYTES, timeout=self.SEND_TIMEOUT_SECONDS,
+        )
+
+    def enqueue(self, data: bytes) -> asyncio.Future[None]:
+        """FIFO admission for best-effort fanout; future still means delivery."""
+        self._trace(data)
+        if self._writer is None:
+            self._initialize_writer()
+        assert self._writer is not None
+        return self._writer.enqueue(data)
+
+    def _revoke_transport(self) -> None:
+        self.revoked = True
 
     async def close(self) -> None:
-        """Closes the client connection."""
+        """Revoke authority and settle every queued transport waiter."""
+        self.revoked = True
         try:
-            await self.websocket.close()
-        except (ConnectionClosed, OSError):
+            if self._writer is not None:
+                await self._writer.aclose()
+            else:
+                await asyncio.wait_for(self.websocket.close(), timeout=1.0)
+        except (ConnectionClosed, OSError, TimeoutError):
             pass
 
 
@@ -227,6 +263,15 @@ class IPCServer:
     MAX_INCOMING_BUFFER = 16 * 1_048_576
     # Timeout for client handshake/first request to prevent resource exhaustion
     HANDSHAKE_TIMEOUT = 10.0
+    MAX_ORDINARY_HANDLERS = 8
+    MAX_CONTROL_HANDLERS = 32
+    HANDLER_TIMEOUT_SECONDS = 120.0
+    CONTROL_METHODS = (
+        _SlidingWindowRateLimiter.RUN_REPLY_METHODS
+        | _SlidingWindowRateLimiter.OWNER_CONTROL_METHODS
+        | frozenset({"cancel", "ipc.ack", "ping", "screen.capture_response",
+                     "tool.execute_response", "computer.steer", "computer.feedback"})
+    )
     
     def __init__(
         self,
@@ -265,6 +310,7 @@ class IPCServer:
         self._server: Optional[Server] = None
         self._clients: dict[str, ClientConnection] = {}
         self._handlers: dict[str, RequestHandler] = {}
+        self._handler_tasks: dict[str, set[asyncio.Task[None]]] = {}
         self._extra_features: set[str] = set()
         self._disconnect_handler: Optional[DisconnectHandler] = None
         self._running = False
@@ -741,7 +787,13 @@ class IPCServer:
         except Exception as e:
             logger.error(f"Error handling client {client_id}: {e}")
         finally:
-            # Clean up
+            # Revoke before cancellation: background senders lose authority now.
+            client.revoked = True
+            tasks = self._handler_tasks.pop(client_id, set())
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
             self._rate_limiter.remove_client(client_id)
             self._purge_rotation_tokens_for_client(client_id)
             self._clients.pop(client_id, None)
@@ -765,6 +817,23 @@ class IPCServer:
     ) -> None:
         """Processes messages from a client."""
         auth_complete = not self._require_auth
+        ordinary: set[asyncio.Task[None]] = set()
+        control: set[asyncio.Task[None]] = set()
+        owned = self._handler_tasks.setdefault(client_id, set())
+
+        def respond(payload: bytes) -> bool:
+            # Even refusal messages must not make the reader wait for a slow
+            # socket: the following frame may be Stop or an approval answer.
+            control.difference_update(task for task in tuple(control) if task.done())
+            if len(control) >= self.MAX_CONTROL_HANDLERS:
+                return False
+            task = asyncio.create_task(self._send_control_response(client, payload),
+                                       name="ipc-control-response")
+            control.add(task)
+            owned.add(task)
+            task.add_done_callback(control.discard)
+            task.add_done_callback(owned.discard)
+            return True
 
         while self._running:
             try:
@@ -814,15 +883,36 @@ class IPCServer:
                 if not self._rate_limiter.check(client_id, request.method):
                     logger.warning("Rate limiting client %s for method %s", client_id, request.method)
                     _bucket, limit, window = self._rate_limiter.limits(request.method)
-                    await client.send(
-                        ErrorMessage.rate_limited(
-                            request.id,
-                            f"Exceeded {limit} requests per {window}s window",
-                        ).to_bytes()
-                    )
+                    if not respond(ErrorMessage.rate_limited(
+                        request.id, f"Exceeded {limit} requests per {window}s window",
+                    ).to_bytes()):
+                        await client.close()
+                        break
                     continue
 
-                await self._handle_message(client_id, client, message)
+                lane = control if request.method in self.CONTROL_METHODS else ordinary
+                limit = self.MAX_CONTROL_HANDLERS if lane is control else self.MAX_ORDINARY_HANDLERS
+                # Finished callbacks may run on the next loop turn; completed work
+                # must not cause a false busy response in the meantime.
+                lane.difference_update(task for task in tuple(lane) if task.done())
+                if len(lane) >= limit:
+                    if lane is control:
+                        # Never silently drop a Stop, approval or reverse reply.
+                        await client.close()
+                        break
+                    if not respond(reason_error(request.id, "busy",
+                                                "Too many active requests; retry later.").to_bytes()):
+                        await client.close()
+                        break
+                    continue
+                task = asyncio.create_task(
+                    self._dispatch_message(client_id, client, message, lane is control),
+                    name=f"ipc-handler:{request.method}",
+                )
+                lane.add(task)
+                owned.add(task)
+                task.add_done_callback(lane.discard)
+                task.add_done_callback(owned.discard)
             except asyncio.TimeoutError:
                 if self._require_auth and not auth_complete:
                     logger.warning("Authentication timeout for %s; closing connection", client_id)
@@ -843,6 +933,33 @@ class IPCServer:
             except Exception as e:
                 logger.error(f"Error reading from client {client_id}: {e}")
                 break
+
+    async def _send_control_response(self, client: ClientConnection, payload: bytes) -> None:
+        token = control_delivery.set(True)
+        try:
+            await client.send(payload)
+        except (ConnectionError, OSError):
+            pass
+        finally:
+            control_delivery.reset(token)
+
+    async def _dispatch_message(
+        self, client_id: str, client: ClientConnection, message: str, control: bool,
+    ) -> None:
+        token = control_delivery.set(control)
+        try:
+            async with asyncio.timeout(self.HANDLER_TIMEOUT_SECONDS):
+                await self._handle_message(client_id, client, message)
+        except TimeoutError:
+            try:
+                await client.send(reason_error(self._extract_request_id(message), "busy",
+                                               "Request deadline exceeded; retry later.").to_bytes())
+            except (ConnectionError, OSError):
+                pass
+        except (ConnectionError, OSError):
+            pass
+        finally:
+            control_delivery.reset(token)
 
     async def _handle_auth_hello(
         self,
@@ -1057,15 +1174,36 @@ class IPCServer:
             pass
         return "global"
     
+    def enqueue_broadcast(self, message: bytes) -> None:
+        """Admit best-effort fanout in global order without waiting on peers.
+
+        No per-message background tasks are spawned. Each client writer owns its
+        bounded queue, send deadline and disconnect; failures are observed here.
+        """
+        for client in tuple(self._clients.values()):
+            if not client.authenticated:
+                continue
+            try:
+                delivery = client.enqueue(message)
+            except (ConnectionError, OSError):
+                continue
+
+            def completed(future: asyncio.Future[None], address: str = client.address) -> None:
+                if not future.cancelled() and future.exception() is not None:
+                    logger.warning("Best-effort broadcast failed for %s", address)
+
+            delivery.add_done_callback(completed)
+
     async def broadcast(self, message: bytes) -> None:
-        """Broadcast to an authenticated snapshot; sends may disconnect peers."""
+        """Await a fanout when the caller needs transport settlement."""
         clients = [client for client in self._clients.values() if client.authenticated]
-        for client in clients:
+        async def send_one(client: ClientConnection) -> None:
             try:
                 await client.send(message)
             except Exception as e:
                 logger.error(f"Error broadcasting to {client.address}: {e}")
-    
+        await asyncio.gather(*(send_one(client) for client in clients))
+
     def create_streaming_handler(
         self,
         client: ClientConnection,

@@ -133,6 +133,21 @@ def isolate_writable_state(monkeypatch: pytest.MonkeyPatch, tmp_path_factory) ->
 
     native_home = state_dir / "native-home"
     native_home.mkdir()
+    # Direct Config(...) uses dataclass factories rather than Config.from_env.
+    # Environment-only store overrides therefore do not isolate its defaults.
+    # Resolve Python home defaults into the same disposable native home before
+    # any test constructs config, so startup tests cannot inspect owner state.
+    inherited_home = os.environ.get("HOME")
+    original_python_home = Path.home
+
+    def isolated_python_home(_cls) -> Path:
+        # Tests that explicitly replace HOME still exercise their synthetic
+        # path-policy cases; ordinary startup defaults use the disposable home.
+        if os.environ.get("HOME") != inherited_home:
+            return original_python_home()
+        return native_home
+
+    monkeypatch.setattr(Path, "home", classmethod(isolated_python_home))
     monkeypatch.setenv("CFFIXED_USER_HOME", str(native_home))
     monkeypatch.setenv("__CFPREFERENCES_AVOID_DAEMON", "1")
     owner_home = pwd.getpwuid(os.getuid()).pw_dir

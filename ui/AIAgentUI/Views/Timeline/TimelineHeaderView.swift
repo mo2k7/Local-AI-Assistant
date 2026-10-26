@@ -110,13 +110,16 @@ struct TimelineHeaderBar<Accessory: View, MoreMenu: View>: View {
 
     @State private var pillHovering = false
     @Environment(\.staticSnapshotRendering) private var staticRendering
+    #if os(macOS)
+    @Environment(\.nativeWorkspace) private var nativeWorkspace
+    #endif
 
     var body: some View {
         HStack(spacing: 10) {
             #if os(macOS)
             // The window's own close / minimise / zoom buttons sit here, centred in this
             // 52 pt row by `FloatingPanelController` (`TrafficLightLayout`, T13).
-            Color.clear.frame(width: 56, height: 12)
+            if !nativeWorkspace { Color.clear.frame(width: 56, height: 12) }
             #endif
 
             TimelineRing(size: 28, color: TimelineColors.color(status.tone), isActive: status.isActive)
