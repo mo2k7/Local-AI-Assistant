@@ -122,4 +122,4 @@ Changes to `agent_host/adapters/tools/shell/*`: **none**. Changes to `SandboxPro
 
 Commits so far: `def6db9`, `65a740a`, `b94d2bd`, `7cb3916`, `6745eb1`, `9244de9`, `8cef2bd`, `695eeea`, `480473f`, `cfa1233`, `a7adac0`, `c68783c`, `e538a19`. Handoff/plan commits follow these implementation commits.
 
-Integration: pending the final local fast-forward after this handoff commit; preserve unrelated backend-plan edits and the paused untracked WindowSurfaceTests.
+Integration: local `main` was fast-forwarded from `5008be3` to the verified feature history (`d312a87` before this final receipt update). The unrelated backend-plan files were preserved byte-for-byte; the paused untracked WindowSurfaceTests remain only in the audit worktree. This receipt update is fast-forwarded with the same branch. No push was performed.
