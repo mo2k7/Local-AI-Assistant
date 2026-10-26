@@ -34,7 +34,7 @@ _FIELDS: dict[type, tuple[str, ...]] = {
     value_types.TaskSummary: ('task_id', 'origin', 'parent_task_id', 'session_id', 'title', 'mode', 'state', 'outcome', 'started_at_ms', 'ended_at_ms', 'undone_at_ms', 'stopped_at_step', 'first_problem', 'counts'),
     value_types.ReceiptRecord: ('schema_version', 'task_id', 'origin', 'parent_task_id', 'plan_ids', 'request_id', 'session_id', 'title', 'mode', 'deep_think', 'state', 'ending', 'terminal_error', 'started_at_ms', 'ended_at_ms', 'undone_at_ms', 'stopped_at_step', 'oplog_offset', 'last_write_ms', 'ops', 'ops_dropped', 'undo_records', 'commands', 'commands_dropped', 'approvals', 'approvals_dropped', 'created', 'created_dropped', 'problems', 'counts', 'usage'),
 }
-_USAGE_KEYS = frozenset({'model_calls', 'calls_reported', 'models', 'tokens_in', 'tokens_out',
+_USAGE_KEYS = frozenset({'model', 'model_calls', 'calls_reported', 'models', 'tokens_in', 'tokens_out',
                          'tokens_thinking', 'duration_ms', 'mode', 'deep_think', 'steps_run',
                          'steps_total'})
 
@@ -42,7 +42,7 @@ _USAGE_KEYS = frozenset({'model_calls', 'calls_reported', 'models', 'tokens_in',
 def encode(value: Any) -> Any:
     if type(value) in _FIELDS:
         return {name: encode(getattr(value, name)) for name in _FIELDS[type(value)]}
-    if isinstance(value, tuple):
+    if isinstance(value, (tuple, list)):
         return [encode(item) for item in value]
     if isinstance(value, Mapping):
         return {key: encode(item) for key, item in value.items()}
@@ -78,8 +78,28 @@ def _decode(kind: Any, value: Any) -> Any:
     if origin is Mapping:
         if not isinstance(value, Mapping):
             raise ValueError('Invalid usage')
-        return {_decode(args[0], key): _decode(args[1], item)
-                for key, item in value.items() if key in _USAGE_KEYS}
+        result = {}
+        for key, item in value.items():
+            if key not in _USAGE_KEYS:
+                continue
+            if key == 'models':
+                if (not isinstance(item, list) or len(item) > 8
+                        or any(type(model) is not str or not model or len(model) > 120
+                               for model in item)):
+                    raise ValueError('Invalid usage models')
+            elif key == 'model':
+                if type(item) is not str or not item or len(item) > 120:
+                    raise ValueError('Invalid usage model')
+            elif key == 'mode':
+                if item not in ('direct', 'plan', 'teacher'):
+                    raise ValueError('Invalid usage mode')
+            elif key == 'deep_think':
+                if type(item) is not bool:
+                    raise ValueError('Invalid usage deep_think')
+            elif type(item) is not int or item < 0:
+                raise ValueError('Invalid usage count')
+            result[key] = item
+        return result
     if kind is type(None) and value is None:
         return None
     if kind in (str, int, bool) and type(value) is kind:

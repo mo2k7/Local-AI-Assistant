@@ -102,3 +102,12 @@ def test_negative_nested_values_rejected(tmp_path, receipt):
     invalid = replace(receipt, ops=(FileOpEntry('op-a', 1, 'move', '/a', '/b', 'done', -1, 0),))
     with pytest.raises(AdapterError):
         store.save(invalid)
+
+
+def test_real_usage_wire_round_trip(tmp_path, receipt):
+    from agent_host.contracts.types.usage import Usage
+    usage = Usage(1, 1, ('gemini-model',), 10, 20, None, 42, 'direct', False).to_wire()
+    store = SealedReceiptStore(tmp_path / 'receipts', bytes(32))
+    record = replace(receipt, usage=usage)
+    store.save(record)
+    assert store.load(record.task_id).record.usage == usage

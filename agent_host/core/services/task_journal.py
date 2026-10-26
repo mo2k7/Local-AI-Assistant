@@ -21,7 +21,8 @@ from agent_host.contracts.types.errors import AdapterError
 from agent_host.contracts.types.receipts import (
     RETENTION_DAYS, UNDO_WINDOW_MS, ApprovalEntry, CommandEntry, CommandUpdate,
     CreatedEntry, FileOpEntry, ProblemCode, ProblemEntry, ReceiptLimits, ReceiptRecord,
-    TaskCounts, TaskEnding, TaskSummary, TerminalError, UndoActor, new_problem_id,
+    TaskCounts, TaskEnding, TaskSummary, TerminalError, UndoActor, UndoSpec, new_op_id,
+    new_problem_id,
 )
 from agent_host.contracts.types.task_context import (
     TaskContext, TaskOrigin, current_task, new_task_id,
@@ -109,8 +110,11 @@ class TaskJournal:
                         continue
                     record = loaded.record
                     if record.state == 'running':
-                        record = self._recover(record)
+                        before = record.counts.performed
+                        record = await asyncio.to_thread(self._recover, record)
                         await asyncio.to_thread(self._store.save, record)
+                        await self._audit_event('task_recovered', {'task_id': task_id,
+                            'recovered_ops': record.counts.performed - before})
                     rows[task_id] = summary(record, now_ms=self._clock.wall_ms())
                 with self._lock:
                     self._index.update(rows)
@@ -127,15 +131,69 @@ class TaskJournal:
         await self.purge()
 
     def _recover(self, record: ReceiptRecord) -> ReceiptRecord:
-        # No fingerprints are minted on restart: the owner may already have edited an item.
-        # Full operation-tail reconciliation is left to the recorder integration package.
-        commands = tuple(replace(c, status='stopped', note='Stopped with the task')
+        # Runs on a worker. Recovery records only journaled host mutations and never mints
+        # fingerprints: the owner may already have edited an item since the crash.
+        ops, counts, dropped = list(record.ops), record.counts, record.ops_dropped
+        keys: set[tuple[object, ...]] = {(op.plan_id, op.plan_index, 'cleanup' if op.cause == 'overwrite' else 'op')
+                if op.plan_id else ('direct', op.direct_action, op.destination) for op in ops}
+        used_bytes = sum(len(repr(op).encode('utf-8')) for op in ops)
+        if self._reader is not None and record.oplog_offset is not None:
+            for event in self._reader(record.oplog_offset, 64 * 1024 * 1024):
+                phase, action = event.get('phase'), event.get('op')
+                if (event.get('task_id') != record.task_id or phase not in
+                        ('after_mutation', 'after_overwrite_cleanup') or action in
+                        ('undo', 'undo_move') or 'undo_of_task_id' in event):
+                    continue
+                cleanup = phase == 'after_overwrite_cleanup'
+                kinds = {'move': 'move', 'rename': 'rename', 'copy': 'copy',
+                         'delete': 'trash', 'create_folder': 'create'}
+                if not isinstance(action, str) or action not in kinds:
+                    continue
+                plan = event.get('plan_id')
+                if plan is not None and not isinstance(plan, str):
+                    continue
+                index = event.get('index')
+                if index is not None and (type(index) is not int or index < 0):
+                    continue
+                key = (plan, index, 'cleanup' if cleanup else 'op') if plan else (
+                    'direct', action, event.get('dest') or event.get('path')
+                    or event.get('trashed_to'))
+                if key in keys:
+                    continue
+                keys.add(key)
+                source = event.get('path') if cleanup else event.get('src') or event.get('path')
+                destination = (event.get('trashed_to') if cleanup or action == 'delete'
+                               else event.get('dest') or event.get('path'))
+                if not isinstance(source, str) or not isinstance(destination, str):
+                    continue
+                at = event.get('at_ms', record.last_write_ms)
+                if type(at) is not int or at < 0:
+                    at = record.last_write_ms
+                kind = 'trash' if cleanup else kinds[action]
+                undo = UndoSpec('put_back' if kind == 'trash' else 'to_trash'
+                                if kind in ('copy', 'create') else 'move_back',
+                                destination, None if kind in ('copy', 'create') else source,
+                                None, at + UNDO_WINDOW_MS, 'interrupted')
+                entry = FileOpEntry(new_op_id(), len(ops) + 1,
+                                    cast(Literal['move', 'rename', 'copy', 'trash', 'create'], kind),
+                                    source, destination,
+                                    'done', at, 0, cause='overwrite' if cleanup else 'op',
+                                    plan_id=plan, plan_index=index,
+                                    direct_action=None if plan else action, undo=undo)
+                counts = apply_op_to_counts(counts, entry, new=True)
+                size = len(repr(entry).encode('utf-8'))
+                if len(ops) < ReceiptLimits.MAX_OPS_RECORDED and used_bytes + size <= _ENTRY_BYTES:
+                    ops.append(entry)
+                    used_bytes += size
+                else:
+                    dropped += 1
+        commands = tuple(replace(c, status='stopped', note='The agent stopped while it ran')
                          if c.status == 'running' else c for c in record.commands)
         problem = ProblemEntry(new_problem_id(), 'interrupted', 0, 1)
-        return replace(record, state='finished', ending='interrupted',
-                       ended_at_ms=self._clock.wall_ms(), commands=commands,
+        return replace(record, state='finished', ending='interrupted', ops=tuple(ops),
+                       ops_dropped=dropped, ended_at_ms=record.last_write_ms, commands=commands,
                        problems=(problem, *record.problems)[:ReceiptLimits.MAX_PROBLEMS],
-                       counts=replace(record.counts, problems=record.counts.problems + 1))
+                       counts=replace(counts, problems=counts.problems + 1))
 
     def begin(self, *, request_id: str, session_id: str, client: Any, prompt: str,
               mode: str, deep_think: bool, origin: TaskOrigin = 'prompt') -> TaskContext:
@@ -160,7 +218,7 @@ class TaskJournal:
             self._loop.call_soon_threadsafe(self._wake.set)
 
     def _change(self, task_id: str, change: Callable[[ReceiptRecord], ReceiptRecord],
-                *, force: bool = False) -> None:
+                *, force: bool = False, entries: int = 1) -> None:
         try:
             with self._lock:
                 live = self._live.get(task_id)
@@ -169,7 +227,7 @@ class TaskJournal:
                 live.record = change(live.record)
                 if not live.dirty:
                     live.dirty_at = self._clock.monotonic_ms()
-                live.dirty += 1
+                live.dirty += max(1, entries)
                 live.version += 1
                 live.flush_now |= force
                 live.amended |= live.finished_event
@@ -214,7 +272,7 @@ class TaskJournal:
                     dropped += 1
             return replace(r, ops=tuple(ops), ops_dropped=dropped,
                            counts=replace(counts, folders=len(live.folders)))
-        self._change(task_id, update)
+        self._change(task_id, update, entries=len(entries))
 
     def record_command(self, task_id: str, entry: CommandEntry) -> None:
         truncated = len(entry.command) > ReceiptLimits.MAX_COMMAND_CHARS
@@ -338,7 +396,7 @@ class TaskJournal:
                     live.writers -= 1
             self._kick()
 
-    def attach_usage(self, task_id: str, usage: Mapping[str, int | float | str | bool | None]) -> None:
+    def attach_usage(self, task_id: str, usage: Mapping[str, object]) -> None:
         self._change(task_id, lambda r: replace(r, usage=dict(usage)))
 
     def note_terminal_error(self, task_id: str, error: TerminalError) -> None:

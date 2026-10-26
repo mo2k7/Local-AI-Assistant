@@ -173,3 +173,44 @@ async def test_disk_failure_keeps_task_and_host_counts(tmp_path):
     await j.flush()
     assert j._store.load(c.task_id).state == 'ok'
     await j.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_recovery_reads_offset_deduplicates_and_never_mints_fingerprint(tmp_path):
+    j = journal(tmp_path)
+    await j.start()
+    await j.wait_ready()
+    c = j.begin(request_id='r', session_id='s', client=None, prompt='task',
+                mode='direct', deep_think=False)
+    j.record_file_ops(c.task_id, [FileOpEntry('op-original', 0, 'move', '/a', '/b',
+                        'done', 1, 1, plan_id='plan-a', plan_index=0)])
+    j._change(c.task_id, lambda r: replace(r, oplog_offset=123))
+    await j.flush()
+    events = [
+        {'task_id': c.task_id, 'phase': 'after_mutation', 'plan_id': 'plan-a', 'index': 0,
+         'op': 'move', 'src': '/a', 'dest': '/b'},
+        {'task_id': c.task_id, 'phase': 'after_mutation', 'plan_id': 'plan-a', 'index': 1,
+         'op': 'delete', 'src': '/c', 'trashed_to': '/trash/c'},
+        {'task_id': 'different-task', 'phase': 'after_mutation', 'op': 'move',
+         'src': '/outside', 'dest': '/outside2'},
+        {'task_id': c.task_id, 'phase': 'after_mutation', 'op': 'undo_move',
+         'src': '/b', 'dest': '/a'},
+    ]
+    reads = []
+    def reader(offset, limit):
+        reads.append((offset, limit))
+        return events
+    other = journal(tmp_path)
+    other._reader = reader
+    await other.start()
+    await other.wait_ready()
+    record = (await other.receipt_record(c.task_id)).record
+    assert reads == [(123, 64 * 1024 * 1024)]
+    assert len(record.ops) == 2 and record.counts.performed == 2
+    recovered = record.ops[-1]
+    assert recovered.kind == 'trash' and recovered.destination == '/trash/c'
+    assert recovered.undo.not_undoable == 'interrupted'
+    assert recovered.undo.fingerprint is None
+    assert record.ended_at_ms == record.last_write_ms
+    await other.shutdown()
+    await j.shutdown()

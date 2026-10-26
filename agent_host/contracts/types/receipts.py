@@ -319,4 +319,4 @@ class ReceiptRecord:
     created_dropped: int
     problems: tuple[ProblemEntry, ...]
     counts: TaskCounts
-    usage: Mapping[str, int | float | str | bool | None] | None
+    usage: Mapping[str, object] | None
