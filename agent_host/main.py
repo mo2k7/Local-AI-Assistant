@@ -784,7 +784,7 @@ async def run_server(
                 ).to_bytes()
             )
             return
-        acked = ipc_bridge.ack_message(message_id.strip())
+        acked = await ipc_bridge.ack_message_async(message_id.strip())
         await client.send(
             ResultMessage.create(
                 request.id,
