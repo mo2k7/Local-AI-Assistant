@@ -130,7 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 AgentWindowController.shared.show(tab: .timeline, appState: self.appState)
             },
             onOpenSettings: { link in
-                AppNavigation.shared.openSettingsWindow(link)
+                AgentWindowController.shared.showSettings(link: link)
             }
         )
     }
