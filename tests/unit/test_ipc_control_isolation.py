@@ -20,6 +20,7 @@ async def _rpc(socket, ident: str, method: str) -> None:
 @pytest.mark.anyio
 async def test_blocked_history_does_not_starve_same_connection_controls() -> None:
     server = IPCServer(port=0)
+    server.MAX_ORDINARY_HANDLERS = 1
     entered, cleanup = asyncio.Event(), asyncio.Event()
     release = asyncio.Event()
 
@@ -34,14 +35,16 @@ async def test_blocked_history_does_not_starve_same_connection_controls() -> Non
         await client.send(ResultMessage.create(request.id, "received").to_bytes())
 
     server.register_handler("session.history", history)
-    for method in ("cancel", "tool.confirm", "computer.stop", "shell.done", "ipc.ack"):
+    for method in ("cancel", "tool.confirm", "computer.stop", "shell.done", "ipc.ack",
+                   "computer.steer", "computer.feedback"):
         server.register_handler(method, control)
     await server.start()
     try:
         async with connect(server.endpoint_url) as socket:
             await _rpc(socket, "history", "session.history")
             await asyncio.wait_for(entered.wait(), 1)
-            for index, method in enumerate(("cancel", "tool.confirm", "computer.stop", "shell.done", "ipc.ack")):
+            for index, method in enumerate(("cancel", "tool.confirm", "computer.stop", "shell.done", "ipc.ack",
+                   "computer.steer", "computer.feedback")):
                 await _rpc(socket, str(index), method)
                 response = json.loads(await asyncio.wait_for(socket.recv(), .3))
                 assert response["id"] == str(index)
@@ -519,3 +522,15 @@ async def test_stop_during_prompt_database_preparation_never_starts_model(discon
         release.set()
         preparing.cancel()
         await asyncio.gather(preparing, return_exceptions=True)
+
+
+def test_steering_dispatch_priority_does_not_change_general_rate_budget():
+    from agent_host.ipc.server import _SlidingWindowRateLimiter
+    limiter = _SlidingWindowRateLimiter(max_requests=30, window_seconds=10)
+    for method in ("computer.steer", "computer.feedback", "computer.future_test"):
+        assert limiter.limits(method) == ("general", 30, 10)
+    assert all(limiter.check("owner", "computer.steer") for _ in range(30))
+    assert not limiter.check("owner", "computer.steer")
+    assert not limiter.check("owner", "computer.feedback")
+    assert limiter.check("owner", "computer.stop")
+    assert "computer.future_test" not in IPCServer.CONTROL_METHODS
