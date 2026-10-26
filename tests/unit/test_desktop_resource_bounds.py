@@ -444,3 +444,38 @@ async def test_lifecycle_registration_is_offloop_and_indexes_are_immediate(tmp_p
         release.set()
         await asyncio.gather(task, return_exceptions=True)
         runtime.close_workers()
+
+@pytest.mark.asyncio
+async def test_bound_delivery_authority_can_expire_while_outbox_fsync_is_blocked():
+    entered, release = threading.Event(), threading.Event()
+    valid = True
+    sent = []
+    class SlowJournal(Journal):
+        def save(self, entries):
+            if entries:
+                entered.set()
+                release.wait(2)
+    class Client:
+        address = 'c'
+        async def send(self, payload):
+            sent.append(payload)
+    outbox = reliability.OutboundMessageQueue(SlowJournal())
+    bridge = IPCBridge(server=None, active_tasks={}, cancelled_requests=set(), outbox=outbox)
+    sender = bridge.bind_request_sender(client=Client(), request_id='r',
+        require_in_flight=False, delivery_valid=lambda: valid)
+    task = asyncio.create_task(sender(b'{"type":"tool_call"}'))
+    try:
+        for _ in range(100):
+            if entered.is_set():
+                break
+            await asyncio.sleep(.001)
+        assert entered.is_set()
+        valid = False
+        release.set()
+        assert await task is False
+        assert not sent and not outbox._pending
+        await bridge.release_request_state('r')
+        assert not outbox._sequences
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
