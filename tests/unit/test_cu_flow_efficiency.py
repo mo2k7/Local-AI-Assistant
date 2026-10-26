@@ -35,11 +35,11 @@ async def test_bounded_read_avoids_redundant_capture_and_checkpoint_writes():
     attach(h, store)
     assert (await h.run()).ok
     # Initial screen, fresh target precheck, fresh final verification.
-    assert h.screen.count == 3
+    assert h.screen.count == 4
     assert len(store.writes) == 1
     assert store.writes[0]["in_flight"] is False
     metrics = h.audits[-1]
-    assert metrics["perception_calls"] == 3
+    assert metrics["perception_calls"] == 4
     assert metrics["reused_read_screens"] == 1
     assert metrics["checkpoint_writes"] == 1
     assert metrics["perception_seconds"] >= 0 and metrics["action_seconds"] >= 0
@@ -69,7 +69,7 @@ async def test_mutations_still_checkpoint_before_dispatch_and_after_outcome():
     attach(h, store)
     assert (await h.run()).ok
     assert [w["in_flight"] for w in store.writes] == [False, True, False]
-    assert h.screen.count == 4
+    assert h.screen.count == 5
 
 
 @pytest.mark.asyncio
@@ -116,7 +116,7 @@ async def test_precheck_requests_no_image():
     h = Harness([act("click", element_id=6), done()], [planned, planned, changed])
     assert (await h.run()).ok
     # initial plan screen, pre-check, post-act check, final verification (text only, A12)
-    assert h.screen.want_image == [True, False, True, False]
+    assert h.screen.want_image == [True, False, False, True, False]
     assert len(h.actuator.payloads) == 1
 
 
@@ -184,7 +184,7 @@ async def test_image_capture_count_drops():
     assert (await h.run()).ok
     assert len(h.actuator.payloads) == 4
     # The pre-check still looks again before every act ...
-    assert h.screen.count == FOUR_CHUNK_READ_IMAGE_CAPTURES_BEFORE
+    assert h.screen.count == FOUR_CHUNK_READ_IMAGE_CAPTURES_BEFORE + 4  # audit rechecks
     # ... but only the plan screen captures a screenshot (the final check is text only).
     assert h.screen.image_captures <= FOUR_CHUNK_READ_IMAGE_CAPTURES_BEFORE - 2
     assert h.audits[-1]["reused_read_screens"] == 4
@@ -385,7 +385,7 @@ def _partial() -> Harness:
     # (plan screen, the complete_step note's text-only look, then the two final looks)
     (_visual_same_screen, True, "visual", [True, False, False, True]),
     # (plan screen, click pre-check, click post-check, then the two final looks)
-    (_canvas, True, "visual", [True, False, True, False, True]),
+    (_canvas, True, "visual", [True, False, False, True, False, True]),
     # none: evidence not on the screen, which also differs from the planned one; no capture.
     (_not_seen_screen_changed, False, "none", [True, False]),
     (_visual_but_final_image_withheld, False, "none", [True, False, True]),
@@ -444,9 +444,9 @@ async def test_routine_middle_steps_take_no_screenshot():
     assert len(h.actuator.payloads) == 3 and len(h.reasoner.calls) == 2
     assert h.screen.want_image == [
         True,          # the screen the model planned the routine on
-        False, False,  # step 1: pre-check, post-check (two steps still queued)
-        False, False,  # step 2: pre-check, post-check (one step still queued)
-        False, True,   # step 3: pre-check, post-check (the queue ends: the model plans next)
+        False, False, False,  # step 1: pre-check, audit recheck, post-check
+        False, False, False,  # step 2: pre-check, audit recheck, post-check
+        False, False, True,   # step 3: pre-check, audit recheck, full post-check
         False,         # done's final look (text only)
     ]
 
@@ -460,7 +460,7 @@ async def test_routine_end_planning_state_has_image():
     text, has_image = prompt_text(h, 1)
     assert has_image and "No new screenshot" not in text
     # No extra look: the last step's own post-check is the full perceive.
-    assert h.screen.want_image == [True, False, False, False, True, False]
+    assert h.screen.want_image == [True, False, False, False, False, False, True, False]
 
 
 def _routine_click(label: str) -> dict:
@@ -499,7 +499,7 @@ async def test_discarded_routine_replans_on_full_screen(why, build, acts):
     assert replanned_on.screenshot_png_b64 and not replanned_on.image_omitted, why
     assert prompt_text(h, 1)[1], why  # the model's prompt carries the image
     # step 1's post-check was text only (more steps were queued), then ONE full look.
-    assert h.screen.want_image == [True, False, False, True, False], why
+    assert h.screen.want_image == [True, False, False, False, True, False], why
 
 
 @pytest.mark.asyncio
@@ -517,7 +517,7 @@ async def test_routine_step_precheck_still_fresh_and_exact_title():
     assert h.actuator.perceive_ids == [2]
     assert h.screen.want_image == [
         True,          # plan
-        False, False,  # step 1: pre-check, post-check (more queued)
+        False, False, False,  # step 1: pre-check, audit recheck, post-check
         False, False,  # step 2: pre-check and its confirming re-look, both text only
         True,          # the refusal's one full perceive, which the model re-plans on
         False,         # done's final look
@@ -544,9 +544,9 @@ async def test_routine_middle_step_settle_late_effect_stays_text_only():
     assert len(h.actuator.payloads) == 2
     assert h.screen.want_image == [
         True,                # plan
-        False, False, False,  # step 1: pre-check, post-check, settle read (late effect seen):
+        False, False, False, False,  # pre-check, audit recheck, post-check, settle read:
                               # more is queued, so no full look of the late screen
-        False, True, False,  # step 2 (last): pre-check, full post-check, settle read
+        False, False, True, False,  # step 2: pre-check, audit recheck, post, settle
         False,               # done's final look
     ]
     assert h.history(1)[0].ok  # step 1's late effect counted (no false "no visible effect")

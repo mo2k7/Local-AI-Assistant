@@ -337,8 +337,9 @@ async def test_routine_type_step_still_guarded():
     acts = [i for i, kind in enumerate(kinds) if kind == "act"]
     assert len(acts) == 2
     for i in acts:
-        assert kinds[i - 1] == "audit" and kinds[i - 2] == "perceive"
-        assert h.log.events[i - 1][1]["action"] == "type_text"
+        assert kinds[i - 1] == "perceive" and kinds[i - 2] == "audit"
+        assert kinds[i - 3] == "perceive"
+        assert h.log.events[i - 2][1]["action"] == "type_text"
 
 
 @pytest.mark.asyncio

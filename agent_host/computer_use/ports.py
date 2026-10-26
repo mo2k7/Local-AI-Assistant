@@ -223,11 +223,11 @@ class GuardPrompt(Protocol):
 
 
 class Auditor(Protocol):
-    """Append one record to the audit log (called BEFORE every act).
+    """Await durable append of one record (BEFORE every act); never block the loop.
 
     Records never contain a screenshot. Free text (typed text, commands, intents, guard
     card text, summaries) sits under the record's ``"text"`` mapping, which the adapter
     hashes unless ``audit_include_prompt`` is on.
     """
 
-    def __call__(self, record: dict) -> None: ...
+    async def __call__(self, record: dict) -> None: ...
