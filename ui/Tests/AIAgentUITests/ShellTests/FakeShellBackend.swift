@@ -184,6 +184,50 @@ private final class OnceFlag: @unchecked Sendable {
     func claim() -> Bool { lock.withLock { defer { claimed = true }; return !claimed } }
 }
 
+/// Holds a real loopback TCP connection without completing the WebSocket handshake.
+/// This makes a connection attempt remain in the real SocketManager waiter.
+final class GatedLoopbackListener: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "gated-loopback-listener")
+    private let lock = NSLock()
+    private var connections: [NWConnection] = []
+    private var readyPort: UInt16?
+
+    init() throws {
+        let parameters = NWParameters.tcp
+        parameters.acceptLocalOnly = true
+        parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
+    }
+
+    @MainActor func start() async throws -> String {
+        listener.newConnectionHandler = { [weak self] connection in
+            guard let self else { connection.cancel(); return }
+            self.lock.withLock { self.connections.append(connection) }
+            connection.start(queue: self.queue)
+        }
+        listener.stateUpdateHandler = { [weak self] state in
+            guard let self, case .ready = state, let port = self.listener.port?.rawValue else { return }
+            self.lock.withLock { self.readyPort = port }
+        }
+        listener.start(queue: queue)
+        guard await eventually(2, { self.lock.withLock { self.readyPort != nil } }),
+              let port = lock.withLock({ readyPort }) else {
+            throw GatedLoopbackError.listenerNotReady
+        }
+        return "ws://127.0.0.1:\(port)"
+    }
+
+    var accepted: Bool { lock.withLock { !connections.isEmpty } }
+
+    func stop() {
+        lock.withLock { connections }.forEach { $0.cancel() }
+        listener.cancel()
+    }
+}
+
+private enum GatedLoopbackError: Error { case listenerNotReady }
+
 /// Polls `condition` on the main actor until it holds or `seconds` pass.
 @MainActor
 func eventually(_ seconds: Double = 15, _ condition: @MainActor () -> Bool) async -> Bool {

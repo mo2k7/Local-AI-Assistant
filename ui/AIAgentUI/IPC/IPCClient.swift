@@ -457,8 +457,8 @@ final class IPCClient: ObservableObject {
     
     // MARK: - Initialization
     
-    init() {
-        self.socketManager = SocketManager()
+    init(socketManager: SocketManager? = nil) {
+        self.socketManager = socketManager ?? SocketManager()
         setupCallbacks()
     }
     
@@ -569,8 +569,8 @@ final class IPCClient: ObservableObject {
     /// - Parameter url: Fully qualified `ws://` or `wss://` endpoint.
     func connect(toWebSocketURL url: String) async throws {
         let generation = authConfigurationGeneration
+        try await socketManager.connect(toURLString: url)
         do {
-            try await socketManager.connect(toURLString: url)
             try await authenticateAndNegotiate(generation: generation)
         } catch {
             if generation == authConfigurationGeneration { socketManager.disconnect() }

@@ -277,3 +277,42 @@ The iPhone remote endpoint and certificate trust paths need additional security
 work and verification. PA-25 remains unanswered, so listener lifecycle and
 restoration are unresolved. This package remains incomplete and has not received
 its full verification or been integrated into `codex/backend-plan`.
+
+The uncomposed live-process controller was reviewed and corrected for exact
+enable intent, honest pre-activation audit naming, and bounded outstanding
+listener startup/drain work. Test-first behavioral failures included:
+
+```text
+8 failed, 11 deselected in 0.62s
+2 failed, 19 deselected in 0.62s
+```
+
+The final controller, TLS helper, and architecture suites passed together
+(`wp07-controller-tls-architecture-final.log`, exit 0), followed by full Ruff
+and mypy checks (`wp07-sprint-{ruff,mypy}.log`, exit 0):
+
+```text
+============================== 55 passed in 5.34s ==============================
+All checks passed!
+Success: no issues found in 214 source files
+```
+
+This controller is deliberately not registered or composed. Its required
+synchronous listener-fencing adapter, durable restart authority, and owner
+lifecycle decision remain outstanding; passing fake-listener tests establishes
+none of those behaviors.
+
+The combined native run proved both reconnect fixes and all startup regressions
+passed, while its new iPhone endpoint tests reproduced plaintext authentication
+at the local fixture (`wp0.7-reconnect-green-ios-red.log`, exit 1):
+
+```text
+Build complete! (164.38 secs.)
+✔ Suite BackendFeatureSetTests passed after 0.242 seconds.
+✔ Suite BackendStartupRegressionTests passed after 1.610 seconds.
+✘ Test run with 34 tests failed after 1.919 seconds with 11 issues.
+```
+
+The endpoint policy was then corrected at the shared iOS connection boundary
+and Settings preview. Its GREEN verification is tracked separately; storage and
+TLS certificate identity work remain incomplete.

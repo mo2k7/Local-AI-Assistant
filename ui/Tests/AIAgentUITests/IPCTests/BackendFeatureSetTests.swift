@@ -123,6 +123,68 @@ struct BackendFeatureSetTests {
         #expect(client.negotiatedProtocolVersion == nil)
     }
 
+    @Test func invalidReconnectURLPreservesTheAuthenticatedConnection() async throws {
+        let features = FakeShellBackend.features + ["permissions.list"]
+        let backend = try FakeShellBackend(features: features)
+        let client = IPCClient()
+        defer { client.disconnect(); backend.stop() }
+        client.configureAuthToken("test-token")
+        try await client.connect(toWebSocketURL: backend.start())
+        do {
+            try await client.connect(toWebSocketURL: "http://127.0.0.1:1")
+            Issue.record("An HTTP URL must be rejected")
+        } catch is SocketError {
+            // Validation must leave the existing transport untouched.
+        }
+        #expect(client.isConnected)
+        #expect(client.backendFeatures == Set(features))
+        #expect(client.supports("permissions.list"))
+        try await client.deleteSession(sessionId: "fixture-session")
+        #expect(backend.requests("session.delete").last?.params["session_id"] as? String == "fixture-session")
+    }
+
+    @Test func staleConnectionWaitFailureCannotDisconnectNewAuthenticatedConnection() async throws {
+        let first = try GatedLoopbackListener()
+        let second = try FakeShellBackend(features: FakeShellBackend.features + ["permissions.list"])
+        let gate = ConnectionFailureGate()
+        var attempt = 0
+        let manager = SocketManager(connectionWaitWrapper: { proceed in
+            attempt += 1
+            let isFirst = attempt == 1
+            do {
+                try await proceed()
+            } catch {
+                if isFirst { await gate.hold() }
+                throw error
+            }
+        })
+        let client = IPCClient(socketManager: manager)
+        defer { gate.release(); client.disconnect(); first.stop(); second.stop() }
+        let firstURL = try await first.start()
+        let secondURL = try await second.start()
+        client.configureAuthToken("first-token")
+        let oldAttempt = Task { try await client.connect(toWebSocketURL: firstURL) }
+        defer { oldAttempt.cancel() }
+        try #require(await eventually(2) { first.accepted && manager.state == .connecting })
+        client.configureAuthToken("second-token")
+        try #require(await eventually(2) { gate.isHolding })
+        try await client.connect(toWebSocketURL: secondURL)
+        #expect(client.isConnected)
+        #expect(client.supports("permissions.list"))
+        gate.release()
+        do {
+            try await oldAttempt.value
+            Issue.record("The invalidated connection attempt unexpectedly succeeded")
+        } catch {
+            // The old waiter must fail without touching the new transport.
+        }
+        #expect(!gate.timedOut)
+        #expect(client.isConnected)
+        #expect(client.supports("permissions.list"))
+        try await client.deleteSession(sessionId: "new-connection")
+        #expect(second.requests("session.delete").last?.params["session_id"] as? String == "new-connection")
+    }
+
     @Test func changingCredentialsCancelsAnUnfinishedHello() async throws {
         let backend = try FakeShellBackend(ignoredMethods: ["auth.hello"])
         let client = IPCClient()
@@ -263,4 +325,35 @@ struct BackendFeatureSetTests {
 }
 
 private enum BackendFeatureTestError: Error { case missingRefusal }
+
+/// A latched gate, with a deadline so a failing test cannot strand its task.
+@MainActor
+private final class ConnectionFailureGate {
+    private(set) var isHolding = false
+    private(set) var timedOut = false
+    private var released = false
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var deadline: Task<Void, Never>?
+
+    func hold() async {
+        isHolding = true
+        guard !released else { return }
+        deadline = Task { @MainActor in
+            do { try await Task.sleep(nanoseconds: 15_000_000_000) } catch { return }
+            timedOut = true
+            release()
+        }
+        await withCheckedContinuation { continuation in
+            if released { continuation.resume() } else { self.continuation = continuation }
+        }
+    }
+
+    func release() {
+        released = true
+        deadline?.cancel()
+        deadline = nil
+        continuation?.resume()
+        continuation = nil
+    }
+}
 #endif

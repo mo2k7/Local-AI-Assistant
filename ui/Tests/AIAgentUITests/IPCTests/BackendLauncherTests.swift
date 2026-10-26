@@ -92,6 +92,8 @@ struct BackendStartupRegressionTests {
         "ws://[::]:8765", "ws://127.0.0.1.example.test:8765", "ws://127:8765",
         "ws://127.0.0.1:8765/other", "ws://127.0.0.1:8765?token=PRIVATE_URL_CREDENTIAL",
         "ws://user:PRIVATE_URL_CREDENTIAL@127.0.0.1:8765", "http://127.0.0.1:8765",
+        "ws://127.0.0.1:0", "ws://127.0.0.1:65536",
+        "ws://127.0.0.1:8765#PRIVATE_URL_CREDENTIAL", "ws://[::ffff:127.0.0.1]:8765",
     ])
     func invalidLocalEndpointIsRejectedBeforeAnyLaunchSetup(endpoint: String) async {
         let launcher = BackendLauncher(
@@ -112,10 +114,14 @@ struct BackendStartupRegressionTests {
         #expect(launcher.authToken == nil)
     }
 
-    @Test(arguments: ["ws://127.0.0.1:43210", "ws://LOCALHOST", "ws://[::1]:43211", "ws://[::1]"])
+    @Test(arguments: [
+        "ws://127.0.0.1:43210", "ws://127.0.0.1:43210/", "ws://LOCALHOST",
+        "ws://[::1]:43211", "ws://[::1]",
+    ])
     func localEndpointUsesTheSameHostAndPortInTheChildAndClient(endpoint: String) async throws {
         let expected = [
             "ws://127.0.0.1:43210": ("127.0.0.1", "43210", "ws://127.0.0.1:43210"),
+            "ws://127.0.0.1:43210/": ("127.0.0.1", "43210", "ws://127.0.0.1:43210"),
             "ws://LOCALHOST": ("127.0.0.1", "8765", "ws://127.0.0.1:8765"),
             "ws://[::1]:43211": ("::1", "43211", "ws://[::1]:43211"),
             "ws://[::1]": ("::1", "8765", "ws://[::1]:8765"),
@@ -138,6 +144,38 @@ struct BackendStartupRegressionTests {
         #expect(args[hostIndex + 1] == wanted.0)
         #expect(args[portIndex + 1] == wanted.1)
         #expect(launcher.endpointURL == wanted.2)
+    }
+
+    @Test
+    func localSecureEndpointPassesProvisionedTLSPathsToChild() async throws {
+        let (python, root) = try fakeBackend("""
+        [ "$AI_AGENT_REQUIRE_TLS" = 1 ] || { echo 'ERROR: TLS not required' >&2; exit 3; }
+        [ "$AI_AGENT_TLS_CERT" = "$PWD/cert-fixture.pem" ] || { echo 'ERROR: wrong TLS cert' >&2; exit 4; }
+        [ "$AI_AGENT_TLS_KEY" = "$PWD/key-fixture.pem" ] || { echo 'ERROR: wrong TLS key' >&2; exit 5; }
+        printf '%s\\n' "$@" > received-argv
+        printf 'IPC Server started on wss://127.0.0.1:43212\\n' >&2; exec sleep 30
+        """)
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let scripts = URL(fileURLWithPath: root).appendingPathComponent("scripts")
+        try FileManager.default.createDirectory(at: scripts, withIntermediateDirectories: true)
+        try """
+        echo TLS_CERT_PATH="$PWD/cert-fixture.pem"
+        echo TLS_KEY_PATH="$PWD/key-fixture.pem"
+        """.write(to: scripts.appendingPathComponent("ensure-backend-tls.sh"),
+                  atomically: true, encoding: .utf8)
+
+        let launcher = BackendLauncher(environmentResolver: { (python, root) },
+            authTokenProvider: { "fixture-token-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" })
+        defer { launcher.terminate() }
+        try await launcher.start(customEndpointURL: "wss://127.0.0.1:43212")
+        let args = try String(contentsOfFile: root + "/received-argv", encoding: .utf8)
+            .split(separator: "\n").map(String.init)
+        let hostIndex = try #require(args.firstIndex(of: "--host"))
+        let portIndex = try #require(args.firstIndex(of: "--port"))
+        #expect(args[hostIndex + 1] == "127.0.0.1")
+        #expect(args[portIndex + 1] == "43212")
+        #expect(launcher.endpointURL == "wss://127.0.0.1:43212")
+        #expect(launcher.isRunning)
     }
 
     @Test func hostIdentityComesFromTheInjectedProvider() async {
