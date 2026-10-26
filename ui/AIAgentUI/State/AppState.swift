@@ -4524,6 +4524,10 @@ final class AppState: ObservableObject {
             current: currentToolCall, interrupted: toolCallInterruptedByApproval, incoming: normalizedIncoming)
         currentToolCall = resolution.call
         toolCallInterruptedByApproval = resolution.interrupted
+        if let row = resolveStreamingRow() {
+            let lanes = ToolLaneBoard.apply(row.laneCalls, incoming: normalizedIncoming)
+            if lanes != row.laneCalls { row.laneCalls = lanes }
+        }
 
         // Tools whose PENDING card means the backend is blocked on tool.confirm.
         // request_permission is the model's T1+ attestation (answered by the

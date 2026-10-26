@@ -12,6 +12,8 @@ final class MessageRowModel: ObservableObject, Identifiable {
     @Published var content: String
     @Published var toolCall: ToolCall?
     @Published var isStreaming: Bool
+    /// Every tool call of this turn, for the lanes view (ToolLaneBoard).
+    @Published var laneCalls: [ToolCall] = []
 
     init(
         id: UUID = UUID(),

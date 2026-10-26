@@ -22,6 +22,14 @@ from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.computer_scope import ComputerTaskRequest
 from agent_host.contracts.types.approval import ApprovalRequester, PermissionClass, grant_key
 from agent_host.core.reliability import exempt_from_prompt_timeout
+from agent_host.core.parallel_tools import (
+    all_tool_calls as _all_tool_calls,
+    is_parallel_batch,
+    json_safe as _json_safe,
+    parallel_invocation,
+    unanswered_payloads,
+)
+from agent_host.core.tool_scheduler import ToolScheduler
 from agent_host.contracts.types.tool_context import (
     NoteToolContext,
     ScreenToolContext,
@@ -169,9 +177,15 @@ class PromptOrchestrator:
         # tests that build an orchestrator without them keep the old behaviour.
         approval_port: Any = None,
         permission_classifier: Any = None,
+        # Parallel tool calls (agent environment Phase A): several browse_web calls in
+        # one model turn run together under the scheduler and its resource governor.
+        parallel_tools: bool = True,
+        resource_sampler: Any = None,
     ) -> None:
         self._approval_port = approval_port
         self._permission_classifier = permission_classifier
+        self._parallel_tools = parallel_tools
+        self._tool_scheduler = ToolScheduler(sampler=resource_sampler)
         # Services
         self._gemini_client = gemini_client
         self._memory_manager = memory_manager
@@ -478,6 +492,83 @@ class PromptOrchestrator:
             self._audit_logger.log_event("computer_approval", data)
         except Exception as exc:
             logger.warning("computer_use approval audit failed (request %s): %s", request_id, exc)
+
+    async def _run_parallel_batch(
+        self,
+        calls: list[Any],
+        *,
+        client: Any,
+        request_id: str,
+        method: Any,
+        show_tool_call_card: bool,
+    ) -> tuple[list[types.Part], str]:
+        """Run parallel-safe calls together; one function response per call, in order."""
+
+        async def _card(payload: Any) -> None:
+            if show_tool_call_card:
+                await self._ipc_bridge.send_request_message(
+                    client=client, request_id=request_id, payload=payload.to_bytes(),
+                    require_in_flight=True,
+                )
+
+        async def run_one(call: Any) -> tuple[dict[str, Any], str]:
+            try:
+                self._validator.validate_tool_call(call.name, call.arguments)
+            except (SchemaNotFoundError, ValidationFailedError) as exc:
+                text = f"Tool call validation failed: {exc}"
+                return {"tool": call.name, "ok": False, "output": {"error": text}}, text
+            await _card(ToolCallNotification.executing(request_id, call.name, call.arguments))
+            try:
+                execution = await self._run_blocking(
+                    label="tool.execute",
+                    timeout_seconds=self._tool_timeout_seconds,
+                    func=self._tool_executor.execute,
+                    args=(call.name, call.arguments),
+                    request_id=request_id,
+                    method=method,
+                )
+            except ToolExecutionError as exc:
+                execution = {"tool": call.name, "ok": False, "output": {"error": str(exc)},
+                             "error": str(exc)}
+            content, summary = _format_tool_execution_output(call.name, execution)
+            await _card(
+                ToolCallNotification.success(request_id, call.name, call.arguments, summary)
+                if execution.get("ok") else
+                ToolCallNotification.failed(request_id, call.name, call.arguments,
+                                            summary or "execution failed")
+            )
+            return execution, content
+
+        jobs = [(parallel_invocation(call, index), (lambda call=call: run_one(call)))
+                for index, call in enumerate(calls)]
+        scheduled = await self._tool_scheduler.run(jobs)
+        parts: list[types.Part] = []
+        contents: list[str] = []
+        for call, result in zip(calls, scheduled, strict=True):
+            if result.ok:
+                execution, content = result.value
+            else:
+                error = f"{type(result.error).__name__}: {result.error}"
+                execution, content = {"ok": False, "output": {"error": error}}, (
+                    f"I couldn't complete `{call.name}`.\n\n- Error: {error}")
+            parts.append(types.Part.from_function_response(
+                name=call.name,
+                response={"ok": bool(execution.get("ok")),
+                          "output": _json_safe(execution.get("output"))},
+            ))
+            contents.append(content)
+        return parts, "\n\n".join(contents)
+
+    @staticmethod
+    def _model_content_for_tool_calls(response: Any, calls: list[Any]) -> types.Content:
+        """The model turn for a batch: the original (thought signatures kept), else rebuilt
+        with one function-call part per call so it matches the batch's responses."""
+        model_content = response.get("model_content") if isinstance(response, dict) else None
+        if isinstance(model_content, types.Content):
+            return model_content
+        return types.Content(role="model", parts=[
+            types.Part.from_function_call(name=call.name, args=call.arguments) for call in calls
+        ])
 
     @staticmethod
     def _model_content_for_tool_call(response: Any, tool_call: Any) -> types.Content:
@@ -1579,6 +1670,43 @@ class PromptOrchestrator:
                             method=request.method,
                         )
                     return
+
+                all_tool_calls = _all_tool_calls(parser_instance, response, tool_call)
+                if self._parallel_tools and is_parallel_batch(all_tool_calls):
+                    browse_web_called_this_turn = True
+                    if show_tool_call_card:
+                        await self._ipc_bridge.send_request_message(
+                            client=client,
+                            request_id=request_id,
+                            payload=StatusUpdate.calling_tool(
+                                request_id, tool_call.name).to_bytes(),
+                            require_in_flight=True,
+                        )
+                    else:
+                        await _send_mode_status("Fetching live web sources...")
+                    batch_parts, batch_content = await self._run_parallel_batch(
+                        all_tool_calls,
+                        client=client,
+                        request_id=request_id,
+                        method=request.method,
+                        show_tool_call_card=show_tool_call_card,
+                    )
+                    if not self._ipc_bridge.is_request_in_flight(request_id):
+                        logger.info(
+                            "Skipping late parallel tool results for inactive request: %s",
+                            request_id,
+                        )
+                        return
+                    await _save_progress(f"tool:{chain_depth}", batch_content)
+                    last_non_terminal_result = (
+                        batch_content,
+                        {"name": tool_call.name, "arguments": tool_call.arguments}
+                        if show_tool_call_card else {},
+                    )
+                    conversation_history.append(
+                        self._model_content_for_tool_calls(response, all_tool_calls))
+                    conversation_history.append(types.Content(role="user", parts=batch_parts))
+                    continue
 
                 if tool_call.name == "browse_web":
                     browse_web_called_this_turn = True
@@ -2714,8 +2842,17 @@ class PromptOrchestrator:
                         "output": _fn_output,
                     },
                 )
+                # When the original model turn is replayed it holds every call it made;
+                # answer the ones that weren't run so call and response counts match.
+                _replayed = isinstance(response, dict) and isinstance(
+                    response.get("model_content"), types.Content)
+                unanswered = [
+                    types.Part.from_function_response(name=name, response=payload)
+                    for name, payload in unanswered_payloads(
+                        all_tool_calls[1:] if _replayed else [])
+                ]
                 conversation_history.append(
-                    types.Content(role="user", parts=[function_response])
+                    types.Content(role="user", parts=[function_response, *unanswered])
                 )
 
             if final_assistant_response is None:

@@ -1,0 +1,993 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Environment</title>
+<meta name="description" content="Design proposal: a hidden VM environment, three access modes, a privileged helper and parallel tool lanes for the macOS AI Agent.">
+<style>
+:root{
+  --fg-1:rgba(0,0,0,.85);--fg-2:rgba(0,0,0,.6);--fg-3:rgba(0,0,0,.3);
+  --panel-bg:rgba(246,246,248,.8);--card-bg:rgba(255,255,255,.66);--input-bg:rgba(255,255,255,.9);
+  --hover-bg:rgba(0,122,255,.08);--glass-stroke:rgba(60,60,67,.2);--glass-highlight:rgba(255,255,255,.4);
+  --blue:#007AFF;--green:#34C759;--orange:#FF9500;--red:#FF3B30;--idle:#8E8E93;--purple:#AF52DE;
+  --shadow-base:0 12px 32px rgba(0,0,0,.22);--shadow-surface:0 2px 8px rgba(0,0,0,.07);--shadow-float:0 9px 24px rgba(0,0,0,.16);
+  --stroke-surface:rgba(60,60,67,.14);--stroke-float:rgba(60,60,67,.22);
+  --desk:linear-gradient(160deg,#E7EAF0,#C9D0DB);--page:#F5F5F7;--term-bg:#FBFBFC;
+  --neutral:color-mix(in srgb,var(--fg-1) 7%,transparent);--track:color-mix(in srgb,var(--fg-1) 12%,transparent);
+  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",system-ui,sans-serif;
+  --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --fg-1:rgba(255,255,255,.92);--fg-2:rgba(235,235,245,.66);--fg-3:rgba(235,235,245,.3);
+  --panel-bg:rgba(34,34,37,.78);--card-bg:rgba(66,66,70,.5);--input-bg:rgba(44,44,47,.9);
+  --hover-bg:rgba(10,132,255,.16);--glass-stroke:rgba(255,255,255,.13);--glass-highlight:rgba(255,255,255,.07);
+  --blue:#0A84FF;--green:#30D158;--orange:#FF9F0A;--red:#FF453A;--idle:#98989D;--purple:#BF5AF2;
+  --shadow-base:0 18px 44px rgba(0,0,0,.55);--shadow-surface:0 3px 10px rgba(0,0,0,.3);--shadow-float:0 12px 28px rgba(0,0,0,.5);
+  --stroke-surface:rgba(255,255,255,.1);--stroke-float:rgba(255,255,255,.16);
+  --desk:linear-gradient(160deg,#2B2F37,#141519);--page:#1C1C1E;--term-bg:#1E1E21;
+}}
+:root[data-theme="dark"]{
+  --fg-1:rgba(255,255,255,.92);--fg-2:rgba(235,235,245,.66);--fg-3:rgba(235,235,245,.3);
+  --panel-bg:rgba(34,34,37,.78);--card-bg:rgba(66,66,70,.5);--input-bg:rgba(44,44,47,.9);
+  --hover-bg:rgba(10,132,255,.16);--glass-stroke:rgba(255,255,255,.13);--glass-highlight:rgba(255,255,255,.07);
+  --blue:#0A84FF;--green:#30D158;--orange:#FF9F0A;--red:#FF453A;--idle:#98989D;--purple:#BF5AF2;
+  --shadow-base:0 18px 44px rgba(0,0,0,.55);--shadow-surface:0 3px 10px rgba(0,0,0,.3);--shadow-float:0 12px 28px rgba(0,0,0,.5);
+  --stroke-surface:rgba(255,255,255,.1);--stroke-float:rgba(255,255,255,.16);
+  --desk:linear-gradient(160deg,#2B2F37,#141519);--page:#1C1C1E;--term-bg:#1E1E21;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--page);color:var(--fg-1);font:500 14px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
+a{color:var(--blue);text-decoration:none}
+code,.mono{font-family:var(--mono);font-size:12px}
+code{background:var(--neutral);padding:1px 5px;border-radius:5px}
+h1{font:700 30px/1.15 var(--sans);letter-spacing:-.5px;margin:0 0 10px}
+h2{font:700 22px/1.2 var(--sans);letter-spacing:-.3px;margin:0 0 6px}
+h3{font:600 15px/1.3 var(--sans);margin:22px 0 8px}
+p{margin:0 0 12px;color:var(--fg-2)}
+p strong,li strong{color:var(--fg-1)}
+ul{margin:0 0 12px;padding-left:18px;color:var(--fg-2)}
+li{margin:3px 0}
+.caps{font:700 10.5px/1 var(--sans);letter-spacing:.5px;text-transform:uppercase}
+
+/* layout */
+.layout{display:grid;grid-template-columns:232px minmax(0,1fr);min-height:100vh}
+nav.side{position:sticky;top:0;height:100vh;overflow:auto;padding:22px 14px;border-right:.5px solid var(--glass-stroke);background:var(--panel-bg);backdrop-filter:blur(30px) saturate(180%)}
+nav.side .brand{font:700 15px/1.2 var(--sans);margin:0 8px 2px}
+nav.side .sub{font:500 11.5px/1.3 var(--sans);color:var(--fg-2);margin:0 8px 16px}
+nav.side a{display:block;padding:6px 8px;border-radius:7px;color:var(--fg-1);font:500 13px/1.25 var(--sans)}
+nav.side a:hover{background:var(--hover-bg)}
+nav.side a.active{background:color-mix(in srgb,var(--blue) 14%,transparent);color:color-mix(in srgb,var(--blue) 72%,var(--fg-1))}
+nav.side .group{margin:14px 8px 4px;color:var(--fg-3)}
+main{padding:36px 40px 120px;max-width:1080px}
+section{padding:34px 0 10px;border-top:.5px solid var(--stroke-surface)}
+section:first-of-type{border-top:0;padding-top:0}
+.lede{font:500 16px/1.5 var(--sans);color:var(--fg-2);max-width:760px}
+.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:14px 0 0}
+.chip{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:12px;font:600 11.5px/1 var(--sans);background:var(--neutral);color:var(--fg-1);white-space:nowrap}
+.chip.blue{background:color-mix(in srgb,var(--blue) 14%,transparent);color:color-mix(in srgb,var(--blue) 72%,var(--fg-1))}
+.chip.green{background:color-mix(in srgb,var(--green) 14%,transparent);color:color-mix(in srgb,var(--green) 60%,var(--fg-1))}
+.chip.orange{background:color-mix(in srgb,var(--orange) 14%,transparent);color:color-mix(in srgb,var(--orange) 72%,var(--fg-1))}
+.chip.red{background:color-mix(in srgb,var(--red) 14%,transparent);color:color-mix(in srgb,var(--red) 72%,var(--fg-1))}
+.chip.purple{background:color-mix(in srgb,var(--purple) 14%,transparent);color:color-mix(in srgb,var(--purple) 72%,var(--fg-1))}
+button.btn{appearance:none;border:0;height:28px;padding:0 14px;border-radius:7px;font:600 12px/1 var(--sans);background:var(--neutral);color:var(--fg-1);cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+button.btn:hover{background:color-mix(in srgb,var(--fg-1) 11%,transparent)}
+button.btn.primary{background:var(--blue);color:#fff}
+button.btn.danger{background:var(--red);color:#fff}
+button.btn.sm{height:22px;padding:0 9px;font-size:11.5px;border-radius:6px}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.card{background:var(--card-bg);border:.5px solid var(--stroke-surface);border-radius:12px;padding:16px;box-shadow:var(--shadow-surface)}
+.card h4{margin:0 0 6px;font:600 13.5px/1.25 var(--sans);display:flex;align-items:center;gap:8px}
+.card p{font-size:13px;margin:0 0 8px}
+.card ul{font-size:13px}
+.callout{border-radius:10px;padding:12px 14px;font:500 13px/1.5 var(--sans);margin:12px 0;background:color-mix(in srgb,var(--blue) 9%,transparent);color:var(--fg-1);border-left:3px solid var(--blue)}
+.callout.warn{background:color-mix(in srgb,var(--orange) 10%,transparent);border-left-color:var(--orange)}
+.callout.red{background:color-mix(in srgb,var(--red) 9%,transparent);border-left-color:var(--red)}
+.callout.green{background:color-mix(in srgb,var(--green) 10%,transparent);border-left-color:var(--green)}
+table.t{width:100%;border-collapse:collapse;font:500 12.5px/1.4 var(--sans);background:var(--card-bg);border-radius:10px;overflow:hidden;border:.5px solid var(--stroke-surface)}
+table.t th{text-align:left;font:700 10.5px/1 var(--sans);letter-spacing:.5px;text-transform:uppercase;color:var(--fg-2);padding:10px 12px;background:var(--neutral)}
+table.t td{padding:9px 12px;border-top:.5px solid var(--stroke-surface);vertical-align:top;color:var(--fg-1)}
+table.t td.muted{color:var(--fg-2)}
+.tablewrap{overflow-x:auto;margin:10px 0 14px}
+.desk{background:var(--desk);border-radius:16px;padding:28px;margin:14px 0;overflow-x:auto}
+.win{background:var(--panel-bg);backdrop-filter:blur(30px) saturate(180%);border-radius:12px;box-shadow:var(--shadow-base);border:.5px solid var(--stroke-float);overflow:hidden;min-width:640px}
+.titlebar{height:40px;display:flex;align-items:center;gap:10px;padding:0 14px;border-bottom:.5px solid var(--glass-stroke)}
+.lights{display:flex;gap:7px}.lights i{width:12px;height:12px;border-radius:50%;background:#FF5F57}.lights i:nth-child(2){background:#FEBC2E}.lights i:nth-child(3){background:#28C840}
+.seg{display:inline-flex;padding:2px;border-radius:8px;background:var(--neutral);gap:2px}
+.seg span{font:600 12px/1 var(--sans);padding:6px 12px;border-radius:6px;color:var(--fg-2);cursor:pointer;user-select:none}
+.seg span.on{background:var(--input-bg);color:var(--fg-1);box-shadow:0 1px 2px rgba(0,0,0,.13)}
+.ico{width:14px;height:14px;flex:none;display:inline-block;vertical-align:-2px}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none}
+.sf{font:500 10.5px/1 var(--mono);color:var(--fg-3)}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font:500 12px/1 var(--sans);color:var(--fg-2);margin:8px 0}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+svg text{font-family:var(--sans)}
+.diagram{width:100%;height:auto;display:block}
+.small{font-size:12px;color:var(--fg-2)}
+
+/* mode cards */
+.modes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:14px}
+.mode{border-radius:12px;padding:16px;background:var(--card-bg);border:.5px solid var(--stroke-surface);box-shadow:var(--shadow-surface);cursor:pointer;transition:transform .15s,box-shadow .15s;position:relative}
+.mode:hover{transform:translateY(-1px)}
+.mode.sel{box-shadow:0 0 0 2px var(--mc),var(--shadow-surface)}
+.mode .band{height:4px;border-radius:2px;background:var(--mc);margin:-4px 0 12px;width:44px}
+.mode h4{margin:0 0 4px;font:700 15px/1.2 var(--sans)}
+.mode p{font-size:12.5px;margin:0}
+.matrix td.cap{font-weight:600}
+.matrix td.v{color:var(--fg-2)}
+.matrix tr.hl td{background:color-mix(in srgb,var(--blue) 6%,transparent)}
+.yes{color:color-mix(in srgb,var(--green) 70%,var(--fg-1));font-weight:600}
+.no{color:var(--fg-3)}
+.full{color:color-mix(in srgb,var(--red) 75%,var(--fg-1));font-weight:600}
+
+/* composer mock */
+.composer{width:560px;background:var(--panel-bg);border-radius:20px;box-shadow:var(--shadow-base);border:.5px solid var(--stroke-float);padding:12px;position:relative}
+.composer .field{background:var(--input-bg);border-radius:12px;padding:12px 14px;font:500 13px/1.4 var(--sans);color:var(--fg-3);border:.5px solid var(--stroke-surface)}
+.composer .row{display:flex;gap:6px;align-items:center;margin-top:10px}
+.pill{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:13px;font:600 12px/1 var(--sans);background:var(--neutral);cursor:pointer}
+.pill.acc{background:color-mix(in srgb,var(--mc) 14%,transparent);color:color-mix(in srgb,var(--mc) 72%,var(--fg-1))}
+.pop{position:absolute;left:150px;bottom:54px;width:330px;background:var(--input-bg);border-radius:10px;box-shadow:var(--shadow-float);border:.5px solid var(--stroke-float);padding:5px}
+.pop .it{display:flex;gap:10px;padding:8px 9px;border-radius:7px;cursor:pointer}
+.pop .it:hover{background:var(--hover-bg)}
+.pop .it .t{font:600 13px/1.2 var(--sans)}
+.pop .it .d{font:500 11.5px/1.35 var(--sans);color:var(--fg-2)}
+.pop .disc{width:26px;height:26px;border-radius:13px;display:grid;place-items:center;flex:none}
+.pop .check{margin-left:auto;color:var(--blue);font-weight:700}
+
+/* sheet */
+.sheet{width:440px;background:var(--input-bg);border-radius:12px;box-shadow:var(--shadow-base);border:.5px solid var(--stroke-float);overflow:hidden}
+.sheet .bandr{display:flex;align-items:center;gap:8px;padding:10px 14px;background:color-mix(in srgb,var(--red) 10%,transparent);color:color-mix(in srgb,var(--red) 72%,var(--fg-1))}
+.sheet .body{padding:16px}
+.sheet h5{margin:0 0 8px;font:700 15px/1.25 var(--sans)}
+.sheet p{font-size:12.5px;line-height:1.5}
+.sheet .opts{display:flex;flex-direction:column;gap:6px;margin:12px 0}
+.sheet .opts label{display:flex;gap:8px;align-items:center;font:500 12.5px/1 var(--sans)}
+.sheet .btns{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px}
+.sheet .btns button{justify-content:center}
+
+/* lanes */
+.lanes{width:100%;min-width:640px}
+.lanes .head{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:.5px solid var(--glass-stroke)}
+.lanes .head .t{font:600 13px/1 var(--sans)}
+.lane{display:grid;grid-template-columns:150px minmax(0,1fr) auto;align-items:center;gap:10px;padding:9px 14px;border-bottom:.5px solid var(--stroke-surface);min-height:46px}
+.lane:last-child{border-bottom:0}
+.lane .who{display:flex;align-items:center;gap:8px;font:600 12.5px/1.2 var(--sans)}
+.lane .who .disc{width:24px;height:24px;border-radius:12px;display:grid;place-items:center;flex:none}
+.lane .who small{display:block;font:500 11px/1.2 var(--sans);color:var(--fg-2)}
+.lane .calls{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding:2px 0}
+.call{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 9px;border-radius:8px;font:500 11.5px/1 var(--mono);white-space:nowrap;background:var(--input-bg);border:.5px solid var(--stroke-surface);color:var(--fg-1);transition:opacity .25s, background .25s}
+.call .st{width:12px;height:12px;flex:none;display:grid;place-items:center}
+.call .dur{color:var(--fg-2);font-variant-numeric:tabular-nums}
+.call.queued{opacity:.5;border-style:dashed}
+.call.wait{background:color-mix(in srgb,var(--orange) 10%,transparent);border-color:color-mix(in srgb,var(--orange) 35%,transparent)}
+.call.done .st{color:var(--green)}
+.call.fail{background:color-mix(in srgb,var(--red) 8%,transparent)}
+.spin{width:11px;height:11px;border-radius:50%;border:1.6px solid color-mix(in srgb,var(--blue) 25%,transparent);border-top-color:var(--blue);animation:sp .8s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spin{animation:none}.mode{transition:none}}
+
+/* terminal mock */
+.term{display:grid;grid-template-columns:270px minmax(0,1fr);height:520px}
+.term .list{border-right:.5px solid var(--glass-stroke);overflow:auto;padding:8px}
+.term .grp{margin:10px 6px 4px;color:var(--fg-2);display:flex;align-items:center;gap:6px}
+.term .row{display:grid;grid-template-columns:14px minmax(0,1fr) auto;gap:8px;align-items:center;padding:6px 8px;border-radius:7px;font:500 11.5px/1.3 var(--mono);cursor:pointer}
+.term .row:hover{background:var(--hover-bg)}
+.term .row.sel{background:color-mix(in srgb,var(--blue) 12%,transparent)}
+.term .row .d{font:500 11px/1 var(--mono);color:var(--fg-2)}
+.term .pane{display:flex;flex-direction:column;min-width:0}
+.term .bh{padding:12px 16px;border-bottom:.5px solid var(--glass-stroke);display:flex;flex-direction:column;gap:8px}
+.term .cmd{font:600 13px/1.4 var(--mono);word-break:break-all}
+.term .meta{display:flex;gap:6px;flex-wrap:wrap}
+.term .out{flex:1;overflow:auto;background:var(--term-bg);padding:12px 16px;font:500 11.5px/1.55 var(--mono);color:var(--fg-1);white-space:pre}
+.term .out .g{color:color-mix(in srgb,var(--green) 75%,var(--fg-1))}
+.term .out .m{color:var(--fg-2)}
+.term .foot{display:flex;gap:8px;align-items:center;padding:9px 14px;border-top:.5px solid var(--glass-stroke)}
+.envbar{display:flex;gap:16px;align-items:center;padding:8px 14px;border-top:.5px solid var(--glass-stroke);font:500 11px/1 var(--sans);color:var(--fg-2);flex-wrap:wrap}
+.meter{display:inline-flex;align-items:center;gap:6px}
+.meter b{display:inline-block;width:54px;height:5px;border-radius:3px;background:var(--track);position:relative;overflow:hidden}
+.meter b i{position:absolute;left:0;top:0;bottom:0;border-radius:3px;background:var(--blue)}
+
+/* settings mock */
+.set{display:grid;grid-template-columns:200px minmax(0,1fr);height:540px}
+.set .sb{border-right:.5px solid var(--glass-stroke);padding:10px 8px;overflow:auto}
+.set .sb .i{display:flex;gap:8px;align-items:center;padding:6px 8px;border-radius:7px;font:500 13px/1 var(--sans)}
+.set .sb .i.on{background:color-mix(in srgb,var(--blue) 14%,transparent);color:color-mix(in srgb,var(--blue) 72%,var(--fg-1))}
+.set .sb .h{margin:12px 8px 4px;color:var(--fg-3)}
+.set .ct{padding:18px 22px;overflow:auto}
+.set .ct h5{margin:0 0 4px;font:700 15px/1 var(--sans)}
+.box{background:var(--card-bg);border:.5px solid var(--stroke-surface);border-radius:10px;margin:10px 0 16px}
+.box .r{display:flex;align-items:center;gap:10px;min-height:44px;padding:8px 12px;border-top:.5px solid var(--stroke-surface)}
+.box .r:first-child{border-top:0}
+.box .r .l{flex:1;min-width:0}
+.box .r .l b{display:block;font:600 13px/1.25 var(--sans)}
+.box .r .l span{display:block;font:500 11.5px/1.35 var(--sans);color:var(--fg-2)}
+.stack{display:flex;height:10px;border-radius:5px;overflow:hidden;background:var(--track);margin:8px 0}
+.stack i{display:block;height:100%}
+.toggle{width:32px;height:19px;border-radius:10px;background:var(--green);position:relative;flex:none}
+.toggle::after{content:"";position:absolute;right:2px;top:2px;width:15px;height:15px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25)}
+.toggle.off{background:var(--track)}.toggle.off::after{right:auto;left:2px}
+.stepper{display:inline-flex;align-items:center;border-radius:6px;background:var(--neutral);font:600 12px/1 var(--sans)}
+.stepper span{padding:5px 9px}
+
+/* bars */
+.bars{display:flex;flex-direction:column;gap:10px;margin:12px 0}
+.bar{display:grid;grid-template-columns:150px minmax(0,1fr) 70px;gap:10px;align-items:center;font:500 12.5px/1.2 var(--sans)}
+.bar .trk{height:16px;border-radius:5px;background:var(--track);overflow:hidden;display:flex}
+.bar .trk i{display:block;height:100%}
+.bar .n{font:600 12px/1 var(--mono);text-align:right}
+
+/* steps */
+.steps{counter-reset:s;display:grid;gap:10px;margin:12px 0}
+.step{display:grid;grid-template-columns:28px minmax(0,1fr);gap:10px;align-items:start}
+.step::before{counter-increment:s;content:counter(s);width:24px;height:24px;border-radius:12px;display:grid;place-items:center;font:700 12px/1 var(--sans);background:color-mix(in srgb,var(--blue) 14%,transparent);color:color-mix(in srgb,var(--blue) 72%,var(--fg-1))}
+.step b{display:block;font:600 13px/1.3 var(--sans)}
+.step span{font:500 12.5px/1.45 var(--sans);color:var(--fg-2)}
+.phase{display:grid;grid-template-columns:90px minmax(0,1fr);gap:14px;padding:12px 0;border-top:.5px solid var(--stroke-surface)}
+.phase:first-child{border-top:0}
+.phase .k{font:700 12px/1.3 var(--sans);color:var(--blue)}
+.phase b{font:600 13.5px/1.3 var(--sans)}
+.phase p{font-size:12.5px;margin:4px 0 0}
+.themebtn{position:fixed;right:16px;top:14px;z-index:5}
+@media (max-width:860px){
+  .layout{grid-template-columns:1fr}
+  nav.side{position:static;height:auto;border-right:0;border-bottom:.5px solid var(--glass-stroke)}
+  nav.side a{display:inline-block}
+  main{padding:24px 16px 80px}
+  .grid2,.grid3,.modes{grid-template-columns:1fr}
+  .desk{padding:14px}
+  .bar{grid-template-columns:100px minmax(0,1fr) 56px}
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-globe" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M1.8 8h12.4M8 1.7c2 2 2 10.6 0 12.6M8 1.7c-2 2-2 10.6 0 12.6" fill="none" stroke="currentColor" stroke-width="1.2"/></symbol>
+    <symbol id="i-term" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M4.3 6.2l2 1.8-2 1.8M8 10h3.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-doc" viewBox="0 0 16 16"><path d="M4 1.8h5l3 3v9.4H4z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M9 1.8v3h3M6 8.5h4M6 11h4" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></symbol>
+    <symbol id="i-mac" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="9" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M6 14h4M8 11.5V14" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></symbol>
+    <symbol id="i-cursor" viewBox="0 0 16 16"><path d="M3 2l9.5 5.2-4.2 1.1-1.6 4.1z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></symbol>
+    <symbol id="i-brain" viewBox="0 0 16 16"><path d="M6 2.5a2.3 2.3 0 0 0-2.3 2.3A2.3 2.3 0 0 0 2.5 9a2.3 2.3 0 0 0 2.2 3.4A1.9 1.9 0 0 0 8 13V3.6A1.9 1.9 0 0 0 6 2.5zM10 2.5a2.3 2.3 0 0 1 2.3 2.3A2.3 2.3 0 0 1 13.5 9a2.3 2.3 0 0 1-2.2 3.4A1.9 1.9 0 0 1 8 13" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3.5" y="7" width="9" height="7" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" fill="none" stroke="currentColor" stroke-width="1.3"/></symbol>
+    <symbol id="i-check" viewBox="0 0 16 16"><path d="M3.5 8.4l2.9 2.8 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-x" viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 16 16"><path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8s-2.4 4.5-6.5 4.5S1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="8" cy="8" r="2" fill="currentColor"/></symbol>
+    <symbol id="i-pencil" viewBox="0 0 16 16"><path d="M10.8 2.6l2.6 2.6-7.6 7.6-3.3.7.7-3.3z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 16 16"><path d="M9.2 1.5L3.5 9h4l-.8 5.5L12.5 7h-4z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></symbol>
+    <symbol id="i-touchid" viewBox="0 0 16 16"><path d="M4 5.2A5 5 0 0 1 12.3 6M3.2 8.4c0-1 .2-1.9.6-2.6M12.8 9.2c0 1.5-.3 2.9-.8 4M5.4 13.2c.6-1.4.8-2.9.8-4.6a1.8 1.8 0 0 1 3.6 0c0 1.9-.3 3.6-.9 5.1M8 8.6c0 2-.4 3.8-1.1 5.3" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 16 16"><path d="M8 1.6l5 1.9v4.1c0 3.3-2.2 5.8-5 6.8-2.8-1-5-3.5-5-6.8V3.5z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></symbol>
+    <symbol id="i-cube" viewBox="0 0 16 16"><path d="M8 1.6l5.6 3.1v6.6L8 14.4l-5.6-3.1V4.7z M2.4 4.7L8 7.8l5.6-3.1M8 7.8v6.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 16 16"><path d="M5.5 3.5v9M10.5 3.5v9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  </defs>
+</svg>
+
+<button class="btn sm themebtn" id="themeBtn" type="button">Toggle Dark</button>
+
+<div class="layout">
+<nav class="side" id="nav">
+  <div class="brand">Agent Environment</div>
+  <div class="sub">Design proposal · 26 Oct 2026 · Draft for owner review</div>
+  <a href="#idea">The idea</a>
+  <a href="#status">Implementation status</a>
+  <a href="#decisions">Your decisions</a>
+  <a href="#arch">Architecture</a>
+  <div class="group caps">Access</div>
+  <a href="#modes">Three access modes</a>
+  <a href="#modeui">Mode pill and Full Access</a>
+  <div class="group caps">Hidden environment</div>
+  <a href="#env">Linux lanes and macOS VM</a>
+  <a href="#space">Keeping it small</a>
+  <a href="#persist">Persistent environment</a>
+  <a href="#land">Shadow and Land</a>
+  <a href="#bridge">The Mac bridge</a>
+  <a href="#helper">Privileged helper</a>
+  <div class="group caps">Parallel</div>
+  <a href="#sched">Scheduler and locks</a>
+  <a href="#govern">Smart resources</a>
+  <a href="#lanes">Lanes by tool type</a>
+  <div class="group caps">Surfaces</div>
+  <a href="#terminal">Terminal redesign</a>
+  <a href="#settings">Settings › Environment</a>
+  <div class="group caps">Shipping</div>
+  <a href="#security">What changes in security</a>
+  <a href="#build">Build order and spikes</a>
+  <a href="#open">Answers and my calls</a>
+</nav>
+
+<main>
+<!-- ============ IDEA ============ -->
+<section id="idea">
+  <span class="chip purple caps">Brainstorm · not built</span>
+  <h1 style="margin-top:12px">Give the agent its own computer, and you choose how much of yours it can reach.</h1>
+  <p class="lede">Today every command runs on your Mac under <code>sandbox-exec</code> with an approval card whenever it might matter. That's safe, but builds break, credentials don't work, cards pile up, and the whole boundary rests on an API Apple deprecated. This design moves the agent's work into a <strong>hidden environment</strong>: small Linux VMs plus one shrunken macOS VM. It can do anything inside them, run many tools at once, and reach your real Mac only as far as the access mode you pick.</p>
+  <div class="grid3" style="margin-top:18px">
+    <div class="card"><h4><svg class="ico" style="color:var(--blue)"><use href="#i-cube"/></svg>Its own machines</h4><p>Root inside its VMs, any package (kept between tasks), real network, real terminals and REPLs. Nothing it does there touches your Mac.</p></div>
+    <div class="card"><h4><svg class="ico" style="color:var(--orange)"><use href="#i-shield"/></svg>Three modes</h4><p><strong>Read Only</strong>, <strong>Edit Approved Files</strong>, <strong>Full Access</strong>. The mode decides what of your Mac is mounted in, and whether the helper may act on the host.</p></div>
+    <div class="card"><h4><svg class="ico" style="color:var(--purple)"><use href="#i-bolt"/></svg>Everything in parallel</h4><p>Every tool call in a turn runs at once (web, shell, files, Mac, memory), coordinated by path locks so nothing races. A governor sizes the parallelism to your Mac's memory, CPU and heat as it runs.</p></div>
+  </div>
+</section>
+
+<!-- ============ DECISIONS ============ -->
+<section id="status">
+  <h2>Implementation status</h2>
+  <p>Branch <code>feat/agent-environment-phase-a</code>, 26 Oct 2026. Details and next steps: <code>docs/superpowers/specs/2026-10-26-agent-environment-design.md</code>.</p>
+  <div class="tablewrap"><table class="t">
+    <tr><th>Piece</th><th>State</th></tr>
+    <tr><td>Parallel <code>browse_web</code> calls (scheduler, governor, per-host cap, dedupe)</td><td><span class="chip green">Live</span> Launch env <code>AI_AGENT_PARALLEL_TOOLS=0</code> turns it off</td></tr>
+    <tr><td>Every tool call in a turn gets a response (unrun ones say "Not run")</td><td><span class="chip green">Live</span></td></tr>
+    <tr><td>Lanes by tool type in the chat</td><td><span class="chip green">Live</span> Shows when a turn ran 2+ tools</td></tr>
+    <tr><td>Resource governor reading this Mac (memory pressure, load, heat, Low Power)</td><td><span class="chip green">Live</span></td></tr>
+    <tr><td>Access modes table + Touch ID harm guards</td><td><span class="chip blue">Built, tested</span> Not wired: no mode pill yet</td></tr>
+    <tr><td><code>mac</code> bridge tickets and routing</td><td><span class="chip blue">Built, tested</span> Waits for the VM</td></tr>
+    <tr><td>Linux VM, hidden Mac, helper, Shadow and Land, removing <code>sandbox-exec</code></td><td><span class="chip">Not started</span> Spikes S1–S9 first</td></tr>
+  </table></div>
+</section>
+
+<section id="decisions">
+  <h2>Your decisions so far</h2>
+  <p>These are exactly what you chose in the two rounds of questions. Everything else on this page is my proposal and is marked where it's a guess.</p>
+  <div class="tablewrap"><table class="t">
+    <tr><th style="width:190px">Topic</th><th>You chose</th></tr>
+    <tr><td>Pain points</td><td>All four: builds fail in the sandbox, credentials and Keychain, too many cards, <code>sandbox-exec</code> is deprecated. Plus: "too many restrictions… a more sophisticated hidden environment… production ready… complete control over the device based on 3 permission accesses."</td></tr>
+    <tr><td>Access modes</td><td><strong>Read Only</strong> · <strong>Edit Approved Files</strong> · <strong>Full Access</strong> (unrestricted, maximum elevated access)</td></tr>
+    <tr><td>Elevation</td><td><strong>Privileged helper</strong></td></tr>
+    <tr><td>Sandbox direction</td><td><strong>VM for everything</strong></td></tr>
+    <tr><td>Mac-only tools</td><td><strong>Hidden macOS VM, but reduce the space</strong>. "I really want this to be a proper agentic app."</td></tr>
+    <tr><td>Full Access guardrails</td><td><strong>Unrestricted</strong>, except Touch ID guards for serious harm: <strong>purchases</strong>, <strong>sending emails or messages</strong>, <strong>credentials</strong>. The same guards apply everywhere: on screen, in the shell and on the host. The audit log and kill switch always run.</td></tr>
+    <tr><td>Full Access on relaunch</td><td><strong>Resets</strong> to your last mode</td></tr>
+    <tr><td>Edit mode scope</td><td><strong>Granted folders</strong></td></tr>
+    <tr><td>Parallel scope</td><td><strong>Every tool</strong>, not just shell</td></tr>
+    <tr><td>Parallel UI</td><td><strong>Lanes by tool type</strong>: all web calls in one line, all shell calls in another, and so on</td></tr>
+    <tr><td>Uploads (Read Only / Edit)</td><td><strong>Downloads free, uploads ask</strong> (one card per host per task)</td></tr>
+    <tr><td>Supported Macs</td><td><strong>Every M-series Mac</strong>, no fallback. <strong>Remove the old <code>sandbox-exec</code> code.</strong></td></tr>
+    <tr><td>Installed packages</td><td><strong>Always keep</strong> everything the agent installs: "you don't need a billion reinstalls every time"</td></tr>
+    <tr><td>Parallel budget</td><td><strong>6 tools to start, then auto-adjusting</strong>, above 6 too: "smart in using resources efficiently and still delivering great results and performance"</td></tr>
+    <tr><td>iOS</td><td><strong>Skip everything iOS</strong> for now</td></tr>
+    <tr><td>Linux lanes</td><td><strong>All lanes in one Linux VM with one kernel</strong>. (My reading of "combine the lane linux kernel inside".)</td></tr>
+    <tr><td>Mac bridge</td><td><strong>Everything</strong>: commands, files, apps and screen, local services. "Unify it safely, don't complicate." Every mode, scaled · only the agent's own commands · one <code>mac</code> command.</td></tr>
+  </table></div>
+  <div class="callout warn"><strong>This supersedes parts of existing plans.</strong> The Phase 9 draft (<code>docs/backend-plan/10-phase9-access-levels-agent-home.md</code>: Read Only / Auto / Full / Custom, with a Touch ID very-risky list at every level) and several Security Invariants in <code>CLAUDE.md</code> (shell under <code>sandbox-exec</code>, cards for network and outside-root writes, A-34 per-command admin cards) would be amended. See <a href="#security">What changes in security</a>.</div>
+</section>
+
+<!-- ============ ARCH ============ -->
+<section id="arch">
+  <h2>Architecture</h2>
+  <p>The backend stays the brain. A new <strong>Scheduler</strong> runs every tool call in parallel under locks. Shell work goes to the app's <strong>Runtime Manager</strong>, which owns the VMs. Only in Full Access may the app forward a run to the root <strong>Helper</strong>.</p>
+  <div class="card" style="padding:10px">
+  <svg class="diagram" viewBox="0 0 960 470" role="img" aria-label="Architecture diagram">
+    <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--fg-2)"/></marker></defs>
+    <!-- backend -->
+    <rect x="20" y="20" width="300" height="190" rx="12" fill="var(--card-bg)" stroke="var(--stroke-float)"/>
+    <text x="36" y="44" font-size="11" font-weight="700" fill="var(--fg-2)" letter-spacing=".5">PYTHON BACKEND</text>
+    <rect x="36" y="58" width="268" height="34" rx="8" fill="var(--neutral)"/><text x="50" y="80" font-size="13" font-weight="600" fill="var(--fg-1)">Orchestrator · Gemini</text>
+    <rect x="36" y="100" width="268" height="44" rx="8" fill="color-mix(in srgb,var(--purple) 14%,transparent)"/><text x="50" y="119" font-size="13" font-weight="700" fill="var(--fg-1)">Scheduler (new)</text><text x="50" y="135" font-size="11" fill="var(--fg-2)">parallel calls · path locks · governor</text>
+    <rect x="36" y="152" width="128" height="44" rx="8" fill="var(--neutral)"/><text x="48" y="171" font-size="12" font-weight="600" fill="var(--fg-1)">web · files</text><text x="48" y="187" font-size="11" fill="var(--fg-2)">memory · docs</text>
+    <rect x="176" y="152" width="128" height="44" rx="8" fill="var(--neutral)"/><text x="188" y="171" font-size="12" font-weight="600" fill="var(--fg-1)">shell · mac</text><text x="188" y="187" font-size="11" fill="var(--fg-2)">computer use</text>
+    <!-- app -->
+    <rect x="380" y="20" width="560" height="190" rx="12" fill="var(--card-bg)" stroke="var(--stroke-float)"/>
+    <text x="396" y="44" font-size="11" font-weight="700" fill="var(--fg-2)" letter-spacing=".5">MAC APP (SIGNED) · POLICY POINT</text>
+    <rect x="396" y="58" width="250" height="44" rx="8" fill="color-mix(in srgb,var(--blue) 14%,transparent)"/><text x="410" y="77" font-size="13" font-weight="700" fill="var(--fg-1)">Runtime Manager (new)</text><text x="410" y="93" font-size="11" fill="var(--fg-2)">VM lifecycle · lanes · mounts</text>
+    <rect x="396" y="110" width="250" height="44" rx="8" fill="color-mix(in srgb,var(--green) 14%,transparent)"/><text x="410" y="129" font-size="13" font-weight="700" fill="var(--fg-1)">Lander (new)</text><text x="410" y="145" font-size="11" fill="var(--fg-2)">clone → change engine → undo</text>
+    <rect x="660" y="58" width="264" height="44" rx="8" fill="var(--neutral)"/><text x="674" y="77" font-size="13" font-weight="600" fill="var(--fg-1)">Access mode (sealed)</text><text x="674" y="93" font-size="11" fill="var(--fg-2)">set only by you · Touch ID to enter Full</text>
+    <rect x="660" y="110" width="264" height="44" rx="8" fill="var(--neutral)"/><text x="674" y="129" font-size="13" font-weight="600" fill="var(--fg-1)">Audit + kill switch ⌘⌥Esc</text><text x="674" y="145" font-size="11" fill="var(--fg-2)">every mode · pauses every lane</text>
+    <rect x="396" y="162" width="528" height="34" rx="8" fill="var(--neutral)"/><text x="410" y="184" font-size="12" font-weight="600" fill="var(--fg-1)">Timeline lanes · Terminal tab · Settings › Environment</text>
+    <line x1="320" y1="122" x2="378" y2="80" stroke="var(--fg-2)" stroke-width="1.3" marker-end="url(#ar)"/>
+    <text x="326" y="92" font-size="10.5" fill="var(--fg-2)">IPC</text>
+    <!-- hidden env -->
+    <rect x="20" y="250" width="620" height="200" rx="12" fill="color-mix(in srgb,var(--blue) 6%,transparent)" stroke="color-mix(in srgb,var(--blue) 40%,transparent)" stroke-dasharray="5 4"/>
+    <text x="36" y="274" font-size="11" font-weight="700" fill="color-mix(in srgb,var(--blue) 80%,var(--fg-1))" letter-spacing=".5">HIDDEN ENVIRONMENT · APPLE VIRTUALIZATION</text>
+    <g font-size="12">
+      <rect x="32" y="284" width="360" height="74" rx="9" fill="color-mix(in srgb,var(--blue) 8%,transparent)" stroke="var(--stroke-surface)"/>
+      <text x="42" y="298" font-size="9.5" font-weight="700" fill="var(--fg-2)" letter-spacing=".4">ONE LINUX VM · ONE KERNEL · BTRFS ROOT</text>
+      <rect x="42" y="306" width="104" height="44" rx="7" fill="var(--input-bg)" stroke="var(--stroke-surface)"/><text x="52" y="324" font-weight="700" fill="var(--fg-1)">lane 1</text><text x="52" y="340" font-size="10.5" fill="var(--fg-2)">container · root</text>
+      <rect x="154" y="306" width="104" height="44" rx="7" fill="var(--input-bg)" stroke="var(--stroke-surface)"/><text x="164" y="324" font-weight="700" fill="var(--fg-1)">lane 2</text><text x="164" y="340" font-size="10.5" fill="var(--fg-2)">container · root</text>
+      <rect x="266" y="306" width="116" height="44" rx="7" fill="var(--input-bg)" stroke="var(--stroke-surface)" stroke-dasharray="3 3"/><text x="276" y="324" font-weight="700" fill="var(--fg-2)">… lane n</text><text x="276" y="340" font-size="10.5" fill="var(--fg-2)">~50 ms to start</text>
+      <rect x="402" y="284" width="222" height="74" rx="9" fill="color-mix(in srgb,var(--purple) 12%,transparent)" stroke="var(--stroke-surface)"/><text x="414" y="306" font-weight="700" fill="var(--fg-1)">One hidden Mac (macOS VM)</text><text x="414" y="324" font-size="11" fill="var(--fg-2)">Mac lanes = process groups</text><text x="414" y="340" font-size="11" fill="var(--fg-2)">your Xcode shared read-only</text>
+      <rect x="32" y="366" width="592" height="66" rx="8" fill="var(--input-bg)" stroke="var(--stroke-surface)"/><text x="44" y="386" font-weight="700" fill="var(--fg-1)">/mac = your granted folders · “mac” = the one door to everything else</text>
+      <text x="44" y="404" font-size="11" fill="var(--fg-2)">Folders → Read Only: read-only · Edit: clones, landed with undo · Full: direct</text>
+      <text x="44" y="420" font-size="11" fill="var(--fg-2)">“mac” works only from the agent's own commands (one-time tickets), scaled by mode</text>
+    </g>
+    <line x1="520" y1="210" x2="400" y2="250" stroke="var(--fg-2)" stroke-width="1.3" marker-end="url(#ar)"/>
+    <text x="470" y="240" font-size="10.5" fill="var(--fg-2)">mac bridge · vsock</text>
+    <!-- helper -->
+    <rect x="680" y="250" width="260" height="200" rx="12" fill="color-mix(in srgb,var(--red) 7%,transparent)" stroke="color-mix(in srgb,var(--red) 45%,transparent)"/>
+    <text x="696" y="274" font-size="11" font-weight="700" fill="color-mix(in srgb,var(--red) 80%,var(--fg-1))" letter-spacing=".5">FULL ACCESS ONLY</text>
+    <rect x="696" y="290" width="228" height="62" rx="8" fill="var(--input-bg)" stroke="var(--stroke-surface)"/><text x="708" y="312" font-size="13" font-weight="700" fill="var(--fg-1)">Privileged Helper</text><text x="708" y="330" font-size="11" fill="var(--fg-2)">SMAppService daemon · root</text><text x="708" y="344" font-size="11" fill="var(--fg-2)">XPC, answers only the signed app</text>
+    <rect x="696" y="366" width="228" height="66" rx="8" fill="var(--input-bg)" stroke="var(--stroke-surface)"/><text x="708" y="388" font-size="13" font-weight="700" fill="var(--fg-1)">This Mac</text><text x="708" y="406" font-size="11" fill="var(--fg-2)">any command, as you or root</text><text x="708" y="422" font-size="11" fill="var(--fg-2)">Keychain, apps, sudo · 3 Touch ID guards</text>
+    <line x1="800" y1="210" x2="806" y2="250" stroke="var(--red)" stroke-width="1.5" marker-end="url(#ar)"/>
+    <text x="812" y="236" font-size="10.5" fill="color-mix(in srgb,var(--red) 80%,var(--fg-1))">XPC + signed Full token</text>
+  </svg>
+  </div>
+  <div class="grid2" style="margin-top:12px">
+    <div class="card"><h4>Why the app, not the backend, owns VMs and the helper</h4><p>The Python backend talks to a model that reads the open web. The signed app is the one place that knows your mode for certain, holds the Touch ID key (Phase 8 signed owner auth), and can prove its identity to the helper over XPC. The backend asks; the app decides where a run goes.</p></div>
+    <div class="card"><h4>What it reuses</h4><p>The shell classifier, redaction pass, audit chain, change engine (<code>files apply</code>), SSRF egress proxy and the tool cache layout all stay. They move from guarding <code>sandbox-exec</code> to guarding the VM's mounts and network.</p></div>
+  </div>
+</section>
+
+<!-- ============ MODES ============ -->
+<section id="modes">
+  <h2>Three access modes</h2>
+  <p>One mode for the whole app, picked by you from a pill in the composer. Click a mode to see what it unlocks.</p>
+  <div class="modes" id="modeCards">
+    <div class="mode" data-mode="read" style="--mc:var(--blue)"><div class="band"></div><h4><svg class="ico" style="color:var(--blue)"><use href="#i-eye"/></svg> Read Only</h4><p>Looks, reads, searches, researches. Works freely inside its own VMs, but changes nothing of yours.</p></div>
+    <div class="mode sel" data-mode="edit" style="--mc:var(--orange)"><div class="band"></div><h4><svg class="ico" style="color:var(--orange)"><use href="#i-pencil"/></svg> Edit Approved Files</h4><p>Changes anything inside the folders you granted, with no cards and an undo for every change. Everything else is invisible.</p></div>
+    <div class="mode" data-mode="full" style="--mc:var(--red)"><div class="band"></div><h4><svg class="ico" style="color:var(--red)"><use href="#i-bolt"/></svg> Full Access</h4><p>Anything on this Mac: any file, any app, admin and root through the helper. No cards, except Touch ID before it buys something, sends an email or message, or uses a secret.</p></div>
+  </div>
+  <div class="tablewrap"><table class="t matrix" id="matrix">
+    <tr><th style="width:200px">Capability</th><th>Read Only</th><th>Edit Approved Files</th><th>Full Access</th></tr>
+    <tr><td class="cap">Where commands run</td><td>Linux lanes · <code>mac</code> on the hidden Mac</td><td>Linux lanes · <code>mac</code> on the hidden Mac</td><td>Linux lanes · <span class="full"><code>mac</code> on your real Mac</span></td></tr>
+    <tr><td class="cap">Inside its own VMs</td><td class="yes">Anything, as root</td><td class="yes">Anything, as root</td><td class="yes">Anything, as root</td></tr>
+    <tr><td class="cap">What it installs</td><td colspan="3">Kept forever in its own environment, in every mode, with snapshots to roll back</td></tr>
+    <tr><td class="cap">Your granted folders</td><td>Mounted read-only</td><td class="yes">Read and change (via clone, landed with undo)</td><td class="full">Read and change directly (no landing step)</td></tr>
+    <tr><td class="cap">Everything else on your Mac</td><td class="no">Not visible</td><td class="no">Not visible · one tap "Grant this folder"</td><td class="full">Everything, through <code>mac</code>: ~/Library, dotfiles, /etc</td></tr>
+    <tr><td class="cap">The <code>mac</code> bridge</td><td>Look only</td><td>Hidden Mac + open, notify, clipboard, approved ports</td><td class="full">Everything</td></tr>
+    <tr><td class="cap">Admin / root on your Mac</td><td class="no">No</td><td class="no">No</td><td class="full">Yes, via the helper, no card</td></tr>
+    <tr><td class="cap">Network</td><td>Downloads run freely through the guarded proxy; uploads ask (one card per host per task)</td><td>Same</td><td class="full">Unrestricted</td></tr>
+    <tr><td class="cap">Credentials (git push, gh, npm)</td><td class="no">None</td><td>Broker: one card per host per task</td><td class="full">Signed-in tools just work (git push via your SSH agent); revealing or typing a secret asks for Touch ID</td></tr>
+    <tr><td class="cap">Computer use</td><td>Read the screen only</td><td>Click and type in approved apps</td><td class="full">Any app, any setting; purchases, sending and credentials ask for Touch ID</td></tr>
+    <tr><td class="cap">Cards you'll see</td><td>Only uploads</td><td>Only: uploads and credential use, landing into <code>.git</code> hooks or <code>.envrc</code>, landing conflicts</td><td class="full">Only 3 guards, with Touch ID: purchases, sending email or messages, credentials</td></tr>
+    <tr><td class="cap">Undo</td><td class="muted">Nothing to undo</td><td class="yes">Every landed change, per command</td><td>Restore point (APFS snapshot) at task start</td></tr>
+    <tr><td class="cap">Always on</td><td colspan="3">Encrypted, append-only audit log · ⌘⌥Esc pauses every lane and VM · the agent can never change its own mode · secrets redacted from what's sent to Gemini</td></tr>
+  </table></div>
+</section>
+
+<section id="modeui">
+  <h2>Mode pill and turning on Full Access</h2>
+  <p>The access pill sits beside the Mode pill in the composer, always visible. Switching down (toward Read Only) is instant. Switching into Full Access is the one place a card remains. It protects the switch, not the agent's actions: only you can turn it on, with Touch ID.</p>
+  <div class="desk" style="display:flex;gap:28px;align-items:flex-end;flex-wrap:wrap">
+    <div class="composer" id="composer" style="--mc:var(--orange)">
+      <div class="pop" id="pop">
+        <div class="it" data-mode="read"><div class="disc" style="background:color-mix(in srgb,var(--blue) 15%,transparent);color:var(--blue)"><svg class="ico"><use href="#i-eye"/></svg></div><div><div class="t">Read Only</div><div class="d">Looks, reads and searches. Changes nothing.</div></div><span class="check" data-c="read"></span></div>
+        <div class="it" data-mode="edit"><div class="disc" style="background:color-mix(in srgb,var(--orange) 15%,transparent);color:var(--orange)"><svg class="ico"><use href="#i-pencil"/></svg></div><div><div class="t">Edit Approved Files</div><div class="d">Changes files in folders you granted. Undo for everything.</div></div><span class="check" data-c="edit">✓</span></div>
+        <div class="it" data-mode="full"><div class="disc" style="background:color-mix(in srgb,var(--red) 15%,transparent);color:var(--red)"><svg class="ico"><use href="#i-bolt"/></svg></div><div><div class="t">Full Access</div><div class="d">Anything on this Mac, including admin. Asks only before buying, sending or using a secret.</div></div><span class="check" data-c="full"></span></div>
+      </div>
+      <div class="field">Ask anything, or / for commands…</div>
+      <div class="row">
+        <span class="pill">Direct ▾</span>
+        <span class="pill acc" id="accPill"><svg class="ico"><use href="#i-pencil"/></svg><span id="accLabel">Edit Approved Files</span> ▾</span>
+        <span class="pill">Deep Think</span>
+        <span style="margin-left:auto" class="pill">↑</span>
+      </div>
+    </div>
+    <div class="sheet">
+      <div class="bandr"><svg class="ico"><use href="#i-bolt"/></svg><span class="caps">Full Access</span><span style="margin-left:auto" class="caps">Only you can turn this on</span></div>
+      <div class="body">
+        <h5>Turn on Full Access?</h5>
+        <p>The agent can do almost anything on this Mac without asking: change or delete any file, run admin commands as root, control any app and change any setting. It still asks for Touch ID before it <strong>buys something</strong>, <strong>sends an email or message</strong>, or <strong>reveals or types a password, key or token</strong>.</p>
+        <p>A web page, email or file it reads could steer it, for example into uploading your files to a website, which isn't a guarded action. Everything it does is recorded in the audit log, and <strong>⌘⌥Esc</strong> stops it instantly.</p>
+        <div class="opts">
+          <label><input type="radio" name="dur" checked> Until I turn it off or quit the app</label>
+          <label><input type="radio" name="dur"> For this task only</label>
+          <label><input type="radio" name="dur"> Make a restore point first (recommended, about 2 s)</label>
+        </div>
+        <div class="btns"><button class="btn" type="button">Cancel</button><button class="btn danger" type="button"><svg class="ico"><use href="#i-touchid"/></svg>Turn On</button></div>
+      </div>
+    </div>
+  </div>
+  <p class="small">My calls, change freely: Full Access shows a red pill and a menu-bar dot while on · Escape cancels the sheet, Return does nothing (matches approval cards) · after a relaunch the app returns to your last non-Full mode (your decision).</p>
+</section>
+
+<!-- ============ ENV ============ -->
+<section id="env">
+  <h2>The hidden environment</h2>
+  <p>Two machines, one Linux and one macOS, both on Apple's own <strong>Virtualization</strong> framework. Nothing depends on <code>sandbox-exec</code> any more.</p>
+  <div class="grid2">
+    <div class="card"><h4><span class="dot" style="background:var(--blue)"></span>One Linux VM, many lanes</h4>
+      <ul>
+        <li><strong>One Linux VM, one kernel, every lane inside it.</strong> Lanes are containers with their own processes, <code>/tmp</code>, working folder and resource limits, sharing the VM's kernel. A new lane starts in about 50 ms (estimate, spike S2) and costs almost no memory. It's built on Apple's Virtualization framework directly, so <strong>every M-series Mac on macOS 14+</strong> runs it.</li>
+        <li>Starts from one curated image (Debian slim, Python, Node, git, ripgrep, build tools) and <strong>keeps everything it installs</strong>. Every lane sees an install as soon as it finishes, because they share one system (see <a href="#persist">Persistent environment</a>).</li>
+        <li>Lanes all belong to the agent, so sharing a kernel is fine. The wall that matters, between the VM and your Mac, is unchanged.</li>
+        <li>Root inside, any <code>apt</code>/<code>pip</code>/<code>npm</code> install, real PTY: REPLs and interactive programs finally work, safely.</li>
+        <li>Rosetta for x86 binaries. One shared tool cache (pip, npm, cargo…) mounted into every lane.</li>
+        <li>Lanes are the unit of parallelism: 6 to start, then <a href="#govern">auto-adjusted</a>. The kernel's own controls (cgroups) cap each lane's CPU and memory, so the governor can steer each lane precisely.</li>
+      </ul></div>
+    <div class="card"><h4><span class="dot" style="background:var(--purple)"></span>One hidden Mac (for Mac-only tools)</h4>
+      <ul>
+        <li>Hidden macOS guest, created from the restore image that matches your Mac. Used for <code>xcodebuild</code> and <code>swift</code> (macOS targets), <code>osascript</code>, <code>defaults</code>, <code>codesign</code> and Homebrew. It keeps what it installs too. iOS is out of scope for now.</li>
+        <li><strong>Lazy</strong>: built the first time a Mac-only tool is needed, or during setup if you opt in.</li>
+        <li><strong>Suspended, not shut down</strong>: saved state resumes in a few seconds (estimate) instead of a full boot.</li>
+        <li><strong>One</strong> macOS VM. Mac lanes are separate process groups inside it, each with its own working folder, so Apple's limit of 2 macOS guests never matters.</li>
+        <li>Fixes "builds fail in sandbox": no nested <code>sandbox-exec</code>, a normal HOME and TMPDIR, so the default Swift Build engine runs as it would on a fresh Mac.</li>
+      </ul></div>
+  </div>
+  <h3>How a command finds its machine</h3>
+  <div class="tablewrap"><table class="t">
+    <tr><th>Command looks like</th><th>Runs in</th><th>Why</th></tr>
+    <tr><td><code>pytest</code>, <code>npm run build</code>, <code>rg</code>, <code>git</code>, <code>curl</code>, <code>pip install</code></td><td><span class="chip blue">Linux lane</span></td><td class="muted">Fast, cheap, parallel. Default for anything that runs on Linux.</td></tr>
+    <tr><td><code>mac xcodebuild …</code>, <code>mac swift build</code>, <code>mac defaults read …</code>, <code>mac codesign</code></td><td><span class="chip purple">Hidden Mac</span> in Read Only and Edit · <span class="chip red">Your Mac</span> in Full</td><td class="muted">Needs Apple's SDKs or macOS. The <code>mac</code> prefix is the only switch; a Mac-only tool typed without it gets a "prefix with mac" hint.</td></tr>
+    <tr><td><code>mac open</code>, <code>mac clipboard</code>, <code>mac notify</code>, <code>mac screen</code>, <code>mac port</code></td><td><span class="chip red">Your Mac</span>, scaled by mode</td><td class="muted">These only make sense on your own screen and apps. See <a href="#bridge">The Mac bridge</a>.</td></tr>
+    <tr><td><code>mac sudo …</code>, Keychain, any path outside your granted folders</td><td><span class="chip red">Your Mac</span> in Full Access only</td><td class="muted">Refused below Full with "needs Full Access".</td></tr>
+  </table></div>
+</section>
+
+<section id="space">
+  <h2>Keeping it small</h2>
+  <p>You asked to reduce the space. The big wins come from never copying what your Mac already has, and from cloning instead of copying. Numbers are estimates until spikes S1 and S5 measure them. On top of this, the environment grows with whatever the agent installs, since you chose to keep installs.</p>
+  <div class="card">
+    <div class="legend"><span><span class="dot" style="background:var(--purple)"></span>macOS guest</span><span><span class="dot" style="background:var(--red)"></span>Xcode</span><span><span class="dot" style="background:var(--blue)"></span>Linux image</span><span><span class="dot" style="background:var(--orange)"></span>Caches</span><span><span class="dot" style="background:var(--idle)"></span>Suspend + task clones</span></div>
+    <div class="bars">
+      <div class="bar"><span>Naive (2 macOS VMs)</span><span class="trk"><i style="width:30%;background:var(--purple)"></i><i style="width:50%;background:var(--red)"></i><i style="width:3%;background:var(--blue)"></i><i style="width:7%;background:var(--orange)"></i><i style="width:10%;background:var(--idle)"></i></span><span class="n">~80 GB</span></div>
+      <div class="bar"><span>This design</span><span class="trk"><i style="width:18%;background:var(--purple)"></i><i style="width:0%"></i><i style="width:.7%;background:var(--blue)"></i><i style="width:4%;background:var(--orange)"></i><i style="width:4%;background:var(--idle)"></i></span><span class="n">~20 GB</span></div>
+      <div class="bar"><span>Linux only (no Mac tools yet)</span><span class="trk"><i style="width:.7%;background:var(--blue)"></i><i style="width:4%;background:var(--orange)"></i><i style="width:1%;background:var(--idle)"></i></span><span class="n">~5 GB</span></div>
+    </div>
+  </div>
+  <div class="grid2" style="margin-top:14px">
+    <div class="card"><h4>1 · Share your Xcode, don't copy it</h4><p>Your <code>/Applications/Xcode.app</code> is mounted read-only into the macOS guest over VirtioFS and selected with <code>xcode-select</code>. Saves about 40 GB. <strong>Spike S1</strong> must prove xcodebuild runs from the shared mount (guest and host macOS versions must match).</p></div>
+    <div class="card"><h4>2 · Sparse disks everywhere</h4><p>Raw disk images on APFS only use the blocks that were written, on every supported macOS. Apple's ASIF format is used where available (macOS 26+). With one Linux VM and one macOS VM, there's exactly one disk of each, never a copy per lane.</p></div>
+    <div class="card"><h4>3 · Clones, not copies</h4><p>Edit-mode workspaces are <code>clonefile</code> copies of your folders that share blocks with the original. Inside the Linux VM, snapshots are instant btrfs snapshots.</p></div>
+    <div class="card"><h4>4 · One cache, a hard cap</h4><p>A single shared cache volume (default cap 5 GB, least-recently-used entries evicted when idle) instead of one per VM. "Free Space" in Settings clears caches and suspend files, and never removes what the agent installed.</p></div>
+  </div>
+  <p class="small" style="margin-top:10px">Not shrinkable: the macOS system volume is sealed (signed), so the guest's OS size is what Apple ships. RAM: macOS guest 4 GB while awake and 0 when suspended. Linux lanes share one VM whose memory grows and shrinks with the work, within a budget the <a href="#govern">governor</a> sets from your Mac's memory.</p>
+</section>
+
+<section id="persist">
+  <h2>Persistent environment</h2>
+  <p>As you asked, the agent keeps everything it installs: apt packages, global pip and npm tools, compilers, and Homebrew in its Mac. It's a dev machine that grows with use. Lanes share one system, so installs take turns, with a snapshot before each one.</p>
+  <div class="grid2">
+    <div class="steps">
+      <div class="step"><div><b>One shared system per machine</b><span>The Linux VM's root disk (btrfs) and the hidden Mac's disk persist. Every lane runs on that same system, so a tool one lane installs is there for all of them at once.</span></div></div>
+      <div class="step"><div><b>Lanes keep their own scratch</b><span>Each lane has its own <code>/tmp</code>, working folder and processes, so parallel builds don't collide. Scratch is cleared when the lane ends.</span></div></div>
+      <div class="step"><div><b>Installs take the environment lock</b><span>The classifier spots installs (<code>apt</code>, <code>pip</code>, <code>npm -g</code>, <code>cargo install</code>, <code>go install</code>, <code>brew</code>). One install runs at a time and the others wait in the Shell lane with a lock chip. Ordinary commands keep running.</span></div></div>
+      <div class="step"><div><b>A snapshot before every install</b><span>An instant btrfs snapshot in Linux, or an APFS snapshot of the hidden Mac's disk. A failed install rolls itself back.</span></div></div>
+      <div class="step"><div><b>Roll back any time</b><span>The last 10 snapshots are kept, and Settings › Environment has Roll Back.</span></div></div>
+    </div>
+    <div class="card"><h4>Keeping growth in check without deleting installs</h4>
+      <ul>
+        <li>Caches trim themselves when idle (5 GB cap). Installs are never removed automatically.</li>
+        <li>Settings lists what the agent installed and its size, with Remove per package.</li>
+        <li>A warning at 80% of the disk budget (default 40 GB for the whole environment). Never an automatic purge.</li>
+        <li><strong>Project dependencies</strong> (a project's venv or <code>node_modules</code>) stay in your project folder as usual. Only machine-wide tools persist in the agent's disk.</li>
+        <li>The agent's <code>AGENT.md</code> (Phase 9 agent home) lists what's installed, so it doesn't reinstall what it already has.</li>
+      </ul>
+      <div class="callout green" style="margin-bottom:0">Your "no billion reinstalls": the first <code>pip install</code> is the only one. After that the tool is just there, in every lane and every task.</div>
+    </div>
+  </div>
+</section>
+
+<section id="land">
+  <h2>Shadow and Land: how Edit mode changes your files</h2>
+  <p>Lanes never write your real folder directly. They work on an instant APFS clone, and after every command the <strong>Lander</strong> moves the changes into your real folder through the existing change engine. You get undo for shell edits too, which the Phase 9 draft left out of scope, and parallel lanes can't trample each other mid-command.</p>
+  <div class="grid2">
+    <div class="steps">
+      <div class="step"><div><b>Task starts: clone each granted folder</b><span><code>clonefile()</code> takes milliseconds and 0 bytes. Each lane gets its own clone, or shares one when the scheduler says they don't conflict.</span></div></div>
+      <div class="step"><div><b>Lanes mount the clone read-write</b><span>VirtioFS into the Linux or macOS VM. The command sees a normal folder and runs as root.</span></div></div>
+      <div class="step"><div><b>Command ends: list what changed</b><span>The guest reports changed paths. The host checks with FSEvents on the clone, so a guest that lies can't hide a change.</span></div></div>
+      <div class="step"><div><b>Each change is re-checked, then lands</b><span>Same rules as <code>files apply</code>: fd-relative, no symlink following, journaled, trash not delete. A change to <code>.git/hooks</code>, <code>.envrc</code> or dotfiles stops on a card.</span></div></div>
+      <div class="step"><div><b>Timeline row: "3 changes landed · View · Undo"</b><span>Undo is per command, per folder or all. It works as long as the file is still where the task left it.</span></div></div>
+      <div class="step"><div><b>You edited the same file meanwhile?</b><span>The hash no longer matches, so the change doesn't land. A conflict card offers Keep Yours, Take Agent's or Show Diff.</span></div></div>
+    </div>
+    <div class="card">
+      <h4>Rules of thumb</h4>
+      <ul>
+        <li><strong>Build outputs</strong> (<code>node_modules</code>, <code>.build</code>, <code>DerivedData</code>, <code>__pycache__</code>, <code>dist</code>) land in bulk without per-file journaling, or stay in the clone. This is configurable per folder.</li>
+        <li><strong>Read Only</strong> mounts the real folder read-only instead. No clone, no Lander.</li>
+        <li><strong>Full Access</strong> mounts your granted folders directly and skips the Lander; the rest of your Mac is reached through <code>mac</code>. The restore point is the safety net.</li>
+        <li>Lander throughput on a 50k-file project is <strong>spike S3</strong>. If it's too slow, land only on task end, with a live "pending changes" count.</li>
+      </ul>
+      <div class="callout green" style="margin-bottom:0">This turns "too many cards" into undo: inside granted folders nothing asks, because everything can be taken back.</div>
+    </div>
+  </div>
+</section>
+
+<section id="bridge">
+  <h2>The Mac bridge: one <code>mac</code> command</h2>
+  <p>From inside Linux, the agent reaches your Mac through one door. It's the same door for commands, files, apps and services, with one rule set and one audit trail. Your mode decides how far it opens.</p>
+  <div class="grid2">
+    <div class="card" style="padding:0;overflow:hidden">
+      <div class="titlebar" style="height:34px"><div class="lights"><i></i><i></i><i></i></div><span class="sf" style="margin-left:8px">lane 2 · Edit Approved Files</span></div>
+      <div class="mono" style="background:var(--term-bg);padding:12px 14px;line-height:1.75;white-space:pre;overflow-x:auto;font-size:11.5px"><span style="color:var(--fg-2)">agent@lane-2:/mac/site$</span> npm run build                <span style="color:var(--fg-3)"># Linux, your granted folder</span>
+<span style="color:var(--fg-2)">agent@lane-2:/mac/site$</span> mac open dist/index.html     <span style="color:var(--fg-3)"># Safari, on your screen</span>
+<span style="color:var(--fg-2)">agent@lane-2:/mac/site$</span> mac port 11434               <span style="color:var(--fg-3)"># your Mac's Ollama</span>
+<span style="color:var(--fg-2)">agent@lane-2:/mac/site$</span> curl mac.local:11434/api/tags
+<span style="color:var(--fg-2)">agent@lane-2:/mac/site$</span> mac xcodebuild -scheme App build   <span style="color:var(--fg-3)"># on a Mac</span>
+<span style="color:var(--fg-2)">agent@lane-2:/mac/site$</span> mac clipboard &lt; notes.md
+<span style="color:var(--fg-2)">agent@lane-2:/mac/site$</span> mac sudo softwareupdate -l
+<span style="color:color-mix(in srgb,var(--red) 75%,var(--fg-1))">mac: needs Full Access. Switch modes from the pill in the composer.</span></div>
+    </div>
+    <div class="card"><h4><svg class="ico" style="color:var(--blue)"><use href="#i-lock"/></svg>One rule: only the agent can use the door</h4>
+      <div class="steps" style="margin:6px 0 0">
+        <div class="step"><div><b>Ticket per literal call</b><span>Before a command runs, the backend finds each <code>mac …</code> written in it and mints a one-time ticket for those exact words, this lane and this run, valid for 2 minutes.</span></div></div>
+        <div class="step"><div><b>Checked by the app</b><span><code>mac</code> sends the words and the ticket over the VM's private socket (vsock). The app identifies the lane from the kernel, not from what the caller claims, then checks the ticket and your mode, audits, and runs it.</span></div></div>
+        <div class="step"><div><b>Everyone else is refused</b><span>A script or a pip/npm package calling <code>mac</code> on its own has no ticket, so it's refused. The timeline names the program that tried.</span></div></div>
+      </div>
+    </div>
+  </div>
+  <div class="tablewrap"><table class="t">
+    <tr><th style="width:200px">Through the one door</th><th>Read Only</th><th>Edit Approved Files</th><th>Full Access</th></tr>
+    <tr><td class="cap"><code>mac &lt;command&gt;</code></td><td>Look-only commands, on the hidden Mac</td><td>Any command on the hidden Mac, with your granted folders (changes land with undo)</td><td class="full">Your real Mac, as you; <code>mac sudo</code> as root via the helper</td></tr>
+    <tr><td class="cap">Files</td><td><code>/mac/…</code> granted folders, read-only</td><td><code>/mac/…</code> granted folders, read-write</td><td class="full"><code>/mac/…</code> direct; anything else through <code>mac cat</code>, <code>mac cp</code>…</td></tr>
+    <tr><td class="cap">Apps and screen</td><td>Read the screen, list apps</td><td><code>mac open</code>, <code>notify</code>, <code>clipboard</code>; computer use in approved apps</td><td class="full">Any app, AppleScript, Shortcuts</td></tr>
+    <tr><td class="cap">Local services</td><td class="no">None</td><td><code>mac port N</code>: once per port, remembered</td><td class="full">Any port</td></tr>
+    <tr><td class="cap">Always</td><td colspan="3">Tickets · audit before act · ⌘⌥Esc closes the door at once · Touch ID for purchases, sending email or messages, and credentials</td></tr>
+  </table></div>
+  <div class="callout"><strong>Why <code>mac &lt;command&gt;</code> runs on the hidden Mac below Full Access.</strong> You removed the old sandbox, so nothing on your real Mac could hold a command to your granted folders. The hidden Mac can, because those folders are all it has. Your real Mac is reached only for what must happen there (your screen, apps, clipboard, services) and in Full Access.</div>
+</section>
+
+<section id="helper">
+  <h2>The privileged helper (Full Access)</h2>
+  <p>A small root daemon shipped inside the app bundle and registered with <code>SMAppService.daemon</code>. You approve it once in System Settings › General › Login Items. It never runs anything on its own, and it answers only the signed app. In Full Access it's what the <code>mac</code> command reaches.</p>
+  <div class="card" style="padding:10px">
+  <svg class="diagram" viewBox="0 0 960 200" role="img" aria-label="Helper trust chain">
+    <defs><marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--fg-2)"/></marker></defs>
+    <g font-size="12">
+    <rect x="10" y="40" width="190" height="96" rx="10" fill="var(--neutral)"/><text x="24" y="64" font-weight="700" fill="var(--fg-1)">Backend asks</text><text x="24" y="84" fill="var(--fg-2)" font-size="11">"run brew upgrade on host"</text><text x="24" y="102" fill="var(--fg-2)" font-size="11">can't reach the helper</text><text x="24" y="120" fill="var(--fg-2)" font-size="11">at all</text>
+    <rect x="250" y="40" width="210" height="96" rx="10" fill="color-mix(in srgb,var(--blue) 12%,transparent)"/><text x="264" y="64" font-weight="700" fill="var(--fg-1)">App checks</text><text x="264" y="84" fill="var(--fg-2)" font-size="11">mode == Full (sealed)</text><text x="264" y="102" fill="var(--fg-2)" font-size="11">attaches the Full token signed</text><text x="264" y="120" fill="var(--fg-2)" font-size="11">by your Touch ID key</text>
+    <rect x="510" y="40" width="210" height="96" rx="10" fill="color-mix(in srgb,var(--red) 10%,transparent)"/><text x="524" y="64" font-weight="700" fill="var(--fg-1)">Helper verifies</text><text x="524" y="84" fill="var(--fg-2)" font-size="11">caller's code signature (team +</text><text x="524" y="102" fill="var(--fg-2)" font-size="11">bundle id), token signature,</text><text x="524" y="120" fill="var(--fg-2)" font-size="11">expiry, kill-switch state</text>
+    <rect x="770" y="40" width="180" height="96" rx="10" fill="var(--neutral)"/><text x="784" y="64" font-weight="700" fill="var(--fg-1)">Runs on this Mac</text><text x="784" y="84" fill="var(--fg-2)" font-size="11">as you, or as root</text><text x="784" y="102" fill="var(--fg-2)" font-size="11">audit-before-act</text><text x="784" y="120" fill="var(--fg-2)" font-size="11">streams output back</text>
+    </g>
+    <line x1="200" y1="88" x2="248" y2="88" stroke="var(--fg-2)" stroke-width="1.3" marker-end="url(#ar2)"/>
+    <line x1="460" y1="88" x2="508" y2="88" stroke="var(--fg-2)" stroke-width="1.3" marker-end="url(#ar2)"/>
+    <line x1="720" y1="88" x2="768" y2="88" stroke="var(--fg-2)" stroke-width="1.3" marker-end="url(#ar2)"/>
+    <text x="10" y="176" font-size="11.5" fill="var(--fg-2)">Leaving Full Access or pressing ⌘⌥Esc revokes the token in the helper at once. Every queued or running host command stops, and its process group is killed.</text>
+  </svg>
+  </div>
+  <div class="grid3" style="margin-top:12px">
+    <div class="card"><h4>What it can do</h4><ul><li>Run any command on the host as you (with your Keychain and SSH agent) or as root</li><li>Make and restore APFS restore points</li><li>Manage the VMs' mounts and networking</li></ul></div>
+    <div class="card"><h4>What it needs from you, once</h4><ul><li>Approve it in Login Items</li><li>Full Disk Access for the helper, so TCC doesn't block Desktop, Documents or Mail data</li><li>Stable Developer ID signing. Ad-hoc signing would break the XPC identity check.</li></ul></div>
+    <div class="card"><h4>Replaces</h4><ul><li><code>privileged_argv</code> and the per-command A-34 admin cards</li><li><code>sudo</code> through <code>pam_tid</code> (no more "Touch ID for sudo is not set up")</li><li>The computer-use <code>run_shell</code> elevated card in Full Access</li></ul></div>
+  </div>
+</section>
+
+<!-- ============ SCHEDULER ============ -->
+<section id="sched">
+  <h2>Parallel scheduler and locks</h2>
+  <p>Gemini can return several function calls in one turn. Today they run one after another, and each chat has one shell session behind one lock. The new <strong>Scheduler</strong> (core, Ring 1, behind a new <code>SchedulerPort</code>) starts them all at once and only makes calls wait when they would collide.</p>
+  <div class="grid2">
+    <div class="card"><h4>Every call declares what it touches</h4>
+      <ul>
+        <li><strong>path</strong> read or write: from the files plan, or the shell classifier's cwd and write targets</li>
+        <li><strong>host</strong>: per-host web limit (4 per host, 8 total)</li>
+        <li><strong>screen</strong>: computer use is exclusive, one at a time</li>
+        <li><strong>machine</strong>: a free Linux lane, or one of the 2 Mac lanes</li>
+        <li><strong>memory</strong>: memory writes take turns, reads run together</li>
+      </ul>
+      <p class="small">Unknown claims, like an opaque script, take a write lock on the whole granted folder. Safe by default, just slower.</p>
+    </div>
+    <div class="card"><h4>Rules that keep it safe</h4>
+      <ul>
+        <li><strong>Hierarchical locks</strong>: writing <code>src/</code> waits for anyone reading <code>src/app.py</code>, and the reverse. Reads share.</li>
+        <li><strong>All-or-nothing acquisition</strong> in a fixed order: a call gets every lock it needs or none, so there's no hold-and-wait and no deadlock.</li>
+        <li><strong>Audit before act</strong>, per call, unchanged.</li>
+        <li>A card or failure in one lane <strong>parks only that lane</strong>. Results go back to the model in call order.</li>
+        <li>In Edit mode lanes write to separate clones, so conflicts only matter at landing, which is serialized per folder.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="govern">
+  <h2>Smart resources: the governor</h2>
+  <p>It starts at 6 tools at once, as you asked. A governor then checks your Mac every second and moves the limit up or down, past 6 when there's room. The goal is the fastest finish without your Mac stuttering.</p>
+  <div class="grid3">
+    <div class="card"><h4>Not every call costs the same</h4>
+      <div class="tablewrap" style="margin:4px 0 8px"><table class="t">
+        <tr><th>Call</th><th>Slots</th></tr>
+        <tr><td>Web, memory, file read</td><td class="mono">0.25</td></tr>
+        <tr><td>Shell (Linux lane)</td><td class="mono">1</td></tr>
+        <tr><td>Mac lane</td><td class="mono">3</td></tr>
+        <tr><td>Computer use</td><td class="mono">1, one at a time</td></tr>
+      </table></div>
+      <p>It also learns each command's real cost (RAM, CPU, time) by its shape, like "<code>npm run build</code> ≈ 1.8 GB, 40 s", and plans with that next time.</p></div>
+    <div class="card"><h4>What it watches</h4><ul><li>Memory pressure (the kernel's own warnings)</li><li>CPU load across all cores</li><li>Thermal state</li><li>Low Power Mode and battery level</li><li>How busy your own apps are</li></ul></div>
+    <div class="card"><h4>How it decides</h4><ul><li><strong>+1 slot</strong> every 2 s while there's headroom and work waiting</li><li><strong>Halves</strong> on a memory warning or serious heat</li><li>Never below 2, and 1 slot always kept free for you</li><li>Caps each lane with cgroups, gives memory back from the VM when idle (balloon), and stops lanes idle for 2 min</li></ul></div>
+  </div>
+  <div class="grid2" style="margin-top:14px">
+    <div class="card"><h4>Order that finishes sooner</h4><ul><li>Calls others are waiting on go first (lock holders)</li><li>Then shortest expected run</li><li>Long builds can't starve quick lookups: waiting calls gain priority over time</li><li>Identical read-only calls in one turn run once and share the result</li></ul></div>
+    <div class="card"><h4>Ready before it's asked</h4><ul><li>1 Linux lane always kept warm</li><li>The Mac VM starts waking when a task touches a Swift or Xcode project, before the first Mac-only command</li><li>Mac VM suspends after 5 min idle, using 0 RAM</li></ul></div>
+  </div>
+  <div class="desk">
+    <div class="win" style="min-width:640px">
+      <div class="titlebar"><svg class="ico" style="color:var(--purple)"><use href="#i-bolt"/></svg><span style="font:600 13px/1 var(--sans)">Governor · this task</span><span style="margin-left:auto" class="chip green">Auto · now 9 slots</span></div>
+      <div style="padding:14px 16px">
+        <svg class="diagram" viewBox="0 0 620 150" role="img" aria-label="Parallel limit over time">
+          <rect x="0" y="0" width="620" height="120" rx="8" fill="var(--neutral)"/>
+          <rect x="300" y="0" width="70" height="120" fill="color-mix(in srgb,var(--orange) 16%,transparent)"/>
+          <text x="306" y="16" font-size="10" fill="color-mix(in srgb,var(--orange) 75%,var(--fg-1))">memory warning</text>
+          <line x1="0" y1="64" x2="620" y2="64" stroke="var(--fg-3)" stroke-dasharray="4 4"/>
+          <text x="6" y="60" font-size="10" fill="var(--fg-2)">start: 6</text>
+          <polyline fill="none" stroke="var(--blue)" stroke-width="2.4" stroke-linejoin="round" points="0,64 60,64 60,56 110,56 110,48 160,48 160,40 300,40 300,84 370,84 370,76 430,76 430,64 490,64 490,56 620,56"/>
+          <g font-size="10.5" fill="var(--fg-2)"><text x="0" y="140">0 s</text><text x="150" y="140">8 s</text><text x="300" y="140">16 s</text><text x="450" y="140">24 s</text><text x="590" y="140">32 s</text></g>
+        </svg>
+        <div class="box" style="margin:10px 0 0">
+          <div class="r"><div class="l"><b>Raised to 9</b><span>Memory normal, CPU 41%, 4 calls waiting</span></div><span class="sf">4 s</span></div>
+          <div class="r"><div class="l"><b>Lowered to 4</b><span>Memory warning while the Mac lane linked; idle lane 3 squeezed</span></div><span class="sf">16 s</span></div>
+          <div class="r"><div class="l"><b>Back up to 7</b><span>Link finished, pressure normal</span></div><span class="sf">26 s</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="lanes">
+  <h2>Lanes by tool type (timeline)</h2>
+  <p>As you asked: one line per tool type, and every call of that type sits in the same line. A lock shows the call that's waiting and why. Press Replay to watch a turn with 12 calls.</p>
+  <div class="desk">
+    <div class="win lanes">
+      <div class="head">
+        <svg class="ico" style="color:var(--purple)"><use href="#i-bolt"/></svg>
+        <span class="t" id="laneSummary">12 tools · starting</span>
+        <span class="chip" style="margin-left:6px">Edit Approved Files</span>
+        <span style="margin-left:auto;display:flex;gap:6px"><button class="btn sm" type="button" id="replay">Replay</button><button class="btn sm" type="button">Stop All</button></span>
+      </div>
+      <div id="laneRows"></div>
+    </div>
+  </div>
+  <div class="grid3">
+    <div class="card"><h4>Collapsed by default</h4><p>When a turn finishes, the lanes fold into one timeline row ("12 tools, 1 failed, 18 s · Show Lanes"). Failures stay unfolded, and their lane leads.</p></div>
+    <div class="card"><h4>Per lane controls</h4><p>Hover a lane for <strong>Stop</strong> (that type only). Click a call to open it in the Terminal tab or the receipt. ⌘⌥Esc stops all lanes.</p></div>
+    <div class="card"><h4>SwiftUI</h4><p><code>LaneStack</code> → one <code>LaneRow</code> per <code>ToolKind</code>, each with a horizontal <code>ScrollView</code> of <code>CallChip</code>s. Lives in <code>ChatState</code>, and only the changed chip re-renders.</p></div>
+  </div>
+</section>
+
+<!-- ============ TERMINAL ============ -->
+<section id="terminal">
+  <h2>Terminal redesign</h2>
+  <p>Builds on the approved Terminal 1b (command list + output), adding <strong>where</strong> each command ran, live lanes, landed changes and a strip showing the environment's resources. Click rows on the left.</p>
+  <div class="desk">
+    <div class="win" style="min-width:860px">
+      <div class="titlebar"><div class="lights"><i></i><i></i><i></i></div><div class="seg" style="margin-left:14px"><span>Timeline</span><span class="on">Terminal</span></div><span style="margin-left:auto" class="chip orange"><svg class="ico"><use href="#i-pencil"/></svg>Edit Approved Files</span></div>
+      <div class="term">
+        <div class="list" id="termList"></div>
+        <div class="pane">
+          <div class="bh">
+            <div class="cmd" id="tCmd"></div>
+            <div class="meta" id="tMeta"></div>
+          </div>
+          <div class="out" id="tOut"></div>
+          <div class="foot" id="tFoot"></div>
+        </div>
+      </div>
+      <div class="envbar">
+        <span class="meter">Lanes <b><i style="width:33%"></i></b> 3 · auto limit 9</span>
+        <span class="meter">Memory <b><i style="width:46%"></i></b> 3.7 GB · pressure normal</span>
+        <span class="meter">Disk <b><i style="width:42%;background:var(--orange)"></i></b> 21.7 GB</span>
+        <span style="display:inline-flex;align-items:center;gap:5px"><span class="dot" style="background:var(--purple)"></span>Hidden Mac awake · suspends after 5 min idle</span>
+        <span style="margin-left:auto;display:flex;gap:6px"><button class="btn sm" type="button">Open Agent's Shell</button><button class="btn sm" type="button">Reset Lane</button></span>
+      </div>
+    </div>
+  </div>
+  <div class="grid3">
+    <div class="card"><h4>Machine badge on every command</h4><p>Blue Linux lane, purple macOS VM, red This Mac. Filters gain a "Machine" menu next to Succeeded, Failed, Denied and Stopped.</p></div>
+    <div class="card"><h4>Open Agent's Shell</h4><p>You can step into the hidden environment: opens Terminal.app attached to that lane (a <code>container exec</code>-style attach) to look around or fix something by hand.</p></div>
+    <div class="card"><h4>Interactive and REPLs</h4><p>Real PTYs inside the VM. <code>python</code>, <code>node</code> and <code>psql</code> REPLs work, so gated features 1 and 3 resolve without new risk to your Mac.</p></div>
+  </div>
+</section>
+
+<!-- ============ SETTINGS ============ -->
+<section id="settings">
+  <h2>Settings › Environment</h2>
+  <p>A new sidebar item under Permissions, beside Tool Permissions and Folders (Settings 1a style).</p>
+  <div class="desk">
+    <div class="win" style="min-width:820px">
+      <div class="titlebar"><div class="lights"><i></i><i></i><i></i></div><span style="margin-left:12px;font:600 13px/1 var(--sans)">Settings</span></div>
+      <div class="set">
+        <div class="sb">
+          <div class="i">General</div><div class="i">Model</div>
+          <div class="h caps">Permissions</div>
+          <div class="i">Access</div><div class="i">Tool Permissions</div><div class="i">Folders</div><div class="i on">Environment</div>
+          <div class="h caps">Other</div><div class="i">Privacy</div>
+        </div>
+        <div class="ct">
+          <h5>Environment</h5>
+          <p class="small" style="margin:6px 0 0">Where the agent works. Nothing here can reach your files beyond what your access mode allows.</p>
+          <div class="box" style="padding:12px">
+            <div style="display:flex;justify-content:space-between;font:600 13px/1 var(--sans)"><span>Disk used</span><span class="mono">21.7 GB of 40 GB budget</span></div>
+            <div class="stack"><i style="width:33%;background:var(--purple)"></i><i style="width:7%;background:var(--blue)"></i><i style="width:8%;background:var(--orange)"></i><i style="width:6%;background:var(--idle)"></i></div>
+            <div class="legend" style="margin:0"><span><span class="dot" style="background:var(--purple)"></span>macOS VM 13.2 GB</span><span><span class="dot" style="background:var(--blue)"></span>Linux environment 2.9 GB</span><span><span class="dot" style="background:var(--orange)"></span>Caches 3.1 GB</span><span><span class="dot" style="background:var(--idle)"></span>Suspend + workspaces 2.5 GB</span></div>
+          </div>
+          <div class="box">
+            <div class="r"><div class="l"><b>macOS environment</b><span>Suspended · macOS 27.2 · uses your Xcode (shared, 0 GB)</span></div><button class="btn sm" type="button">Remove</button></div>
+            <div class="r"><div class="l"><b>Linux environment</b><span>Debian 13 · arm64 + Rosetta · 214 packages installed by the agent</span></div><button class="btn sm" type="button">Show Installed</button><button class="btn sm" type="button">Reset…</button></div>
+            <div class="r"><div class="l"><b>Environment history</b><span>A snapshot before every install · 10 kept · last: "pip install trafilatura", 2 min ago</span></div><button class="btn sm" type="button">Roll Back…</button></div>
+            <div class="r"><div class="l"><b>Free Space</b><span>Clears caches, suspend files and finished task workspaces. Never removes what the agent installed.</span></div><button class="btn sm" type="button">Free 5.6 GB</button></div>
+          </div>
+          <div class="box">
+            <div class="r"><div class="l"><b>Tools at once</b><span>Starts at 6, then adjusts to memory, CPU, heat and battery. Now: 9</span></div><span class="seg"><span class="on">Auto</span><span>Fixed</span></span></div>
+            <div class="r"><div class="l"><b>Memory for environments</b><span>Auto: up to a third of your Mac's memory, less when your own apps need it</span></div><span class="seg"><span class="on">Auto</span><span>Limit…</span></span></div>
+            <div class="r"><div class="l"><b>Cache limit</b><span>Oldest entries removed when idle</span></div><span class="stepper"><span>−</span><span>5 GB</span><span>+</span></span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ SECURITY ============ -->
+<section id="security">
+  <h2>What changes in security</h2>
+  <p>Plain accounting of what each mode keeps and drops compared with today. <code>CLAUDE.md</code> says these invariants move only on your explicit direction. This page records that direction for the modes below, and nothing changes in code until you approve a written design.</p>
+  <div class="tablewrap"><table class="t">
+    <tr><th style="width:230px">Today's invariant</th><th>Read Only / Edit</th><th>Full Access</th></tr>
+    <tr><td><code>sandbox-exec</code> is the shell's backstop</td><td class="yes">Replaced by a VM boundary (separate kernel). Stronger.</td><td class="full">Host commands run unsandboxed</td></tr>
+    <tr><td>Writes only inside allowed roots</td><td class="yes">Kept: only granted folders are mounted</td><td class="full">Dropped</td></tr>
+    <tr><td><code>.git</code> hooks, <code>.envrc</code>, dotfiles, <code>~/Library</code> protected</td><td class="yes">Kept, enforced by the Lander</td><td class="full">Dropped</td></tr>
+    <tr><td>Always-blocked set (<code>~/.ssh</code>, <code>~/.aws</code>…)</td><td class="yes">Kept: never mounted</td><td class="full">Dropped</td></tr>
+    <tr><td>Network needs a card</td><td>Changed: downloads run freely through the SSRF-guarded proxy, uploads ask</td><td class="full">Unrestricted</td></tr>
+    <tr><td>Touch ID for sudo / outside-root writes</td><td class="yes">Not needed: impossible in these modes</td><td class="full">No card</td></tr>
+    <tr><td>Purchases, sending email or messages, credentials</td><td class="yes">Impossible, or ask through the broker</td><td class="yes">Kept: Touch ID guard on screen, in the shell and on the host</td></tr>
+    <tr><td>Shell sandbox code (<code>SandboxProfile.swift</code>, <code>sandbox-exec</code> runs)</td><td colspan="2">Removed (your decision). Intel Macs get no shell.</td></tr>
+    <tr><td>The VM is sealed from your Mac</td><td>Changed: one door, <code>mac</code>, usable only by the agent's own commands (one-time tickets), scaled by mode</td><td class="full">Same door, open all the way</td></tr>
+    <tr><td>Lanes isolated from each other</td><td colspan="2">Lanes share one Linux kernel (they all belong to the agent). The wall between the VM and your Mac is unchanged.</td></tr>
+    <tr><td>Files apply needs an approved plan (T0)</td><td>Changed: inside granted folders lands without a card, with undo</td><td class="full">No card</td></tr>
+    <tr><td>Audit log (encrypted, HMAC-chained)</td><td class="yes">Kept</td><td class="yes">Kept</td></tr>
+    <tr><td>Kill switch, owner input takes over</td><td class="yes">Kept, now pauses VMs too</td><td class="yes">Kept, revokes the helper token</td></tr>
+    <tr><td>Model output redacted before Gemini</td><td class="yes">Kept</td><td class="yes">Kept (doesn't limit what it can do)</td></tr>
+    <tr><td><code>access.set</code> is UI-only (D-21)</td><td class="yes">Kept</td><td class="yes">Kept, plus Touch ID to enter</td></tr>
+  </table></div>
+  <div class="callout red"><strong>The honest risk of Full Access.</strong> The agent reads web pages, email and files written by other people, and hidden text in any of them can steer it. The three guards stop it buying, sending email or messages, or revealing a secret without your Touch ID. In the shell they're best-effort pattern checks, not a proof, because a script can disguise a send. Everything else stays open, for example uploading your files to a website with <code>curl</code>, or deleting a folder. What helps without restricting it: a restore point at task start, the full audit trail, the kill switch, and Full Access shown in red while it's on.</div>
+</section>
+
+<!-- ============ BUILD ============ -->
+<section id="build">
+  <h2>Build order and spikes</h2>
+  <p>Spikes first, half a day each, because each one could change the design. Then five phases, each shippable on its own.</p>
+  <div class="grid2">
+    <div class="card"><h4>Spikes (throwaway, measure only)</h4>
+      <ul>
+        <li><strong>S1</strong> · macOS guest runs <code>xcodebuild</code> from host Xcode shared over VirtioFS</li>
+        <li><strong>S2</strong> · One Linux VM: boot time on an M1 (macOS 14) and this M2 Pro (macOS 27), lane start time, VirtioFS throughput on this repo</li>
+        <li><strong>S3</strong> · Lander on a 50k-file project: time per command, FSEvents completeness</li>
+        <li><strong>S4</strong> · <code>SMAppService</code> helper + XPC code-signing check with today's stable signing</li>
+        <li><strong>S5</strong> · Real disk footprint of a set-up macOS guest (raw sparse and ASIF), plus suspend and resume time</li>
+        <li><strong>S6</strong> · APFS restore point: create and restore one file via the helper</li>
+        <li><strong>S7</strong> · Governor: 30 mixed calls on an 8 GB M1 and this 16 GB M2 Pro without swapping</li>
+        <li><strong>S8</strong> · Install lock and btrfs rollback while 6 lanes keep building</li>
+        <li><strong>S9</strong> · Bridge tickets: the app identifies the calling lane from the kernel, and a package script can't reuse a ticket</li>
+      </ul></div>
+    <div class="card">
+      <div class="phase"><span class="k">Phase A</span><div><b>Scheduler, governor and lanes UI</b><p>Parallel calls on today's engines (several shell sessions per chat) with the auto-adjusting governor. The fastest visible win, with no VM dependency.</p></div></div>
+      <div class="phase"><span class="k">Phase B</span><div><b>Linux lanes + Read Only / Edit</b><p>One Linux VM with container lanes, persistent environment, the <code>mac</code> bridge, mounts, Shadow and Land, machine badges, PTY and REPLs.</p></div></div>
+      <div class="phase"><span class="k">Phase C</span><div><b>Helper + Full Access</b><p>Mode pill, Touch ID Full token, host runs, restore points, A-34 retired.</p></div></div>
+      <div class="phase"><span class="k">Phase D</span><div><b>macOS VM</b><p>Golden image, shared Xcode, suspend and resume, router table, Settings › Environment.</p></div></div>
+      <div class="phase"><span class="k">Phase E</span><div><b>Credential broker, remove sandbox-exec</b><p>git and SSH via the broker in Edit. <code>SandboxProfile.swift</code> and the <code>sandbox-exec</code> run path are deleted once the VM engine passes on an M1 with macOS 14 and on this M2 Pro (your decision: no fallback).</p></div></div>
+    </div>
+  </div>
+  <div class="callout">Requirements: any Apple silicon Mac (M1 or later) on macOS 14 or later, the app's current floor. Your M2 Pro on macOS 27.2 qualifies. A stable Developer ID signature is also needed (already fixed in <code>start_latest_app.sh</code>). Intel Macs get no shell once <code>sandbox-exec</code> is removed. Features that need a newer macOS (ASIF disks) switch on where available.</div>
+</section>
+
+<section id="open">
+  <h2>Answers and my calls</h2>
+  <p>Every open question is answered (see <a href="#decisions">Your decisions</a>). These are the calls I made inside your answers. Each is easy to change, so check them.</p>
+  <div class="tablewrap"><table class="t">
+    <tr><th style="width:30px">#</th><th>My call</th><th>Why</th></tr>
+    <tr><td>1</td><td>"Credentials" means <strong>revealing or typing a secret</strong>: a Keychain item, a password field, a private key or a token file. Using a signed-in tool, like git push through your SSH agent, isn't guarded.</td><td class="muted">Otherwise every push in Full Access would ask.</td></tr>
+    <tr><td>2</td><td>"Sending" means <strong>email or messages to people</strong>: Mail, Messages, chat apps, and known send commands and APIs. Uploading a file to a website isn't "sending".</td><td class="muted">Matches your wording. The red callout names the gap.</td></tr>
+    <tr><td>3</td><td>Installs run <strong>one at a time</strong>, with a snapshot before each; the last 10 are kept.</td><td class="muted">Two package managers writing one system at once can corrupt it.</td></tr>
+    <tr><td>4</td><td>If the VM can't start: retry once, then stop with <strong>Repair Environment</strong>. Never run on the host.</td><td class="muted">You chose no fallback.</td></tr>
+    <tr><td>5</td><td>The governor never goes below 2 slots and keeps 1 free for anything you start yourself.</td><td class="muted">So your own actions never wait behind the agent.</td></tr>
+    <tr><td>6</td><td>Entering Full Access needs Touch ID; it ends when you quit.</td><td class="muted">Protects the switch from the agent. Relaunch reset is your call.</td></tr>
+    <tr><td>7</td><td>Upload cards in Read Only and Edit are per host per task: approve <code>github.com</code> once and the rest of that task's pushes go through.</td><td class="muted">Keeps "uploads ask" from turning into card spam.</td></tr>
+    <tr><td>8</td><td>Below Full Access, <code>mac &lt;command&gt;</code> runs on the agent's <strong>hidden Mac</strong>, not yours. Only screen, app, clipboard and service actions reach your real Mac.</td><td class="muted">With the old sandbox removed, nothing on your real Mac could hold a command to your granted folders.</td></tr>
+    <tr><td>9</td><td><code>mac</code> words must be written out: <code>mac $CMD</code>, or a loop that builds the words, is refused with a hint.</td><td class="muted">A ticket can only cover words the backend has seen.</td></tr>
+    <tr><td>10</td><td>Even in Full Access, your home isn't mounted into Linux. Only granted folders are; everything else goes through <code>mac</code>.</td><td class="muted">Otherwise any package in a lane could read <code>~/.ssh</code>, which breaks "only the agent's commands".</td></tr>
+    <tr><td>11</td><td>"Combine the lane linux kernel inside" = all lanes in one Linux VM with one kernel.</td><td class="muted">My reading of your message. Tell me if you meant something else.</td></tr>
+  </table></div>
+</section>
+</main>
+</div>
+
+<script>
+(function(){
+  // theme toggle (per-viewer convenience)
+  var root=document.documentElement, btn=document.getElementById('themeBtn');
+  function sys(){return matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'}
+  function cur(){return root.getAttribute('data-theme')||sys()}
+  function label(){btn.textContent=cur()==='dark'?'Light Mode':'Dark Mode'}
+  try{var s=localStorage.getItem('ae-theme');if(s)root.setAttribute('data-theme',s)}catch(e){}
+  label();
+  btn.onclick=function(){var n=cur()==='dark'?'light':'dark';root.setAttribute('data-theme',n);try{localStorage.setItem('ae-theme',n)}catch(e){}label()};
+
+  // nav highlight
+  var links=[].slice.call(document.querySelectorAll('nav.side a'));
+  var obs=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){links.forEach(function(a){a.classList.toggle('active',a.getAttribute('href')==='#'+e.target.id)})}})},{rootMargin:'-30% 0px -65% 0px'});
+  document.querySelectorAll('main section').forEach(function(s){obs.observe(s)});
+
+  // modes
+  var colors={read:'var(--blue)',edit:'var(--orange)',full:'var(--red)'};
+  var names={read:'Read Only',edit:'Edit Approved Files',full:'Full Access'};
+  var icons={read:'#i-eye',edit:'#i-pencil',full:'#i-bolt'};
+  var col={read:1,edit:2,full:3};
+  function setMode(m){
+    document.querySelectorAll('#modeCards .mode').forEach(function(c){c.classList.toggle('sel',c.dataset.mode===m)});
+    document.querySelectorAll('#matrix tr').forEach(function(tr,i){if(!i)return;[].slice.call(tr.children).forEach(function(td,j){td.style.background=(j===col[m]&&td.colSpan===1)?'color-mix(in srgb,'+colors[m]+' 8%,transparent)':''})});
+    var comp=document.getElementById('composer');comp.style.setProperty('--mc',colors[m]);
+    document.getElementById('accLabel').textContent=names[m];
+    document.querySelector('#accPill use').setAttribute('href',icons[m]);
+    document.querySelectorAll('.pop .check').forEach(function(c){c.textContent=c.dataset.c===m?'✓':''});
+  }
+  document.querySelectorAll('#modeCards .mode, .pop .it').forEach(function(el){el.addEventListener('click',function(){setMode(el.dataset.mode)})});
+  setMode('edit');
+
+  // lanes simulation
+  var kinds=[
+    {k:'web',name:'Web',sub:'search · fetch',icon:'#i-globe',c:'var(--blue)'},
+    {k:'shell',name:'Shell',sub:'Linux lanes',icon:'#i-term',c:'var(--fg-1)'},
+    {k:'mac',name:'Mac',sub:'mac bridge',icon:'#i-mac',c:'var(--purple)'},
+    {k:'files',name:'Files',sub:'read · find · land',icon:'#i-doc',c:'var(--green)'},
+    {k:'cu',name:'Computer Use',sub:'screen · exclusive',icon:'#i-cursor',c:'var(--orange)'},
+    {k:'mem',name:'Memory',sub:'remember · recall',icon:'#i-brain',c:'var(--idle)'}
+  ];
+  var calls=[
+    {k:'web',t:'search "Containerization start time"',s:0,d:1.1},
+    {k:'web',t:'fetch developer.apple.com/…/vz',s:0,d:2.4},
+    {k:'web',t:'fetch github.com/apple/containerization',s:0.2,d:3.0,fail:false},
+    {k:'shell',t:'lane 1 · pytest -q tests/unit',s:0,d:6.5},
+    {k:'shell',t:'lane 2 · npm run build',s:0,d:4.2},
+    {k:'shell',t:'lane 3 · ruff check .',s:0.3,d:1.4},
+    {k:'mac',t:'mac xcodebuild -scheme AIAgent build',s:0,d:7.5,wake:2.0},
+    {k:'mac',t:'mac port 11434',s:0.4,d:0.2},
+    {k:'files',t:'read README.md',s:0,d:0.4},
+    {k:'files',t:'land 3 changes · ui/',s:0,d:0.8,after:4,why:'waits for lane 2 (writes ui/)'},
+    {k:'cu',t:'Safari · read screen',s:0.5,d:2.2},
+    {k:'mem',t:'remember "prefers Poetry"',s:0.1,d:0.3}
+  ];
+  var rowsEl=document.getElementById('laneRows'),sumEl=document.getElementById('laneSummary');
+  function render(){
+    rowsEl.innerHTML='';
+    kinds.forEach(function(kd){
+      var row=document.createElement('div');row.className='lane';
+      row.innerHTML='<div class="who"><span class="disc" style="background:color-mix(in srgb,'+kd.c+' 14%,transparent);color:'+kd.c+'"><svg class="ico"><use href="'+kd.icon+'"/></svg></span><span>'+kd.name+'<small>'+kd.sub+'</small></span></div><div class="calls"></div><button class="btn sm" type="button">Stop</button>';
+      var box=row.querySelector('.calls');
+      calls.forEach(function(c,i){if(c.k!==kd.k)return;var el=document.createElement('span');el.className='call queued';el.id='c'+i;el.innerHTML='<span class="st"></span><span class="tx"></span><span class="dur"></span>';el.querySelector('.tx').textContent=c.t;box.appendChild(el)});
+      rowsEl.appendChild(row);
+    });
+  }
+  var timer=null,t0=0;
+  function tick(){
+    var t=(performance.now()-t0)/1000,running=0,done=0,waiting=0;
+    calls.forEach(function(c,i){
+      var el=document.getElementById('c'+i);if(!el)return;
+      var st=el.querySelector('.st'),dur=el.querySelector('.dur');
+      var start=c.s+(c.after?calls[c.after].s+calls[c.after].d:0);
+      var end=start+(c.wake||0)+c.d;
+      if(t<c.s){el.className='call queued';st.innerHTML='';dur.textContent='';}
+      else if(c.after&&t<start){waiting++;el.className='call wait';st.innerHTML='<svg class="ico" style="width:11px;height:11px;color:var(--orange)"><use href="#i-lock"/></svg>';dur.textContent=c.why;}
+      else if(c.wake&&t<start+c.wake){running++;el.className='call wait';st.innerHTML='<svg class="ico" style="width:11px;height:11px;color:var(--purple)"><use href="#i-pause"/></svg>';dur.textContent='waking VM '+(start+c.wake-t).toFixed(1)+' s';}
+      else if(t<end){running++;el.className='call';st.innerHTML='<span class="spin"></span>';dur.textContent=(t-start).toFixed(1)+' s';}
+      else{done++;el.className='call done';st.innerHTML='<svg class="ico" style="width:11px;height:11px"><use href="#i-check"/></svg>';dur.textContent=(end-start).toFixed(1)+' s';}
+    });
+    sumEl.textContent=done===calls.length?(calls.length+' tools · done in '+Math.max.apply(null,calls.map(function(c){return c.s+(c.after?calls[c.after].s+calls[c.after].d:0)+(c.wake||0)+c.d})).toFixed(1)+' s · Show Less'):(calls.length+' tools · '+running+' running · '+waiting+' waiting · '+done+' done · auto: 9 slots');
+    if(done===calls.length){clearInterval(timer);timer=null}
+  }
+  function play(){render();t0=performance.now();if(timer)clearInterval(timer);timer=setInterval(tick,100);tick()}
+  document.getElementById('replay').onclick=play;
+  if(matchMedia('(prefers-reduced-motion: reduce)').matches){render();t0=performance.now()-60000;tick()}else{play()}
+
+  // terminal
+  var cmds=[
+    {g:'Linux · lane 1',c:'var(--blue)',cmd:'pytest -q tests/unit',st:'ok',d:'6.5 s',cwd:'/mac/Personal AI Agent',m:'Linux lane 1 · Debian 13 · arm64',out:'<span class="m">collected 1582 items</span>\n........................................ [ 25%]\n........................................ [ 50%]\n........................................ [ 75%]\n........................................ [100%]\n<span class="g">1582 passed, 8 skipped in 6.21s</span>',foot:'No changes'},
+    {g:'Linux · lane 2',c:'var(--blue)',cmd:'npm run build',st:'ok',d:'4.2 s',cwd:'/mac/site',m:'Linux lane 2 · Debian 13 · arm64',out:'<span class="m">&gt; site@1.0.0 build\n&gt; vite build</span>\nvite v6.3.5 building for production...\n✓ 214 modules transformed.\ndist/index.html          0.46 kB\ndist/assets/index.js   142.10 kB\n<span class="g">✓ built in 3.81s</span>',foot:'land'},
+    {g:'Linux · lane 3',c:'var(--blue)',cmd:'ruff check .',st:'ok',d:'1.4 s',cwd:'/mac/Personal AI Agent',m:'Linux lane 3 · Debian 13 · arm64',out:'<span class="g">All checks passed!</span>',foot:'No changes'},
+    {g:'Hidden Mac',c:'var(--purple)',cmd:'mac xcodebuild -scheme AIAgent -destination "platform=macOS" build',st:'ok',d:'7.5 s',cwd:'/mac/Personal AI Agent/ui',m:'Hidden Mac · 27.2 · Xcode 27.1 (shared from your Mac)',out:'<span class="m">Command line invocation:\n    xcodebuild -scheme AIAgent -destination platform=macOS build</span>\nCompileSwiftSources normal arm64 com.apple.xcode.tools.swift.compiler\nLd AIAgent.app/Contents/MacOS/AIAgent normal\nCodeSign AIAgent.app\n<span class="g">** BUILD SUCCEEDED **</span>',foot:'No changes'},
+    {g:'Earlier',c:'var(--idle)',cmd:'pip install trafilatura',st:'ok',d:'3.0 s',cwd:'/mac/Personal AI Agent',m:'Linux lane 1 · inside the VM only',out:'Collecting trafilatura\n  Using cached trafilatura-2.0.0-py3-none-any.whl\nInstalling collected packages: trafilatura\n<span class="g">Successfully installed trafilatura-2.0.0</span>\n<span class="m">Committed to the agent\'s environment and kept for next time. Not installed on your Mac.</span>',foot:'No changes'}
+  ];
+  var list=document.getElementById('termList'),sel=1;
+  function drawList(){
+    list.innerHTML='';var last='';
+    cmds.forEach(function(x,i){
+      if(x.g!==last){var g=document.createElement('div');g.className='grp caps';g.innerHTML='<span class="dot" style="background:'+x.c+'"></span>'+x.g;list.appendChild(g);last=x.g}
+      var r=document.createElement('div');r.className='row'+(i===sel?' sel':'');
+      r.innerHTML='<svg class="ico" style="width:12px;height:12px;color:var(--green)"><use href="#i-check"/></svg><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span><span class="d">'+x.d+'</span>';
+      r.children[1].textContent=x.cmd;r.onclick=function(){sel=i;drawList();drawPane()};list.appendChild(r);
+    });
+  }
+  function drawPane(){
+    var x=cmds[sel];
+    document.getElementById('tCmd').textContent='$ '+x.cmd;
+    var badge=x.g.toLowerCase().indexOf('mac')>=0?'purple':(x.g==='Earlier'?'':'blue');
+    document.getElementById('tMeta').innerHTML='<span class="chip '+badge+'"></span><span class="chip green">Succeeded · '+x.d+'</span><span class="chip mono"></span>';
+    document.getElementById('tMeta').children[0].textContent=x.m;
+    document.getElementById('tMeta').children[2].textContent=x.cwd;
+    document.getElementById('tOut').innerHTML=x.out;
+    var f=document.getElementById('tFoot');
+    f.innerHTML=x.foot==='land'
+      ?'<span class="chip green"><svg class="ico" style="width:11px;height:11px"><use href="#i-check"/></svg>3 changes landed in site/</span><button class="btn sm" type="button">View Changes</button><button class="btn sm" type="button">Undo</button><span style="margin-left:auto;display:flex;gap:6px"><button class="btn sm" type="button">Copy</button><button class="btn sm" type="button">Re-run</button></span>'
+      :'<span class="small">'+x.foot+'</span><span style="margin-left:auto;display:flex;gap:6px"><button class="btn sm" type="button">Copy</button><button class="btn sm" type="button">Re-run</button><button class="btn sm" type="button">Open in Terminal</button></span>';
+  }
+  drawList();drawPane();
+})();
+</script>
+</body>
+</html>

@@ -523,7 +523,12 @@ async def run_server(
         ipc_bridge, pending_tool_confirmations, timeout_s=confirmation_timeout_seconds
     )
 
+    from agent_host.adapters.runtime.resource_sampler import MacResourceSampler
+
     orchestrator = PromptOrchestrator(
+        parallel_tools=os.environ.get("AI_AGENT_PARALLEL_TOOLS", "1").strip().lower()
+        not in {"0", "false", "no", "off"},
+        resource_sampler=MacResourceSampler(),
         gemini_client=gemini_client,
         memory_manager=memory_manager,
         tool_executor=tool_executor,

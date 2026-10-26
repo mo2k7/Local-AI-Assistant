@@ -1132,6 +1132,16 @@ class GeminiClient:
                 "args": args,
             }
             logger.debug(f"Parsed function call: {fc.name}")
+            if len(response.function_calls) > 1:
+                # Parallel calls: keep all of them so every call gets a response.
+                calls: list[dict[str, Any]] = []
+                for extra in response.function_calls:
+                    try:
+                        extra_args = dict(extra.args) if extra.args else {}
+                    except (TypeError, ValueError):
+                        extra_args = {}
+                    calls.append({"name": extra.name, "args": extra_args})
+                result["function_calls"] = calls
         
         # Check for text response.
         # Guard: the Gemini SDK .text property raises ValueError when the
