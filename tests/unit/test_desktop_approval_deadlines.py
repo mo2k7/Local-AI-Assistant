@@ -274,3 +274,78 @@ async def test_stalled_delivery_retires_card_without_awaiting_resistant_sender()
         blocked.set()
         await asyncio.gather(task, return_exceptions=True)
         await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_resolution_emission_also_has_independent_deadline():
+    blocked = asyncio.Event()
+    pending = {}
+    class Resistant(Bridge):
+        async def send_request_message(self, **kwargs):
+            try:
+                await blocked.wait()
+            except asyncio.CancelledError:
+                await blocked.wait()
+            return False
+        async def send_task_event(self, **kwargs):
+            try:
+                await blocked.wait()
+            except asyncio.CancelledError:
+                await blocked.wait()
+    bridge = Resistant()
+    p = IPCApprovalPort(bridge, pending, {}, timeout_s=.02)
+    task = asyncio.create_task(p.requester(client=Client(), request_id='r')(request()))
+    done, _ = await asyncio.wait({task}, timeout=.15)
+    try:
+        assert task in done, 'Resolution must not wait indefinitely behind delivery durability'
+        assert await task == 'timeout' and pending == {}
+    finally:
+        blocked.set()
+        await asyncio.gather(task, return_exceptions=True)
+        await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_real_bridge_blocked_outbox_cannot_extend_card_or_send_late():
+    import threading
+    from agent_host.core.reliability import OutboundMessageQueue
+    from agent_host.core.services.ipc_bridge import IPCBridge
+    entered, release = threading.Event(), threading.Event()
+    sent = []
+    class Journal:
+        def load(self): return ()
+        def save(self, entries):
+            if entries:
+                entered.set()
+                assert release.wait(2), 'Test must release its blocked durability worker'
+    class RealClient:
+        address = 'deadline-client'
+        async def send(self, payload): sent.append(json.loads(payload))
+    pending, active = {}, {}
+    outbox = OutboundMessageQueue(Journal())
+    bridge = IPCBridge(server=None, active_tasks=active, cancelled_requests=set(), outbox=outbox)
+    port = IPCApprovalPort(bridge, pending, {}, timeout_s=.02)
+    async def run():
+        active['r'] = asyncio.current_task()
+        return await port.requester(client=RealClient(), request_id='r')(request())
+    task = asyncio.create_task(run())
+    try:
+        for _ in range(100):
+            if entered.is_set():
+                break
+            await asyncio.sleep(.001)
+        assert entered.is_set()
+        done, _ = await asyncio.wait({task}, timeout=.2)
+        assert task in done, 'Card and resolution must retire before durability resumes'
+        assert await task == 'timeout'
+        assert not release.is_set() and pending == {} and sent == []
+        assert len(port._deliveries) <= 2
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*tuple(port._deliveries), return_exceptions=True), 1)
+        await bridge.release_request_state('r')
+        await asyncio.sleep(0)
+        assert sent == [] and not outbox._pending and not outbox._sequences
+        assert not port._deliveries
+    finally:
+        release.set()
+        await asyncio.gather(task, *tuple(port._deliveries), return_exceptions=True)
