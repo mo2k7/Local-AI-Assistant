@@ -616,6 +616,9 @@ class InfrastructureHandlers:
                 if running is not None:
                     self._started_prompt_tasks.add(running)
                 try:
+                    registration = getattr(self._runtime, "wait_prompt_registration", None)
+                    if callable(registration):
+                        await registration(request_id)
                     # Ruling 112: a computer-use session inside this prompt is exempt.
                     await run_with_prompt_timeout(
                         orchestrator.process_prompt(

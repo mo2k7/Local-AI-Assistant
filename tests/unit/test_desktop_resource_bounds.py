@@ -314,3 +314,133 @@ async def test_later_lifecycle_broadcast_reaches_healthy_peer_while_first_peer_s
         slow.release.set()
         await asyncio.gather(*(t for t in (first, second) if t), return_exceptions=True)
         await asyncio.gather(*(c.close() for c in clients))
+
+@pytest.mark.asyncio
+async def test_isolated_workers_bound_waiters_and_retain_cancelled_running_slot():
+    from agent_host.core.services.blocking_workers import BlockingWorkers, WorkerCapacityError
+    pool = BlockingWorkers(capacity=1, max_waiters=1, name='test-isolation')
+    entered, release = threading.Event(), threading.Event()
+    def block():
+        entered.set()
+        release.wait(2)
+    first = asyncio.create_task(pool.run(block))
+    second = None
+    try:
+        for _ in range(100):
+            if entered.is_set():
+                break
+            await asyncio.sleep(.001)
+        assert entered.is_set()
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        second = asyncio.create_task(pool.run(lambda: 'recovered'))
+        await asyncio.sleep(0)
+        with pytest.raises(WorkerCapacityError, match='capacity'):
+            await pool.run(lambda: None)
+        assert not second.done()
+        release.set()
+        assert await second == 'recovered'
+    finally:
+        release.set()
+        await asyncio.gather(*(t for t in (first, second) if t), return_exceptions=True)
+        pool.close()
+
+@pytest.mark.asyncio
+async def test_runtime_model_saturation_cannot_starve_database_lane():
+    from agent_host.core.services.runtime_services import RuntimeServices
+    runtime = RuntimeServices(ipc_bridge=None, memory_manager=None, db_timeout_seconds=1,
+        active_prompt_tasks={}, cancelled_prompt_requests=set(), client_prompt_index={},
+        device_registry={}, pending_tool_confirmations={}, pending_screen_captures={})
+    release = threading.Event()
+    entered = []
+    def block():
+        entered.append(threading.get_ident())
+        release.wait(2)
+    async def run(label, func):
+        return await runtime.run_blocking_with_timeout(label=label, timeout_seconds=1,
+            func=func, request_id='r', method='test')
+    tasks = [asyncio.create_task(run('model.generate_content', block)) for _ in range(8)]
+    try:
+        for _ in range(100):
+            if entered:
+                break
+            await asyncio.sleep(.001)
+        assert await asyncio.wait_for(run('db.get_session', lambda: 'db ready'), .1) == 'db ready'
+    finally:
+        release.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        runtime.close_workers()
+
+@pytest.mark.asyncio
+async def test_cancel_during_outbox_prepare_retires_only_after_durable_work_finishes():
+    entered, release = threading.Event(), threading.Event()
+    class SlowJournal(Journal):
+        def save(self, entries):
+            if entries:
+                entered.set()
+                release.wait(2)
+    class Client:
+        address = 'c'
+        async def send(self, payload):
+            pytest.fail('Cancelled preparation must not reach transport')
+    outbox = reliability.OutboundMessageQueue(SlowJournal())
+    bridge = IPCBridge(server=None, active_tasks={}, cancelled_requests=set(), outbox=outbox)
+    delivery = asyncio.create_task(bridge.send_request_message(client=Client(), request_id='r',
+        payload=b'{"type":"result"}', require_in_flight=False))
+    retirement = None
+    try:
+        for _ in range(100):
+            if entered.is_set():
+                break
+            await asyncio.sleep(.001)
+        assert entered.is_set()
+        delivery.cancel()
+        await asyncio.sleep(0)
+        retirement = asyncio.create_task(bridge.release_request_state('r'))
+        await asyncio.sleep(.01)
+        assert not retirement.done()
+        delivery.cancel()  # A second Stop still cannot abandon durability.
+        await asyncio.sleep(0)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await delivery
+        await retirement
+        assert not outbox._pending
+        assert not outbox._sequences
+    finally:
+        release.set()
+        await asyncio.gather(*(t for t in (delivery, retirement) if t), return_exceptions=True)
+
+@pytest.mark.asyncio
+async def test_lifecycle_registration_is_offloop_and_indexes_are_immediate(tmp_path):
+    from types import SimpleNamespace
+    from agent_host.core.services.runtime_services import RuntimeServices
+    loop_thread = threading.get_ident()
+    writes = []
+    class Store(reliability.ActiveRequestStore):
+        def _flush(self):
+            writes.append(threading.get_ident())
+            assert threading.get_ident() != loop_thread
+            super()._flush()
+    active = {}
+    runtime = RuntimeServices(ipc_bridge=None, memory_manager=None, db_timeout_seconds=1,
+        active_prompt_tasks=active, cancelled_prompt_requests=set(), client_prompt_index={},
+        device_registry={}, pending_tool_confirmations={}, pending_screen_captures={},
+        lifecycle=reliability.RequestLifecycleTracker(Store(tmp_path / 'active.json')))
+    release = asyncio.Event()
+    task = asyncio.create_task(release.wait())
+    try:
+        runtime.track_prompt_task('r', SimpleNamespace(address='c'), task)
+        assert active['r'] is task
+        await runtime.wait_prompt_registration('r')
+        assert writes
+        release.set()
+        await task
+        await asyncio.sleep(0)
+        await runtime.wait_lifecycle_cleanup()
+        assert not active
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        runtime.close_workers()
