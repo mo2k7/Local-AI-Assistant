@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import Testing
 @testable import AIAgentApp
 
@@ -245,4 +246,56 @@ func streamingRenderCoordinatorDiscardKeepsAnotherRequestsPendingFrame() async {
     await eventually { applied.count == 1 }
     #expect(applied == ["new"])
     await coordinator.cancelAll()
+}
+
+@Test
+func manualScrollSuspendsFollowUntilOwnerReturnsToBottom() {
+    var follow = MessageListScrollFollowState()
+    #expect(follow.shouldFollow)
+    follow.userScrollBegan()
+    #expect(!follow.shouldFollow)
+    follow.userScrollEnded(distanceFromBottom: 900)
+    #expect(!follow.shouldFollow)
+    // Incoming content and completion do not change the owner's scroll intent.
+    #expect(!follow.isPinned)
+    follow.userScrollBegan()
+    follow.userScrollEnded(distanceFromBottom: 12)
+    #expect(follow.shouldFollow)
+}
+
+@Test
+func manualScrollNearBottomStillBlocksPendingFrameUntilGestureEnds() {
+    var follow = MessageListScrollFollowState()
+    follow.userScrollBegan()
+    #expect(!follow.shouldFollow)
+    follow.userScrollEnded(distanceFromBottom: 140)
+    #expect(follow.shouldFollow)
+    follow.userScrollBegan()
+    follow.userScrollEnded(distanceFromBottom: 141)
+    #expect(!follow.shouldFollow)
+    follow.jumpToLive()
+    #expect(follow.shouldFollow)
+}
+
+@Test
+@MainActor
+func nativeScrollIntentObserverUsesOnlyItsEnclosingScrollView() {
+    let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
+    let document = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 1200))
+    let observer = MessageListScrollIntentView(frame: .zero)
+    document.addSubview(observer)
+    scroll.documentView = document
+    var events: [Bool] = []
+    observer.onScroll = { active, _ in events.append(active) }
+    observer.observeEnclosingScrollView()
+    let other = NSScrollView()
+    NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: other)
+    #expect(events.isEmpty)
+    NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+    NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+    NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+    #expect(events == [true, true, false])
+    observer.stopObserving()
+    NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+    #expect(events == [true, true, false])
 }

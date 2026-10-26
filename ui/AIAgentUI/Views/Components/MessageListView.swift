@@ -12,6 +12,7 @@
 //
 
 import SwiftUI
+import AppKit
 
 // MARK: - Message List View
 
@@ -63,7 +64,7 @@ struct MessageListView: View {
     @ReducedMotion private var reduceMotion
     @State private var scrollProxy: ScrollViewProxy?
     @State private var pendingScrollTask: Task<Void, Never>?
-    @State private var isPinnedToBottom = true
+    @State private var scrollFollow = MessageListScrollFollowState()
     @State private var pendingTopAnchorID: UUID?
     @State private var pendingTopAnchorBaseID: UUID?
     @State private var isNearTop = false
@@ -136,12 +137,22 @@ struct MessageListView: View {
                             .frame(height: 1)
                             .id(bottomAnchorID)
                     }
+                    .background(MessageListScrollIntentObserver { active, distance in
+                        if active {
+                            scrollFollow.userScrollBegan()
+                            pendingScrollTask?.cancel()
+                            pendingScrollTask = nil
+                            hasPerformedInitialLayoutScroll = true
+                        } else {
+                            scrollFollow.userScrollEnded(distanceFromBottom: distance)
+                        }
+                    })
                 }
                 .coordinateSpace(name: "message-list-scroll")
                 .overlay(alignment: .bottom) {
                     if showJumpPill {
                         TimelineJumpPill(waiting: pendingApprovalRequest != nil) {
-                            isPinnedToBottom = true
+                            scrollFollow.jumpToLive()
                             scrollToBottom(animated: true)
                         }
                         .padding(.bottom, 14)
@@ -166,6 +177,7 @@ struct MessageListView: View {
                     hasPerformedInitialLayoutScroll = false
                 }
                 .onChange(of: sessionId) { _, _ in
+                    scrollFollow.jumpToLive()
                     pendingTopAnchorID = nil
                     pendingTopAnchorBaseID = nil
                     hasPerformedInitialLayoutScroll = false
@@ -181,18 +193,18 @@ struct MessageListView: View {
                     if let pendingTopAnchorID {
                         guard rows.first?.id != pendingTopAnchorBaseID else { return }
                         scheduleScrollToTopAnchor(pendingTopAnchorID)
-                    } else if isPinnedToBottom {
+                    } else if scrollFollow.isPinned {
                         scheduleScrollToBottom(animated: false)
                     }
                 }
                 .onChange(of: rows.last?.content) { _, _ in
-                    guard isPinnedToBottom else { return }
+                    guard scrollFollow.isPinned else { return }
                     scheduleScrollToBottom(animated: false)
                 }
                 .onChange(of: pendingApprovalRequest?.approvalId) { _, newValue in
                     // A card that needs the owner must be on screen.
                     guard newValue != nil else { return }
-                    isPinnedToBottom = true
+                    scrollFollow.jumpToLive()
                     scheduleScrollToBottom(animated: true)
                 }
                 .onChange(of: liveResponseSignature) { _, _ in
@@ -239,7 +251,7 @@ struct MessageListView: View {
 
     /// The thread follows the live step; scrolled up, "Jump to Live" brings it back.
     private var showJumpPill: Bool {
-        !isPinnedToBottom && !isNearBottom && (status.isBusy || pendingApprovalRequest != nil)
+        !scrollFollow.isPinned && !isNearBottom && (status.isBusy || pendingApprovalRequest != nil)
     }
 
     // MARK: Scrolling
@@ -266,7 +278,7 @@ struct MessageListView: View {
     }
 
     private var shouldStickToBottomForLiveUpdates: Bool {
-        (isStreaming || status.isBusy) && (isPinnedToBottom || isNearBottom)
+        (isStreaming || status.isBusy) && scrollFollow.shouldFollow
     }
 
     private var messageListSignature: MessageListSignature {
@@ -297,7 +309,7 @@ struct MessageListView: View {
         pendingScrollTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 16_666_667)
             guard !Task.isCancelled else { return }
-            if isPinnedToBottom { scrollToBottom(animated: animated) }
+            if scrollFollow.shouldFollow { scrollToBottom(animated: animated) }
             pendingScrollTask = nil
         }
     }
@@ -307,7 +319,7 @@ struct MessageListView: View {
         pendingScrollTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 80_000_000)
             guard !Task.isCancelled else { return }
-            scrollToBottom(animated: false)
+            if scrollFollow.shouldFollow { scrollToBottom(animated: false) }
             hasPerformedInitialLayoutScroll = true
             pendingScrollTask = nil
         }
@@ -323,11 +335,6 @@ struct MessageListView: View {
             guard !Task.isCancelled else { return }
             lastBottomProbeDate = Date()
             let distanceFromBottom = viewportHeight - bottomMaxY
-            if distanceFromBottom >= -140 {
-                isPinnedToBottom = true
-            } else if distanceFromBottom <= -300 {
-                isPinnedToBottom = false
-            }
             let nearBottom = distanceFromBottom >= -320
             let shouldRestoreLatest = nearBottom
                 && !isNearBottom
@@ -367,7 +374,7 @@ struct MessageListView: View {
             let shouldLoad = nearTop
                 && !isNearTop
                 && !isStreaming
-                && !isPinnedToBottom
+                && !scrollFollow.isPinned
                 && !isNearBottom
                 && hasOlderMessages
                 && !isLoadingOlderMessages
@@ -484,4 +491,94 @@ struct SessionHistoryLoadingView: View {
             isAnimating = true
         }
     }
+}
+
+// MARK: - Native scroll intent
+
+/// Layout growth is not owner input. Only a real scroll gesture or an explicit
+/// Jump to Live changes follow intent, so a delayed geometry probe cannot pull
+/// the owner away from earlier messages when a response completes.
+struct MessageListScrollFollowState {
+    private(set) var isPinned = true
+    private(set) var isUserScrolling = false
+    var shouldFollow: Bool { isPinned && !isUserScrolling }
+
+    mutating func userScrollBegan() {
+        isUserScrolling = true
+        isPinned = false
+    }
+
+    mutating func userScrollEnded(distanceFromBottom: CGFloat) {
+        isUserScrolling = false
+        isPinned = distanceFromBottom.isFinite && distanceFromBottom <= 140
+    }
+
+    mutating func jumpToLive() {
+        isUserScrolling = false
+        isPinned = true
+    }
+}
+
+private struct MessageListScrollIntentObserver: NSViewRepresentable {
+    var onScroll: @MainActor (Bool, CGFloat) -> Void
+
+    func makeNSView(context: Context) -> MessageListScrollIntentView {
+        let view = MessageListScrollIntentView(frame: .zero)
+        view.onScroll = onScroll
+        return view
+    }
+
+    func updateNSView(_ view: MessageListScrollIntentView, context: Context) {
+        view.onScroll = onScroll
+        view.observeEnclosingScrollView()
+    }
+
+    static func dismantleNSView(_ view: MessageListScrollIntentView, coordinator: ()) {
+        view.stopObserving()
+    }
+}
+
+@MainActor
+final class MessageListScrollIntentView: NSView {
+    var onScroll: (@MainActor (Bool, CGFloat) -> Void)?
+    private weak var observedScrollView: NSScrollView?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        observeEnclosingScrollView()
+    }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        observeEnclosingScrollView()
+    }
+
+    func observeEnclosingScrollView() {
+        guard observedScrollView !== enclosingScrollView else { return }
+        stopObserving()
+        guard let scroll = enclosingScrollView else { return }
+        observedScrollView = scroll
+        for name in [NSScrollView.willStartLiveScrollNotification,
+                     NSScrollView.didLiveScrollNotification,
+                     NSScrollView.didEndLiveScrollNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(liveScroll(_:)),
+                                                   name: name, object: scroll)
+        }
+    }
+
+    func stopObserving() {
+        NotificationCenter.default.removeObserver(self)
+        observedScrollView = nil
+    }
+
+    @objc private func liveScroll(_ notification: Notification) {
+        guard let scroll = observedScrollView, let document = scroll.documentView else { return }
+        let visible = scroll.contentView.bounds
+        let distance = document.isFlipped
+            ? document.bounds.maxY - visible.maxY
+            : visible.minY - document.bounds.minY
+        onScroll?(notification.name != NSScrollView.didEndLiveScrollNotification, max(0, distance))
+    }
+
+    deinit { NotificationCenter.default.removeObserver(self) }
 }
