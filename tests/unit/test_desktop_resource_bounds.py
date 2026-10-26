@@ -264,3 +264,53 @@ async def test_concurrent_request_sends_keep_sequence_order_and_release_after_dr
         release.set()
         await asyncio.gather(*(task for task in (first, second, cleanup) if task is not None),
                              return_exceptions=True)
+
+@pytest.mark.asyncio
+async def test_later_lifecycle_broadcast_reaches_healthy_peer_while_first_peer_stalls():
+    from unittest.mock import AsyncMock
+    from websockets.protocol import State
+    from agent_host.ipc.server import ClientConnection, IPCServer
+
+    class Socket:
+        state = State.OPEN
+        def __init__(self, blocked):
+            self.release = asyncio.Event()
+            self.rows = []
+            if not blocked:
+                self.release.set()
+            self.close = AsyncMock()
+        async def send(self, data):
+            await self.release.wait()
+            self.rows.append(json.loads(data))
+
+    slow, healthy = Socket(True), Socket(False)
+    server = IPCServer(port=0)
+    clients = [ClientConnection(slow, 'slow', 0, authenticated=True),
+               ClientConnection(healthy, 'healthy', 0, authenticated=True)]
+    server._clients = {c.address: c for c in clients}
+    bridge = IPCBridge(server=server, active_tasks={}, cancelled_requests=set())
+    first = asyncio.create_task(bridge.broadcast_lifecycle('folders', 'changed', {}))
+    second = None
+    try:
+        for _ in range(50):
+            if healthy.rows:
+                break
+            await asyncio.sleep(.001)
+        second = asyncio.create_task(bridge.broadcast_lifecycle('folders', 'changed', {}))
+        for _ in range(50):
+            if len(healthy.rows) == 2:
+                break
+            await asyncio.sleep(.001)
+        assert [row['system']['seq'] for row in healthy.rows] == [1, 2]
+        assert not slow.rows
+        slow.release.set()
+        await asyncio.gather(first, second)
+        for _ in range(50):
+            if len(slow.rows) == 2:
+                break
+            await asyncio.sleep(.001)
+        assert [row['system']['seq'] for row in slow.rows] == [1, 2]
+    finally:
+        slow.release.set()
+        await asyncio.gather(*(t for t in (first, second) if t), return_exceptions=True)
+        await asyncio.gather(*(c.close() for c in clients))

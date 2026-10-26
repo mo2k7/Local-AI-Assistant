@@ -191,7 +191,17 @@ class ClientConnection:
         return not self.revoked and self.websocket.state is State.OPEN
 
     async def send(self, data: bytes) -> None:
-        """Sends data to the client."""
+        """Await actual transport completion, including capacity failure cleanup."""
+        if self._writer is None:
+            self._initialize_writer()
+        self._trace(data)
+        try:
+            assert self._writer is not None
+            await self._writer.send(data)
+        except ConnectionClosed as exc:
+            raise ConnectionError("IPC connection closed") from exc
+
+    def _trace(self, data: bytes) -> None:
         if self.revoked:
             raise ConnectionError("IPC connection revoked")
         if self.trace_outbound is not None:
@@ -199,18 +209,22 @@ class ClientConnection:
                 self.trace_outbound(data)
             except Exception:
                 logger.exception("Outbound trace hook failed for client %s", self.address)
-        try:
-            if self._writer is None:
-                self._writer = BoundedWriter(
-                    self.websocket.send, self.websocket.close, self._revoke_transport,
-                    max_messages=self.MAX_OUTBOUND_MESSAGES, max_bytes=self.MAX_OUTBOUND_BYTES,
-                    reserved_messages=self.RESERVED_CONTROL_MESSAGES,
-                    reserved_bytes=self.RESERVED_CONTROL_BYTES, timeout=self.SEND_TIMEOUT_SECONDS,
-                )
-            await self._writer.send(data)
-        except ConnectionClosed as exc:
-            # Core sees a transport-neutral failure, never a false delivery ACK.
-            raise ConnectionError("IPC connection closed") from exc
+
+    def _initialize_writer(self) -> None:
+        self._writer = BoundedWriter(
+            self.websocket.send, self.websocket.close, self._revoke_transport,
+            max_messages=self.MAX_OUTBOUND_MESSAGES, max_bytes=self.MAX_OUTBOUND_BYTES,
+            reserved_messages=self.RESERVED_CONTROL_MESSAGES,
+            reserved_bytes=self.RESERVED_CONTROL_BYTES, timeout=self.SEND_TIMEOUT_SECONDS,
+        )
+
+    def enqueue(self, data: bytes) -> asyncio.Future[None]:
+        """FIFO admission for best-effort fanout; future still means delivery."""
+        self._trace(data)
+        if self._writer is None:
+            self._initialize_writer()
+        assert self._writer is not None
+        return self._writer.enqueue(data)
 
     def _revoke_transport(self) -> None:
         self.revoked = True
@@ -1160,8 +1174,28 @@ class IPCServer:
             pass
         return "global"
     
+    def enqueue_broadcast(self, message: bytes) -> None:
+        """Admit best-effort fanout in global order without waiting on peers.
+
+        No per-message background tasks are spawned. Each client writer owns its
+        bounded queue, send deadline and disconnect; failures are observed here.
+        """
+        for client in tuple(self._clients.values()):
+            if not client.authenticated:
+                continue
+            try:
+                delivery = client.enqueue(message)
+            except (ConnectionError, OSError):
+                continue
+
+            def completed(future: asyncio.Future[None], address: str = client.address) -> None:
+                if not future.cancelled() and future.exception() is not None:
+                    logger.warning("Best-effort broadcast failed for %s", address)
+
+            delivery.add_done_callback(completed)
+
     async def broadcast(self, message: bytes) -> None:
-        """Broadcast to an authenticated snapshot; sends may disconnect peers."""
+        """Await a fanout when the caller needs transport settlement."""
         clients = [client for client in self._clients.values() if client.authenticated]
         async def send_one(client: ClientConnection) -> None:
             try:
@@ -1169,7 +1203,7 @@ class IPCServer:
             except Exception as e:
                 logger.error(f"Error broadcasting to {client.address}: {e}")
         await asyncio.gather(*(send_one(client) for client in clients))
-    
+
     def create_streaming_handler(
         self,
         client: ClientConnection,

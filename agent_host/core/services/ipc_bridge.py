@@ -481,7 +481,13 @@ class IPCBridge:
         async with self._broadcast_lock:
             sequence = next(self._lifecycle_seq)
             message.system["seq"] = sequence
-            await self.broadcast_system_message(message)
+            enqueue = getattr(self._server, "enqueue_broadcast", None)
+            if callable(enqueue):
+                # Only admission is serialized globally. Individual bounded
+                # writers retain order and own slow-peer failure independently.
+                enqueue(message.to_bytes())
+            else:
+                await self.broadcast_system_message(message)
             return sequence
 
     async def broadcast_system_message(self, message: Any) -> None:

@@ -47,8 +47,23 @@ class BoundedWriter:
         self._messages = self._bytes = 0
         self._ordinary_messages = self._ordinary_bytes = 0
         self._failure: str | None = None
+        self._closing_task: asyncio.Task[None] | None = None
 
     async def send(self, data: bytes) -> None:
+        delivery = self.enqueue(data)
+        try:
+            await delivery
+        except ConnectionError:
+            if self._closing_task is not None:
+                await asyncio.shield(self._closing_task)
+            raise
+
+    def enqueue(self, data: bytes) -> asyncio.Future[None]:
+        """Admit synchronously in FIFO order; the future acknowledges real delivery.
+
+        Best-effort fanout may release its ordering lock after this call. The
+        writer owns the bounded payload and transport until delivery or failure.
+        """
         if self._failure is not None:
             raise ConnectionError(self._failure)
         control = control_delivery.get()
@@ -57,8 +72,12 @@ class BoundedWriter:
                 or (not control and (
                     self._ordinary_messages + 1 > self._max_messages
                     or self._ordinary_bytes + len(data) > self._max_bytes))):
-            await self.aclose("IPC slow client: outbound capacity exceeded")
-            raise ConnectionError(self._failure)
+            self._abort("IPC slow client: outbound capacity exceeded")
+            if self._closing_task is None:
+                self._closing_task = asyncio.create_task(self.aclose(), name="ipc-writer-close")
+            rejected: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+            rejected.set_exception(ConnectionError(self._failure))
+            return rejected
         item = _PendingSend(data, asyncio.get_running_loop().create_future(), control,
                             time.monotonic() + self._timeout)
         self._messages += 1
@@ -71,7 +90,7 @@ class BoundedWriter:
             self._task = asyncio.create_task(self._drain(), name="ipc-client-writer")
         # Cancellation cancels this delivery future. An unsent cancelled entry is
         # skipped by the drain; it cannot later act as a successful critical send.
-        await item.delivered
+        return item.delivered
 
     def _release(self, item: _PendingSend) -> None:
         self._messages -= 1
