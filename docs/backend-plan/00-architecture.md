@@ -55,7 +55,7 @@ backend features (iOS UI code must keep compiling, nothing more).
   category for `computer.type`) and P8 (signed owner auth on owner-auth guard categories). Real-click
   provenance, the latch, sticky denials and ⌘⌥Esc never change.
 - **Shell** (`docs/shell-protocol.md`). Ordinary commands run in `sandbox-exec`; the backend
-  classifies them and cards risky runs. A-24 retains separately approved administrator commands
+  classifies them and cards risky runs. A-34 retains separately approved administrator commands
   outside the sandbox, with fresh owner authentication for each exact command. The allow store
   (`adapters/tools/shell/allow_store.py`) is AES-GCM-sealed, exact-command, and never approves sudo.
 - **Files.** `adapters/tools/files/` handles propose → digest-pinned plan → apply (a T0 card), with
@@ -350,7 +350,7 @@ mode 0600 in 0700 directories. The files tool and prompt input paths cannot acce
 (D-07). Shell reads are not denied by the OS sandbox: WP0.1b (review C1) requires a fresh owner
 card for a blocked argument, glob match, directory change or recursive entry. A saved rule cannot
 approve these reads. The sandbox separately restricts writes; A-17 makes the install folder and
-real environment mandatory write denies for sandboxed runs (the approved administrator exception is A-24).
+real environment mandatory write denies for sandboxed runs (the approved administrator exception is A-34).
 
 | File | Purpose key | AAD | Schema | Retention |
 |---|---|---|---|---|
@@ -519,7 +519,7 @@ this list wins.
     secure-default flag are read from `os.environ` captured **before** dotenv loads.
   - Dotenv is pinned to `install_root/.env` and may only set non-security keys.
   - The install root and the real `.venv` are hard-denied writes for sandboxed shell runs.
-    A-24 defines the explicit, owner-approved administrator exception.
+    A-34 defines the explicit, owner-approved administrator exception.
   - Asserted mode is a launch flag (`--owner-auth=asserted`), never `.env`.
   - P0 WP0.1 + P8.
 - **A-18 (from review H4): nothing sensitive in plaintext journals.**
@@ -559,7 +559,11 @@ this list wins.
   re-verify every cited `path:line` against the current `main` before implementing, and adapt to
   code that already exists. Never re-implement or weaken it.
 
-## Accepted amendment A-24 (owner decision, 2026-10-25)
+## Accepted amendment A-34 (owner decision, 2026-10-25)
+
+This was A-24 on the backend branch. It is renumbered A-34 during integration
+to preserve the owner's separate P9 amendments A-24–A-33. Historical WP notes
+retain their original amendment references; the administrator policy is unchanged.
 
 **PA-24 is resolved: keep administrator commands, blocked until explicitly approved with
 Touch ID for each run.** The owner clarified: "agent can run it but it requires escalation".

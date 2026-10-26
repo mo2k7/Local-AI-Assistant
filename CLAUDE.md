@@ -84,7 +84,7 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
 - `shell`: ordinary commands use a fresh `bash -c` under `sandbox-exec` (writes only inside allowed roots; `.git`
   config/hooks, `.envrc`, home dotfiles and `~/Library` denied; network off; signals confined). Risky commands get an
   approval card; outside-root writes, protected `.git` paths and `sudo` need Touch ID (`sudo` runs as
-  `privileged_argv`). Administrator commands are the explicit A-24 exception: each exact command
+  `privileged_argv`). Administrator commands are the explicit A-34 exception: each exact command
   needs a fresh high-risk card and owner authentication, never Always Allow; `sudo -k` requires fresh
   macOS escalation. The card discloses that the run is outside the sandbox and can change the agent's
   code, environment and stored data. Install/real-environment denies remain mandatory for every

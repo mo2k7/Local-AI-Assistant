@@ -97,7 +97,7 @@ real code. **Every finding below is accepted and binding.**
     - Add the install root and the real `.venv` target to the shell's `hardDeniedWrites` and to
       P3's read-only paths.
     - Make the asserted-mode escape hatch a launch flag, never `.env`.
-  - **Owner clarification A-24 (2026-10-25):** the mandatory write denies apply to sandboxed
+  - **Owner clarification A-34 (2026-10-25):** the mandatory write denies apply to sandboxed
     runs. Chat sudo remains an explicit administrator exception, with a fresh exact-command
     high-risk card, owner authentication, macOS Touch ID escalation and scope disclosure.
     It never uses Always Allow; computer use still refuses sudo.

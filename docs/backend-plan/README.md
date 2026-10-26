@@ -48,7 +48,7 @@ P0 WP0.1 and WP0.1b (review C1) ship together before the other work packages. Th
 card. Integrate the verified pair into `codex/backend-plan`; the owner merges it into `main`.
 
 ## Also binding
-- **A-24 (owner decision, 2026-10-25):** retain chat administrator commands only after a fresh
+- **A-34 (owner decision, 2026-10-25):** retain chat administrator commands only after a fresh
   exact-command card and Touch ID escalation. These unsandboxed runs are the explicit exception
   to A-17's write protection; their cards disclose access to the agent's code, environment and
   stored data. Computer use still refuses sudo. See `00-architecture.md`.

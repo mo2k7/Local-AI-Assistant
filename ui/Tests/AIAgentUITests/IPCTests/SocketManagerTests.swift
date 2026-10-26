@@ -171,3 +171,40 @@ func socketManagerDisconnectClearsDispatcherAccumulators() {
     )
     #expect(updates.last?.text == "x")
 }
+
+#if os(macOS)
+@Suite("Remote Mac pairing transport") @MainActor
+struct RemoteMacPairingTransportTests {
+    @Test func remoteEndpointRejectsPlaintextAndCredentialBearingURLs() {
+        for input in [
+            "ws://example.test:8765", "ws://127.0.0.1:8765",
+            "wss://user:secret@example.test:8765", "wss://example.test:8765?token=secret",
+            "wss://example.test:8765#secret", "wss://example.test:0",
+            "wss://example.test:65536", "wss:///missing-host", "",
+        ] {
+            #expect(RemoteMacEndpoint.connectURL(from: input) == nil, "Rejected: \(input)")
+        }
+    }
+
+    @Test func remoteEndpointPreservesSecureAndTailscaleConnections() {
+        #expect(RemoteMacEndpoint.connectURL(from: "wss://example.test:8765") ==
+                "wss://example.test:8765")
+        #expect(RemoteMacEndpoint.connectURL(from: "mac.tail123.ts.net") ==
+                "wss://mac.tail123.ts.net:8765")
+        #expect(RemoteMacEndpoint.connectURL(from: "ws://mac.tail123.ts.net:8765") ==
+                "wss://mac.tail123.ts.net:8765")
+    }
+
+    @Test func plaintextRemoteServerNeverReceivesPairingHello() async throws {
+        let backend = try FakeShellBackend()
+        let client = IPCClient()
+        defer { client.disconnect(); backend.stop() }
+        let rawEndpoint = try await backend.start()
+        if let endpoint = RemoteMacEndpoint.connectURL(from: rawEndpoint) {
+            client.configureAuthToken("fixture-pairing-token")
+            try await client.connect(toWebSocketURL: endpoint)
+        }
+        #expect(backend.requests("auth.hello").isEmpty)
+    }
+}
+#endif

@@ -316,3 +316,17 @@ Build complete! (164.38 secs.)
 The endpoint policy was then corrected at the shared iOS connection boundary
 and Settings preview. Its GREEN verification is tracked separately; storage and
 TLS certificate identity work remain incomplete.
+
+The endpoint GREEN run completed successfully (exit 0;
+`wp0.7-native-sprint-green.log`):
+
+```text
+Build complete! (145.91 secs.)
+✔ Test run with 34 tests passed after 2.511 seconds.
+```
+
+The owner subsequently requested a local merge of all current work into main,
+including this partial package, without pushing. That explicit snapshot request
+does not mark WP0.7 Done or waive its remaining implementation and full gates.
+The administrator amendment is now A-34 to avoid colliding with the owner's
+new P9 A-24–A-33 plan; historical evidence above retains the original numbering.
