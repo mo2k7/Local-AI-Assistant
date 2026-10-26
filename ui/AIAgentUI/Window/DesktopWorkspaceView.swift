@@ -27,6 +27,15 @@ enum AgentWorkspaceSection: String, CaseIterable, Identifiable {
 enum DesktopWorkspacePolicy {
     static let sidebarLimit = 50
 
+    /// Settings shares the task surface; a pending decision keeps that surface uncovered.
+    @MainActor @discardableResult
+    static func openSettings(model: AgentWindowModel, navigation: AppNavigation) -> Bool {
+        guard !DesktopTaskPresentation.hasPendingApproval else { return false }
+        model.section = .timeline
+        navigation.openInlineSettings()
+        return true
+    }
+
     /// Native inspectors may present as a sheet at narrow widths. Keep decisions uncovered.
     static func inspectorPresented(requested: Bool, pendingDecision: Bool) -> Bool {
         requested && !pendingDecision
@@ -68,6 +77,20 @@ struct DesktopWorkspaceView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationSplitViewStyle(.balanced)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("Settings", systemImage: "gearshape") {
+                    guard !DesktopTaskPresentation.hasPendingApproval else { return }
+                    AgentWindowController.shared.showSettings(appState: appState)
+                }
+                .labelStyle(.iconOnly)
+                .disabled(DesktopTaskPresentation.hasPendingApproval)
+                .accessibilityLabel("Settings")
+                .help(DesktopTaskPresentation.hasPendingApproval
+                    ? "Answer the visible decision before opening Settings"
+                    : "Open Settings in this workspace")
+            }
+        }
         .inspector(isPresented: Binding(
             get: { DesktopWorkspacePolicy.inspectorPresented(requested: model.showsInspector,
                 pendingDecision: DesktopTaskPresentation.hasPendingApproval) },
