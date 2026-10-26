@@ -1,13 +1,13 @@
 # Desktop reliability implementation evidence
 
 Updated 2026-10-26. Integration branch: `codex/desktop-reliability`, inspected through
-`2f53a49` (including P2 foundations `1a5fb8a`, test isolation `44add39` and fixture
-corrections `029f174`, `93703d6`, `25b38bc`). This desktop track remains separate from main.
-Main has advanced independently through the owner's environment work and includes
-`e4a7046` / `ec987bd`. This page tracks the desktop integration branch.
+`1626568` (including Claude's main `8df2323`, P2 foundations `1a5fb8a`, strict
+test isolation and the later concurrency/protocol fixes). Codex has not merged into main
+or pushed. Main advanced independently through the owner's environment work; its current
+code was merged into this desktop branch, preserving both implementations.
 
-The desktop changes are implemented in scoped packages. The release roadmap, broad regression
-suite, signed-owner-auth phase and task-receipt/undo phase are **not complete**.
+The desktop changes are implemented in scoped packages. The release roadmap,
+signed-owner-auth phase and task-receipt/undo phase are **not complete**.
 
 ## Implemented behavior
 
@@ -43,6 +43,13 @@ suite, signed-owner-auth phase and task-receipt/undo phase are **not complete**.
   suppress covering inspector/navigation surfaces, and keep one actionable task surface.
   AppKit owns the outer edge/shadow; semantic surfaces and accessibility fallbacks are present.
   Auxiliary-window, Spaces, minimization and real-input behavior still need live QA.
+- **Parallel-tool compatibility:** child notifications retain parent-bound IPC authority.
+  Concurrent scheduler runs use distinct private ownership while sharing actual resource/host
+  caps; cancellation joins that run's factories before releasing its claims. Every confirmed
+  serial continuation answers unexecuted calls explicitly when replaying an original multi-call
+  model turn. Signed content and approval behavior are preserved (`4a58b97`, `4a5156a`, `5db9101`).
+- **Startup diagnosis:** the known audit-chain error leads the dialog with an integrity/recovery
+  reason instead of only code1. It does not repair, replace or bypass audit verification (`7edb138`).
 
 ## Dependency-gated foundations
 
@@ -66,13 +73,15 @@ suite, signed-owner-auth phase and task-receipt/undo phase are **not complete**.
 | Evidence | Result and scope |
 |---|---|
 | Earlier integrated Python feature selection | **152 passed in 5.24 s**; `.build/remaining-feature-integration-final.log` covers deadlines, usage, resource bounds, prompt registration, owner-auth port, runtime/startup, canonicalization, wire docs and architecture. |
-| Integrated native debug build and selected tests | Build succeeded; **109 selected Swift tests passed in 0.532 s** after compilation. `/tmp/desktop-integrated-native.log` includes workspace/approval, usage and owner-signing foundation checks. This is not the full native/release/UI suite. |
-| Broad Python run | **6,938 passed, 8 skipped, 76 failed in 410.44 s**; `.build/desktop-broad-regression.log`. Two real-rendering files were excluded. A fresh all-tests run with no exclusions is now in progress in `.build/desktop-full-regression-final.log`; its result is not ready. The earlier broad run is not green or a full-suite clearance. |
+| Integrated native debug build and selected tests | Build succeeded; **140 selected Swift tests passed in 2.304 s**, including tool lanes and startup regressions. `/tmp/desktop-final-native.log`. This is not the entire native or live UI suite. |
+| Final Python regression | **7,287 passed, 8 skipped; zero failures.** Every one of the **7,295 normally collected tests** ran in three isolated processes at `1626568`, with no test files excluded. Shards:442 passed/4 skipped,3380 passed,3465 passed/4 skipped. Longest shard292.41s. See `.build/desktop-final-shard-manifest.json` and `desktop-final-shards-summary.json`; this is a sharded run, not a single-process ordering proof. |
+| Earlier failed snapshots | **6,938 passed, 8 skipped, 76 failed** with two rendering files excluded. Later unexcluded snapshot: **7,088 passed, 8 skipped, 23 failed in 561.21s**, all in the two real-renderer files. The final copied-program fixture corrects those failures while preserving containment. Earlier logs remain intact. |
 | Real local WebSocket load | **75 controls over three short cycles** with gated model/tool/DB work, a stalled peer and ordered lifecycle traffic. Control p95/p99 met 100/250 ms in these runs. Reported loop-lag p99 reached **102.144 ms**, missing the **50 ms** target. Twenty-five samples per cycle do not establish production tail latency. |
-| Latest focused integration checks | **80 receipt/architecture/IPC/harness checks passed in 10.59 s**; **15 native-home isolation checks passed in 1.27 s**; **20 CU benchmark checks passed in 5.95 s**. Backend Ruff and mypy passed (229 source files). Selections overlap and must not be added. |
+| Latest focused integration checks | **80 receipt/architecture/IPC/harness checks**, **15 native-home isolation checks**, **20 CU benchmark checks**, **118 multi-call continuation checks** and **74 scheduler/parallel/sampler/architecture checks** passed. Fresh integrated backend Ruff and mypy passed (236 source files). Selections overlap and must not be added. |
 | Parser/fixture corrections | An intermediate selection had **136 passed, 2 failed**; both failures were fixture reads under the install deny. The corrected format selection then had **13 passed in 58.71 s**. That is not a completed full parser or repository rerun. |
-| Release build | Initial stable-SDK attempt failed on legacy `PushToTalk.__installTap` / `TimelineNodeViews` diagnostics. The current-SDK 27 release attempt is running; `/tmp/desktop-integrated-release-current-sdk.log` has no completed result at this snapshot. |
-| Decision page | Earlier JS/preference checks and local browser inspection passed. This status refresh changes prose only; preference controls, exports, CSP and application behavior are unchanged. |
+| Real WebKit checks | **53 renderer/containment/home/copy checks passed in 50.84 s**, plus **7 additional isolation checks**. Only installed WebKit program files are copied into temporary storage. Owner-home denial, SSRF proxy restrictions and canary are unchanged; no allowlist was regenerated. |
+| Release build and packaging | Selected-SDK 27 release build **passed in 95.56 s**, `/tmp/desktop-final-release.log`. The earlier stable-SDK attempt failed on legacy `PushToTalk.__installTap` / `TimelineNodeViews` diagnostics. The signed `AIAgentDesktopPreview.app` candidate passed assembly, resource/plist and deep signature checks. |
+| Decision page | **17 preference/export assertions passed** and loopback HTTP returned200. Earlier local browser inspection passed. This refresh changes prose only; controls, exports, CSP and application behavior are unchanged. |
 
 The latest focused logs are `.build/integrated-receipt-ipc-regression.log`,
 `.build/native-home-green.log`, `.build/cu-benchmark-regression.log` and
@@ -83,6 +92,11 @@ also missed loop p99 (52.565 ms). Earlier misses remain recorded. Compiler conte
 possible contributor, not a confirmed cause. A two-hour soak and warm-summon/local-Stop UI
 measurements remain separate gates. Branch Ruff/mypy selections passed; they do not override
 failing broader tests or establish live behavior.
+
+Separately, a delayed debug-trace write deterministically stalled the loop because optional
+trace file I/O is synchronous. Tracing was disabled in the historical mixed-load misses,
+so this does not explain those results. This optional-diagnostics path remains follow-up work;
+tiny passing probes are not a new p99 result.
 
 ## Launch blocker and remaining gates
 
@@ -95,18 +109,20 @@ journal is pending. This is not evidence that the backend ran successfully after
 Tests previously selected owner-default audit paths or tried to read fixtures from the protected
 install folder. Disposable native/Python homes, exact read-only runtime test access and copying
 reader samples into `tmp_path` correct those fixture assumptions (`44add39`, `029f174`). The
-install deny remains enforced. These fixes do not erase the recorded broad-run failures; a new
-completed run is required. Real WebKit rendering remains unverified under the existing native-home
-containment of the installed Playwright cache; containment was not relaxed to obtain a pass.
+install deny remains enforced. The WebKit program is copied into disposable storage before
+per-test home changes, so real renderer tests run without allowing access to the owner's cache
+or data. These fixes do not erase the earlier failed snapshots; final results are recorded separately.
 
-Still required: finish the all-tests run and resolve any remaining failures; complete P2/P8/P5
-dependencies; finish the current release attempt and full native checks; live keyboard/approval/accessibility/display matrix; extended mixed
+Still required: complete P2/P8/P5 dependencies; full native checks and the live
+keyboard/approval/accessibility/display matrix; extended mixed
 load and recovery; and remaining legacy storage/oversized-data work. Threads can still finish
 late or delay shutdown, even while their admission remains bounded.
 
 The system-wide black-outline cause remains **unconfirmed**. Native chrome cleanup is an app-local
 change; neither the launch nor build/test results establish that an all-app display artifact is
-fixed. No global display setting change is claimed.
+fixed. A read-only AppKit query returned increasedContrast=false, reduceTransparency=false,
+reduceMotion=false. No global display setting changed. The current preview returned
+`cgWindowNotFound` during attempted native UI observation; no successful latest live interaction is claimed.
 
 This static server serves only the decision-page directory. Raw logs, repository files and owner
 data are not exposed by the page. Save/Export only records planning preferences and grants no
