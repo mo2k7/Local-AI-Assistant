@@ -4,6 +4,8 @@ These are the briefs the session prompts point to. The prompts are generated wit
 
 **The picks in the prompt are binding.** Where a brief says "per pick", build only the option the owner chose (plus its extras). Skip anything marked SKIPPED.
 
+**Dropped by the owner (2026-10-26): Study mode.** Studying happens in the standard chat, which Session 1's Markdown + LaTeX rendering covers. Don't build flashcards, FSRS, quizzes, a tutor mode or a study workspace.
+
 **One agent per session.** Each session:
 1. turns its brief + picks into a task plan with `superpowers:writing-plans`;
 2. executes it test-first;
@@ -120,12 +122,12 @@ Shared rules are in each prompt and in `docs/superpowers/plans/2026-10-26-agent-
 
 ---
 
-## Session 2: Skills, study mode, background agents
+## Session 2: Skills and background agents
 
 ### 2A. Skills (feature: Skills)
 
 **Format (all picks):**
-- A skill is a folder containing `SKILL.md` with YAML frontmatter `name`, `description` (when to use) and optional `modes: [study, code, assistant]`.
+- A skill is a folder containing `SKILL.md` with YAML frontmatter `name`, `description` (when to use) and optional `modes: [code, research, assistant]`.
 - The body holds the instructions; optional files and `scripts/` sit beside it.
 - Global location: `~/.aiagent/skills/<name>/`. Per-project: `<granted folder>/.aiagent/skills/<name>/`, which needs a one-time owner approval per content hash, like the Phase 9 folder `AGENT.md` design.
 
@@ -156,34 +158,7 @@ Shared rules are in each prompt and in `docs/superpowers/plans/2026-10-26-agent-
 - `test_skill_routing_entry_present`
 - Swift: `SkillsLibraryModelTests`
 
-### 2B. Study mode (feature: Study mode)
-
-**Engine (all picks):**
-- **Flashcards:** FSRS scheduling (prefer the `fsrs` PyPI package if its license is OK; else implement FSRS-5 per its published formulas with tests against reference values).
-- **Cards:** `Card(id, deck, front_md, back_md, source: SourceRef | None, fsrs_state)`, stored sealed per the privacy design.
-- **Card and quiz generation:** from documents and notes with page-linked `SourceRef(doc_id, page, quote)`, reusing the document viewer's grounding. **The generator must cite; cards without a source are marked "unsourced".**
-- **LaTeX:** in notes and cards through Session 1's `RichMarkdownView`.
-
-**Per pick:**
-- **Study workspace:** decks, a due queue, a review session (again / hard / good / easy), and quizzes (MCQ + short answer graded with rubric feedback).
-- **Tutor-first:** extend Teacher mode (`agent_host/adapters/modes/teacher/`) with Socratic policies (ask before telling; hints ladder), plus weak-topic tracking from quiz results.
-- **Exam sprints:** an exam date → a daily plan (cards + quizzes + reading), and a progress dashboard.
-- **Extras:**
-  - Daily review notification.
-  - Anki import/export (`.apkg` via a vetted library; cards only, no scripts or media execution).
-  - "Study while agents work" (Session 4 lays it out; expose the APIs).
-
-**IPC:** `study.decks`, `study.due`, `study.review{card, grade}`, `study.generate{source, kind}`, `study.quiz.*`.
-
-**Tests:**
-- `test_fsrs_intervals_match_reference`
-- `test_review_updates_due_date`
-- `test_generated_cards_carry_page_refs`
-- `test_unsourced_cards_flagged`
-- `test_quiz_grading_feedback_shape`
-- `test_tutor_mode_asks_before_answering` (if picked)
-
-### 2C. Background agents & assistant (feature: Background agents)
+### 2B. Background agents & assistant (feature: Background agents)
 
 **Per pick:**
 - **Background tasks + inbox:** `run.background{id}` detaches a run (it keeps running when its window closes). The **Inbox** (`inbox.list`, `inbox.act`) merges `needs_you` questions, approval cards and finished receipts across runs. Notifications use the existing receipt notification (it hides after 8 s if OK and stays if there are problems).
@@ -201,7 +176,7 @@ Shared rules are in each prompt and in `docs/superpowers/plans/2026-10-26-agent-
 - `test_missed_routine_runs_once_after_wake`
 - `test_trigger_starts_run_with_event_context`
 
-**Session 2 acceptance:** a skill loads only when relevant; a study review session works end to end with FSRS dates; a background run reports in the Inbox; suites are green.
+**Session 2 acceptance:** a skill loads only when relevant; a background run reports in the Inbox; suites are green.
 
 ---
 
@@ -210,9 +185,9 @@ Shared rules are in each prompt and in `docs/superpowers/plans/2026-10-26-agent-
 ### 3A. Adaptive workspace (feature: Adaptive workspace)
 
 **Engine:**
-- `LayoutIntent(StrEnum)`: `code`, `research`, `study`, `data`, `computer`, `chat`.
+- `LayoutIntent(StrEnum)`: `code`, `research`, `document`, `data`, `computer`, `chat`.
 - Chosen by `classify_task(run)`: rules first (tools used, file types, mode), then a cheap model hint. Emitted as `run.layout{intent, panels}`.
-- The **Panel allowlist** (`PanelKind`): `timeline`, `terminal`, `diff`, `sources`, `document`, `notes`, `flashcards`, `table`, `chart`, `checklist`, `screen`.
+- The **Panel allowlist** (`PanelKind`): `timeline`, `terminal`, `diff`, `sources`, `document`, `notes`, `table`, `chart`, `checklist`, `screen`.
 
 **Per pick:**
 - **Task-aware layouts:** the app animates to the intent's layout; Pin/Undo per run.
@@ -262,7 +237,7 @@ Shared rules are in each prompt and in `docs/superpowers/plans/2026-10-26-agent-
 Generate the prompt from `docs/design/power-features/index.html` (the "Session 4" box, with the owner's picks embedded). It asks the session to:
 1. audit the UI;
 2. prototype 2–3 layout options locally and have the owner pick;
-3. rebuild natively around Workspaces → Runs, steering, rich chat, adaptive layouts, Mission control, Inbox, Study and Skills;
+3. rebuild natively around Workspaces → Runs, steering, rich chat, adaptive layouts, Mission control, Inbox and Skills;
 4. meet the performance gate (8 streaming runs at 60 fps);
 5. respect every `CLAUDE.md` Redesign rule.
 
