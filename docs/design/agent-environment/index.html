@@ -321,7 +321,8 @@ svg text{font-family:var(--sans)}
     <tr><td>Resource governor reading this Mac (memory pressure, load, heat, Low Power)</td><td><span class="chip green">Live</span></td></tr>
     <tr><td>Access modes table + Touch ID harm guards</td><td><span class="chip blue">Built, tested</span> Not wired: no mode pill yet</td></tr>
     <tr><td><code>mac</code> bridge tickets and routing</td><td><span class="chip blue">Built, tested</span> Waits for the VM</td></tr>
-    <tr><td>Linux VM, hidden Mac, helper, Shadow and Land, removing <code>sandbox-exec</code></td><td><span class="chip">Not started</span> Spikes S1–S9 first</td></tr>
+    <tr><td>Linux VM runtime (<code>runtime/AgentVM</code>): one kernel, parallel isolated lanes, granted folders over VirtioFS</td><td><span class="chip blue">Built, verified by CLI</span> 4 lanes up in 0.8 s; 4 × 1 s jobs in 1.04 s; read-only share refuses writes. Not wired to the app; lane channel hardening first</td></tr>
+    <tr><td>Hidden Mac, privileged helper, Shadow and Land, persistent btrfs root, removing <code>sandbox-exec</code></td><td><span class="chip">Not started</span></td></tr>
   </table></div>
 </section>
 
