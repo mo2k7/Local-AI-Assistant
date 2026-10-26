@@ -6,7 +6,7 @@ Production views render an honest unavailable/empty state at each one — never 
 
 | R-item | Count |
 |---|---|
-| R1 | 1 |
+| R1 | 0 |
 | R2 | 4 |
 | R3 | 5 |
 | R4 | 8 |
@@ -31,7 +31,6 @@ Production views render an honest unavailable/empty state at each one — never 
 | `Services/Permissions/PermissionBackend.swift:103` | T01 | R10 | no folder IPC (BACKEND.md R10; a mode change would be `folders.add` with the new mode). |
 | `Services/Permissions/PermissionBackend.swift:108` | T01 | R10 | no folder IPC (BACKEND.md R10 `folders.add`). |
 | `Services/Permissions/PermissionBackend.swift:113` | T01 | R10 | no folder IPC (BACKEND.md R10 `folders.remove`). |
-| `Views/Approval/ApprovalCard.swift:93` | T05 | R1 | no host deadline yet, so no countdown; this line stands in — BACKEND.md R1. |
 | `Views/Composer/ComposerModel.swift:65` | T02 | R7 | BACKEND.md R7), so the field says so instead of pretending. |
 | `Views/Composer/ComposerModel.swift:264` | T02 | R10 | no file index to suggest from (folders.list — BACKEND.md R10). |
 | `Views/Composer/ComposerView.swift:238` | T02 | R7 | corrections while it runs — BACKEND.md R7 (`prompt.steer`). The field |
@@ -83,3 +82,7 @@ Production views render an honest unavailable/empty state at each one — never 
 | `Views/Timeline/TimelineModel.swift:456` | T02 | R7 | corrections need `prompt.steer` + `step.correction` — BACKEND.md R7. |
 | `Views/Timeline/TimelineNodeViews.swift:166` | T02 | R7 | no "of N" total exists — `step.*` events with `total` are BACKEND.md R7. |
 | `Views/Timeline/TimelineNodeViews.swift:958` | T13 | R5 | the backend sends no receipt yet — BACKEND.md R5 — so live |
+
+R1 completion (2026-10-26, desktop reliability): host deadlines and audited resolutions now
+ship behind `system.approval_events`, with real native consumers and old-backend fallback.
+The R1 marker was removed only after combined real-bridge deadline regressions passed.
