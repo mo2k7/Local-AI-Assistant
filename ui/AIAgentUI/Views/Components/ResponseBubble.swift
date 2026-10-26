@@ -378,7 +378,10 @@ struct ResponseBubble: View {
                         .padding(.top, 4)
                 }
 
-                if message.role == .assistant, let inlineToolCall = message.toolCall {
+                if message.role == .assistant, row.laneCalls.count > 1 {
+                    ToolLanesView(calls: row.laneCalls)
+                        .padding(.top, 6)
+                } else if message.role == .assistant, let inlineToolCall = message.toolCall {
                     InlineToolCallChip(toolCall: inlineToolCall)
                         .padding(.top, 6)
                 }
