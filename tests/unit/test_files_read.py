@@ -10,8 +10,10 @@ import pytest
 
 from agent_host.adapters.tools.files import FilesPlugin
 from agent_host.contracts.types.result import Failure, Success
+from tests.unit.outside_install import FILES_FIXTURES
 
-FIXTURES = Path(__file__).parents[1] / "fixtures/files"
+# Copies outside the install folder: `files` refuses the install folder (D-07).
+FIXTURES = FILES_FIXTURES
 
 
 def read(plugin, path, **arguments):

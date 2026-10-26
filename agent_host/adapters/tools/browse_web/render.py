@@ -196,11 +196,17 @@ def _sandbox_launcher(directory: Path, executable: str, port: int) -> Path:
         f'(allow network-outbound (remote tcp "localhost:{port}"))\n'
     )
     launcher = directory / "webkit-proxy-only"
+    # Playwright's WebKit entry point is a shell script. Recent macOS refuses to exec a
+    # script carrying a provenance attribute inside sandbox-exec ("Operation not
+    # permitted"), so run it through /bin/sh. The sandbox profile is unchanged.
+    with open(executable, "rb") as handle:
+        is_script = handle.read(2) == b"#!"
+    target = ("/bin/sh " if is_script else "") + shlex.quote(executable)
     launcher.write_text(
         "#!/bin/sh\nexec /usr/bin/sandbox-exec -f "
         + shlex.quote(str(profile))
         + " "
-        + shlex.quote(executable)
+        + target
         + ' "$@"\n'
     )
     launcher.chmod(0o700)

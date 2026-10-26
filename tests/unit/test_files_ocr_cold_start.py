@@ -10,10 +10,12 @@ import pytest
 from agent_host.adapters.storage.in_memory_plan_store import InMemoryPlanStore
 from agent_host.adapters.tools.files import FilesPlugin, process
 from agent_host.contracts.types.result import Success
+from tests.unit.outside_install import FILES_FIXTURES
 
 # Capture production configuration before the per-test isolation fixture runs.
 PRODUCTION_ENVIRONMENT = process._WORKER_ENVIRONMENT
-FIXTURE = Path(__file__).parents[1] / "fixtures/files/sample.png"
+# A copy outside the install folder: `files` refuses the install folder (D-07).
+FIXTURE = FILES_FIXTURES / "sample.png"
 
 
 def test_production_worker_preserves_explicit_native_home_without_secrets(tmp_path, monkeypatch):

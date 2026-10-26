@@ -2,6 +2,7 @@
 
 import builtins
 import os
+import shlex
 import sys
 
 import pytest
@@ -22,7 +23,9 @@ def test_harness_close_releases_both_pipes(tmp_path, already_exited):
             "        break\n"
         )
     )
-    executable.write_text(f"#!{sys.executable}\n" + body)
+    # A shebang can't hold a path with spaces (this checkout's does), so start the
+    # interpreter through /bin/sh with the path quoted.
+    executable.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -c {shlex.quote(body)}\n")
     executable.chmod(0o700)
     app = workload.HarnessApp(
         executable,

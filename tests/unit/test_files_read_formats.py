@@ -10,6 +10,7 @@ import pytest
 from agent_host.adapters.storage.in_memory_plan_store import InMemoryPlanStore
 from agent_host.adapters.tools.files import FilesPlugin
 from agent_host.contracts.types.result import Success
+from tests.unit.outside_install import FILES_FIXTURES
 
 LOG = "".join(f"2026-10-22 12:{i % 60:02}:00 INFO request {i} served in {i % 97} ms\n"
               for i in range(3000))
@@ -165,7 +166,7 @@ def test_parser_worker_has_no_secrets_and_no_network(tmp_path: Path, monkeypatch
 
 
 def test_isolated_worker_still_reads_every_format(reader) -> None:
-    fixtures = Path(__file__).parents[1] / "fixtures/files"
+    fixtures = FILES_FIXTURES
     for name, expected in [("sample.pdf", "PDF reader"), ("sample.docx", "Document reader"),
                            ("sample.png", "READER"), ("sample.zip", "inside.txt")]:
         result = _read(FilesPlugin(plan_store=InMemoryPlanStore(), allowed_roots=[fixtures]),
@@ -194,7 +195,7 @@ def test_repetitive_real_docx_is_not_mistaken_for_a_bomb(reader, tmp_path: Path)
 
 
 def test_zip_ratio_bomb_still_refused(reader) -> None:
-    fixtures = Path(__file__).parents[1] / "fixtures/files"
+    fixtures = FILES_FIXTURES
     plugin = FilesPlugin(plan_store=InMemoryPlanStore(), allowed_roots=[fixtures])
     assert "limit" in _read(plugin, fixtures / "bomb.zip")["message"].lower()
 
