@@ -48,13 +48,21 @@ enum RedesignWindow {
 
 @MainActor
 final class AgentWindowModel: ObservableObject {
-    @Published private var requestedTab: TerminalWindowTab = .timeline
+    @Published private var requestedSection: AgentWorkspaceSection = .timeline
+    @Published var sidebarVisibility: NavigationSplitViewVisibility = .all
+    @Published var showsInspector = false
+    @Published var sessionQuery = ""
+
+    var section: AgentWorkspaceSection {
+        get { DesktopTaskPresentation.hasPendingApproval ? .timeline : requestedSection }
+        set { requestedSection = newValue }
+    }
 
     /// A pending decision always has a visible route. Restore the requested tab
     /// after the host resolves it; selecting Terminal never answers a card.
     var tab: TerminalWindowTab {
-        get { DesktopTaskPresentation.hasPendingApproval ? .timeline : requestedTab }
-        set { requestedTab = newValue }
+        get { section == .terminal ? .terminal : .timeline }
+        set { section = newValue == .terminal ? .terminal : .timeline }
     }
 }
 
@@ -111,60 +119,48 @@ struct AgentWindowView: View {
     @ObservedObject var model: AgentWindowModel
     @ObservedObject var appState: AppState
     @ObservedObject var chatState: ChatState = .shared
-    @ObservedObject var shellState: ShellState = .shared
 
     var body: some View {
-        Group {
-            switch model.tab {
-            case .terminal:
-                TerminalPanelView(
-                    state: shellState,
-                    chat: chatState,
-                    approvalResponder: appState.approvalResponder,
-                    executionMode: appState.executionMode,
-                    sessionId: appState.activeSessionId,
-                    onOpenShellRules: { AppNavigation.shared.openSettingsWindow(.pane(.withoutAsking)) })
-            case .timeline:
-                DesktopTaskSurface(surface: .workspace, appState: appState)
-            }
-        }
-        .frame(minWidth: AgentWindowController.minSize.width, minHeight: AgentWindowController.minSize.height)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .environment(\.nativeWorkspace, true)
-        .background {
-            // Timeline owns this driver through MainPanelView. Keep recording while
-            // Terminal is selected as well, even though the panel task view is absent.
-            if model.tab == .terminal {
-                TimelineRecorderDriver(appState: appState, chatState: chatState,
-                                       connectionState: .shared, recorder: .shared)
-            }
-        }
-        .toolbar {
-            ToolbarItem(placement: .navigation) {
-                Picker("Workspace", selection: $model.tab) {
-                    Text("Timeline").tag(TerminalWindowTab.timeline)
-                    Text("Terminal").tag(TerminalWindowTab.terminal)
+        DesktopWorkspaceView(model: model, appState: appState)
+            .frame(minWidth: AgentWindowController.minSize.width,
+                   minHeight: AgentWindowController.minSize.height)
+            .background(Color(nsColor: .windowBackgroundColor))
+            .environment(\.nativeWorkspace, true)
+            .background {
+                if model.section != .timeline {
+                    TimelineRecorderDriver(appState: appState, chatState: chatState,
+                                           connectionState: .shared, recorder: .shared)
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 200)
-                .disabled(DesktopTaskPresentation.hasPendingApproval)
-                .help(DesktopTaskPresentation.hasPendingApproval ? "Answer the visible decision first" : "Workspace view")
             }
-            ToolbarItem(placement: .primaryAction) {
-                Button("Compact Panel", systemImage: "rectangle.compress.vertical") {
-                    FloatingPanelController.shared.show()
+            .onChange(of: DesktopTaskPresentation.hasPendingApproval) { _, pending in
+                if pending { PlanReviewWindowController.shared.revealPendingDecision() }
+            }
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Task Details", systemImage: "sidebar.trailing") {
+                        model.showsInspector.toggle()
+                    }
+                    .disabled(DesktopTaskPresentation.hasPendingApproval)
+                    .keyboardShortcut("i", modifiers: [.command, .option])
+                    .help("Show context and connection details")
                 }
-                .disabled(DesktopTaskPresentation.hasPendingApproval)
-                .help("Answer a pending decision before changing surfaces")
-            }
-            ToolbarItem(placement: .primaryAction) {
-                if chatState.status.isBusy || appState.isSendingPrompt {
-                    Button("Stop", systemImage: "stop.fill") {
-                        Task { @MainActor in await appState.cancel() }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Compact Panel", systemImage: "rectangle.compress.vertical") {
+                        FloatingPanelController.shared.show()
+                    }
+                    .disabled(DesktopTaskPresentation.hasPendingApproval)
+                    .help(DesktopTaskPresentation.hasPendingApproval
+                        ? "Answer the visible decision first" : "Continue in the compact panel")
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    if chatState.status.isBusy || appState.isSendingPrompt {
+                        Button("Stop", systemImage: "stop.fill") {
+                            Task { @MainActor in await appState.cancel() }
+                        }
+                        .help("Stop the current task")
                     }
                 }
             }
-        }
     }
 }
 
@@ -182,6 +178,10 @@ final class PlanReviewWindowController: NSObject, NSWindowDelegate {
     private weak var shownModel: PlanReviewModel?
 
     func show(_ model: PlanReviewModel) {
+        guard !DesktopTaskPresentation.hasPendingApproval else {
+            revealTaskSurface()
+            return
+        }
         if window == nil || shownModel !== model {
             window?.delegate = nil
             window?.close()
@@ -195,6 +195,21 @@ final class PlanReviewWindowController: NSObject, NSWindowDelegate {
             shownModel = model
         }
         if let window { RedesignWindow.bringForward(window) }
+    }
+
+    /// A live decision belongs to the shared task surface, never the detail window.
+    func revealPendingDecision() {
+        guard window?.isVisible == true else { return }
+        window?.orderOut(nil)
+        revealTaskSurface()
+    }
+
+    private func revealTaskSurface() {
+        if DesktopTaskPresentation.shared.surface == .workspace {
+            AgentWindowController.shared.bringForward()
+        } else {
+            FloatingPanelController.shared.show()
+        }
     }
 
     func close() {

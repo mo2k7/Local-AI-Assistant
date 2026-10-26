@@ -55,4 +55,52 @@ struct DesktopWorkspaceTests {
         #expect(panelToggles == 1)
     }
 
+    @Test func allWorkspaceDestinationsRevealPendingApproval() {
+        let chat = ChatState.shared
+        let prior = chat.currentToolCall
+        let cancelling = chat.isCancellationInFlight
+        defer { chat.currentToolCall = prior; chat.isCancellationInFlight = cancelling }
+        chat.isCancellationInFlight = false
+        let model = AgentWindowModel()
+        for section in AgentWorkspaceSection.allCases {
+            chat.currentToolCall = nil
+            model.section = section
+            #expect(model.section == section)
+            chat.currentToolCall = PlanReviewFixtures.applyCardToolCall(
+                PlanReviewFixtures.schoolPlan(includeTrash: false).ops)
+            #expect(model.section == .timeline)
+        }
+    }
+
+    @Test func sessionNavigationWaitsForCurrentTaskAndHistory() {
+        #expect(DesktopWorkspacePolicy.canChangeSession(isBusy: false, sending: false,
+            loadingHistory: false, pendingDecision: false))
+        #expect(!DesktopWorkspacePolicy.canChangeSession(isBusy: true, sending: false,
+            loadingHistory: false, pendingDecision: false))
+        #expect(!DesktopWorkspacePolicy.canChangeSession(isBusy: false, sending: true,
+            loadingHistory: false, pendingDecision: false))
+        #expect(!DesktopWorkspacePolicy.canChangeSession(isBusy: false, sending: false,
+            loadingHistory: true, pendingDecision: false))
+        #expect(!DesktopWorkspacePolicy.canChangeSession(isBusy: false, sending: false,
+            loadingHistory: false, pendingDecision: true))
+    }
+
+    @Test func sessionSidebarIsBoundedAndSearchesRealTitles() {
+        let sessions = (0..<200).map { index in
+            SessionListItem(sessionId: "session-\(index)", title: "Project \(index)",
+                memoryMode: .on, updatedAt: Double(index), status: "active")
+        }
+        #expect(DesktopWorkspacePolicy.sessions(sessions, query: "").count == 50)
+        #expect(DesktopWorkspacePolicy.sessions(sessions, query: " Project 199 ").map(\.id)
+            == ["session-199"])
+        #expect(DesktopWorkspacePolicy.sessions(sessions, query: "missing").isEmpty)
+        #expect(!PlanReviewWindow.allowsDecisions)
+    }
+
+    @Test func inspectorCannotCoverPendingDecisionAtNarrowWindowWidths() {
+        #expect(DesktopWorkspacePolicy.inspectorPresented(requested: true, pendingDecision: false))
+        #expect(!DesktopWorkspacePolicy.inspectorPresented(requested: true, pendingDecision: true))
+        #expect(!DesktopWorkspacePolicy.inspectorPresented(requested: false, pendingDecision: false))
+    }
+
 }
