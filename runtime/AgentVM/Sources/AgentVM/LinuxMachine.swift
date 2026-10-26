@@ -208,7 +208,7 @@ public final class LinuxMachine: @unchecked Sendable {
 
     func mountPoints() -> [String: String] {
         Dictionary(uniqueKeysWithValues: configuration.sharedFolders.map { tag, url in
-            (tag, configuration.mountAtHostPaths ? url.resolvingSymlinksInPath().path : "/mac/\(tag)")
+            (tag, configuration.mountAtHostPaths ? LaneProtocol.realPath(url.path) : "/mac/\(tag)")
         })
     }
 

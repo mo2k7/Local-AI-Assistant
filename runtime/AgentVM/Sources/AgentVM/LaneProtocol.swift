@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// The result of one command run in a lane.
@@ -106,6 +107,14 @@ public enum LaneProtocol {
               !path.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) else { return false }
         let top = path.split(separator: "/").first.map(String.init) ?? ""
         return !["bin", "sbin", "etc", "dev", "proc", "sys", "lib", "usr", "tmp", "root", "var", "run"].contains(top)
+    }
+
+    /// The real path (symlinks resolved, like the kernel sees it). Unlike Foundation's
+    /// `resolvingSymlinksInPath`, it never strips a leading /private.
+    public static func realPath(_ path: String) -> String {
+        guard let resolved = realpath(path, nil) else { return path }
+        defer { free(resolved) }
+        return String(cString: resolved)
     }
 
     /// A harmless framed no-op: safe to type again and again until a shell answers.

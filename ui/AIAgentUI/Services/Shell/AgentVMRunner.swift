@@ -33,7 +33,7 @@ actor AgentVMRunner {
 
     /// The resolved roots to mount when `cwd` lies inside one of them, else nil.
     nonisolated static func eligibleRoots(cwd: String, allowedRoots: [URL]) -> [String]? {
-        let roots = Set(allowedRoots.map { $0.resolvingSymlinksInPath().standardizedFileURL.path })
+        let roots = Set(allowedRoots.map { LaneProtocol.realPath($0.standardizedFileURL.path) })
             .filter { LaneProtocol.isValidMountPoint($0) }
             .sorted()
         guard roots.contains(where: { cwd == $0 || cwd.hasPrefix($0 + "/") }) else { return nil }

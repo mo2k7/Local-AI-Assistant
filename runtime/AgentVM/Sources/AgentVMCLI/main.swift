@@ -25,6 +25,9 @@ var config = LinuxMachine.Configuration(kernel: URL(fileURLWithPath: args[1]),
 config.laneCount = args.count > 3 ? max(1, Int(args[3]) ?? 4) : 4
 let sharePath = ProcessInfo.processInfo.environment["AGENTVM_SHARE"]
 if let sharePath { config.sharedFolders = ["work": URL(fileURLWithPath: sharePath)] }
+// AGENTVM_HOSTPATH=1: the app's settings (mount at the host path, lane uid = the owner's).
+let hostPaths = ProcessInfo.processInfo.environment["AGENTVM_HOSTPATH"] == "1"
+if hostPaths { config.mountAtHostPaths = true; config.laneUID = Int(getuid()) }
 let machine = LinuxMachine(config)
 
 Task {
@@ -58,7 +61,9 @@ Task {
 
         if sharePath != nil {
             let shared = try await machine.run(
-                "ls /mac/work; touch /mac/work/agent-wrote-this 2>/dev/null && echo WROTE || echo WRITE-REFUSED",
+                "cd \(LaneProtocol.shellQuote(hostPaths ? LaneProtocol.realPath(sharePath!) : "/mac/work")) && "
+                + "echo cwd=$(pwd) uid=$(id -u) && ls && rg -c . notes.txt && "
+                + "touch agent-wrote-this 2>/dev/null && echo WROTE || echo WRITE-REFUSED",
                 lane: 2 % machine.laneCount)
             print("granted folder in lane:", shared.output.split(separator: "\n").joined(separator: " | "))
         }
