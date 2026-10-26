@@ -63,6 +63,10 @@ class World:
             identity.setenv("AI_AGENT_IPC_AUTH_TOKEN", TOKEN)
             identity.setenv("AI_AGENT_IPC_RATE_LIMIT", "100000")
             identity.setenv("AI_AGENT_ENV", "")
+            # Per-test Python-home isolation is intentionally stricter than the
+            # package fixture's HOME. Rebuild this world's backend against its
+            # explicitly owned temporary home, never the owner's native home.
+            identity.setattr(Path, "home", classmethod(lambda _cls: self.home))
             identity.setattr("agent_host.memory.keychain._load_from_keychain", lambda: b"w" * 32)
             self.backend.restart()
 
