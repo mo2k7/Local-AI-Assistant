@@ -115,10 +115,18 @@ struct AIAgentUIApp: App {
     // MARK: - Body
     
     var body: some Scene {
-        // Settings 1a (T11) in its own window. The floating panel is the main surface; its
-        // gear opens the same panes in an overlay (`InlineSettingsView`).
+        // Keep the dedicated scene for existing deep links; the app menu and Command-,
+        // use the same foreground workspace overlay as its Settings button.
         Settings {
             SettingsSceneView(appState: appState)
+        }
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") {
+                    AgentWindowController.shared.showSettings(appState: appState)
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
         }
         
         // Menu bar extra (optional - for status icon)
