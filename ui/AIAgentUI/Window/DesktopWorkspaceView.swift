@@ -41,9 +41,10 @@ enum DesktopWorkspacePolicy {
         requested && !pendingDecision
     }
 
-    static func canChangeSession(isBusy: Bool, sending: Bool, loadingHistory: Bool,
-                                 pendingDecision: Bool) -> Bool {
-        !isBusy && !sending && !loadingHistory && !pendingDecision
+    /// Session 6: a chat that is answering keeps answering when the owner switches away, so
+    /// a busy chat never blocks switching. A visible decision still does (it can't be hidden).
+    static func canChangeSession(sending: Bool, loadingHistory: Bool, pendingDecision: Bool) -> Bool {
+        !sending && !loadingHistory && !pendingDecision
     }
 
     /// The host already orders sessions. Bound rendered rows without sorting/copying the full list.
@@ -62,8 +63,8 @@ struct DesktopWorkspaceView: View {
     @ObservedObject private var connection = ConnectionState.shared
 
     private var canChangeSession: Bool {
-        DesktopWorkspacePolicy.canChangeSession(isBusy: chat.status.isBusy,
-            sending: appState.isSendingPrompt, loadingHistory: appState.isSessionHistoryLoading,
+        DesktopWorkspacePolicy.canChangeSession(sending: appState.isSendingPrompt,
+            loadingHistory: appState.isSessionHistoryLoading,
             pendingDecision: DesktopTaskPresentation.hasPendingApproval)
     }
 
@@ -142,13 +143,14 @@ struct DesktopWorkspaceView: View {
                                 Text(verbatim: ApprovalDisplayText.visible(session.title))
                                     .lineLimit(2)
                                     .frame(maxWidth: .infinity, alignment: .leading)
+                                ChatActivityDot(entry: ParallelChats.shared.entry(session.sessionId))
                             }
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .disabled(!canChangeSession)
                         .accessibilityAddTraits(session.sessionId == appState.activeSessionId ? [.isSelected] : [])
-                        .help(canChangeSession ? ApprovalDisplayText.visible(session.title) : "Finish or stop the current task before switching sessions")
+                        .help(canChangeSession ? ApprovalDisplayText.visible(session.title) : "Answer the visible decision before switching sessions")
                     }
                     if appState.sessions.count > DesktopWorkspacePolicy.sidebarLimit {
                         Text("Showing up to 50 matches. Search to find another session.")
