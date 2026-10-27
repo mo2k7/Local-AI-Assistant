@@ -1,0 +1,20 @@
+{
+  "status": {"text": "Thinking…"},
+  "thought": {"delta": "The owner wants a table, so"},
+  "text": {"delta": "| Model | Price |"},
+  "tool": {"name": "shell", "status": "executing", "summary": "npm test"},
+  "approval": {"approval_id": "appr-91", "tool": "shell", "title": "Run a command",
+               "detail": "rm -rf build", "risk": "medium", "requires_owner_auth": false,
+               "expires_at_ms": 1793059329000},
+  "approval_resolved": {"approval_id": "appr-91", "decision": "approved"},
+  "question": {"question_id": "q-budget-1", "text": "Budget reached: 200,000 tokens used.",
+               "choices": ["Continue", "Stop"]},
+  "steer": {"steer_id": "steer-5e6f7a8b", "text": "Skip refurbished models", "how": "next_step"},
+  "steer_status": {"steer_id": "steer-5e6f7a8b", "status": "sent", "step": null},
+  "pin": {"rule_id": "rule-1a2b3c4d", "text": "Only Apple's own store prices", "pinned": true},
+  "checkpoint": {"checkpoint": "ckpt-0002", "step": 2, "label": "After browse_web"},
+  "budget": {"limit": "tokens", "used": 200113, "cap": 200000},
+  "state": {"state": "needs_you", "reason": "Budget reached"},
+  "finished": {"outcome": "done", "task_id": "task-7f1c", "sentence": "Compared 6 laptops."},
+  "error": {"message": "1 change could not be undone: the file moved."}
+}
