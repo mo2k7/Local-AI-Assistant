@@ -118,6 +118,37 @@ enum TimelineFormat {
         return String(visible.prefix(max(0, limit - 1))) + "…"
     }
 
+    /// One readable line from a tool's Markdown result for a step's subtitle. A title line
+    /// (`**Web Browse**`, `# …`) is skipped and Markdown marks are dropped; a failure shows its
+    /// `Caution:` / `Error:` line, else all of its text so the reason isn't cut off.
+    static func resultLine(_ text: String?, failed: Bool) -> String {
+        let lines = (text ?? "").split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let body = lines.filter { !isTitleLine($0) }.map(plainText)
+        if failed {
+            if let reason = body.first(where: { $0.hasPrefix("Caution:") || $0.hasPrefix("Error:") }) {
+                return reason
+            }
+            return body.joined(separator: " ")
+        }
+        return body.first ?? lines.first.map(plainText) ?? ""
+    }
+
+    private static func isTitleLine(_ line: String) -> Bool {
+        if line.hasPrefix("#") { return true }
+        guard line.count > 4, line.hasPrefix("**"), line.hasSuffix("**") else { return false }
+        return !line.dropFirst(2).dropLast(2).contains("**")
+    }
+
+    /// Markdown to plain text: a link keeps its label; heading, bold and code marks go.
+    private static func plainText(_ line: String) -> String {
+        var text = line.replacingOccurrences(of: #"\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"^#+\s*"#, with: "", options: .regularExpression)
+        for mark in ["**", "__", "`"] { text = text.replacingOccurrences(of: mark, with: "") }
+        return text.trimmingCharacters(in: .whitespaces)
+    }
+
     /// Multi-line output (a tool result): escapes kept, line and size caps applied.
     static func block(_ text: String, maxLines: Int = 12, maxChars: Int = 1_200) -> String {
         let capped = text.count > maxChars ? String(text.prefix(maxChars)) + "…" : text
@@ -299,6 +330,9 @@ struct TimelineLiveSnapshot: Equatable, Sendable {
     var deepThink: Bool
     var attachmentCount: Int
     var usage: ResultUsage? = nil
+    /// Every call of the streaming row, one identity per call (its lane board). Parallel
+    /// calls interleave their updates, so `toolCall` alone changes identity on each one.
+    var toolCalls: [ToolCall] = []
 }
 
 /// Records each run as this session sees it, keyed by the run's assistant row id.
@@ -353,7 +387,9 @@ struct TimelineRunLedger: Equatable, Sendable {
         }
 
         // Tool calls: one entry per call the app was shown (approval cards are not steps).
-        if let call = live.toolCall, !call.isApprovalRequest {
+        // The row's lane list holds every call; the single current call is the fallback.
+        let calls = live.toolCalls.isEmpty ? (live.toolCall.map { [$0] } ?? []) : live.toolCalls
+        for call in calls where !call.isApprovalRequest {
             if let index = record.tools.firstIndex(where: { $0.call.id == call.id }) {
                 record.tools[index].call = call
                 if call.status.isComplete, record.tools[index].endedAt == nil {

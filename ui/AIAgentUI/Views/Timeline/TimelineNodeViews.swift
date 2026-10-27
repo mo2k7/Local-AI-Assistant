@@ -887,13 +887,11 @@ struct TimelineToolContent: View {
         case .running: return node.liveDetail
         case .waiting: return TimelineCopy.waitingForApproval
         case .stopped: return TimelineCopy.stoppedCancelled
-        case .failed: return TimelineFormat.display(node.call.error ?? "", limit: 160)
-        case .done: return TimelineFormat.display(firstLine(node.call.result), limit: 120)
+        case .failed:
+            return TimelineFormat.display(TimelineFormat.resultLine(node.call.error, failed: true), limit: 160)
+        case .done:
+            return TimelineFormat.display(TimelineFormat.resultLine(node.call.result, failed: false), limit: 120)
         }
-    }
-
-    private func firstLine(_ text: String?) -> String {
-        (text ?? "").split(separator: "\n").first.map(String.init) ?? ""
     }
 
     private var accessibilityText: String {

@@ -268,7 +268,8 @@ final class ShellState: ObservableObject {
     @Published private(set) var stoppingIds: Set<String> = []
     /// Run ids whose stop got no answer in time (the Stop button shows "Stop again").
     @Published private(set) var stalledStopIds: Set<String> = []
-    /// The drawer's body is showing. A new run opens it; the owner can collapse it.
+    /// The drawer's body is showing. Only the owner opens or closes it: a run shows in the
+    /// collapsed bar and never pops it open (the timeline already shows the command).
     @Published var isDrawerOpen = false
 
     /// Views other than the drawer that show streaming output (the Terminal tab, T06 request 5).
@@ -350,13 +351,13 @@ final class ShellState: ObservableObject {
 
     // MARK: Driven by the shell engine / IPC handler
 
-    /// A run began. Opens the drawer. Announcing the same run again changes nothing.
+    /// A run began (the drawer stays as the owner left it). Announcing the same run again
+    /// changes nothing.
     func runStarted(runId: String, sessionId: String, command: String, background: Bool = false,
                     cwd: String = "") {
         guard !runId.isEmpty, run(id: runId) == nil else { return }
         runs.append(ShellRun(id: runId, sessionId: sessionId, command: command, background: background,
                              startedAt: Date(), startCwd: cwd, displayWindowBytes: displayWindowBytes))
-        isDrawerOpen = true
         flushNow()
     }
 

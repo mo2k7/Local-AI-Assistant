@@ -53,3 +53,9 @@ func chipLabelPrefersTheHost() {
     let query = ToolCall(name: "browse_web", arguments: ["query": .string("swift vz")])
     #expect(ToolLaneBoard.label(for: query) == "swift vz")
 }
+
+@Test
+func chipLabelShowsAWebSearchQuery() {
+    let search = ToolCall(name: "browse_web", arguments: ["search_query": .string("kotlinlang tagline")])
+    #expect(ToolLaneBoard.label(for: search) == "kotlinlang tagline")
+}
