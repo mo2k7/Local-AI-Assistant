@@ -180,7 +180,8 @@ def _all_handlers() -> set[str]:
     stub = SimpleNamespace()
     uc = MissionUseCases(spend=ledger, owner_auth=None, audit=stub, clock=clock, runs=runs,
                          layouts=stub, mission=stub, facts=stub, best_of=stub,  # type: ignore[arg-type]
-                         helper_caps=stub, delegation=stub)  # type: ignore[arg-type]
+                         helper_caps=stub, delegation=stub,  # type: ignore[arg-type]
+                         agent_mail=stub)  # type: ignore[arg-type]
     return set(uc.handlers())
 
 

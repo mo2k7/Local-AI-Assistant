@@ -9,6 +9,7 @@ GOLDEN_METHODS = [
     'mission.snapshot',
     'mission.helpers_continue',
     'mission.helpers_stop',
+    'mission.agent_messages',
     'layout.get',
     'layout.pin',
     'layout.unpin',

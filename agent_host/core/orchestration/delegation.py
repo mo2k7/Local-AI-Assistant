@@ -108,6 +108,15 @@ class DelegationService:
     def children_of(self, lead_key: str) -> tuple[RunId, ...]:
         return tuple(self._children.get(lead_key, ()))
 
+    def member(self, caller: DelegationCaller) -> tuple[str, str] | None:
+        """The caller's team (its lead's key) and who it is in it: ``"lead"`` or its own run
+        id. None for a prompt that neither started agents nor was started as one."""
+        run = self._run_id_of(caller.request_id)
+        if run is not None and run in self._lead_of:
+            return self._lead_of[run], run
+        lead = f"chat:{caller.session_id}" if run is None else f"run:{run}"
+        return (lead, "lead") if self._children.get(lead) else None
+
     # -- tools ------------------------------------------------------------------------------
 
     async def handle(self, name: str, arguments: Mapping[str, Any],

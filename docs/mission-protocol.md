@@ -207,6 +207,14 @@ run's reason is "Stopped by you" (or "Stopped by you with its chat"), and each s
 `mission.helper_stop {by: "owner", lead, run_id, reason: "owner_stop" | "chat_stopped"}`. Steer
 and Pause on a helper are Session 1's `run.steer` / `run.pause` (runs-protocol).
 
+### `mission.agent_messages`
+
+`{ids: [run id, …]}` (agents of one lead) → `{messages: [{id, from, to, text, written_by: "agent",
+at_ms}, …]}`: every message of that team, oldest first (at most the last 500), so the owner sees
+them all. `from`/`to` are `"lead"`, a run id or `"team"`. The text is agent-written: the app shows
+it as plain, escaped, capped text. `not_found` unless the ids are one lead's agents. The app fetches
+it when `mission.agent_message` (§3) says a team has a new one.
+
 ### `layout.get`
 
 `{"run_id"}` → `RunLayout` (§4.1). Opens the run's layout if its first event hasn't arrived.
@@ -490,6 +498,12 @@ spend change. Numbers only: the snapshot `version`, the totals and today's spend
 }
 ```
 
+### 3.3 `mission.agent_message`
+
+A lifecycle event (domain `mission`) when an agent of a team sends a message: `{lead: "chat" |
+"run", message_id, from, to}` — `from`/`to` are `"lead"`, a run id or `"team"`. Ids and enums only:
+the app reads the text with `mission.agent_messages` (§2), for a team whose agents it shows.
+
 ## 4. Objects
 
 ### 4.1 `RunLayout` and `PanelSpec`
@@ -689,10 +703,28 @@ merged results. These are **model tools**, not UI methods: `schemas/delegate.jso
   "Stopped an agent", and the stop is audited as `mission.helper_stop {by: "lead", lead, run_id,
   reason_digest, reason_chars}`. A child already ended isn't stopped again.
 - `status` and `cancel` need no permission card (they reach only the caller's own agents).
-- **The owner** stops a helper with `run.stop` (runs-protocol; reason "Stopped by you"), steers or
-  pauses it the same way, and can end a waiting `collect` early with `mission.helpers_continue`.
-  `collect`'s `cut_short` is `"budget"` or `"owner"`; its card adds "N stopped when you went on
-  without them".
+- **The owner** stops helpers from the chat with `mission.helpers_stop` (audited; reason "Stopped by
+  you"), steers or pauses them with `run.steer` / `run.pause`, and can end a waiting `collect` early
+  with `mission.helpers_continue`. `collect`'s `cut_short` is `"budget"` or `"owner"`; its card adds
+  "N stopped when you went on without them".
+- **Messages within a team** (a lead and the agents it started; nothing else is reachable):
+  - `send_message {to, text}`: `to` is `"lead"`, a teammate's run id or `"team"` (everyone else);
+    `text` 1–2,000 characters. A send to anyone outside the team, or to itself, is refused.
+  - Delivery: at the recipient's next step boundary it gets one fixed host line, "[Agent mail] N new
+    messages from other agents on this task. Call read_messages…" (never the text, never the
+    owner's "[Owner steering]" prefix), once per new arrival. The text comes only as
+    `read_messages {}` / `wait_for_message {timeout_s ≤ 120}` output: `{messages: [{from, to,
+    text, written_by: "agent", at_ms}], note}`, fenced as agent-written. A message can't approve a
+    card, grant access or change a budget: the mail service touches none of them.
+  - Limits, each refused with a plain reason the model reads: 8 messages per sender per minute, 40
+    per sender per task, 20 between any two agents, 100 unread per recipient.
+  - Every send is audited as `mission.agent_message {team: chat|run, from: lead|agent, to:
+    lead|agent|team, chars, text_digest}` and announced to the app as the lifecycle event
+    `mission.agent_message {lead, message_id, from, to}` (ids and enums only); the owner reads the
+    text with `mission.agent_messages`. Messages are kept in memory only.
+  - The team's lasting notes page is the workspace `blackboard` (Session 1).
+  - The steps read "Messaged the team" / "Messaged its lead" / "Messaged an agent" and "Read N
+    messages from other agents" (a read step never shows the text).
 - **In the chat:**
   - Each call is a tool step (`tool_call` messages, name `delegate`/`collect`).
   - **Every** `tool_call` message (any tool) carries `tool.call_id`, an id the backend gives each invocation (16 hex characters) and repeats on each of its updates (executing, success, failed). The app matches a call's updates on it first, so a completion whose arguments gain keys, or two identical calls in parallel, stay one step each. An owner-approval card (`approval_id`) is not a call and carries none. Without `call_id` (an older backend) the app falls back to name and arguments, ignoring the host's own keys below.

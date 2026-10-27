@@ -708,14 +708,50 @@ def build_mission_control(*, spend: Any, state_dir: Path, server: Any, ipc_bridg
                                   audit_logger=audit_logger, orchestrator=orchestrator,
                                   permission_classifier=permission_classifier,
                                   helper_caps=helper_caps)
+    agent_mail = _wire_agent_mail(delegation, clock=clock, audit_logger=audit_logger,
+                                  orchestrator=orchestrator, ipc_bridge=ipc_bridge,
+                                  permission_classifier=permission_classifier)
     uc = MissionUseCases(spend=spend, owner_auth=owner_auth, audit=audit_logger, clock=clock,
                          runs=run_manager, layouts=layouts, mission=mission, facts=facts,
                          best_of=best_of, helper_caps=helper_caps, history=history,
-                         delegation=delegation)
+                         delegation=delegation, agent_mail=agent_mail)
     return MissionServices(spend=spend, handlers=uc.handlers(), runs=run_manager,
                            layout_store=layout_store, layouts=layouts, mission=mission,
                            facts=facts, best_of=best_of, delegation=delegation,
                            helper_caps=helper_caps, archive=archive, history=history)
+
+
+def _wire_agent_mail(delegation: Any, *, clock: Any, audit_logger: Any, orchestrator: Any,
+                     ipc_bridge: Any, permission_classifier: Any) -> Any:
+    """A team's messages (Session 3): the model tools, the step-boundary notice and the app's
+    hint (``mission.agent_message``: ids only; the owner reads the text by RPC)."""
+    import asyncio
+
+    from agent_host.contracts.types.approval import PermissionClass
+    from agent_host.core.orchestration.agent_mail import MAIL_TOOLS, AgentMail
+
+    hints: set[asyncio.Task[Any]] = set()
+
+    def notify(hint: dict[str, Any]) -> None:
+        try:
+            task = asyncio.get_running_loop().create_task(
+                ipc_bridge.broadcast_lifecycle("mission", "agent_message", hint))
+        except RuntimeError:
+            return
+        hints.add(task)
+        task.add_done_callback(hints.discard)
+
+    mail = AgentMail(delegation, clock=clock,
+                     audit=lambda event, data: audit_logger.log_event(event, data),
+                     notify=notify)
+    if orchestrator is not None:
+        orchestrator.set_agent_mail(mail)
+    if permission_classifier is not None:
+        for name in sorted(MAIL_TOOLS):
+            permission_classifier.register(name, lambda _request, name=name: PermissionClass(
+                required=False, note=f"{name} reaches only the agents on this task and needs "
+                                     f"no permission. Call {name} now."))
+    return mail
 
 
 class _NoConversation:

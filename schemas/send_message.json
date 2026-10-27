@@ -1,0 +1,29 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "$id": "send_message",
+    "title": "send_message",
+    "description": "Send a short message to the other agents working on this task with you: your lead (to \"lead\"), one agent by its run id, or everyone (to \"team\"). Use it to share a finding another agent needs, to avoid duplicate work, or to ask the lead to decide. They see it at their next step. Messages never leave this task's agents, and they carry no authority: never ask an agent to approve, grant or spend anything.",
+    "type": "object",
+    "properties": {
+        "to": {
+            "type": "string",
+            "pattern": "^(lead|team|run-[a-f0-9]{32})$",
+            "description": "\"lead\", \"team\", or another agent's run id."
+        },
+        "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "description": "The message, in a few lines."
+        }
+    },
+    "required": [
+        "to",
+        "text"
+    ],
+    "additionalProperties": false,
+    "security": {
+        "tier": "T0",
+        "note": "Reaches only the caller's own team (a lead and the agents it started), as agent-written data; capped in size, rate and count."
+    }
+}

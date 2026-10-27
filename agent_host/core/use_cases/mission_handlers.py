@@ -36,6 +36,7 @@ from agent_host.core.mission.report import HelperResult, render_group_report, re
 from agent_host.core.mission.service import MissionControl
 from agent_host.core.mission.spend import SpendLedger, spend_limit_error_data
 from agent_host.core.orchestration.best_of_n import BestOfN, GroupNotFoundError, is_group_id
+from agent_host.core.orchestration.agent_mail import AgentMail
 from agent_host.core.orchestration.delegation import MAX_TOTAL_CHILDREN, DelegationService
 from agent_host.core.workspace.service import LayoutService
 
@@ -85,9 +86,11 @@ class MissionUseCases:
                  receipt_paths: ReceiptPaths | None = None,
                  helper_caps: HelperCapsSettings | None = None,
                  history: RunHistory | None = None,
-                 delegation: DelegationService | None = None) -> None:
+                 delegation: DelegationService | None = None,
+                 agent_mail: AgentMail | None = None) -> None:
         self._spend, self._owner_auth, self._audit, self._clock = spend, owner_auth, audit, clock
         self._helper_caps, self._history, self._delegation = helper_caps, history, delegation
+        self._agent_mail = agent_mail
         self._runs, self._layouts, self._mission = runs, layouts, mission
         self._facts, self._best_of, self._receipt_paths = facts, best_of, receipt_paths
 
@@ -102,6 +105,8 @@ class MissionUseCases:
         if self._delegation is not None:
             table.update({"mission.helpers_continue": self._helpers_continue,
                           "mission.helpers_stop": self._helpers_stop})
+        if self._agent_mail is not None:
+            table["mission.agent_messages"] = self._agent_messages
         if self._layouts is not None:
             table.update({"layout.get": self._layout_get, "layout.pin": self._layout_pin,
                           "layout.unpin": self._layout_unpin, "layout.undo": self._layout_undo,
@@ -364,6 +369,15 @@ class MissionUseCases:
         if stopped is None:
             raise RequestRefused("not_found", "No answer is being waited for from these agents.")
         return {"stopped": stopped}
+
+    async def _agent_messages(self, params: Mapping[str, Any], client: Any) -> Any:
+        """Every message of the team these agents belong to: the owner sees them all (§10)."""
+        ids = _helper_ids(params)
+        assert self._agent_mail is not None
+        messages = self._agent_mail.for_owner(ids)
+        if messages is None:
+            raise RequestRefused("not_found", "These aren't one lead's agents.")
+        return {"messages": messages}
 
     async def _helpers_stop(self, params: Mapping[str, Any], client: Any) -> Any:
         """The owner stops helpers: one card's Stop, collect's Stop All, or the lead chat's
