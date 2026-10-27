@@ -784,6 +784,21 @@ class MemoryArchServices:
         self.cache_ratio: dict[str, float] = {}      # measured cached share per model
         self.finished_steps: list[int] = []          # model calls of finished runs (forecast)
 
+    async def stop(self) -> None:
+        """Backend shutdown: end the durable-runs flush loop, then write what it still held
+        (a checkpoint queued in the last second must not wait for a flush that never comes)."""
+        import asyncio
+
+        pump, self.durable_pump = self.durable_pump, None
+        if pump is not None:
+            pump.cancel()
+            await asyncio.gather(pump, return_exceptions=True)
+        if self.durable is not None:
+            try:
+                await self.durable.flush()
+            except Exception:
+                logger.warning("durable runs not flushed at shutdown", exc_info=True)
+
     def input_limit(self, model: str | None) -> int | None:
         from agent_host.adapters.llm.gemini_capabilities import capabilities_for, with_catalog
 

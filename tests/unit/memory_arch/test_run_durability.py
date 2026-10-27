@@ -179,3 +179,27 @@ def test_a_restored_chat_delegated_background_run_keeps_its_lead_and_inbox(tmp_p
     assert snapshot.spec.lead_session == "chat-lead-1"
     assert snapshot.background is True and snapshot.reason == RESTORED_REASON
     assert snapshot.state.value == "stopped" and manager._runs[run_id].attempts == 2
+
+
+def test_a_clean_stop_ends_the_pump_and_writes_the_last_checkpoint(store, tmp_path):
+    """A checkpoint queued in the last second before the app quits is written by the stop, and
+    the flush loop ends (no task left pending on a closed loop)."""
+    from types import SimpleNamespace
+
+    from agent_host.composition import MemoryArchServices, _wire_durable_runs
+
+    services = MemoryArchServices(store=store, gemini_client=SimpleNamespace(model_name="m"))
+    runs = SimpleNamespace(restore=lambda records: [], set_durability=lambda durable: None)
+
+    async def scenario() -> None:
+        _wire_durable_runs(services, store=store, runs=runs, gemini=services._gemini)
+        pump = services.durable_pump
+        assert pump is not None and not pump.done()
+        services.durable.on_checkpoint(_state(2, _history()))      # queued, not yet flushed
+        await services.stop()
+        assert pump.done()
+
+    asyncio.run(scenario())
+    reopened = ArchStore(tmp_path / "mem", key=b"d" * 32)
+    [restored] = RunDurability(reopened, reopened, GeminiContinuationCodec()).restorable()
+    assert restored.run_id == RUN and restored.step == 2

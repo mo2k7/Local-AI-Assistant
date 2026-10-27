@@ -289,11 +289,11 @@ that constant. Listing a method family here reserves its boundary; it does not a
 - `skill.*`
 - `inbox.*`
 - `run.background`
-- `context.*`
-- `arch.*`
 - `usage.*`
 - `model.warm`
 - `prompt.prepare`
+- `context.*`
+- `arch.*`
 
 Session 3's methods above are specified in [mission-protocol.md](mission-protocol.md); Session 2's
 (`skill.*`, `inbox.*`, `run.background`) in [skills-inbox-protocol.md](skills-inbox-protocol.md).
