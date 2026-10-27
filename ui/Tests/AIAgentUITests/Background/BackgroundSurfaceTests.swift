@@ -11,10 +11,22 @@ import Testing
         var removals: [(id: String, after: Duration)] = []
     }
 
-    private func notifier(_ recorder: Recorder, shouldPost: Bool = true) -> InboxNotifier {
+    private func notifier(_ recorder: Recorder, shouldPost: Bool = true,
+                          launchedAtMs: Int = 0) -> InboxNotifier {
         InboxNotifier(shouldPost: { shouldPost }, isAuthorized: { true },
                       post: { recorder.posted.append(($0, $1, $2)) },
-                      scheduleRemoval: { recorder.removals.append(($0, $1)) })
+                      scheduleRemoval: { recorder.removals.append(($0, $1)) },
+                      launchedAtMs: launchedAtMs)
+    }
+
+    @Test func itemsFromBeforeThisLaunchNeverNotify() async {
+        let recorder = Recorder()
+        let inbox = notifier(recorder, launchedAtMs: 100)
+        let old = InboxItemWire.sample(id: "old", kind: "result", created: 50)
+        let fresh = InboxItemWire.sample(id: "new", kind: "approval", created: 150)
+        await inbox.observe([old])          // the first reload: an old result only
+        await inbox.observe([old, fresh])   // a new approval arrives
+        #expect(recorder.posted.map(\.id) == ["com.aiagent.inbox.new"])
     }
 
     @Test func postsOnlyForNewBackgroundItems() async {

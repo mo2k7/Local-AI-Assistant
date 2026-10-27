@@ -28,14 +28,19 @@ final class InboxNotifier {
     private let scheduleRemoval: Removal
     private var seen: [String] = []
     private static let remembered = 256
+    /// Background tasks run only while the app runs: anything older than this launch is
+    /// history, never a fresh notification (the first reload holds every old result).
+    private let launchedAtMs: Int
 
     init(shouldPost: @escaping @MainActor () -> Bool,
          isAuthorized: @escaping @MainActor () async -> Bool,
-         post: @escaping Post, scheduleRemoval: @escaping Removal) {
+         post: @escaping Post, scheduleRemoval: @escaping Removal,
+         launchedAtMs: Int = Int(Date().timeIntervalSince1970 * 1000)) {
         self.shouldPost = shouldPost
         self.isAuthorized = isAuthorized
         self.post = post
         self.scheduleRemoval = scheduleRemoval
+        self.launchedAtMs = launchedAtMs
     }
 
     static func identifier(_ item: InboxItemWire) -> String { "\(category).\(item.id)" }
@@ -66,7 +71,9 @@ final class InboxNotifier {
 
     /// The Inbox after a reload: notify once for each new background item.
     func observe(_ items: [InboxItemWire]) async {
-        let fresh = items.filter { $0.background && !seen.contains($0.id) }
+        let fresh = items.filter {
+            $0.background && $0.createdMs >= launchedAtMs && !seen.contains($0.id)
+        }
         seen.append(contentsOf: items.map(\.id).filter { !seen.contains($0) })
         if seen.count > Self.remembered { seen.removeFirst(seen.count - Self.remembered) }
         guard !fresh.isEmpty, shouldPost(), await isAuthorized() else { return }
