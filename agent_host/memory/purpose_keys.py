@@ -7,6 +7,7 @@ KeyPurpose = Literal[
     "permissions", "rules", "folders", "receipts", "privacy", "owner-auth",
     "shell-allow", "computer-checkpoint", "notes-library", "pairing", "audit-log", "audit-chain",
     "access",
+    "memory-arch",  # Session 7: arch.db payloads (L2-L4, usage journal, indexes)
 ]
 _KEY_PURPOSES: Final[frozenset[str]] = frozenset(get_args(KeyPurpose))
 

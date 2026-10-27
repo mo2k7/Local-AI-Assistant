@@ -114,7 +114,7 @@ no method or backend feature.
 | `outside_ceiling` | -32600 | The path is outside `AI_AGENT_ALLOWED_ROOTS`. |
 | `cap` | -32600 | A count or size cap was reached. |
 | `spend_limit_reached` | -32600 | Today's model spend reached the owner's daily limit (Session 3, [mission-protocol.md](mission-protocol.md)). |
-| `chat_busy` | -32600 | The chat is still answering an earlier prompt: one prompt per chat at a time (Session 6). Correct it with `prompt.steer`, stop it, or wait. |
+| `chat_busy` | -32600 | The chat is still answering an earlier prompt: one prompt per chat at a time (Session 6). Correct it with `prompt.steer`, stop it, or wait. A prompt sent after the earlier one's answer went out is never refused for this: it waits until that prompt finishes saving, then runs (Stop cancels the wait); only a save still running after 120 s is refused, saying the last answer is still being saved. |
 | `read_only` | -32600 | The workspace is Read Only, so nothing may change its files (Session 3: best-of-N versions with real edits). |
 
 Extra `data` fields by reason:
@@ -293,6 +293,8 @@ that constant. Listing a method family here reserves its boundary; it does not a
 - `usage.*`
 - `model.warm`
 - `prompt.prepare`
+- `context.*`
+- `arch.*`
 
 Session 3's methods above are specified in [mission-protocol.md](mission-protocol.md); Session 2's
 (`skill.*`, `inbox.*`, `run.background`) in [skills-inbox-protocol.md](skills-inbox-protocol.md).
@@ -302,6 +304,7 @@ reply `{"warmed": bool}`) opens the provider connection ahead of a prompt and co
 `prompt.prepare` (`{text, session_id?}`, reply `{"prepared": bool}`) embeds a draft after the owner
 paused typing, while their "Prepare answers while I type" setting is on, so recall is ready at Send;
 the draft is held in memory until Send or 120 s, never stored, and its cost is counted (speculative).
+Session 7's (`context.*`, `arch.*`) are in [memory-architecture/protocol.md](memory-architecture/protocol.md).
 
 ## 7. Enums
 

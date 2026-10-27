@@ -33,7 +33,12 @@ no live model calls. Landed as one slice (approved: the pieces interlock).
   embedding round trips back to back; httpx closed the provider connection after 5 s idle, so a
   prompt after a pause paid a new TCP + TLS handshake.
 - **A follow-up right after an answer bounced** (`chat_busy`) once one prompt per chat applied:
-  the answer reaches the app before its prompt finishes saving the turn.
+  the answer reaches the app before its prompt finishes saving the turn. The first fix waited
+  5 s for that tail, which a busy Mac outlasts (found by Session 1 after landing: 4 shell
+  workload tests bounced at load ~100). The follow-up now waits until the tail really ends
+  (deadline 120 s, only for a wedged save; Stop cancels the wait), tested with the tail held
+  on a gate 6 s past the moment the server starts waiting, and mutation-checked (a 5 s cap or
+  no wait both fail).
 
 ## Gates (offline, real code paths)
 

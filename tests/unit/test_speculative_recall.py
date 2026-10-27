@@ -175,7 +175,7 @@ async def test_a_speculative_embedding_is_counted_in_the_ledger_as_speculative(s
     assert summary["speculative"]["calls"] == 1
     tokens = len(draft.strip()) // 4  # the draft as sent: trimmed
     assert summary["speculative"]["tokens_in"] == tokens
-    assert summary["speculative"]["cost_usd"] == pytest.approx(round(tokens * 0.15e-6, 6))
+    assert summary["speculative"]["cost_usd"] == pytest.approx(round(tokens * 0.20e-6, 6))
     assert summary["speculative"]["estimated"] is True
     assert summary["by_model"][0]["model"] == "gemini-embedding-001"
     assert summary["by_chat"][0]["session_id"] == session

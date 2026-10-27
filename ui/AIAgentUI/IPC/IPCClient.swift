@@ -249,6 +249,8 @@ final class SystemEventRouter {
     private let corrections: ChatCorrections
     /// Pause after this step for the chat prompt: `steer.pause` (§3.5).
     private let pause: ChatPause
+    /// Session 7: `context.compacted` puts a plain-words marker in the chat timeline.
+    private let context: ContextEvents
     private let recorder: TimelineRunRecorder
 
     init(computer: @escaping @MainActor (IPCSystemEvent) -> Void,
@@ -256,12 +258,14 @@ final class SystemEventRouter {
          runs: RunStore = .shared,
          corrections: ChatCorrections = .shared,
          pause: ChatPause = .shared,
+         context: ContextEvents = .shared,
          recorder: TimelineRunRecorder = .shared) {
         self.computer = computer
         self.other = other
         self.runs = runs
         self.corrections = corrections
         self.pause = pause
+        self.context = context
         self.recorder = recorder
     }
 
@@ -290,6 +294,7 @@ final class SystemEventRouter {
         if runs.receive(event) { return }
         if pause.receive(event, recorder: recorder) { return }  // before corrections: both are `steer`
         if corrections.receive(event, recorder: recorder) { return }
+        if context.receive(event, recorder: recorder) { return }
         pending.append(event)
         guard !draining else { return }
         draining = true

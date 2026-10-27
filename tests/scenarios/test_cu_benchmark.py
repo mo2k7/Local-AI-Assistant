@@ -242,6 +242,32 @@ def test_the_benchmark_is_deterministic_and_fast(bench: Any) -> None:
         assert per_turn < 80, row["name"]
 
 
+def test_another_threads_work_never_counts_as_the_benchmarks() -> None:
+    """The per-turn figure is the benchmark thread's own CPU. Process-wide CPU counted every
+    other thread in the test process too, and a mid-suite turn doubled (84 ms against 80)."""
+    import threading
+
+    def per_turn() -> float:
+        report, _ = run_all(scenarios=(SEND,))
+        return rows(report)[0]["lane_a"]["host_ms_per_turn"]
+
+    quiet = min(per_turn(), per_turn())
+    stop = threading.Event()
+
+    def busy() -> None:                       # another thread burning about half the CPU
+        while not stop.is_set():
+            sum(range(10_000))
+
+    hog = threading.Thread(target=busy, daemon=True)
+    hog.start()
+    try:
+        loaded = min(per_turn(), per_turn())
+    finally:
+        stop.set()
+        hog.join()
+    assert loaded < quiet * 1.5, (quiet, loaded)
+
+
 def test_report_renders_and_serialises(bench: Any, tmp_path: Path) -> None:
     report, _ = bench
     text = markdown_tables(report)
