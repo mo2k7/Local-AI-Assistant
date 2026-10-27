@@ -404,7 +404,8 @@ file's whole content. A group without edits is `invalid_params`.
 
 `{"n", "model"?}` → `{"low_usd", "typical_usd", "high_usd", "basis"}`, shown before a group
 starts. `basis: "recent"`: n × the 25th percentile, median and highest cost of the owner's
-last 20 done runs on that model (at least 3, from the run index); `"typical"`: a typical run
+last 20 done runs on that model, or on any model when none is named (at least 3, from the run
+index); `"typical"`: a typical run
 (60,000 tokens in, 4,000 out, priced by `pricing.call_cost`), half to three times. An
 estimate only; the daily cap and each run's budget still apply.
 

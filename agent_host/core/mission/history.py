@@ -128,11 +128,10 @@ class RunHistory:
         return tuple(helper for _, _, helper in sorted(found, key=lambda item: item[:2]))
 
     def recent_costs(self, model: str | None, limit: int = 20) -> list[float]:
-        """The costs of the last ``limit`` runs on ``model`` that finished done (estimates)."""
-        if model is None:
-            return []
+        """The costs of the last ``limit`` runs on ``model`` (any model when None: the owner's
+        default) that finished done (estimates)."""
         done = [run.cost_usd for run in self._archive.all()
-                if run.model == model and run.state is RunState.DONE]
+                if (model is None or run.model == model) and run.state is RunState.DONE]
         return done[-limit:]
 
     @staticmethod

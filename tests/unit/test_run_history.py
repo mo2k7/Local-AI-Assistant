@@ -304,4 +304,4 @@ def test_recent_costs_of_a_model_come_from_its_done_runs():
     history = RunHistory(FakeRuns(), RunFactsBook(), archive, Conversation())
     assert history.recent_costs("gemini-3-flash") == [0.01]
     assert history.recent_costs("gemini-2.5-pro") == [0.03]
-    assert history.recent_costs(None) == []
+    assert history.recent_costs(None) == [0.01, 0.03]      # no model named: every done run

@@ -17,4 +17,31 @@ extension WorkspaceEnvironment {
             return nil
         }
     }
+
+    /// Lands the reviewed version (Touch ID first): exactly the diff in `review`.
+    func landVariant(_ review: LandReview) async {
+        guard let mission else { return }
+        do {
+            let group = try await mission.bestOfLand(review.groupID, run: review.runID, digest: review.diff.digest)
+            landReview = nil
+            toast = Self.landedToast(group)
+        } catch let error as IPCRequestError where error.reason == "version_conflict" {
+            landReview = nil
+            toast = "That version's copy changed after you reviewed it. Nothing landed; review it again."
+        } catch {
+            toast = "Nothing landed. The version's changes are still in its own copy."
+        }
+        await refreshBestOf()
+    }
+
+    static func landedToast(_ group: BestOfGroup) -> String {
+        guard let landing = group.landing else { return "Kept that version." }
+        var text = "Landed this version: \(landing.landed) change\(landing.landed == 1 ? "" : "s")."
+        if landing.refused > 0 || landing.conflicts > 0 {
+            text += " \(landing.refused) not landed, \(landing.conflicts) conflict\(landing.conflicts == 1 ? "" : "s") to resolve."
+        }
+        text += group.clonesLeft == 0 ? " The other versions' copies were removed."
+            : " \(group.clonesLeft) other cop\(group.clonesLeft == 1 ? "y" : "ies") couldn't be removed yet."
+        return text
+    }
 }
