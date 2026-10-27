@@ -76,6 +76,11 @@ class RunClient:
     # -- connection surface ------------------------------------------------------------
 
     @property
+    def held_edits(self) -> bool:
+        """A best-of-N variant with real edits: its prompt binds ``held_edits`` (Session 3)."""
+        return self._run.spec.held_edits
+
+    @property
     def address(self) -> str:
         return str(getattr(self._owner, "address", f"runs#{self._run.run_id}"))
 

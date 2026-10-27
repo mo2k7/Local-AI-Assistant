@@ -25,7 +25,7 @@ from agent_host.adapters.tools.files.info import file_info
 from agent_host.adapters.tools.files.read import read_file
 from agent_host.adapters.tools.files.read.archive import SENSITIVE_MEMBER_OK
 from agent_host.adapters.tools.files.sensitive import sensitive_read
-from agent_host.contracts.ports.access import current_workspace, inside_any
+from agent_host.contracts.ports.access import current_workspace, held_edits, inside_any
 from agent_host.contracts.types.agent_environment import AccessMode
 from agent_host.contracts.ports.spotlight import SpotlightPort
 from agent_host.contracts.ports.roots import BlockedSet
@@ -159,6 +159,9 @@ def _argument_paths(value: Any) -> list[str]:
 
 #: Phase E: actions that change disk (or plan a change); refused in a Read Only workspace.
 _CHANGE_ACTIONS = frozenset({"create_folder", "rename", "copy", "undo", "propose", "apply"})
+HELD_FILES_TEXT = ("A Best-of-N version changes files only in its own copy, with shell commands "
+                   "in the agent's environment; the files tool can't change anything here. "
+                   "Nothing was changed.")
 READ_ONLY_FILES_TEXT = (
     "This workspace is Read Only: the owner allows only reading here, so nothing was changed. "
     "Ask the owner to switch it to Edit Approved Files or Full Access.")
@@ -286,6 +289,9 @@ class FilesPlugin:
         it outlives coroutine cancellation, including direct changes and undo.
         """
         validated = self.validate(arguments)
+        # Session 3: a best-of-N variant changes files only in its own copy (shell in the VM).
+        if arguments.get("action") in _CHANGE_ACTIONS and held_edits():
+            raise ToolExecutionError(HELD_FILES_TEXT, error_type="permission")
         # Phase E: a Read Only workspace (the owner's explicit choice) changes nothing.
         access = getattr(self, "access", None)
         workspace = current_workspace()

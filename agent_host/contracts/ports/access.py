@@ -104,3 +104,21 @@ def bind_workspace(workspace_id: str) -> Token[str | None]:
 
 def reset_workspace(token: Token[str | None]) -> None:
     _CURRENT_WORKSPACE.reset(token)
+
+
+# Session 3, best-of-N with real edits: a held variant changes files only in its own clone
+# (its edits are recorded, and land only if the owner chooses it). Bound to the variant's
+# prompt by the host, from its run spec; tools that could change the real folder refuse.
+_HELD_EDITS: ContextVar[bool] = ContextVar("agent_host_held_edits", default=False)
+
+
+def held_edits() -> bool:
+    return _HELD_EDITS.get()
+
+
+def bind_held_edits() -> Token[bool]:
+    return _HELD_EDITS.set(True)
+
+
+def reset_held_edits(token: Token[bool]) -> None:
+    _HELD_EDITS.reset(token)

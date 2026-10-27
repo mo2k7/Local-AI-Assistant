@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from agent_host.contracts.ports.clock import Clock
+from agent_host.contracts.ports.access import held_edits
 from agent_host.contracts.ports.runs import (
     RunEndedError, RunManagerPort, RunNotFoundError, TooManyRunsError, UnknownQuestionError,
 )
@@ -38,6 +39,8 @@ from agent_host.core.reliability import exempt_from_prompt_timeout
 DELEGATION_TOOLS: Final = frozenset({"delegate", "collect"})
 MAX_LIVE_CHILDREN: Final = 6
 MAX_TOTAL_CHILDREN: Final = 24
+HELD_DELEGATE_TEXT: Final = ("A Best-of-N version works alone in its own copy, so it can't "
+                              "start agents. Do this part yourself.")
 # Per-request agent budget totals kept (a request older than the last 512 has long ended).
 MAX_TRACKED_REQUESTS: Final = 512
 DEFAULT_COLLECT_S: Final = 600
@@ -124,6 +127,8 @@ class DelegationService:
 
     async def delegate(self, arguments: Mapping[str, Any],
                        caller: DelegationCaller) -> dict[str, Any]:
+        if held_edits():   # the bound flag, not the spec: no path into a child skips it
+            return _fail(HELD_DELEGATE_TEXT)
         lead = self._lead(caller)
         if isinstance(lead, dict):
             return lead
