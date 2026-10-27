@@ -40,7 +40,7 @@ import re
 import shlex
 import signal as _signal
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -116,6 +116,8 @@ TOOL_NAME = "shell"
 # device.register capabilities the app reports (S4b).
 CAP_SHELL = "shell"
 CAP_SUDO_TOUCH_ID = "shell.sudo_touch_id"
+#: The app keeps the sandbox's writes to a run's `write_roots` (a project's own folders).
+CAP_WRITE_ROOTS = "shell.write_roots.v1"
 # The app's one-time setup sheet triggers on exactly this text (SudoTouchIDSetup.swift).
 SUDO_SETUP_REASON = "Touch ID for sudo is not set up"
 DEFAULT_TIMEOUT_S = 120
@@ -409,7 +411,7 @@ class ShellPlugin:
                 known = self._client.existing_session(session_id)
                 if known is not None:
                     cwd = Path(known.cwd)
-            assessment = self._classify(command, cwd=cwd, allowed_roots=self._roots,
+            assessment = self._classify(command, cwd=cwd, allowed_roots=self._write_roots(),
                                         home=self._home, blocked=self._blocked)
             if (assessment.read_only and assessment.confident and not assessment.sudo
                     and assessment.refusal is None):
@@ -450,6 +452,10 @@ class ShellPlugin:
         if (SHELL_INSTALL_PROTECTION not in ctx.client_capabilities
                 or not self._client.hard_denied_writes):
             return INSTALL_PROTECTION_UNAVAILABLE
+        if CAP_WRITE_ROOTS not in ctx.client_capabilities and self._write_scope() is not None:
+            # Fail closed: an app that can't narrow the sandbox would let a project's run
+            # write in every granted folder.
+            return WRITE_ROOTS_UNAVAILABLE
         return None
 
     async def _read_job_log(self, session: ShellSession, job_id: str, ctx: Any) -> tuple[str | None, str]:
@@ -470,7 +476,7 @@ class ShellPlugin:
             session, command=command, timeout_s=5, background=False, run_id=run_id,
             send_event=ctx.send_event, send_control=ctx.send_control,
             client_connected=ctx.client_connected, may_change_env=False,
-            log_read_job_id=job_id,
+            log_read_job_id=job_id, write_roots=self._sent_write_roots(),
         )
         self._audit_done(command, outcome)
         if (outcome.error or outcome.refused or outcome.stopped or outcome.timed_out
@@ -579,7 +585,7 @@ class ShellPlugin:
             try:
                 for candidate in dict.fromkeys((command, "\n".join(prefix))):
                     assessment = self._classify(candidate, cwd=Path(session.cwd),
-                                                allowed_roots=self._roots, home=self._home,
+                                                allowed_roots=self._write_roots(), home=self._home,
                                                 blocked=self._blocked)
                     plan = self._plan(candidate, assessment, session, ctx,
                                       timeout_s=DEFAULT_TIMEOUT_S, background=False)
@@ -700,9 +706,11 @@ class ShellPlugin:
             return _failure(text_problem, refused=text_problem)
 
         try:
+            # Slice B: a project's run classifies against its own editable folders, so a
+            # write anywhere else is an outside write (refused in Edit, carded below Full).
             assessment = await asyncio.to_thread(
                 self._classify, command, cwd=Path(session.cwd),
-                allowed_roots=self._roots, home=self._home, blocked=self._blocked,
+                allowed_roots=self._write_roots(), home=self._home, blocked=self._blocked,
             )
         except Exception as exc:
             logger.warning("shell classifier failed: %s", exc)
@@ -731,17 +739,25 @@ class ShellPlugin:
         workspace = current_workspace()
         mode = (self._access.mode_for(workspace)
                 if self._access is not None and workspace is not None else None)
-        mode_refusal = self._mode_refusal(mode, plan) if mode is not None else None
-        if mode_refusal is None and self._access is not None and not plan.card_free:
+        mode_refusal: str | None = None
+        if self._access is not None and not plan.card_free:
+            writes = [*plan.extra_write_paths, *assessment.outside_writes]
             # Any run, bound or not and whatever its mode: never a change inside a Read Only
-            # workspace's folder (its cwd, its resolved writes, or a folder named in the
-            # command). VM edits are checked again, path by path, when they land.
+            # folder (its cwd, its resolved writes, or a folder named in the command). VM
+            # edits are checked again, path by path, when they land.
             folders = self._access.read_only_folders()
-            targets = [os.path.realpath(session.cwd), *plan.extra_write_paths,
-                       *assessment.outside_writes]
-            if folders and (any(inside_any(path, folders) for path in targets)
-                            or any(folder.casefold() in command.casefold() for folder in folders)):
-                mode_refusal = READ_ONLY_MODE_TEXT
+            if self._writes_another_workspace(writes):
+                # Slice B: a project's run never changes another project's folder, in any
+                # mode and whatever a card would say (general keeps every granted folder).
+                mode_refusal = OTHER_WORKSPACE_TEXT
+            elif folders and (
+                    any(inside_any(path, folders)
+                        for path in [os.path.realpath(session.cwd), *writes])
+                    or any(folder.casefold() in command.casefold() for folder in folders)):
+                mode_refusal = (READ_ONLY_MODE_TEXT if mode == AccessMode.READ_ONLY
+                                else READ_ONLY_FOLDER_TEXT)
+        if mode_refusal is None and mode is not None:
+            mode_refusal = self._mode_refusal(mode, plan)
         if mode_refusal is not None:
             self._audit_decision(ctx, command, assessment, "refused", plan, run_id=run_id)
             return _failure(mode_refusal, refused=mode_refusal)
@@ -831,6 +847,10 @@ class ShellPlugin:
         if (not vm and decision in ("once", "always", "allow_store", "access_edit")
                 and (edit_eligible or net_eligible) and proxy is None):
             edit_roots = self._edit_roots(workspace)
+            if not edit_roots and not install and decision == "access_edit":
+                # A project with no editable folder: nothing to clone, and a card-free edit
+                # never runs on the host.
+                return _failure(NO_EDITABLE_FOLDER_TEXT, refused=NO_EDITABLE_FOLDER_TEXT)
             try:
                 if install:  # the agent's own environment: no workspace, nothing to land
                     raise _InstallRun
@@ -908,6 +928,8 @@ class ShellPlugin:
                     vm_proxy=_proxy_spec(vm_egress),
                     vm_install=vm_install_run,
                     mac_tickets=mac_tickets,
+                    write_roots=self._sent_write_roots(),
+                    visible_roots=self._sent_visible_roots(),
                 )
         except asyncio.CancelledError:
             # M1 / Ruling 76f: the prompt went away mid-run (owner Stop, prompt timeout,
@@ -1037,6 +1059,67 @@ class ShellPlugin:
             decision = await ctx.request_approval(request)
         return decision in ("once", "always")
 
+    def _project_folders(self) -> tuple[list[str], list[str]] | None:
+        """The folders of the project this run is bound to (any workspace but general the
+        owner set up), inside a granted folder: (all of them, the editable ones), each sorted
+        and empty when it has none (fail closed). None for general, a workspace never set
+        up, or no access store: every granted folder, as before."""
+        workspace = current_workspace()
+        if self._access is None or workspace is None or workspace == GENERAL_WORKSPACE_ID \
+                or not self._access.configured(workspace):
+            return None  # general, and a project never set up, keep General's folders
+        mode = self._access.mode_for(workspace)
+        if mode is None:
+            return None
+        granted = [os.path.realpath(r) for r in self._roots]
+        seen: set[str] = set()
+        editable: set[str] = set()
+        for folder in self._access.folders_for(workspace):
+            real = os.path.realpath(folder.path)
+            if not inside_any(real, granted):
+                continue
+            seen.add(real)
+            if folder_mode(mode, read_only=folder.read_only) != AccessMode.READ_ONLY:
+                editable.add(real)
+        return sorted(seen), sorted(editable)
+
+    def _write_scope(self) -> list[Path] | None:
+        """Slice B: the folders this run's host shell may write, when its workspace narrows
+        them: a project's editable folders (none when it has none). None: every granted
+        folder. Reads are not narrowed on the host (the VM shell replaces it, Phase J)."""
+        folders = self._project_folders()
+        return [Path(path) for path in folders[1]] if folders is not None else None
+
+    def _sent_visible_roots(self) -> list[str] | None:
+        """Slice C: `visible_roots` for `shell.run`: a project's folders (its Read Only ones
+        included), the only shared folders its VM run sees. None: every granted folder."""
+        folders = self._project_folders()
+        return folders[0] if folders is not None else None
+
+    def _write_roots(self) -> list[Path]:
+        """The folders a command is classified against (where it may write without an
+        outside-write grant): the run's narrowed folders, else every granted folder."""
+        scope = self._write_scope()
+        return scope if scope is not None else list(self._roots)
+
+    def _sent_write_roots(self) -> list[str] | None:
+        """`write_roots` for `shell.run` (the app's sandbox writes only there); None keeps
+        today's payload. Every run of a chat sends the same value, so the app's session
+        isn't reset between them."""
+        scope = self._write_scope()
+        return [str(path) for path in scope] if scope is not None else None
+
+    def _writes_another_workspace(self, targets: Sequence[str]) -> bool:
+        """A project's run writes to (or around) a folder of another workspace."""
+        workspace = current_workspace()
+        if not targets or self._access is None or self._write_scope() is None:
+            return False
+        try:
+            return any(self._access.holder_of(os.path.realpath(path), besides=workspace) is not None
+                       for path in targets)
+        except Exception:  # noqa: BLE001 - a store that can't answer refuses (fail closed)
+            return True
+
     def _edit_roots(self, workspace: str | None) -> list[str]:
         """The folders an edit run may write: a workspace with folders, exactly its editable
         ones inside a granted folder (a folder marked Read Only never; none when all are);
@@ -1044,7 +1127,9 @@ class ShellPlugin:
         roots = self._vm_roots()
         folders = (self._access.folders_for(workspace)
                    if self._access is not None and workspace is not None else [])
-        chosen = (self._access.mode_for(workspace) if self._access is not None and workspace else None)
+        chosen = (self._access.mode_for(workspace)
+                  if self._access is not None and workspace and self._access.configured(workspace)
+                  else None)
         if not folders:
             # A project the owner set up but left without folders changes nothing (fail
             # closed); general, and a workspace never chosen, keep the granted folders.
@@ -1145,7 +1230,7 @@ class ShellPlugin:
         # Ruling 77g (J1): an existing repository's protected paths (its config) only for
         # one simple git command run as argv with an allowlisted key.
         if repo_paths:
-            config_run = git_config_run(command, repo_paths, roots=self._roots)
+            config_run = git_config_run(command, repo_paths, roots=self._write_roots())
             if isinstance(config_run, GitConfigRun) and not assessment.sudo:
                 plan.git_argv = config_run.argv
                 plan.git_network = assessment.network
@@ -1153,7 +1238,8 @@ class ShellPlugin:
             else:
                 plan.reasons.append(str(config_run))
                 repo_paths = []
-        creation = git_creation(command, cwd=session.cwd, roots=self._roots, home=self._home)
+        creation = git_creation(command, cwd=session.cwd, roots=self._write_roots(),
+                                home=self._home)
         if isinstance(creation, GitCreation) and not assessment.sudo:
             plan.git_argv = creation.argv
             plan.git_network = creation.network
@@ -1524,12 +1610,26 @@ VM_PORTABLE_PROGRAMS = frozenset({
 READ_ONLY_MODE_TEXT = (
     "This workspace is Read Only: the owner allows only reading here, so nothing was run. "
     "Ask the owner to switch it to Edit Approved Files or Full Access.")
+READ_ONLY_FOLDER_TEXT = (
+    "That folder is Read Only: the owner allows only reading there, so nothing was run. Ask "
+    "the owner to make it editable.")
 EDIT_OUTSIDE_TEXT = (
-    "This workspace allows edits only inside its folder; this command writes outside it, so "
-    "nothing was run. Ask the owner to grant that folder or switch to Full Access.")
+    "This workspace allows edits only inside its own folders; this command writes outside them, "
+    "so nothing was run. Ask the owner to add that folder to this workspace or switch to Full "
+    "Access.")
+OTHER_WORKSPACE_TEXT = (
+    "Not run: this command would change a folder that belongs to another project. A project's "
+    "agent changes only its own folders, in every access mode; work on that folder from its "
+    "own project.")
+WRITE_ROOTS_UNAVAILABLE = (
+    "Shell commands in a project are unavailable because this app can't keep their changes "
+    "inside the project's folders. Update the app and backend together; nothing was run.")
 EDIT_ADMIN_TEXT = (
     "Administrator commands need Full Access; this workspace allows edits inside its folder "
     "only, so nothing was run.")
+NO_EDITABLE_FOLDER_TEXT = (
+    "This workspace has no folder the agent may change (none added, or all Read Only), so "
+    "nothing was run. Ask the owner to add a folder or make one editable.")
 EDIT_UNAVAILABLE_TEXT = (
     "The agent's environment is unavailable, and edits without approval run only there (with "
     "undo), so nothing was run.")

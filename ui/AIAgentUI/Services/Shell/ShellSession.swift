@@ -47,6 +47,9 @@ struct ShellRunRequest: Sendable {
     /// Wire `mac_tickets` (Phase F): the agent's literal `mac` calls in this command, each a
     /// one-time ticket (JSON object) agentd exports to the run.
     var macTickets: [Data] = []
+    /// Wire `visible_roots` (slice C): a project's own folders; the VM run sees only these
+    /// of the shared folders. Nil: every shared folder.
+    var visibleRoots: [String]? = nil
 }
 
 struct VMProxySpec: Sendable, Equatable {
@@ -192,11 +195,11 @@ struct ShellRunResult: Sendable, Equatable {
 /// can only run code with rights the model already has.
 /// The agent's VM as a chat shell uses it: `AgentVMRunner` (a stand-in in tests).
 protocol ShellVMRunner: Sendable {
-    func run(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
-             proxy: VMProxySpec?, install: Bool, tickets: [Data],
+    func run(runId: String, command: String, cwd: String, allowedRoots: [URL], visibleRoots: [String]?,
+             timeout: TimeInterval, proxy: VMProxySpec?, install: Bool, tickets: [Data],
              onOutput: @escaping @Sendable (Data) -> Void) async -> AgentVMRunner.Output?
-    func runEdit(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
-                 workspace: VMEditRequest, proxy: VMProxySpec?, tickets: [Data],
+    func runEdit(runId: String, command: String, cwd: String, allowedRoots: [URL], visibleRoots: [String]?,
+                 timeout: TimeInterval, workspace: VMEditRequest, proxy: VMProxySpec?, tickets: [Data],
                  onOutput: @escaping @Sendable (Data) -> Void) async -> AgentVMRunner.Output?
     func stop(runId: String) async
 }
@@ -216,6 +219,9 @@ actor ShellSession {
     static let modelOutputBudget = 65_536 + 196_608
 
     private let allowedRoots: [URL]
+    /// A project's own editable folders (`write_roots`, slice B), canonical as the app
+    /// accepted them; nil: the sandbox writes in `allowedRoots`, as before.
+    private let writeRoots: [URL]?
     private let hardDeniedWrites: [URL]
     private let home: URL
     private let basePath: String
@@ -276,7 +282,7 @@ actor ShellSession {
     private var terminated = false
 
     init(sessionId: String, allowedRoots: [URL], home: URL, path: String,
-         hardDeniedWrites: [URL] = [],
+         hardDeniedWrites: [URL] = [], writeRoots: [URL]? = nil,
          tempRoot: URL = FileManager.default.temporaryDirectory, graceSeconds: TimeInterval = 2,
          outputCap: Int = 1_048_576, modelCaptureCap: Int? = nil,
          disclaim: @escaping DisclaimedSpawn.Disclaim = DisclaimedSpawn.systemDisclaim,
@@ -286,6 +292,7 @@ actor ShellSession {
         self.backgroundSettleWindow = max(0, backgroundSettleSteps)
         self.sessionId = sessionId
         self.allowedRoots = allowedRoots
+        self.writeRoots = writeRoots
         self.hardDeniedWrites = hardDeniedWrites
         self.home = home
         self.basePath = path
@@ -444,13 +451,15 @@ actor ShellSession {
             let output: AgentVMRunner.Output?
             if let edit = r.vmEdit {
                 output = await vm.runEdit(runId: r.runId, command: r.command, cwd: cwd,
-                                                            allowedRoots: allowedRoots, timeout: timeout,
+                                                            allowedRoots: allowedRoots,
+                                                            visibleRoots: r.visibleRoots, timeout: timeout,
                                                             workspace: edit, proxy: r.vmProxy,
                                                             tickets: r.macTickets,
                                                             onOutput: { sink.ingest($0) })
             } else {
                 output = await vm.run(runId: r.runId, command: r.command, cwd: cwd,
-                                                        allowedRoots: allowedRoots, timeout: timeout,
+                                                        allowedRoots: allowedRoots,
+                                                        visibleRoots: r.visibleRoots, timeout: timeout,
                                                         proxy: r.vmProxy, install: r.vmInstall,
                                                         tickets: r.macTickets,
                                                         onOutput: { sink.ingest($0) })
@@ -823,14 +832,16 @@ actor ShellSession {
     private func profileMaker(extraWritePaths: [URL], allowNetwork: Bool,
                               allowOpen: Bool, gitCreation: URL? = nil,
                               gitConfigWrites: [URL] = [], networkProxyPort: Int? = nil) -> (String) -> String {
-        let (roots, home, temp, control) = (allowedRoots, self.home, tempDir, controlDir)
+        let (roots, home, temp, control) = (writeRoots == nil ? allowedRoots : [], self.home, tempDir, controlDir)
+        let fixed = writeRoots?.map(\.path) ?? []
         let denied = hardDeniedWrites + [control]
         return { tty in
             SandboxProfile.make(writeRoots: roots, deniedWrites: SandboxProfile.defaultDeniedWrites(home: home),
                                 extraWritePaths: extraWritePaths, allowNetwork: allowNetwork, allowOpen: allowOpen,
                                 tempDirectory: temp, ttyPath: tty, hardDeniedWrites: denied,
                                 gitCreation: gitCreation, gitConfigWrites: gitConfigWrites,
-                                toolCacheRoot: ShellToolCaches.root(home: home), networkProxyPort: networkProxyPort)
+                                toolCacheRoot: ShellToolCaches.root(home: home), networkProxyPort: networkProxyPort,
+                                resolvedWriteRoots: fixed)
         }
     }
 

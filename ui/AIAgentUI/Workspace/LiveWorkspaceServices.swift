@@ -38,6 +38,8 @@ extension WorkspaceEnvironment {
     @MainActor
     static func live(appState: AppState) -> WorkspaceEnvironment {
         let auth = LiveOwnerAuthorizer()
+        // Session 4: a folder grant's Touch ID covers the access.add_folder right after it, once.
+        let folderApproval = OneShotOwnerApproval()
         RunStore.shared.client = appState.runsClient
         let missionClient = MissionClient(transport: appState.missionTransport, ownerAuth: {
             guard await auth.authorize(reason: WorkspaceStore.authReason) else { throw GrantRefused() }
@@ -58,16 +60,19 @@ extension WorkspaceEnvironment {
             skillsLibrary: .shared,
             // Session 5: access modes, enforced by the backend for every run in a workspace.
             access: AccessModesModel(transport: appState.accessTransport, ownerAuth: {
+                if folderApproval.consume() { return }
                 guard await auth.authorize(reason: WorkspaceStore.authReason) else { throw WorkspaceAccessDeclined() }
             }),
             // Projects (Session 4): projects, chats in them, instructions (docs/projects-protocol.md).
             projects: ProjectsModel(client: appState.ipcClientForSkillsInbox),
-            pendingDeletes: UserDefaultsPendingDeletes())
+            pendingDeletes: UserDefaultsPendingDeletes(),
+            folderApproval: folderApproval)
         MissionEvents.sink = { [weak env] note in env?.receiveMission(note) }
         // Session 6: the Usage page reads the usage ledger (usage.summary).
         env.usage = UsagePageModel(client: UsageClient(transport: appState.ipcClientForSkillsInbox))
         WorkspaceAccessEvents.sink = { [weak env] payload in env?.receiveAccess(payload) }
         ProjectEvents.sink = { [weak env] in Task { await env?.projects?.load() } }
+        env.bindChatProjects(ChatProjects.shared)
         // Session 3's delegated agents in the chat: live rows and Open in Run Board.
         DelegatedAgentLinks.follow = { [weak env] id in Task { await env?.follow(id) } }
         DelegatedAgentLinks.open = { id in Task { _ = await AgentWindowController.shared.revealRun(id) } }

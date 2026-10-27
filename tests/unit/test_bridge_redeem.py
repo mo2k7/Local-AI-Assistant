@@ -20,6 +20,11 @@ class Modes:
     def __init__(self, mode: AccessMode | None) -> None:
         self.mode = mode
 
+    def configured(self, workspace_id: str) -> bool:
+
+        return self.mode_for(workspace_id) is not None
+
+
     def mode_for(self, workspace_id: str) -> AccessMode | None:
         return self.mode
 

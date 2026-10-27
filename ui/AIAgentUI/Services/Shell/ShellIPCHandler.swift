@@ -68,6 +68,8 @@ final class ShellIPCHandler {
         let home: String
         let basePath: String
         let hardDeniedWrites: [String]
+        /// The folders the sandbox lets commands write (`write_roots`); nil: `allowedRoots`.
+        var writeRoots: [String]? = nil
     }
 
     typealias SessionFactory = (SessionConfig) -> any ShellEngineSession
@@ -77,7 +79,8 @@ final class ShellIPCHandler {
         ShellSession(sessionId: config.sessionId,
                      allowedRoots: config.allowedRoots.map { URL(fileURLWithPath: $0, isDirectory: true) },
                      home: URL(fileURLWithPath: config.home, isDirectory: true), path: config.basePath,
-                     hardDeniedWrites: config.hardDeniedWrites.map { URL(fileURLWithPath: $0) })
+                     hardDeniedWrites: config.hardDeniedWrites.map { URL(fileURLWithPath: $0) },
+                     writeRoots: config.writeRoots?.map { URL(fileURLWithPath: $0, isDirectory: true) })
     }
 
     /// Output chunks waiting behind an unanswered send are merged up to this size.
@@ -361,7 +364,7 @@ final class ShellIPCHandler {
     }
 
     /// `path` equals or lies below one of `roots` (symlinks resolved, case-folded).
-    static func isInside(_ path: String, roots: [String]) -> Bool {
+    nonisolated static func isInside(_ path: String, roots: [String]) -> Bool {
         let resolved = ShellSession.normalise(SandboxProfile.canonicalPath(path) ?? path)
         return roots.contains { root in
             let r = ShellSession.normalise(SandboxProfile.canonicalPath(root) ?? root)
@@ -442,7 +445,7 @@ final class ShellIPCHandler {
     private func sessionEntry(for request: ShellRunPayload) -> (SessionEntry, reset: Bool) {
         let config = SessionConfig(sessionId: request.sessionId, allowedRoots: request.allowedRoots,
                                    home: request.home, basePath: request.basePath,
-                                   hardDeniedWrites: request.hardDeniedWrites)
+                                   hardDeniedWrites: request.hardDeniedWrites, writeRoots: request.writeRoots)
         var reset = false
         if let existing = sessions[request.sessionId] {
             if existing.config == config { return (existing, false) }
@@ -611,6 +614,9 @@ struct ShellRunPayload {
     let home: String
     let basePath: String
     let hardDeniedWrites: [String]
+    /// Slice B: a project's run writes only here (each inside `allowedRoots`); nil: everywhere
+    /// in `allowedRoots`, as before. Reads and the cwd keep `allowedRoots`.
+    let writeRoots: [String]?
     /// Informational: the cwd the backend classified against.
     let cwd: String?
     let run: ShellRunRequest
@@ -636,6 +642,25 @@ struct ShellRunPayload {
         guard let command = payload["command"] as? String else { return refuse("invalid command") }
         guard let roots = payload["allowed_roots"] as? [String], roots.allSatisfy(isAbsolute)
         else { return refuse("invalid allowed_roots") }
+        let writeRoots: [String]?
+        switch payload["write_roots"] {
+        case nil: writeRoots = nil
+        // Only ever narrows: each write root is an existing folder, spelled plainly, that is
+        // one of the allowed roots or inside one; kept as its canonical path, which the
+        // sandbox then uses verbatim (never resolved again, so a swap can't widen it).
+        case let value as [String] where value.count <= 64:
+            var resolved: [String] = []
+            for path in value {
+                guard isAbsolute(path), !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }),
+                      let real = SandboxProfile.canonicalPath(path), Self.isFolder(real),
+                      ShellIPCHandler.isInside(real, roots: roots) else {
+                    return refuse("invalid write_roots (each must be an existing folder inside allowed_roots)")
+                }
+                resolved.append(real)
+            }
+            writeRoots = resolved
+        default: return refuse("invalid write_roots (each must be an existing folder inside allowed_roots)")
+        }
         guard let hardDenied = ShellWire.hardDeniedWrites(payload["hard_denied_writes"])
         else { return refuse("missing or invalid backend install protection; update the backend") }
         guard let home = payload["home"] as? String, isAbsolute(home) else { return refuse("invalid home") }
@@ -732,13 +757,27 @@ struct ShellRunPayload {
         case let install as Bool where run.vm && run.vmEdit == nil: run.vmInstall = install
         default: return refuse("invalid vm_install")
         }
+        switch payload["visible_roots"] {
+        case nil: break
+        // Slice C: like write_roots, only ever narrows (plain paths inside allowed_roots).
+        case let value as [String] where value.count <= 64 && value.allSatisfy({
+            isAbsolute($0) && !$0.split(separator: "/").contains { $0 == "." || $0 == ".." }
+                && ShellIPCHandler.isInside($0, roots: roots) }):
+            run.visibleRoots = value
+        default: return refuse("invalid visible_roots (each must be inside allowed_roots)")
+        }
         if let rawProxy = payload["vm_proxy"] {
             guard run.vm, let proxy = ShellWire.vmProxy(rawProxy) else { return refuse("invalid vm_proxy") }
             run.vmProxy = proxy
         }
         return .success(ShellRunPayload(sessionId: sessionId, allowedRoots: roots, home: home, basePath: basePath,
-                                        hardDeniedWrites: hardDenied,
+                                        hardDeniedWrites: hardDenied, writeRoots: writeRoots,
                                         cwd: payload["cwd"] as? String, run: run))
+    }
+
+    static func isFolder(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
     /// M-3: the only `env_overrides` keys the backend sends: its git hardening
