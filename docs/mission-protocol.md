@@ -552,3 +552,38 @@ ends, its final layout is remembered for its workspace (at most 500 workspaces).
 | `cap` | `bestof.start` would pass the run manager's live-run limit (50). |
 
 Every method shares the ordinary 30-per-10-s RPC bucket.
+
+## 10. Lead + workers (model tools)
+
+The chat agent, or any run, can split a task across child agents, then answer with their
+merged results. These are **model tools**, not UI methods: `schemas/delegate.json` (T1) and
+`schemas/collect.json` (T0), with a routing entry in `agent_host/system_prompt.py`. Code:
+`agent_host/core/orchestration/delegation.py`, dispatched by the orchestrator's
+`_run_delegation_tool`.
+
+| Tool | Arguments | Returns to the model |
+|---|---|---|
+| `delegate` | `task` (1–20,000 chars), `budget` (optional caps) | `{ok, run_id, task, state: "queued", note}` at once, or `{ok: false, error}` |
+| `collect` | `ids` (1–24 run ids from `delegate`), `timeout_s` (1–1,800, default 600) | `{ok, results: [{run_id, task, state, answer, answer_truncated, reason, error}], pending, note?}` |
+
+- **Children are ordinary runs** on the Run Board. A chat lead's children carry
+  `spec.lead_session` (that chat's session id); a run lead's children carry `spec.parent`
+  (runs-protocol §4.1). Children get the lead's mode, model, thinking and workspace, and no more
+  access. Their approval cards go to the lead's app connection, so they show in the chat as
+  well as on the board.
+- **Guards:**
+  - Depth 1: a delegated run can't delegate.
+  - At most 6 children of one lead work at once, and 24 in all.
+  - Neither tool exists in Plan mode (so Best-of-N variants can't delegate).
+  - The daily spend cap refuses `delegate`.
+  - A child's caps never exceed what a run lead has left. A requested `budget` can only tighten them, and a used-up lead can't delegate.
+  - `collect` reads only the caller's own children.
+  - `delegate` needs no permission card: starting an agent changes nothing, and each agent asks before its own changes. Every start is audited as `mission.delegate {lead, lead_run_id, run_id, task_digest}`.
+- **`collect`** waits (exempt from the prompt timeout; the owner's Stop or ⌘. ends it) until
+  every child ends or `timeout_s` passes. A child still `working` or `needs_you` (an approval card
+  is waiting) is reported as such. Answers are capped at 8,000 characters each and 32,000 in all.
+  A child's answer is agent-written text: the lead treats it like any tool output.
+- **In the chat:**
+  - Each call is a tool step (`tool_call` messages, name `delegate`/`collect`).
+  - `delegate`'s success card reads "Started agent: <task>", and its arguments also carry the child's `run_id`, which the app uses for the child's live state and to link to the Run Board.
+  - `collect`'s card reads "Collected N agents" (plus how many are still working or waiting).

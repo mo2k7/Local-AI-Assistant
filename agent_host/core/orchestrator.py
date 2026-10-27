@@ -750,6 +750,61 @@ class PromptOrchestrator:
         """Wire the computer-use session entry point (set from main.py)."""
         self._computer_use_launcher = launcher
 
+    def set_delegation(self, delegation: Any | None) -> None:
+        """Session 3, lead + workers: the ``delegate``/``collect`` tools (composition root)."""
+        self._delegation = delegation
+
+    async def _run_delegation_tool(
+        self, tool_call: Any, *, client: Any, request_id: str, session_id: str,
+        execution_mode: ExecutionMode, model: Optional[str], deep_think: bool,
+        show_tool_call_card: bool, run_hooks: Any,
+    ) -> tuple[dict[str, Any], str]:
+        """Run ``delegate``/``collect``. The chat shows each as a step: "Started agent:
+        <task>" (its card carries the child's ``run_id`` for the Run Board link) or
+        "Collected N agents". Returns the model's function response and the card summary."""
+        from agent_host.core.orchestration.delegation import DelegationCaller
+
+        arguments = dict(tool_call.arguments or {})
+        if show_tool_call_card:
+            await self._ipc_bridge.send_request_message(
+                client=client, request_id=request_id,
+                payload=ToolCallNotification.executing(
+                    request_id, tool_call.name, arguments).to_bytes(),
+                require_in_flight=True)
+        delegation = getattr(self, "_delegation", None)
+        if delegation is None:
+            result: dict[str, Any] = {"ok": False, "error": "Agents aren't available here. "
+                                      "Do the work yourself."}
+        else:
+            caller = DelegationCaller(request_id=str(request_id), session_id=session_id,
+                                      client=client, mode=execution_mode, model=model,
+                                      deep_think=deep_think)
+            try:
+                async with self._step_scope(run_hooks):
+                    result = await delegation.handle(tool_call.name, arguments, caller)
+            except StepInterrupted:
+                result = {"ok": False, "error": INTERRUPTED_TEXT}
+        card_arguments = arguments
+        if not result.get("ok"):
+            summary = str(result.get("error", "failed"))[:200]
+        elif tool_call.name == "delegate":
+            summary = f"Started agent: {result.get('task', '')}"[:200]
+            card_arguments = {**arguments, "run_id": result.get("run_id")}
+        else:
+            results = result.get("results") or []
+            summary = (f"Collected {len(results)} agent{'s' if len(results) != 1 else ''}"
+                       + (f", {result.get('pending')} still working or waiting"
+                          if result.get("pending") else ""))
+        if show_tool_call_card:
+            await self._ipc_bridge.send_request_message(
+                client=client, request_id=request_id,
+                payload=ToolCallNotification.create(
+                    request_id, tool_call.name, card_arguments,
+                    status=ToolCallStatus.SUCCESS if result.get("ok") else ToolCallStatus.FAILED,
+                    result=summary).to_bytes(),
+                require_in_flight=True)
+        return result, summary
+
     # Session 2: a per-request approval window (ms) for the legacy confirmation waits, e.g. 24 h
     # for a background run's cards (owner decision). None keeps the configured window.
     _approval_window: Callable[[str], int | None] | None = None
@@ -2081,6 +2136,32 @@ class PromptOrchestrator:
                     )
                     if not _permission.get("granted"):
                         last_non_terminal_result = (str(_permission.get("note", "")), {})
+                    continue
+
+                # ── delegate / collect: lead + workers (Session 3) ──
+                if tool_call.name in ("delegate", "collect"):
+                    _delegated, _delegated_summary = await self._run_delegation_tool(
+                        tool_call, client=client, request_id=request_id, session_id=session_id,
+                        execution_mode=execution_mode, model=model, deep_think=deep_think,
+                        show_tool_call_card=show_tool_call_card, run_hooks=run_hooks)
+                    conversation_history.append(model_content)
+                    conversation_history.append(
+                        types.Content(
+                            role="user",
+                            parts=[
+                                types.Part.from_function_response(
+                                    name=tool_call.name, response=_delegated,
+                                ),
+                                *self._unanswered_tool_parts(response, all_tool_calls),
+                            ],
+                        )
+                    )
+                    last_non_terminal_result = (
+                        _delegated_summary,
+                        {"name": tool_call.name, "arguments": tool_call.arguments,
+                         "status": "success" if _delegated.get("ok") else "failed",
+                         "result": _delegated_summary},
+                    )
                     continue
 
                 if (

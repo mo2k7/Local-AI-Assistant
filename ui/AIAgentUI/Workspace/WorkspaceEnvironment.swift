@@ -1,0 +1,566 @@
+//
+//  WorkspaceEnvironment.swift
+//  AIAgentUI
+//
+//  Session 4. The workspace window's composition root: Session 1's run store and client,
+//  the board index, workspaces, navigation and steering, the layout provider, Inbox,
+//  Mission Control totals, the Skills library and today's spend, plus the actions the views
+//  call (stop, answer, rewind, retry, open, start, continue, add a workspace).
+//
+//  Session 2's engines bind here: `inbox.*` feeds the Inbox (`InboxFeed`), `skill.*` the
+//  Skills library (`LibrarySkillSource`), `run.background` New Run's switch and Move to
+//  Background. Session 5's `access.*` enforces each workspace's mode for its runs: the pill
+//  reads and sets it through `AccessModesModel`, and `WorkspaceStore` mirrors it.
+//
+
+import Combine
+import Foundation
+import Observation
+
+/// Runs the owner is comparing: two runs, or a Best-of-N group's variants.
+struct RunReview: Identifiable, Equatable {
+    let id = UUID()
+    let title: String
+    let group: BestOfGroup?
+    let comparisons: [RunComparison]
+
+    static func == (lhs: RunReview, rhs: RunReview) -> Bool { lhs.id == rhs.id }
+}
+
+/// Whether the backend speaks `run.*`; until it does the window keeps the single-task view.
+@MainActor
+@Observable
+final class RunsAvailability {
+    private(set) var isAvailable = false
+    private(set) var hasProbed = false
+
+    func probe(_ list: () async throws -> Void) async {
+        do {
+            try await list()
+            isAvailable = true
+        } catch {
+            isAvailable = false
+        }
+        hasProbed = true
+    }
+}
+
+@MainActor
+@Observable
+final class WorkspaceEnvironment {
+    static let addFolderFailed = "Couldn't add that folder. Nothing changed."
+
+    let store: RunStore
+    let index: BoardIndex
+    let workspaces: WorkspaceStore
+    let steering: SteeringController
+    let navigation: WorkspaceNavigation
+    let layout: any RunLayoutProviding
+    let inbox = InboxListModel()
+    let totals = MissionTotalsModel()
+    let skills: SkillsShelfModel
+    let availability = RunsAvailability()
+    /// Session 2's `inbox.*` / `skill.*` / `run.background` answered on this connection.
+    private(set) var skillsInboxAvailable = false
+    var skillsEngineAvailable: Bool { skillsInboxAvailable }
+
+    var spend: SpendInfo = .none
+    var newRunDraft = NewRunDraft()
+    var isNewRunSheetPresented = false
+    var toast: String?
+    var legacySessions: [SessionListItem] = []
+    /// The live `tool.confirm` path for approval cards (nil in previews).
+    @ObservationIgnored var approvalResponder: (any ApprovalResponding)?
+
+    /// Re-probes `run.*` whenever the backend connects (set by the live composition).
+    @ObservationIgnored var connectionWatch: AnyCancellable?
+    @ObservationIgnored let client: RunsClient
+    @ObservationIgnored let sender: RunsSteeringSender
+    @ObservationIgnored private let grantFolder: @MainActor (String) async throws -> Void
+    /// Session 3's mission client (spend, layouts, Best-of-N, compare, report); nil in previews.
+    @ObservationIgnored let mission: MissionClient?
+    /// Session 2's wire, its Inbox (reloaded on `inbox` hints) and its skills library; nil in previews.
+    @ObservationIgnored let skillsInbox: SkillsInboxTransport?
+    @ObservationIgnored let inboxFeed: InboxModel?
+    @ObservationIgnored let skillsLibrary: SkillsLibraryModel?
+    @ObservationIgnored private var backendItems: [InboxItemWire] = []
+    @ObservationIgnored private var inboxWatch: AnyCancellable?
+    /// Session 5's access modes (nil without the engine: the pill keeps the local mode).
+    @ObservationIgnored let access: AccessModesModel?
+
+    private(set) var spendStatus: SpendStatus?
+    private(set) var bestOfGroups: [BestOfGroup] = []
+    /// A comparison the owner opened (two runs, or a Best-of-N group's variants).
+    var review: RunReview?
+
+    init(store: RunStore, client: RunsClient, workspaces: WorkspaceStore,
+         skillSource: SkillRowSource? = nil,
+         grantFolder: @escaping @MainActor (String) async throws -> Void,
+         mission: MissionClient? = nil,
+         skillsInbox: SkillsInboxTransport? = nil, inboxFeed: InboxModel? = nil,
+         skillsLibrary: SkillsLibraryModel? = nil,
+         access: AccessModesModel? = nil) {
+        self.store = store
+        self.client = client
+        self.workspaces = workspaces
+        self.grantFolder = grantFolder
+        self.mission = mission
+        self.skillsInbox = skillsInbox
+        self.inboxFeed = inboxFeed
+        self.skillsLibrary = skillsLibrary
+        self.access = access
+        self.index = BoardIndex(store: store)
+        // The store resumes, rewinds and subscribes through the same client (Session 1).
+        if store.client == nil { store.client = client }
+        self.layout = mission.map { MissionLayoutProvider(client: $0) } ?? LocalLayoutProvider()
+        var library: LibrarySkillSource?
+        if skillSource == nil, let skillsLibrary, let skillsInbox {
+            library = LibrarySkillSource(library: skillsLibrary, transport: skillsInbox,
+                                         workspaceIDs: { workspaces.workspaces.map(\.id) })
+        }
+        let shelf = SkillsShelfModel(source: skillSource ?? library ?? EmptySkillSource())
+        self.skills = shelf
+        library?.onChange = { [weak shelf] in shelf?.reload() }
+        let sender = RunsSteeringSender(client: client, store: store, currentWorkspace: { Workspace.generalID })
+        self.sender = sender
+        self.steering = SteeringController(sender: sender)
+        self.navigation = WorkspaceNavigation(steering: steering)
+        sender.currentWorkspace = { [weak self] in self?.currentWorkspaceID ?? Workspace.generalID }
+        steering.workspaceName = workspaceName(Workspace.generalID)
+        // `@Published` sends the new list before it's stored, on the main actor that set it.
+        inboxWatch = inboxFeed?.$items.dropFirst().sink { [weak self] items in
+            MainActor.assumeIsolated {
+                self?.backendItems = items
+                self?.refreshInbox()
+            }
+        }
+    }
+
+    // MARK: Where the owner is
+
+    var currentWorkspaceID: String {
+        switch navigation.destination {
+        case .board(let id), .history(let id): return id
+        default: return workspaces.selectedID
+        }
+    }
+
+    func workspaceName(_ id: String) -> String {
+        workspaces.workspace(id)?.name ?? id
+    }
+
+    // MARK: Sync
+
+    /// Live runs this connection subscribed to (subscriptions end with the connection).
+    @ObservationIgnored private var subscribed: Set<RunID> = []
+
+    /// Probes `run.*`, then loads every run and subscribes the live ones.
+    func connect() async {
+        subscribed.removeAll()
+        await availability.probe { _ = try await client.listRuns() }
+        await connectSkillsInbox()
+        await connectAccess()
+        guard availability.isAvailable else { return }
+        await sync()
+    }
+
+    /// Loads every workspace's mode. A workspace the backend knows (and General, which the
+    /// chat shares) shows the backend's; a project it doesn't know yet registers its folder and
+    /// the owner's mode from this window (never Full, so connecting never asks for Touch ID).
+    private func connectAccess() async {
+        guard let access, (try? await access.refresh()) != nil else { return }
+        for workspace in workspaces.workspaces {
+            let entry = access.entry(workspace.id)
+            if entry.enforced || workspace.id == Workspace.generalID {
+                mirror(entry.mode, workspace.id)
+            } else if let folder = workspace.folderPath,
+                      let mode = AgentAccessMode(rawValue: (workspace.mode == .full ? workspace.lastNonFullMode : workspace.mode).rawValue) {
+                try? await access.set(mode, workspaceID: workspace.id, folder: folder)
+                mirror(access.entry(workspace.id).mode, workspace.id)
+            }
+        }
+    }
+
+    /// The mode the pill shows: the backend's when it enforces modes, else the local one.
+    func accessMode(_ id: String) -> WorkspaceAccessMode {
+        if let access { return WorkspaceAccessMode(rawValue: access.entry(id).mode.rawValue) ?? .edit }
+        return workspaces.workspace(id)?.mode ?? .readOnly
+    }
+
+    func accessEnforced(_ id: String) -> Bool { access?.entry(id).enforced ?? false }
+
+    /// `access.changed` from another window or launch.
+    func receiveAccess(_ payload: [String: Any]) {
+        guard let access, let id = payload["workspace_id"] as? String else { return }
+        access.apply(changed: payload)
+        mirror(access.entry(id).mode, id)
+    }
+
+    private func mirror(_ mode: AgentAccessMode, _ id: String) {
+        if let local = WorkspaceAccessMode(rawValue: mode.rawValue) { workspaces.mirror(local, for: id) }
+    }
+
+    /// Probes Session 2's engine, then loads its Inbox and skills library.
+    private func connectSkillsInbox() async {
+        guard let skillsInbox else { return }
+        do {
+            _ = try await skillsInbox.listInbox()
+            skillsInboxAvailable = true
+        } catch {
+            skillsInboxAvailable = false
+        }
+        if skillsInboxAvailable {
+            await inboxFeed?.reload()
+            await skillsLibrary?.reload()
+        }
+        refreshInbox()
+    }
+
+    func load() async { await sync() }
+
+    /// Lists runs and subscribes each live one once, so runs started elsewhere (routines,
+    /// background runs, another window) appear and stream.
+    func sync() async {
+        guard let runs = try? await client.listRuns() else { return }
+        for snapshot in runs { store.upsert(snapshot) }
+        for snapshot in runs where !snapshot.state.isTerminal && !subscribed.contains(snapshot.id) {
+            subscribed.insert(snapshot.id)
+            _ = try? await client.subscribeRun(snapshot.id, fromSeq: store.entry(snapshot.id)?.lastSeq ?? 0)
+        }
+        index.rebuild()
+        reconcile()
+    }
+
+    /// Numbering, selection, the steer target's liveness and the Inbox, after any change
+    /// of a run's column.
+    func reconcile() {
+        navigation.reconcile(liveIDs: index.liveIDs, existing: Set(index.allIDs))
+        if let target = steering.target, let entry = store.entry(target.id) {
+            let fresh = RunPresentation.targetInfo(entry.snapshot)
+            if fresh != target { steering.select(fresh) }
+        }
+        steering.workspaceName = workspaceName(currentWorkspaceID)
+        refreshInbox()
+    }
+
+    /// The Inbox: Session 2's list when it answers (local rows fill its gaps), else the runs.
+    func refreshInbox() {
+        let backend = skillsInboxAvailable && inboxFeed != nil ? backendItems : nil
+        inbox.update(InboxFeed.rows(backend: backend, local: RunInboxSource.rows(store: store)))
+    }
+
+    /// A child agent the chat delegated (Session 3's Lead + workers) that this window hasn't
+    /// synced yet: subscribe it once, so the chat's step shows its live state.
+    func follow(_ id: RunID) async {
+        guard availability.isAvailable, !subscribed.contains(id) else { return }
+        subscribed.insert(id)
+        guard let snapshot = try? await client.subscribeRun(id, fromSeq: store.entry(id)?.lastSeq ?? 0) else {
+            subscribed.remove(id)
+            return
+        }
+        store.upsert(snapshot)
+        index.rebuild()
+        reconcile()
+    }
+
+    /// The chat's Open in Run Board: follows the run if needed, then selects it on its board.
+    func reveal(_ id: RunID) async -> Bool {
+        guard availability.isAvailable else { return false }
+        if store.entry(id) == nil { await follow(id) }
+        guard store.entry(id) != nil else { return false }
+        openRun(id)
+        return true
+    }
+
+    /// Opening a finished run's events (its timeline) needs a subscription replay.
+    func ensureEvents(_ id: RunID) async {
+        guard let entry = store.entry(id), entry.events.isEmpty else { return }
+        _ = try? await client.subscribeRun(id, fromSeq: 0)
+    }
+
+    var bestOfAvailable: Bool { mission != nil }
+
+    func refreshSpend() async {
+        guard let mission, let status = try? await mission.spendStatus() else { return }
+        apply(status)
+    }
+
+    private func apply(_ status: SpendStatus) {
+        spendStatus = status
+        let next = SpendInfo(spentUSD: status.spentUSD, limitUSD: status.limitUSD, blocked: status.blocked)
+        if next != spend { spend = next }
+    }
+
+    /// Lowering applies at once; raising or removing the limit asks for Touch ID first.
+    func setSpendLimit(_ usd: Double?) async {
+        guard let mission else { return }
+        if spendStatus == nil { await refreshSpend() }
+        guard let current = spendStatus else { toast = "Spend isn't available right now."; return }
+        do {
+            apply(try await mission.setSpendLimit(usd, current: current))
+            toast = usd.map { String(format: "Daily limit set to $%.2f.", $0) } ?? "Daily limit removed."
+        } catch {
+            toast = "Nothing changed. The limit stays as it was."
+        }
+    }
+
+    /// Session 3's pushed notifications.
+    func receiveMission(_ note: MissionNotification) {
+        switch note {
+        case .layout(let layout):
+            (self.layout as? MissionLayoutProvider)?.apply(layout)
+        case .changed(_, _, let change):
+            let next = SpendInfo(spentUSD: change.spentUSD, limitUSD: change.limitUSD, blocked: change.blocked)
+            if next != spend { spend = next }
+        }
+    }
+
+    func refreshBestOf() async {
+        guard let mission, let groups = try? await mission.bestOfList() else { return }
+        if groups != bestOfGroups { bestOfGroups = groups }
+    }
+
+    func chooseVariant(group: String, run: RunID) async {
+        guard let mission else { return }
+        await perform {
+            _ = try await mission.bestOfChoose(group, run: run)
+            self.toast = "Kept that version. The others were stopped."
+        }
+        await refreshBestOf()
+    }
+
+    func cancelBestOf(_ group: String) async {
+        guard let mission else { return }
+        await perform { _ = try await mission.bestOfCancel(group) }
+        await refreshBestOf()
+    }
+
+    func reviewBestOf(_ group: BestOfGroup) async {
+        guard let mission else { return }
+        await perform { self.review = RunReview(title: group.task, group: group, comparisons: try await mission.bestOfCompare(group.groupID)) }
+    }
+
+    func compare(_ a: RunID, with b: RunID) async {
+        guard let mission else { return }
+        await perform { self.review = RunReview(title: "Compare Runs", group: nil, comparisons: [try await mission.compare(a, b)]) }
+    }
+
+    func report(_ run: RunID) async -> RunReportDocument? {
+        guard let mission else { return nil }
+        do { return try await mission.report(run) } catch {
+            toast = "The report isn't available for this run."
+            return nil
+        }
+    }
+
+    // MARK: Actions
+
+    func stop(_ id: RunID) async {
+        await perform { if let snapshot = try? await self.client.stopRun(id) { self.store.upsert(snapshot) } }
+    }
+
+    func answer(_ id: RunID, questionID: String, choice: String) async {
+        await perform { try await self.client.answerRun(id, questionID: questionID, choice: choice) }
+    }
+
+    /// Session 1's store rewinds and, when the run had ended, follows it again.
+    func rewind(_ id: RunID, checkpoint: String) async {
+        let wasEnded = store.entry(id)?.snapshot.state.isTerminal ?? false
+        await perform {
+            let undone = try await self.store.rewind(id, checkpoint: checkpoint)
+            if wasEnded { self.subscribed.insert(id) }
+            self.toast = undone == 1 ? "Rewound: 1 file change put back." : "Rewound: \(undone) file changes put back."
+        }
+        index.rebuild()
+        reconcile()
+    }
+
+    /// A stopped or failed run goes on with its whole history (`run.resume`); the window
+    /// follows it again.
+    func resume(_ id: RunID) async {
+        await perform {
+            try await self.store.resume(id)
+            self.subscribed.insert(id)
+            self.toast = "Resumed. It goes on from where it stopped."
+        }
+        index.rebuild()
+        reconcile()
+    }
+
+    /// A legacy `request_permission` note: `tool.confirm` by approval id (Session 1).
+    func confirm(approvalID: String, approved: Bool) async {
+        await perform { try await self.client.confirmRunApproval(approvalID, approved: approved) }
+    }
+
+    // MARK: Inbox actions (`inbox.act` for the list's rows, the run's own path otherwise)
+
+    func answerInbox(_ row: InboxRow, choice: String) async {
+        if row.inboxBacked, let inboxFeed {
+            await inboxFeed.answer(id: row.id, choice: choice)
+            if let message = inboxFeed.errorMessage { toast = message }
+        } else if let runID = row.runID, let question = row.questionID {
+            await answer(runID, questionID: question, choice: choice)
+        }
+        inbox.resolved(row.id)
+    }
+
+    func dismissInbox(_ row: InboxRow) async {
+        inbox.dismiss(row)
+        guard row.inboxBacked, let inboxFeed else { return }
+        await inboxFeed.dismiss(id: row.id)
+        if let message = inboxFeed.errorMessage { toast = message }
+    }
+
+    /// A result's Run Again: Session 2 starts the same task in the background; without it,
+    /// a retry of the run (`retry_of`).
+    func runAgain(_ row: InboxRow) async {
+        if row.inboxBacked, let inboxFeed {
+            if await inboxFeed.runAgain(id: row.id) != nil {
+                toast = "Started again in the background. Its result lands here."
+                await sync()
+            } else {
+                toast = inboxFeed.errorMessage ?? "That didn't go through. Try again."
+            }
+        } else if let runID = row.runID {
+            await retry(runID)
+        }
+    }
+
+    /// A `request_permission` note's plain Allow / Deny, by its approval id.
+    func confirmInbox(_ row: InboxRow, approved: Bool) async {
+        guard let note = row.approvalNote else { return }
+        await confirm(approvalID: note.approvalID, approved: approved)
+        inbox.resolved(row.id)
+    }
+
+    /// The run keeps working without the window; its questions, approvals (24 hours each)
+    /// and result wait in the Inbox (Session 2).
+    func moveToBackground(_ id: RunID) async {
+        guard let skillsInbox else { return }
+        await perform {
+            try await skillsInbox.setRunBackground(id: id, on: true)
+            self.toast = "Moved to the background. Its questions and result land in the Inbox."
+        }
+        await sync()
+    }
+
+    /// New Skill: the owner's SKILL.md goes through the import preview like any skill.
+    func previewNewSkill(_ draft: SkillDraft) async {
+        guard draft.problem == nil, let skillsLibrary else { return }
+        await skillsLibrary.preview(zip: draft.zip())
+        if let message = skillsLibrary.errorMessage { toast = message }
+    }
+
+    func unpin(_ id: RunID, ruleID: String) async {
+        await perform { try await self.client.unpinRule(id, ruleID: ruleID) }
+    }
+
+    /// Retries a failed run with the same task in the same workspace (`retry_of`).
+    func retry(_ id: RunID) async {
+        guard let original = store.entry(id)?.snapshot.spec else { return }
+        var spec = RunSpec(task: original.task, workspaceID: original.workspaceID, mode: original.mode)
+        spec.skills = original.skills
+        spec.skillMode = original.skillMode
+        spec.budget = original.budget
+        spec.retryOf = id
+        await perform { _ = try await self.sender.start(spec) }
+    }
+
+    /// The menus' Inbox and Skills land in this window's sidebar once `run.*` answers (the
+    /// window shows); before that, Session 2's own windows open instead.
+    @discardableResult
+    func open(_ destination: WorkspaceDestination) -> Bool {
+        guard availability.isAvailable else { return false }
+        navigation.destination = destination
+        return true
+    }
+
+    func openRun(_ id: RunID) {
+        guard let entry = store.entry(id) else { return }
+        let workspace = entry.snapshot.spec.workspaceID
+        navigation.destination = .board(workspace)
+        navigation.selectRun(id, workspaceID: workspace, info: RunPresentation.targetInfo(entry.snapshot))
+        Task { await ensureEvents(id) }
+    }
+
+    func select(_ id: RunID) {
+        guard let entry = store.entry(id) else { return }
+        navigation.selectRun(id, workspaceID: entry.snapshot.spec.workspaceID, info: RunPresentation.targetInfo(entry.snapshot))
+        Task { await ensureEvents(id) }
+    }
+
+    func commandNumber(_ number: Int) {
+        navigation.commandNumber(number) { id in
+            guard let entry = self.store.entry(id) else { return nil }
+            return (workspaceID: entry.snapshot.spec.workspaceID, info: RunPresentation.targetInfo(entry.snapshot))
+        }
+    }
+
+    func startNewRun(_ draft: NewRunDraft) async {
+        guard draft.validate() == nil else { return }
+        isNewRunSheetPresented = false
+        if draft.bestOf > 1, let mission {
+            let spec = draft.spec(workspaceID: currentWorkspaceID)
+            await perform {
+                let group = try await mission.bestOfStart(task: spec.task, n: draft.bestOf, workspaceID: spec.workspaceID,
+                                                          mode: spec.mode, deepThink: spec.deepThink)
+                self.toast = "Started \(group.variants.count) versions. Compare them in Mission Control."
+                self.newRunDraft = NewRunDraft()
+                await self.load()
+            }
+            await refreshBestOf()
+            return
+        }
+        await perform {
+            let id = try await self.sender.start(draft.spec(workspaceID: self.currentWorkspaceID))
+            if draft.background, let skillsInbox = self.skillsInbox {
+                try await skillsInbox.setRunBackground(id: id, on: true)
+            }
+            self.newRunDraft = NewRunDraft()
+        }
+    }
+
+    func continueSession(_ sessionID: String, title: String) async {
+        await perform { _ = try await self.sender.startFollowUp(ofSession: sessionID, task: "Continue: \(title)") }
+    }
+
+    /// Grants the folder (owner auth happens in `grantFolder`), then adds its workspace.
+    func addWorkspace(folder path: String) async -> Workspace? {
+        do {
+            try await grantFolder(path)
+        } catch {
+            toast = Self.addFolderFailed
+            return nil
+        }
+        let workspace = workspaces.addFolder(path)
+        // The backend binds the granted folder, so the new workspace's mode holds for its runs.
+        if let access { try? await access.set(.edit, workspaceID: workspace.id, folder: path) }
+        navigation.destination = .board(workspace.id)
+        reconcile()
+        return workspace
+    }
+
+    /// Loosening asks for Touch ID first (in `AccessModesModel`); tightening applies at once.
+    func setMode(_ mode: WorkspaceAccessMode) async {
+        let id = currentWorkspaceID
+        guard let access else {
+            let changed = await workspaces.setMode(mode, for: id)
+            if !changed { toast = "Nothing changed. Touch ID didn’t go through." }
+            return
+        }
+        guard let target = AgentAccessMode(rawValue: mode.rawValue), access.entry(id).mode != target else { return }
+        let folder = id == Workspace.generalID ? nil : workspaces.workspace(id)?.folderPath
+        do {
+            try await access.set(target, workspaceID: id, folder: folder)
+            mirror(access.entry(id).mode, id)
+        } catch is WorkspaceAccessDeclined {
+            toast = "Nothing changed. Touch ID didn’t go through."
+        } catch {
+            toast = "Nothing changed. " + error.skillsInboxMessage
+        }
+    }
+
+    private func perform(_ work: @escaping @MainActor () async throws -> Void) async {
+        do { try await work() } catch { toast = "That didn't go through. Try again." }
+    }
+}
