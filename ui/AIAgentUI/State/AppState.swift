@@ -5181,6 +5181,7 @@ extension AppState {
             Task { await notifier.notify(notice, chatTitle: title) }
         }
     }
+}
 
 // MARK: - Session 4 workspace window (appended)
 
