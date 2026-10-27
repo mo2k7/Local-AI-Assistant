@@ -85,12 +85,14 @@ final class InboxModel: ObservableObject {
         }
     }
 
-    /// An `inbox` lifecycle event (`upsert` / `remove`).
+    /// An `inbox` lifecycle event: `upsert` / `remove` (an item changed) or `running` (the
+    /// running background tasks changed with no item: moved to or from the background
+    /// anywhere, or resumed).
     func handle(action: String, payload: [String: Any]) {
-        guard action == "upsert" || action == "remove" else { return }
+        guard action == "upsert" || action == "remove" || action == "running" else { return }
         if let open = payload["open_count"] as? Int { openCount = open }
         if let running = payload["running_background"] as? Int { runningBackground = running }
-        guard payload["id"] is String else { return }
+        guard action == "running" || payload["id"] is String else { return }
         scheduleReload()
     }
 

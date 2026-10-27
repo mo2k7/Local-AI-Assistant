@@ -785,9 +785,13 @@ class PromptOrchestrator:
             result: dict[str, Any] = {"ok": False, "error": "Agents aren't available here. "
                                       "Do the work yourself."}
         else:
+            from agent_host.contracts.ports.access import current_workspace
+
             caller = DelegationCaller(request_id=str(request_id), session_id=session_id,
                                       client=client, mode=execution_mode, model=model,
-                                      deep_think=deep_think)
+                                      deep_think=deep_think,
+                                      # Its agents run bound to the same workspace and mode.
+                                      workspace_id=current_workspace())
             try:
                 async with self._step_scope(run_hooks):
                     result = await delegation.handle(tool_call.name, arguments, caller)

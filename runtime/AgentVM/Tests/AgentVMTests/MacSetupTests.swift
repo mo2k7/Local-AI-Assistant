@@ -188,3 +188,38 @@ final class MacSetupTests {
         #expect(MacMachine.Folder.standard.url.path.hasSuffix("/Library/Application Support/AIAgent/macvm/base"))
     }
 }
+
+/// The host's Xcode, shared read-only with the hidden Mac (owner: keep its disk small).
+@Suite struct DeveloperShareTests {
+    @Test func xcodeIsSharedWholeAndItsDeveloperFolderMapped() throws {
+        let (share, developerDir) = try #require(MacMachine.developerShare(
+            developerDir: "/Applications/Xcode-beta.app/Contents/Developer"))
+        #expect(share == MacMachine.Share(name: "xcode", hostURL: URL(fileURLWithPath: "/Applications/Xcode-beta.app"),
+                                          readOnly: true))
+        #expect(developerDir == "/Volumes/My Shared Files/xcode/Contents/Developer")
+    }
+
+    @Test func commandLineToolsAreSharedAsTheirOwnFolder() throws {
+        let (share, developerDir) = try #require(MacMachine.developerShare(
+            developerDir: "/Library/Developer/CommandLineTools"))
+        #expect(share.hostURL.path == "/Library/Developer/CommandLineTools" && share.readOnly)
+        #expect(developerDir == "/Volumes/My Shared Files/xcode")
+    }
+
+    @Test func nothingOutsideAToolchainIsShared() {
+        for path in ["", "relative/Xcode.app/Contents/Developer", "/", "/Users/o/Library/Keys",
+                     "/Users/o/Developer/../.ssh"] {
+            #expect(MacMachine.developerShare(developerDir: path) == nil, "\(path)")
+        }
+    }
+
+    @Test func theKitsInstallerPreparesTheSharedXcodeOnce() throws {
+        let script = MacSetupKit.installScript(developerDir: "/Volumes/My Shared Files/xcode/Contents/Developer")
+        #expect(script.contains("""
+        export DEVELOPER_DIR='/Volumes/My Shared Files/xcode/Contents/Developer'
+        xcodebuild -license accept
+        xcodebuild -runFirstLaunch
+        """))
+        #expect(!MacSetupKit.installScript(developerDir: nil).contains("xcodebuild"))
+    }
+}

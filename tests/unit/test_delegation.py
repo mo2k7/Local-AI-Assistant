@@ -41,9 +41,10 @@ def make(*, allowed: bool = True, **kw):
 
 
 def chat(mode: ExecutionMode = ExecutionMode.DIRECT, session: str = SESSION,
-         client: object = "owner-client") -> DelegationCaller:
+         client: object = "owner-client", workspace: str | None = "general") -> DelegationCaller:
     return DelegationCaller(request_id="req-chat-1", session_id=session, client=client,
-                            mode=mode, model="gemini-3-flash", deep_think=True)
+                            mode=mode, model="gemini-3-flash", deep_think=True,
+                            workspace_id=workspace)
 
 
 def as_run(run_id: str) -> DelegationCaller:
@@ -243,3 +244,40 @@ async def test_stopping_the_lead_during_collect_leaves_children_running():
         runs.finish_with(RunId(rid), f"answer {rid[-4:]}")
     later = await service.handle("collect", {"ids": ids, "timeout_s": 5}, chat())
     assert [r["answer"] for r in later["results"]] == [f"answer {rid[-4:]}" for rid in ids]
+
+
+@pytest.mark.asyncio
+async def test_siblings_spend_counts_against_the_lead():
+    service, runs, _ = make()
+    lead = runs.add(snapshot(RunSpec("Lead", budget=RunBudget(max_tokens=10_000,
+                                                              max_cost_usd=0.5)),
+                             state=RunState.WORKING, tokens=2_000, cost_usd=0.1)).id
+    first = (await delegate(service, as_run(lead), "A"))["run_id"]
+    assert runs.started[-1].budget == RunBudget(max_tokens=8_000, max_cost_usd=0.4)
+    runs.set_state(RunId(first), RunState.WORKING, tokens=5_000, cost_usd=0.3)
+    await delegate(service, as_run(lead), "B")
+    # What A already spent comes off what the lead has left: 10k - 2k - 5k, $0.5 - 0.1 - 0.3.
+    assert runs.started[-1].budget == RunBudget(max_tokens=3_000, max_cost_usd=0.1)
+    runs.set_state(RunId(first), RunState.DONE, tokens=8_000, cost_usd=0.3, ended_ms=9)
+    refused = await delegate(service, as_run(lead), "C")
+    assert not refused["ok"] and "budget is used up" in refused["error"]
+
+
+@pytest.mark.asyncio
+async def test_chat_agents_run_in_the_chats_own_workspace():
+    """A project chat's agents run bound to that project, so its access mode (Read Only,
+    Edit, Full) applies to them exactly as to the chat, never "general"'s."""
+    service, runs, _ = make()
+    await delegate(service, chat(workspace="proj-hugo"), "Research hugo")
+    assert runs.started[-1].workspace_id == "proj-hugo"
+    await delegate(service, chat(), "Research jekyll")
+    assert runs.started[-1].workspace_id == "general"
+
+
+@pytest.mark.asyncio
+async def test_an_unbound_chat_cannot_start_agents():
+    """Without a workspace a prompt never borrows a workspace's looser mode; an agent is
+    always bound to one, so it could get more than its lead. The app always sends one."""
+    service, runs, _ = make()
+    refused = await delegate(service, chat(workspace=None), "Research hugo")
+    assert not refused["ok"] and "workspace" in refused["error"] and runs.started == []

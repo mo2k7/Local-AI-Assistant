@@ -86,6 +86,14 @@ class RunManagerPort(Protocol):
         Raises ``ValueError`` for a run that is still going or finished."""
         ...
 
+    async def pause(self, run_id: RunId) -> RunSnapshot:
+        """Pause after this step: the run waits (``PAUSED``) at its next step boundary."""
+        ...
+
+    async def continue_run(self, run_id: RunId) -> RunSnapshot:
+        """A paused run goes on. Raises ``ValueError`` for a run that isn't paused."""
+        ...
+
     async def set_budget(self, run_id: RunId, budget: RunBudget) -> RunSnapshot:
         """Replace the caps. A run waiting on "Budget reached" resumes if now under them."""
         ...

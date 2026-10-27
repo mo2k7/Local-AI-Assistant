@@ -1,6 +1,5 @@
 """Session 3: composition wires the spend cap always and the run services with a run manager."""
 
-import asyncio
 import json
 
 import pytest
@@ -12,7 +11,7 @@ from agent_host.contracts.types.runs import RunEventKind, RunSpec, RunState
 from agent_host.contracts.types.usage import (
     ModelCallUsage, check_model_call, report_model_usage,
 )
-from tests.unit.mission_fakes import Clock, FakeRuns, snapshot
+from tests.unit.mission_fakes import Clock, FakeRuns, eventually, snapshot
 
 SPEND = {"spend.status", "spend.set_limit"}
 ALL = SPEND | {"mission.snapshot", "layout.get", "layout.pin", "layout.unpin", "layout.undo",
@@ -100,10 +99,8 @@ async def test_pump_feeds_facts_layouts_and_mission(tmp_path):
     try:
         runs.emit(rid, RunEventKind.TEXT, delta="Average is 4.2")
         runs.emit(rid, RunEventKind.TOOL, name="shell", status="executing", summary="ls")
-        for _ in range(100):
-            if services.facts.get(rid) and bridge.lifecycle:
-                break
-            await asyncio.sleep(0.02)
+        await eventually(lambda: bool(services.facts.get(rid) and bridge.lifecycle),
+                         what="facts and mission.changed")
     finally:
         await services.stop()
     assert services.facts.get(rid).answer == "Average is 4.2"

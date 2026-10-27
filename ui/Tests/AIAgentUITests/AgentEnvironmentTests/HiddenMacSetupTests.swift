@@ -49,8 +49,9 @@ final class HiddenMacSetupTests {
 
     deinit { try? FileManager.default.removeItem(at: base) }
 
-    private func setup(agentBinary: URL? = nil, hiddenMac: HiddenMac? = nil) -> (HiddenMacSetup, HiddenMac) {
-        let mac = hiddenMac ?? HiddenMac(folder: folder) { [machine] _, _ in machine }
+    private func setup(agentBinary: URL? = nil, hiddenMac: HiddenMac? = nil,
+                       developer: (share: MacMachine.Share, developerDir: String)? = nil) -> (HiddenMacSetup, HiddenMac) {
+        let mac = hiddenMac ?? HiddenMac(folder: folder, developer: developer) { [machine] _, _ in machine }
         let flow = HiddenMacSetup(hiddenMac: mac, agentBinary: agentBinary ?? agent) { [machine] _, shares in
             self.booted.append(shares)
             return machine
@@ -69,6 +70,22 @@ final class HiddenMacSetupTests {
                 == secret)
         #expect(FileManager.default.fileExists(atPath: folder.setupKit.appendingPathComponent("install.sh").path))
         #expect(machine.starts == 1)
+    }
+
+    @Test func setupSharesTheHostsXcodeSoTheInstallerCanPrepareIt() async throws {
+        let developer = try #require(MacMachine.developerShare(developerDir: "/Applications/Xcode.app/Contents/Developer"))
+        let (flow, _) = setup(developer: developer)
+        await flow.begin()
+        #expect(booted == [[MacMachine.Share(name: "aiagent-setup", hostURL: folder.setupKit, readOnly: true),
+                            developer.share]])
+        let script = try String(contentsOf: folder.setupKit.appendingPathComponent("install.sh"), encoding: .utf8)
+        #expect(script.contains("export DEVELOPER_DIR='/Volumes/My Shared Files/xcode/Contents/Developer'\nxcodebuild -license accept\n"))
+        let check = Process()
+        check.executableURL = URL(fileURLWithPath: "/bin/sh")
+        check.arguments = ["-n", folder.setupKit.appendingPathComponent("install.sh").path]
+        try check.run()
+        check.waitUntilExit()
+        #expect(check.terminationStatus == 0)
     }
 
     @Test func doneChecksTheAgentProvesTheSecretThenMarksItReadyAndCleansUp() async throws {

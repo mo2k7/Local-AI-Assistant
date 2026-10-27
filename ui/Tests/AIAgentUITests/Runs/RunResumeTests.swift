@@ -33,6 +33,8 @@ private final class ResumeFakeRunsClient: RunsClient {
     func resumeRun(_ id: RunID) async throws -> RunSnapshot {
         calls.append("resume"); return snapshot(reply, lastSeq: 7)
     }
+    func pauseRun(_ id: RunID) async throws -> RunSnapshot { calls.append("pause"); return snapshot(.paused) }
+    func continueRun(_ id: RunID) async throws -> RunSnapshot { calls.append("continue"); return snapshot(.working) }
     func setRunBudget(_ id: RunID, _ budget: RunBudget) async throws -> RunSnapshot { snapshot(.working) }
     func answerRun(_ id: RunID, questionID: String, choice: String) async throws {}
     func confirmRunApproval(_ id: String, approved: Bool) async throws {}
@@ -65,6 +67,32 @@ private final class ResumeFakeRunsClient: RunsClient {
 
 @MainActor
 @Suite struct RunResumeTests {
+    @Test func pauseAndContinueAskTheBackendAndShowItsReply() async throws {
+        let store = RunStore()
+        let client = ResumeFakeRunsClient()
+        store.client = client
+        store.upsert(snapshot(.working))
+        try await store.pause(runID)
+        #expect(store.entry(runID)?.snapshot.state == .paused)
+        try await store.continueRun(runID)
+        #expect(client.calls == ["pause", "continue"] && store.entry(runID)?.snapshot.state == .working)
+    }
+
+    @Test func aCardOffersPauseThenContinue() {
+        #expect(RunCardActions.pauseControl(state: .working, reason: "") == .pause)
+        #expect(RunCardActions.pauseControl(state: .needsYou, reason: "Waiting for your approval") == .pause)
+        #expect(RunCardActions.pauseControl(state: .working, reason: "Pauses after this step") == .continueRun)
+        #expect(RunCardActions.pauseControl(state: .paused, reason: "Paused after step 2") == .continueRun)
+        for ended in [RunState.done, .failed, .stopped] {
+            #expect(RunCardActions.pauseControl(state: ended, reason: "") == nil)
+        }
+        #expect(RunCardActions.pauseTitle == "Pause" && RunCardActions.continueTitle == "Continue")
+    }
+
+    @Test func thePausedComposerSaysHowToGoOn() {
+        #expect(ComposerText.pausedHint("Paused after step 2") == "Paused after step 2 · Continue to go on")
+    }
+
     @Test func resumeReopensAndFollowsTheRunAgain() async throws {
         let store = RunStore()
         let client = ResumeFakeRunsClient()
