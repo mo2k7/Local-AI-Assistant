@@ -15,6 +15,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final, Literal, Protocol
 
+from agent_host.contracts.types.errors import SpendLimitReachedError
+
 UsageMode = Literal["direct", "plan", "teacher"]
 MAX_MODELS: Final = 8
 MAX_MODEL_ID_CHARS: Final = 120
@@ -155,3 +157,27 @@ def remove_usage_observer(observer: UsageObserver) -> None:
     global _OBSERVERS
     with _OBSERVERS_LOCK:
         _OBSERVERS = tuple(item for item in _OBSERVERS if item != observer)
+
+
+# The model-call guard (Session 3's daily spend cap): the model client calls
+# ``check_model_call`` before every generation. Only the guard's own refusal
+# (``SpendLimitReachedError``) stops a call; a broken guard is logged and the call goes on.
+_MODEL_CALL_GUARD: Callable[[], None] | None = None
+
+
+def install_model_call_guard(guard: Callable[[], None] | None) -> None:
+    global _MODEL_CALL_GUARD
+    _MODEL_CALL_GUARD = guard
+
+
+def check_model_call() -> None:
+    """Raises ``SpendLimitReachedError`` when the daily cap is reached."""
+    guard = _MODEL_CALL_GUARD
+    if guard is None:
+        return
+    try:
+        guard()
+    except SpendLimitReachedError:
+        raise
+    except Exception as exc:
+        logger.warning("model call guard failed: %s", type(exc).__name__)
