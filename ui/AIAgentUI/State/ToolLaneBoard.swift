@@ -44,9 +44,9 @@ enum ToolLaneBoard {
         return order.map { Lane(name: $0, calls: grouped[$0] ?? []) }
     }
 
-    /// A short label for a chip: the host of a URL, else a query, path or command.
+    /// A short label for a chip: the host of a URL, else a query (a web search's too), path or command.
     static func label(for call: ToolCall) -> String {
-        for key in ["url", "query", "path", "command", "action"] {
+        for key in ["url", "search_query", "query", "path", "command", "action"] {
             guard case .string(let value)? = call.arguments[key], !value.isEmpty else { continue }
             if key == "url", let host = URL(string: value)?.host { return host }
             return value.count > 40 ? String(value.prefix(39)) + "…" : value

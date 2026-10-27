@@ -309,23 +309,28 @@ private func makeState(_ recorder: StopRecorder, clock: FakeClock = FakeClock(),
 
     // MARK: Drawer
 
-    @Test func drawerOpensOnRunStart() {
+    /// A run shows in the drawer's collapsed bar; it never pops the drawer open (the timeline
+    /// already shows the command). Opening and closing are the owner's choice alone.
+    @Test func aRunNeverPopsTheDrawerOpen() {
         let state = makeState(StopRecorder())
         #expect(state.isDrawerOpen == false)
         #expect(state.hasActivity == false)
 
         state.runStarted(runId: "r1", sessionId: "s1", command: "ls")
-        #expect(state.isDrawerOpen == true)
+        #expect(state.isDrawerOpen == false)
         #expect(state.hasActivity == true)
         #expect(state.run(id: "r1")?.isRunning == true)
         #expect(state.run(id: "r1")?.command == "ls")
 
-        // Collapsing is the owner's choice, until the next run starts.
-        state.isDrawerOpen = false
+        // Opened by the owner, it stays open across output and the next run.
+        state.isDrawerOpen = true
         state.appendOutput(runId: "r1", text: "more output\n")
-        #expect(state.isDrawerOpen == false)
         state.runStarted(runId: "r2", sessionId: "s1", command: "pwd")
         #expect(state.isDrawerOpen == true)
+        // Closed by the owner, a new run leaves it closed.
+        state.isDrawerOpen = false
+        state.runStarted(runId: "r3", sessionId: "s1", command: "date")
+        #expect(state.isDrawerOpen == false)
     }
 
     @Test func historyIsCollapsedByDefaultAndHoldsOlderRuns() {
@@ -422,7 +427,7 @@ private func makeState(_ recorder: StopRecorder, clock: FakeClock = FakeClock(),
 
         state.handle(event("run", ["run_id": "r1", "session_id": "s1", "command": "make -j4 &",
                                    "timeout_s": 120, "background": true]))
-        #expect(state.isDrawerOpen)
+        #expect(state.hasActivity && !state.isDrawerOpen)
         #expect(state.run(id: "r1")?.command == "make -j4 &")
         #expect(state.run(id: "r1")?.background == true)
         #expect(state.run(id: "r1")?.sessionId == "s1")
@@ -639,6 +644,7 @@ private func makeState(_ recorder: StopRecorder, clock: FakeClock = FakeClock(),
     @Test func notificationsAreCoalescedWhileStreaming() {
         let clock = FakeClock()
         let state = makeState(StopRecorder(), clock: clock)
+        state.isDrawerOpen = true                                               // the owner opened it
         state.runStarted(runId: "r1", sessionId: "s1", command: "yes")          // flushes at once
         let notes = NoteCounter(state)
 
@@ -695,6 +701,7 @@ private func makeState(_ recorder: StopRecorder, clock: FakeClock = FakeClock(),
     @Test func streamingPastTheCapKeepsTheDrawerCurrentAndCoalesced() throws {
         let clock = FakeClock()
         let state = makeState(StopRecorder(), clock: clock, outputCap: 40, displayWindow: 40)
+        state.isDrawerOpen = true                                               // the owner opened it
         state.runStarted(runId: "r1", sessionId: "s1", command: "yes")
         state.appendOutput(runId: "r1", text: "0123456789\n0123456789\n0123456789\n")   // 33 bytes
         clock.advance(1)
@@ -765,6 +772,7 @@ private func makeState(_ recorder: StopRecorder, clock: FakeClock = FakeClock(),
     @Test func streamingAnsiHeavyOutputStaysCheapAndCoalesced() throws {
         let clock = FakeClock()
         let state = makeState(StopRecorder(), clock: clock)
+        state.isDrawerOpen = true                                               // the owner is watching it
         state.runStarted(runId: "r1", sessionId: "s1", command: "swift build")
         let notes = NoteCounter(state)
         // What the drawer does on every re-render: read the text to draw.
