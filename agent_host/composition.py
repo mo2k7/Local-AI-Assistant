@@ -459,8 +459,13 @@ def build_mission_control(*, spend: Any, state_dir: Path, server: Any, ipc_bridg
 
     async def publish_layout(layout: Any) -> None:
         # Envelope id = run id, like the run manager's own run.* notifications.
-        server.enqueue_broadcast(SystemMessage.lifecycle_event(
-            layout.run_id, domain="run", action="layout", payload=layout.to_wire()).to_bytes())
+        message = SystemMessage.lifecycle_event(
+            layout.run_id, domain="run", action="layout", payload=layout.to_wire())
+        enqueue = getattr(server, "enqueue_broadcast", None)
+        if callable(enqueue):
+            enqueue(message.to_bytes())
+        else:
+            await ipc_bridge.broadcast_system_message(message)
 
     layout_store = JsonLayoutStore(state_dir / "layouts.json")
     hint = GeminiLayoutHint(gemini_client) if gemini_client is not None else None
