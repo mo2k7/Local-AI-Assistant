@@ -164,6 +164,42 @@ import Testing
         }
         #expect(BackgroundNewTaskCapRow.title == "Cap for new background tasks")
     }
+
+    /// Session 4's workspace Inbox hosts the Running group and the new-task cap.
+    @Test func theWorkspaceInboxShowsRunningTasksAndTheNewTaskCap() async throws {
+        let running = InboxModel(transport: PreviewSkillsInboxTransport(), reloadDelay: .zero)
+        await running.reload()
+        #expect(running.running.count == 2)
+        let suite = "InboxViewTests.workspace.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let caps = BackgroundCapStore(defaults: defaults)
+        let shots = WorkspaceRender.allModes(
+            WorkspaceInboxView(model: PreviewWorkspace.inbox(), responder: nil,
+                               actions: InboxActions(), running: running, caps: caps)
+                .frame(width: 900, height: 560),
+            name: "inbox-running")
+        let light = try #require(shots.light), dark = try #require(shots.dark)
+        #expect(shots.reduce != nil)
+        #expect(light.width == 900 && light.height == 560)
+        #expect(WorkspaceRender.meanLuminance(dark) < WorkspaceRender.meanLuminance(light))
+        let plain = try #require(WorkspaceRender.image(
+            WorkspaceInboxView(model: PreviewWorkspace.inbox(), responder: nil, actions: InboxActions())
+                .frame(width: 900, height: 560),
+            mode: .light, name: "inbox-plain"))
+        #expect(Self.pixels(light) != Self.pixels(plain))         // the section really drew
+        #expect(WorkspaceInboxView.runningTitle == "Running")
+    }
+
+    @Test func aRunningTaskIsNeverHiddenBehindTheEmptyState() {
+        #expect(WorkspaceInboxView.showsEmptyState(groupsEmpty: true, hasRunning: false))
+        #expect(!WorkspaceInboxView.showsEmptyState(groupsEmpty: true, hasRunning: true))
+        #expect(!WorkspaceInboxView.showsEmptyState(groupsEmpty: false, hasRunning: false))
+    }
+
+    private static func pixels(_ image: CGImage) -> Data? {
+        NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+    }
 }
 
 @MainActor

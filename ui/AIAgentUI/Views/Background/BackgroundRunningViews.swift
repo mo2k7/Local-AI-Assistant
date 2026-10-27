@@ -73,6 +73,41 @@ struct BackgroundRunningRows: View {
     }
 }
 
+/// `BackgroundRunningRows` under the host's own header, only while a task runs. It observes the
+/// model itself, so it appears and disappears even when the host's own list didn't change.
+struct BackgroundRunningSection<Header: View>: View {
+    @ObservedObject var model: InboxModel
+    @ViewBuilder var header: (_ count: Int) -> Header
+
+    var body: some View {
+        if !model.running.isEmpty {
+            header(model.running.count)
+            BackgroundRunningRows(model: model)
+        }
+    }
+}
+
+/// Hands `content` whether a background task runs, re-rendering when that changes (a host's
+/// empty state must not hide a running task). A nil model never runs anything.
+struct BackgroundRunningReader<Content: View>: View {
+    let model: InboxModel?
+    @ViewBuilder var content: (_ hasRunning: Bool) -> Content
+
+    var body: some View {
+        if let model {
+            Observed(model: model, content: content)
+        } else {
+            content(false)
+        }
+    }
+
+    private struct Observed: View {
+        @ObservedObject var model: InboxModel
+        let content: (Bool) -> Content
+        var body: some View { content(!model.running.isEmpty) }
+    }
+}
+
 /// The cap Run in Background gives each new task (remembered; No Cap by default).
 struct BackgroundNewTaskCapRow: View {
     @ObservedObject var caps: BackgroundCapStore
