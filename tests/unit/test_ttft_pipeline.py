@@ -29,7 +29,7 @@ from tests.unit.test_ipc_regression_flows import (
     _send_request,
 )
 
-STRICT = os.environ.get("AI_AGENT_PERF_GATE") == "1"
+STRICT = os.environ.get("PERF_GATE") == "1"
 PROMPTS = 25
 
 
@@ -103,3 +103,99 @@ async def test_send_to_model_request_and_first_token_overhead(monkeypatch, tmp_p
     send_budget, token_budget = (100.0, 50.0) if STRICT else (1500.0, 1500.0)
     assert _percentile(warm_send, .95) < send_budget, report
     assert _percentile(warm_token, .95) < token_budget, report
+
+
+@pytest.mark.anyio
+async def test_the_static_request_prefix_is_identical_across_prompts(monkeypatch, tmp_path: Path) -> None:
+    """Provider-side prefix caching (Gemini's implicit cache) reuses a prefix only when it is
+    byte-identical: the system instruction and tool declarations must not change between a
+    chat's prompts (dynamic context belongs after them, in the conversation)."""
+    seen: list[tuple[str, str]] = []
+
+    class _RecordingModel:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        def send_prompt_with_tools(self, **kwargs: object) -> dict[str, object]:
+            if "prompt" in kwargs:
+                tools = json.dumps(kwargs.get("tools"), sort_keys=True, default=str)
+                seen.append((str(kwargs.get("system_instruction")), tools))
+            return {"text": "Noted."}
+
+    async with _running_server(monkeypatch, tmp_path, _RecordingModel) as (reader, writer, _):
+        session_id = await _create_session_via_socket(reader, writer)
+        for index, text in enumerate(("Plan my week", "Now add the gym on Tuesday",
+                                      "And email Sam the plan")):
+            request_id = f"req-prefix-{index}"
+            await _send_request(writer, {"jsonrpc": "2.0", "id": request_id, "method": "prompt",
+                                         "params": {"prompt": text, "session_id": session_id,
+                                                    "model": "gemini-3-flash-preview"}})
+            async with asyncio.timeout(10):
+                while True:
+                    message = json.loads((await reader.readline()).decode("utf-8"))
+                    if message.get("id") == request_id and message.get("type") in ("result", "error"):
+                        break
+            await asyncio.sleep(0.25)
+    assert len(seen) == 3
+    instructions, tools = {s for s, _ in seen}, {t for _, t in seen}
+    assert len(tools) == 1, "tool declarations changed between prompts"
+    assert len(instructions) == 1, "the system instruction changed between prompts"
+
+
+@pytest.mark.anyio
+@pytest.mark.skipif(os.environ.get("PERF_PROFILE") != "1", reason="diagnostic")
+async def test_profile_each_step_before_the_model_call(monkeypatch, tmp_path: Path) -> None:
+    """Diagnostic (not a gate): what each step between a prompt and the model call costs."""
+    import functools
+
+    from agent_host.core.reliability import RequestLifecycleTracker
+    from agent_host.memory.manager import MemoryManager
+
+    stages: dict[str, list[float]] = {}
+
+    def timed(label: str, fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            started = time.perf_counter()
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                stages.setdefault(label, []).append((time.perf_counter() - started) * 1000)
+        return wrapper
+
+    for name in ("record_progress", "prepare_prompt_context", "get_session", "begin_request",
+                 "record_interaction"):
+        monkeypatch.setattr(MemoryManager, name, timed(name, getattr(MemoryManager, name)))
+    for name in ("start", "transition", "finish"):
+        monkeypatch.setattr(RequestLifecycleTracker, name,
+                            timed("lifecycle." + name, getattr(RequestLifecycleTracker, name)))
+    called: list[float] = []
+
+    class _Model:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        def send_prompt_with_tools(self, **kwargs: object) -> dict[str, object]:
+            if "prompt" in kwargs:
+                called.append(time.perf_counter())
+            return {"text": "ok"}
+
+    totals: list[float] = []
+    async with _running_server(monkeypatch, tmp_path, _Model) as (reader, writer, _):
+        session_id = await _create_session_via_socket(reader, writer)
+        for index in range(20):
+            request_id = f"req-stage-{index}"
+            started = time.perf_counter()
+            await _send_request(writer, {"jsonrpc": "2.0", "id": request_id, "method": "prompt",
+                                         "params": {"prompt": f"hello {index}", "session_id": session_id,
+                                                    "model": "gemini-3-flash-preview"}})
+            while True:
+                message = json.loads((await reader.readline()).decode("utf-8"))
+                if message.get("id") == request_id and message.get("type") in ("result", "error"):
+                    break
+            totals.append((called[-1] - started) * 1000)
+            await asyncio.sleep(0.25)
+    print(f"STAGE send->model p50={_percentile(totals, .5):.2f}ms p95={_percentile(totals, .95):.2f}ms")
+    for label, values in sorted(stages.items()):
+        print(f"STAGE {label:24s} n={len(values):3d} p50={_percentile(values, .5):.2f}ms "
+              f"max={max(values):.2f}ms")
