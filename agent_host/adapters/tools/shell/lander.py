@@ -1,0 +1,537 @@
+"""The only path from a VM workspace clone into the owner's real folder (agent environment,
+Phase B: clone-and-land).
+
+Edit runs execute in the agent's VM against an APFS clone of each granted folder; the app
+observes what changed in the clone (the guest never reports changes). Each change lands
+here, through the rules `files` applies, on paths opened fd-relative with O_NOFOLLOW on
+every component:
+
+1. The clone must live under the app's workspaces folder; the real folder must be granted.
+2. A symlink in the clone never lands.
+3. Protected locations (git internals and hooks, .envrc/.direnv, home dotfiles, ~/Library)
+   are refused for an owner card (they land only through the files apply flow); a HEAD
+   outside git's own HEAD locations never lands (Ruling 84a: no grant re-opens it).
+4. A real file that changed since the baseline (the owner edited it mid-task) is a
+   conflict: nothing is overwritten and both versions stay (the agent's in the clone).
+5. An upsert copies the clone's bytes to a temp file beside the real one, fsyncs it and
+   renames it over; the original is hard-linked into the Trash first, so its path is never
+   briefly missing and nothing is ever deleted. A new executable bit is stripped (kept only
+   when the real file already had it); setuid/setgid/sticky bits never land.
+6. A delete moves the real file to the Trash.
+7. Folders are created 0755.
+
+Every landed change gets an undo token (`LandingUndo`); a build output folder
+(node_modules, .build, …) gets one token for everything landed under it.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import stat
+import threading
+import time
+import uuid
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal
+
+from agent_host.adapters.tools.files.protected import (
+    PROTECTED_REASON, live_git_hook, protected_destination,
+)
+from agent_host.adapters.tools.shell.classifier import HEAD_NAME_REASON, head_write_denied
+
+Fingerprint = tuple[int, int, int, int, int]  # dev, ino, size, mtime_ns, mode
+ChangeKind = Literal["upsert", "delete"]
+
+#: Build outputs land in bulk: one undo record per top-level folder of this name.
+BUILD_OUTPUT_NAMES = frozenset({"node_modules", ".build", "DerivedData", "__pycache__", "dist",
+                                ".venv"})
+#: The root-local Trash `files` uses across volumes; the agent can't change it.
+ROOT_TRASH_NAME = ".ai-agent-trash"
+SNAPSHOT_MAX_ENTRIES = 200_000
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+_COPY_CHUNK = 1 << 20
+SYMLINK_REFUSAL = "symlinks are not created"
+
+
+class LandingError(Exception):
+    """The whole landing is refused (a clone outside the workspaces folder, a real folder
+    that isn't granted)."""
+
+
+@dataclass(frozen=True)
+class Change:
+    root: int
+    relative: str
+    kind: ChangeKind
+    is_dir: bool = False
+    is_symlink: bool = False
+    executable: bool = False
+    size: int = 0
+
+
+@dataclass(frozen=True)
+class Landed:
+    relative: str
+    action: Literal["created", "replaced", "deleted", "folder"]
+    undo_token: str | None
+    fingerprint: Fingerprint | None  # the real item after landing (None: deleted)
+    exec_stripped: bool = False
+    backup: str | None = None        # where the original went (replaced, deleted)
+
+
+@dataclass(frozen=True)
+class Refused:
+    relative: str
+    reason: str
+    needs_card: bool
+
+
+@dataclass(frozen=True)
+class Conflict:
+    relative: str
+
+
+@dataclass(frozen=True)
+class LandingReport:
+    landed: tuple[Landed, ...] = ()
+    refused: tuple[Refused, ...] = ()
+    conflicts: tuple[Conflict, ...] = ()
+
+    def summary(self) -> str:
+        n = len(self.landed)
+        return (f"{n} change{'' if n == 1 else 's'} landed; {len(self.refused)} not landed "
+                f"(see below); {len(self.conflicts)} conflict{'' if len(self.conflicts) == 1 else 's'}")
+
+
+def fingerprint_of(status: os.stat_result) -> Fingerprint:
+    return (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_mode)
+
+
+def snapshot(root: Path, *, max_entries: int = SNAPSHOT_MAX_ENTRIES) -> dict[str, Fingerprint]:
+    """Fingerprints of every non-folder entry under `root` (never through a symlink), keyed by
+    relative path: the baseline taken before the clone. The agent's Trash is skipped."""
+    out: dict[str, Fingerprint] = {}
+    top = os.open(os.fspath(root), _DIR_FLAGS)
+    try:
+        for current, directories, files, directory in os.fwalk(".", dir_fd=top):
+            if current == ".":
+                with contextlib.suppress(ValueError):
+                    directories.remove(ROOT_TRASH_NAME)
+            for name in files:
+                if len(out) >= max_entries:
+                    raise ValueError(f"the folder has more than {max_entries} items")
+                status = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                relative = name if current == "." else f"{current[2:]}/{name}"
+                out[relative] = fingerprint_of(status)
+            for name in directories:  # fwalk lists dir symlinks here; record them as entries
+                status = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                if stat.S_ISLNK(status.st_mode):
+                    relative = name if current == "." else f"{current[2:]}/{name}"
+                    out[relative] = fingerprint_of(status)
+    finally:
+        os.close(top)
+    return out
+
+
+def _parts(relative: str) -> tuple[str, ...]:
+    if not relative or relative.startswith("/") or "\x00" in relative or len(relative) > 4096:
+        raise ValueError("not a relative path")
+    parts = tuple(relative.split("/"))
+    if any(part in ("", ".", "..") for part in parts):
+        raise ValueError("not a plain relative path")
+    return parts
+
+
+@dataclass(frozen=True)
+class UndoStep:
+    kind: Literal["created", "replaced", "deleted", "folder"]
+    path: str                       # the real item
+    backup: str | None              # where its original went
+    after: Fingerprint | None       # the real item's state right after landing
+
+
+@dataclass
+class LandingRecord:
+    token: str
+    task_id: str
+    steps: list[UndoStep] = field(default_factory=list)
+    at: float = field(default_factory=time.time)
+
+
+class LandingUndo:
+    """Undo records for landed changes. Reversing checks every step first (all or
+    nothing) and never deletes: the item being undone goes to the Trash."""
+
+    def __init__(self, *, trash_dir: Path | None = None, max_records: int = 5_000) -> None:
+        self.trash_dir = trash_dir
+        self._records: dict[str, LandingRecord] = {}
+        self._max = max_records
+        self._lock = threading.Lock()
+
+    def open_record(self, task_id: str) -> LandingRecord:
+        record = LandingRecord(token="land-" + uuid.uuid4().hex, task_id=task_id)
+        with self._lock:
+            if len(self._records) >= self._max:
+                self._records.pop(next(iter(self._records)))
+            self._records[record.token] = record
+        return record
+
+    def get(self, token: str) -> LandingRecord | None:
+        with self._lock:
+            return self._records.get(token)
+
+    def tokens_for_task(self, task_id: str) -> list[str]:
+        with self._lock:
+            return [t for t, r in self._records.items() if r.task_id == task_id and r.steps]
+
+    def reverse(self, token: str) -> list[str]:
+        """Undoes one landing record; returns the paths put back or moved away."""
+        with self._lock:
+            record = self._records.get(token)
+        if record is None or not record.steps:
+            raise ValueError("Unknown landing undo token")
+        for step in record.steps:
+            current = _lstat(step.path)
+            if step.kind in ("created", "replaced", "folder"):
+                if current is None:
+                    raise ValueError(f"Cannot undo: {step.path} is gone")
+                if step.kind != "folder" and fingerprint_of(current) != step.after:
+                    raise ValueError(f"Cannot undo: {step.path} changed after it landed")
+            elif current is not None:
+                raise ValueError(f"Cannot undo: {step.path} exists again")
+            if step.backup is not None and _lstat(step.backup) is None:
+                raise ValueError(f"Cannot undo: the kept original of {step.path} is gone")
+        touched: list[str] = []
+        trash = self.trash_dir
+        for step in reversed(record.steps):
+            if step.kind == "folder":
+                with contextlib.suppress(OSError):  # only an empty folder the landing made
+                    os.rmdir(step.path)
+                touched.append(step.path)
+                continue
+            if step.kind in ("created", "replaced"):
+                _move_to_trash(Path(step.path), trash or _default_trash(), record.task_id)
+            if step.backup is not None:
+                os.rename(step.backup, step.path)
+            touched.append(step.path)
+        with self._lock:
+            self._records.pop(token, None)
+        return touched
+
+
+def _lstat(path: str) -> os.stat_result | None:
+    try:
+        return os.lstat(path)
+    except FileNotFoundError:
+        return None
+
+
+def _default_trash() -> Path:
+    return Path.home() / ".Trash"
+
+
+def _trash_folder(trash_dir: Path, task_id: str) -> Path:
+    """`<Trash>/AI Agent changes/<task>`: real folders owned by this user, never a link."""
+    folder = trash_dir
+    for name in ("AI Agent changes", task_id):
+        folder = folder / name
+        try:
+            os.mkdir(folder, 0o700)
+        except FileExistsError:
+            pass
+        status = os.lstat(folder)
+        if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.getuid():
+            raise PermissionError(f"{folder} must be a real folder owned by this user")
+    return folder
+
+
+def _trash_name(folder: Path, name: str) -> Path:
+    return folder / f"{uuid.uuid4().hex[:8]} {name}"
+
+
+def _move_to_trash(path: Path, trash_dir: Path, task_id: str) -> Path:
+    """Moves `path` into the Trash (same volume) or the root-local Trash (another volume);
+    never deletes."""
+    target = _trash_name(_trash_folder(trash_dir, task_id), path.name)
+    try:
+        os.rename(path, target)
+    except OSError as exc:
+        if exc.errno != 18:  # EXDEV
+            raise
+        local = _trash_name(_trash_folder(path.parent / ROOT_TRASH_NAME, task_id), path.name)
+        os.rename(path, local)
+        return local
+    return target
+
+
+class Lander:
+    def __init__(self, *, home: Path, allowed_roots: Sequence[Path] | Callable[[], Sequence[Path]],
+                 trash_dir: Path, workspaces_base: Path, undo: LandingUndo,
+                 is_blocked: Callable[[Path], bool] | None = None) -> None:
+        self.home = home
+        self._roots = allowed_roots
+        self.trash_dir = trash_dir
+        self.workspaces_base = workspaces_base
+        self.undo = undo
+        if undo.trash_dir is None:
+            undo.trash_dir = trash_dir
+        self.is_blocked = is_blocked
+
+    def _granted(self) -> list[str]:
+        roots = self._roots() if callable(self._roots) else self._roots
+        return [os.path.realpath(r) for r in roots]
+
+    def land(self, *, real_root: Path, clone_root: Path, changes: Sequence[Change],
+             baseline: Mapping[str, Fingerprint], task_id: str) -> LandingReport:
+        real = os.path.realpath(real_root)
+        if real not in self._granted():
+            raise LandingError(f"{real_root} is not a granted folder")
+        base = os.path.realpath(self.workspaces_base)
+        clone = os.path.realpath(clone_root)
+        if not clone.startswith(base + os.sep):
+            raise LandingError("the workspace is not in the app's workspaces folder")
+        clone_status = os.lstat(clone)
+        if not stat.S_ISDIR(clone_status.st_mode) or clone_status.st_uid != os.getuid():
+            raise LandingError("the workspace is not a folder owned by this user")
+        real_fd = os.open(real, _DIR_FLAGS)
+        clone_fd = os.open(clone, _DIR_FLAGS)
+        landed: list[Landed] = []
+        refused: list[Refused] = []
+        conflicts: list[Conflict] = []
+        bulk: dict[str, LandingRecord] = {}
+        try:
+            # Folders first (shallow to deep), then files, then deletes (deep to shallow):
+            # a rename lands its new name before its old one goes.
+            ordered = sorted(
+                changes,
+                key=lambda c: (2 if c.kind == "delete" else 0 if c.is_dir else 1,
+                               -c.relative.count("/") if c.kind == "delete" else c.relative.count("/"),
+                               c.relative))
+            for change in ordered:
+                try:
+                    parts = _parts(change.relative)
+                except ValueError as exc:
+                    refused.append(Refused(change.relative, f"not a path inside the folder ({exc})",
+                                           False))
+                    continue
+                if parts[0] == ROOT_TRASH_NAME:
+                    refused.append(Refused(change.relative, "the agent's Trash can't be changed", False))
+                    continue
+                real_path = Path(real, *parts)
+                if change.kind == "upsert" and head_write_denied(real_path):
+                    # Ruling 84a: a planted HEAD makes git read a folder as a repository.
+                    refused.append(Refused(change.relative, HEAD_NAME_REASON, False))
+                    continue
+                if live_git_hook(real_path) or protected_destination(real_path, self.home):
+                    refused.append(Refused(change.relative, PROTECTED_REASON, True))
+                    continue
+                if self.is_blocked is not None and self.is_blocked(real_path):
+                    refused.append(Refused(change.relative, "an always-blocked location", False))
+                    continue
+                group = _bulk_key(parts)
+                record = bulk.get(group) if group else None
+                if group and record is None:
+                    record = bulk[group] = self.undo.open_record(task_id)
+                try:
+                    outcome = self._land_one(change, parts, real_fd, clone_fd, real, baseline,
+                                             task_id, record)
+                except OSError as exc:
+                    refused.append(Refused(change.relative, _os_reason(exc), False))
+                    continue
+                if isinstance(outcome, Landed):
+                    landed.append(outcome)
+                elif isinstance(outcome, Conflict):
+                    conflicts.append(outcome)
+                else:
+                    refused.append(outcome)
+        finally:
+            os.close(real_fd)
+            os.close(clone_fd)
+        return LandingReport(tuple(landed), tuple(refused), tuple(conflicts))
+
+    def _land_one(self, change: Change, parts: tuple[str, ...], real_fd: int, clone_fd: int,
+                  real: str, baseline: Mapping[str, Fingerprint], task_id: str,
+                  shared: LandingRecord | None) -> Landed | Refused | Conflict:
+        record = shared or self.undo.open_record(task_id)
+        name = parts[-1]
+        real_path = os.path.join(real, *parts)
+        if change.kind == "delete":
+            parent = _open_chain(real_fd, parts[:-1], create=False)
+            try:
+                current = _stat_at(name, parent)
+                if current is None:
+                    return Refused(change.relative, "already gone", False)
+                if stat.S_ISDIR(current.st_mode):
+                    folder = os.open(name, _DIR_FLAGS, dir_fd=parent)
+                    try:
+                        occupied = bool(os.listdir(folder))
+                    finally:
+                        os.close(folder)
+                    if occupied:
+                        return Conflict(change.relative)  # the owner added something there
+                    os.rmdir(name, dir_fd=parent)
+                    return Landed(change.relative, "folder", None, None)
+                if fingerprint_of(current) != baseline.get(change.relative):
+                    return Conflict(change.relative)
+                backup = _trash_target(self.trash_dir, task_id, name)
+                try:
+                    os.rename(name, backup, src_dir_fd=parent)
+                except OSError as exc:
+                    if exc.errno != 18:
+                        raise
+                    backup = _trash_name(_trash_folder(Path(real) / ROOT_TRASH_NAME, task_id), name)
+                    os.rename(name, backup, src_dir_fd=parent)
+                record.steps.append(UndoStep("deleted", real_path, os.fspath(backup), None))
+                return Landed(change.relative, "deleted", record.token, None, backup=os.fspath(backup))
+            finally:
+                os.close(parent)
+
+        source_parent = _open_chain(clone_fd, parts[:-1], create=False)
+        try:
+            source = _stat_at(name, source_parent)
+            if source is None:
+                return Refused(change.relative, "no longer in the workspace", False)
+            if stat.S_ISLNK(source.st_mode) or change.is_symlink:
+                return Refused(change.relative, SYMLINK_REFUSAL, False)
+            created_dirs: list[str] = []
+            parent = _open_chain(real_fd, parts[:-1] if not stat.S_ISDIR(source.st_mode) else parts,
+                                 create=True, created=created_dirs)
+            try:
+                for created in created_dirs:
+                    record.steps.append(UndoStep("folder", os.path.join(real, created), None, None))
+                if stat.S_ISDIR(source.st_mode):
+                    if created_dirs:
+                        return Landed(change.relative, "folder", record.token, None)
+                    return Landed(change.relative, "folder", None, None)
+                if not stat.S_ISREG(source.st_mode):
+                    return Refused(change.relative, "only files and folders land", False)
+                return self._copy_in(change, name, real_path, source_parent, parent, baseline,
+                                     task_id, record, real)
+            finally:
+                os.close(parent)
+        finally:
+            os.close(source_parent)
+
+    def _copy_in(self, change: Change, name: str, real_path: str, source_parent: int, parent: int,
+                 baseline: Mapping[str, Fingerprint], task_id: str, record: LandingRecord,
+                 real: str) -> Landed | Refused | Conflict:
+        current = _stat_at(name, parent)
+        expected = baseline.get(change.relative)
+        if current is not None and (stat.S_ISDIR(current.st_mode) or stat.S_ISLNK(current.st_mode)):
+            return Conflict(change.relative)
+        if (fingerprint_of(current) if current is not None else None) != expected:
+            return Conflict(change.relative)
+        src = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=source_parent)
+        temp = f".{name}.ai-agent-{uuid.uuid4().hex[:8]}"
+        try:
+            src_status = os.fstat(src)
+            if not stat.S_ISREG(src_status.st_mode):
+                return Refused(change.relative, "only files and folders land", False)
+            new_mode = stat.S_IMODE(src_status.st_mode) & 0o666 & ~0o002
+            stripped = bool(src_status.st_mode & 0o111)
+            if current is not None:
+                old_mode = stat.S_IMODE(current.st_mode) & 0o777
+                new_mode = old_mode  # keep the real file's permissions, exec bit included
+                stripped = bool(src_status.st_mode & 0o111) and not old_mode & 0o111
+            dst = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                          0o600, dir_fd=parent)
+            try:
+                while chunk := os.read(src, _COPY_CHUNK):
+                    view = memoryview(chunk)
+                    while view:
+                        view = view[os.write(dst, view):]
+                os.fchmod(dst, new_mode)
+                os.fsync(dst)
+            finally:
+                os.close(dst)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(temp, dir_fd=parent)
+            raise
+        finally:
+            os.close(src)
+        backup: str | None = None
+        try:
+            # Re-check right before replacing: the owner may have saved in between.
+            again = _stat_at(name, parent)
+            if (fingerprint_of(again) if again is not None else None) != expected:
+                os.unlink(temp, dir_fd=parent)
+                return Conflict(change.relative)
+            if again is not None:
+                backup = os.fspath(_trash_target(self.trash_dir, task_id, name))
+                try:
+                    os.link(name, backup, src_dir_fd=parent, follow_symlinks=False)
+                except OSError as exc:
+                    if exc.errno != 18:  # EXDEV: keep the original in the root's own Trash
+                        raise
+                    local = _trash_name(_trash_folder(Path(real) / ROOT_TRASH_NAME, task_id), name)
+                    os.link(name, local, src_dir_fd=parent, follow_symlinks=False)
+                    backup = os.fspath(local)
+            os.rename(temp, name, src_dir_fd=parent, dst_dir_fd=parent)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(temp, dir_fd=parent)
+            raise
+        after = fingerprint_of(os.stat(name, dir_fd=parent, follow_symlinks=False))
+        action: Literal["created", "replaced"] = "replaced" if backup else "created"
+        record.steps.append(UndoStep(action, real_path, backup, after))
+        return Landed(change.relative, action, record.token, after, exec_stripped=stripped,
+                      backup=backup)
+
+
+def _bulk_key(parts: tuple[str, ...]) -> str | None:
+    for index, part in enumerate(parts):
+        if part in BUILD_OUTPUT_NAMES:
+            return "/".join(parts[:index + 1])
+    return None
+
+
+def _trash_target(trash_dir: Path, task_id: str, name: str) -> Path:
+    return _trash_name(_trash_folder(trash_dir, task_id), name)
+
+
+def _stat_at(name: str, directory: int) -> os.stat_result | None:
+    try:
+        return os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
+def _open_chain(root_fd: int, parts: Sequence[str], *, create: bool,
+                created: list[str] | None = None) -> int:
+    """Opens root/parts... one real folder at a time (O_NOFOLLOW: a symlinked component
+    fails with ELOOP/ENOTDIR), creating missing ones 0755 when asked."""
+    fd = os.dup(root_fd)
+    try:
+        for index, part in enumerate(parts):
+            try:
+                child = os.open(part, _DIR_FLAGS, dir_fd=fd)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                os.mkdir(part, 0o755, dir_fd=fd)
+                child = os.open(part, _DIR_FLAGS, dir_fd=fd)
+                os.fchmod(child, 0o755)
+                if created is not None:
+                    created.append("/".join(parts[:index + 1]))
+            os.close(fd)
+            fd = child
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _os_reason(exc: OSError) -> str:
+    if exc.errno in (20, 62):  # ENOTDIR, ELOOP
+        return "the path goes through a symbolic link or a file"
+    if exc.errno == 2:
+        return "a folder on the way is missing"
+    if exc.errno == 13 or exc.errno == 1:
+        return "permission denied"
+    if exc.errno == 28:
+        return "the disk is full"
+    return exc.strerror or "it couldn't be written"
