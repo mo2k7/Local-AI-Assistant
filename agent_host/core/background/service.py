@@ -206,6 +206,9 @@ class BackgroundService:
 
     # ---- background runs --------------------------------------------------------------
 
+    def set_publisher(self, publish: Publish | None) -> None:
+        self._publish = publish
+
     def remember_client(self, client: object) -> None:
         """The owner's latest app connection (a retry runs its tools there)."""
         self._last_client = client

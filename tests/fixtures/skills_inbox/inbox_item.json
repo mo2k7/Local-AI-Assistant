@@ -1,0 +1,15 @@
+{
+  "id": "inbox-result-run-0123456789abcdef0123456789abcdef",
+  "kind": "result",
+  "run_id": "run-0123456789abcdef0123456789abcdef",
+  "workspace_id": "general",
+  "title": "Compare M4 laptop prices",
+  "created_ms": 1793059200000,
+  "updated_ms": 1793059200000,
+  "background": true,
+  "question": null,
+  "approval": null,
+  "result": {"outcome": "done", "state": "done", "task_id": "task-7f1c",
+             "sentence": "Compared prices at 4 stores.", "error": null, "retry_of": null,
+             "retried_by": null, "cost_usd": 0.004127}
+}

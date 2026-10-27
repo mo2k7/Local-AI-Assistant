@@ -1,0 +1,222 @@
+"""run.background and inbox.* IPC over a BackgroundService and a fake run manager."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+import pytest_asyncio
+
+from agent_host.adapters.background.inbox_store import JsonInboxStore
+from agent_host.contracts.types.runs import RunEventKind, RunId, RunSpec, RunState
+from agent_host.core.background.inbox import Inbox
+from agent_host.core.background.service import BackgroundService
+from agent_host.core.use_cases.manage_background import BACKGROUND_METHODS, BackgroundUseCases
+from tests.unit.fake_run_manager import FakeRunManager
+
+
+class _Clock:
+    def wall_ms(self) -> int:
+        return 10_000
+
+    def monotonic_ms(self) -> int:
+        return 10_000
+
+
+class _Client:
+    def __init__(self, address: str = "app", *, owner: bool = True) -> None:
+        self.address, self.is_local_owner, self.is_connected = address, owner, True
+        self.sent: list[dict[str, Any]] = []
+
+    async def send(self, payload: bytes) -> None:
+        self.sent.append(json.loads(payload))
+
+
+class Env:
+    def __init__(self, tmp_path: Path, *, with_engine: bool = True) -> None:
+        self.runs = FakeRunManager()
+        self.events: list[tuple[str, str, dict]] = []
+
+        async def broadcast(domain: str, action: str, payload: dict) -> int:
+            self.events.append((domain, action, payload))
+            return len(self.events)
+
+        self.service = BackgroundService(self.runs, Inbox(clock=_Clock()),
+                                         JsonInboxStore(tmp_path / "inbox.json"), clock=_Clock())
+        self.uc = BackgroundUseCases(service=self.service if with_engine else None,
+                                     broadcast=broadcast)
+        self.service.set_publisher(self.uc.publish)
+        self.client = _Client()
+
+    async def call(self, method: str, client: _Client | None = None,
+                   **params: Any) -> dict[str, Any]:
+        client = client or self.client
+        handler = self.uc.handlers()[method]
+        await handler(SimpleNamespace(id=f"r{len(client.sent)}", method=method, params=params),
+                      client)
+        reply = client.sent[-1]
+        if reply["type"] == "result":
+            return {"ok": True, **json.loads(reply["result"]["content"])}
+        return {"ok": False, "reason": reply["error"]["data"]["reason"],
+                "message": reply["error"]["message"]}
+
+    async def wait(self, condition, timeout: float = 3.0) -> None:
+        deadline = asyncio.get_running_loop().time() + timeout
+        while not condition():
+            assert asyncio.get_running_loop().time() < deadline, "timed out"
+            await asyncio.sleep(0.01)
+
+
+@pytest_asyncio.fixture
+async def env(tmp_path: Path):
+    environment = Env(tmp_path)
+    await environment.service.start()
+    yield environment
+    await environment.service.stop()
+
+
+def test_methods_are_the_documented_set() -> None:
+    assert BACKGROUND_METHODS == ("run.background", "inbox.list", "inbox.act")
+
+
+@pytest.mark.asyncio
+async def test_run_background_flags_run_and_tracks_it(env: Env) -> None:
+    run = await env.runs.start(RunSpec(task="Tidy Downloads"), client=env.client)
+    reply = await env.call("run.background", id=run)
+    assert reply["run"]["background"] is True and reply["run"]["id"] == run
+    assert (await env.call("inbox.list"))["running_background"] == 1
+    off = await env.call("run.background", id=run, on=False)
+    assert off["run"]["background"] is False
+    assert (await env.call("inbox.list"))["running_background"] == 0
+
+
+@pytest.mark.asyncio
+async def test_inbox_list_and_events_follow_runs(env: Env) -> None:
+    run = await env.runs.start(RunSpec(task="Compare prices"), client=env.client)
+    await env.call("run.background", id=run)
+    await env.runs.emit(run, RunEventKind.APPROVAL, {
+        "approval_id": "approval-1", "tool": "shell", "title": "Run command",
+        "detail": "curl …", "risk": "medium", "requires_owner_auth": False,
+        "expires_at_ms": 99}, state=RunState.NEEDS_YOU)
+    await env.wait(lambda: env.events)
+    domain, action, payload = env.events[-1]
+    assert (domain, action) == ("inbox", "upsert")
+    assert payload["item"]["kind"] == "approval" and payload["open_count"] == 1
+    assert payload["running_background"] == 1
+    listed = await env.call("inbox.list")
+    assert [i["kind"] for i in listed["items"]] == ["approval"] and listed["open_count"] == 1
+    await env.runs.emit(run, RunEventKind.APPROVAL_RESOLVED,
+                        {"approval_id": "approval-1", "decision": "approved"})
+    await env.wait(lambda: env.events[-1][1] == "remove")
+    assert env.events[-1][2] == {"id": "inbox-approval-approval-1", "open_count": 0,
+                                 "running_background": 1}
+
+
+@pytest.mark.asyncio
+async def test_inbox_act_answer_dismiss_run_again(env: Env) -> None:
+    run = await env.service.start_background(RunSpec(task="Big job"), env.client)
+    await env.runs.emit(run, RunEventKind.QUESTION, {"question_id": "q-1", "text": "Budget",
+                        "choices": ["Continue", "Stop"]}, state=RunState.NEEDS_YOU)
+    await env.wait(lambda: (env.service.items() or [None])[0] is not None)
+    question = env.service.items()[0].id
+    assert (await env.call("inbox.act", id=question, action="answer", choice="Continue"))["ok"]
+    assert env.runs.answers == [(run, "q-1", "Continue")]
+    await env.runs.finish(run, RunState.DONE, sentence="Done.")
+    await env.wait(lambda: any(i.kind.value == "result" for i in env.service.items()))
+    result = env.service.items()[0].id
+    again = await env.call("inbox.act", id=result, action="run_again")
+    assert again["ok"] and again["run_id"].startswith("run-")
+    assert env.runs.get(RunId(again["run_id"])).background is True
+    await env.runs.finish(RunId(again["run_id"]), RunState.DONE)
+    await env.wait(lambda: any(i.run_id == again["run_id"] for i in env.service.items()))
+    second = next(i.id for i in env.service.items() if i.run_id == again["run_id"])
+    assert (await env.call("inbox.act", id=second, action="dismiss")) == {"ok": True}
+
+
+@pytest.mark.asyncio
+async def test_inbox_act_after_run_ended_reports_gone(env: Env) -> None:
+    reply = await env.call("inbox.act", id="inbox-question-x-q", action="answer", choice="Stop")
+    assert reply["reason"] == "expired"
+    run = await env.service.start_background(RunSpec(task="Job"), env.client)
+    await env.runs.emit(run, RunEventKind.QUESTION, {"question_id": "q-1", "text": "?",
+                        "choices": ["Continue", "Stop"]}, state=RunState.NEEDS_YOU)
+    await env.wait(lambda: env.service.items())
+    item = env.service.items()[0].id
+    env.runs.runs[run] = env.runs.runs[run].__class__(
+        **{**env.runs.runs[run].__dict__, "state": RunState.STOPPED})
+    assert (await env.call("inbox.act", id=item, action="answer", choice="Stop"))["reason"] \
+        == "expired"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "params", "reason"), [
+    ("run.background", {"id": "not-a-run"}, "invalid_params"),
+    ("run.background", {"id": "run-" + "0" * 32}, "not_found"),
+    ("run.background", {"id": "run-" + "0" * 32, "on": "yes"}, "invalid_params"),
+    ("inbox.act", {"id": 3, "action": "answer"}, "invalid_params"),
+    ("inbox.act", {"id": "x", "action": "explode"}, "invalid_params"),
+])
+async def test_bad_params_are_refused(env: Env, method: str, params: dict, reason: str) -> None:
+    assert (await env.call(method, **params))["reason"] == reason
+
+
+@pytest.mark.asyncio
+async def test_run_background_on_an_ended_run_is_expired(env: Env) -> None:
+    run = await env.runs.start(RunSpec(task="x"), client=env.client)
+    await env.runs.finish(run, RunState.DONE)
+    assert (await env.call("run.background", id=run))["reason"] == "expired"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["run.background", "inbox.list", "inbox.act"])
+async def test_only_the_local_owner(env: Env, method: str) -> None:
+    reply = await env.call(method, client=_Client("phone", owner=False), id="x", action="dismiss")
+    assert reply["reason"] == "owner_auth_required"
+
+
+@pytest.mark.asyncio
+async def test_unavailable_without_run_engine(tmp_path: Path) -> None:
+    env = Env(tmp_path, with_engine=False)
+    for method in BACKGROUND_METHODS:
+        assert (await env.call(method, id="x", action="dismiss"))["reason"] == \
+            "capability_missing"
+
+
+def test_owner_answers_use_the_owner_control_bucket() -> None:
+    from agent_host.ipc.server import _SlidingWindowRateLimiter
+
+    limiter = _SlidingWindowRateLimiter(30, 10.0)
+    assert limiter.limits("inbox.act")[0] == "owner"
+    assert limiter.limits("run.background")[0] == "owner"
+    assert limiter.limits("inbox.list")[0] == "general"
+
+
+@pytest.mark.asyncio
+async def test_build_background_wires_a_working_inbox(tmp_path: Path) -> None:
+    from agent_host.composition import build_background
+
+    runs = FakeRunManager()
+    sent: list[tuple[str, str, dict]] = []
+
+    async def broadcast(domain: str, action: str, payload: dict) -> int:
+        sent.append((domain, action, payload))
+        return 1
+
+    config = SimpleNamespace(audit_log_path=tmp_path / "state" / "audit.log")
+    service, uc = build_background(config, runs, broadcast, None, _Clock())
+    await service.start()
+    try:
+        run = await service.start_background(RunSpec(task="Wire me"), _Client())
+        await runs.finish(run, RunState.DONE)
+        deadline = asyncio.get_running_loop().time() + 3
+        while not sent:
+            assert asyncio.get_running_loop().time() < deadline
+            await asyncio.sleep(0.01)
+        assert sent[-1][0] == "inbox" and (tmp_path / "state" / "inbox.json").exists()
+        assert set(uc.handlers()) == set(BACKGROUND_METHODS)
+    finally:
+        await service.stop()

@@ -1,0 +1,13 @@
+{"jsonrpc": "2.0", "id": "6f9a1c2e-0000-4000-8000-000000000002", "type": "system",
+ "system": {"event": "lifecycle", "domain": "inbox", "action": "upsert", "seq": 43,
+            "payload": {"item": {"id": "inbox-approval-approval-1", "kind": "approval",
+                                 "run_id": "run-0123456789abcdef0123456789abcdef",
+                                 "workspace_id": "general", "title": "Compare M4 laptop prices",
+                                 "created_ms": 1793059200000, "updated_ms": 1793059200000,
+                                 "background": true, "question": null,
+                                 "approval": {"approval_id": "approval-1", "tool": "shell",
+                                              "title": "Run command", "detail": "npm test",
+                                              "risk": "medium", "requires_owner_auth": false,
+                                              "expires_at_ms": 1793145600000},
+                                 "result": null},
+                        "open_count": 1, "running_background": 1}}}

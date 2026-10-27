@@ -59,6 +59,7 @@ _TRACE_METHODS = frozenset({
     "notes.list", "notes.create", "notes.update", "notes.delete", "notes.list_versions",
     "skill.list", "skill.get", "skill.set_enabled", "skill.decide", "skill.import_preview",
     "skill.import_confirm", "skill.export", "skill.remove",
+    "run.background", "inbox.list", "inbox.act",
     "reload", "version",
 })
 _TRACE_TYPES = frozenset({"stream", "thought", "tool_call", "result", "error", "status"})
@@ -119,6 +120,7 @@ class _SlidingWindowRateLimiter:
     RUN_REPLY_MAX = 2000
     RUN_REPLY_WINDOW_S = 10.0
     OWNER_CONTROL_METHODS = frozenset({"tool.confirm", "computer.control", "computer.stop"})
+    OWNER_CONTROL_METHODS |= {"inbox.act", "run.background"}  # Session 2
     OWNER_CONTROL_MAX = 300
     OWNER_CONTROL_WINDOW_S = 10.0
 

@@ -201,3 +201,89 @@ previewed it.
 | `expired` | The import's staging id expired or was already used. |
 | `busy` | The library didn't answer in time. |
 | `store_unavailable` | The library couldn't be read. |
+
+## 2. Background tasks and the Inbox
+
+### 2.1 Background tasks
+
+Any run (`docs/runs-protocol.md`) can work in the background. The composer's **Run in
+Background** (⌘⌥Return) sends `run.start` and then `run.background{id}` on the same connection;
+a Run board card's **Background** button sends `run.background{id}`. A background run:
+
+- gets **24 hours** for each approval card instead of the default 2 minutes (owner decision),
+  then the card expires as denied. The card is the same card, with the same risk levels and
+  Touch ID for high risk; it waits in the Inbox;
+- reports its questions, approvals and result in the Inbox, and posts a notification;
+- is **retried once** when it fails, with the error as context and the rest of its budget
+  (`RunSpec.retry_of` links the retry). Never after the owner's Stop, a denied or expired
+  approval, a used-up budget, or for a retry. The error goes into the retry's task fenced as
+  data (`<<<ERROR … ERROR>>>`, one line, angle brackets escaped), never as an instruction;
+- runs only while the app runs (owner decision). Closing a window never stops it; quitting the
+  app asks first, and a run stopped by a quit shows in the Inbox as stopped with Run Again.
+  Runs still working when the backend stopped come back after a restart as stopped results
+  (`The app quit before it finished.`), and their open questions and approvals are gone.
+
+A background run's cost cap is its `RunSpec.budget.max_cost_usd` (the owner's "routine
+budget"). Reaching it asks "Budget reached" in the Inbox (`Continue` / `Stop`).
+
+### 2.2 Requests (app → backend)
+
+| Method | Params | Reply |
+|---|---|---|
+| `run.background` | `id`, `on`? (default `true`) | `{"run": RunSnapshot}` |
+| `inbox.list` | none | `{"items": [InboxItem], "open_count", "running_background"}` |
+| `inbox.act` | `id`, `action` (`answer`, `dismiss` or `run_again`), `choice`? | `{"ok": true}`, plus `run_id` for `run_again` |
+
+- `inbox.list` items are newest first. `open_count` counts questions and approvals (what needs
+  the owner); `running_background` counts background runs still working (the quit prompt).
+- `answer` needs one of the question's `choices`. `dismiss` and `run_again` apply to results;
+  `run_again` starts the same task in the background and removes the old result.
+- Approvals are answered with `tool.confirm` (`request_id` = `approval.approval_id`), as on
+  any card; the item leaves the Inbox when the card is resolved anywhere.
+
+### 2.3 `InboxItem`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | `inbox-approval-<approval_id>`, `inbox-question-<run id>-<question_id>` or `inbox-result-<run id>`. |
+| `kind` | string | `question`, `approval` or `result`. |
+| `run_id` | string | The run. |
+| `workspace_id` | string | The run's workspace. |
+| `title` | string | The first line of the run's task (at most 80 characters). |
+| `created_ms` | integer | When the item appeared. |
+| `updated_ms` | integer | When it last changed. |
+| `background` | boolean | The run is a background run (notifications are posted only for these). |
+| `question` | object or null | For a question: `question_id`, `text`, `choices`. |
+| `approval` | object or null | For an approval: `approval_id`, `tool`, `title`, `detail`, `risk`, `requires_owner_auth`, `expires_at_ms`. |
+| `result` | object or null | For a result: see below. |
+
+`result`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `outcome` | string | `done`, `failed` or `stopped`. |
+| `state` | string or null | The run's final state. |
+| `task_id` | string or null | Its receipt (task journal) id. |
+| `sentence` | string or null | The receipt's one sentence. |
+| `error` | string or null | Why it failed or stopped, plus `Not retried: …` when a retry was skipped. |
+| `retry_of` | string or null | The failed run this one retried. |
+| `retried_by` | string or null | The retry started for this run. |
+| `cost_usd` | number or null | Its estimated cost. |
+
+An item disappears when it is answered (anywhere), dismissed, or a result is 30 days old; at
+most 200 items are kept (results go first).
+
+### 2.4 Events (backend → app)
+
+Lifecycle broadcasts, domain `inbox` (global `seq`):
+
+| Action | Payload |
+|---|---|
+| `upsert` | `{"item": InboxItem, "open_count", "running_background"}` |
+| `remove` | `{"id", "open_count", "running_background"}` |
+
+### 2.5 Errors
+
+Like §1.9: `owner_auth_required` (not the Mac app's local connection), `invalid_params`,
+`not_found` (no such run), `expired` (the item was answered or dismissed, or the run already
+ended), `capability_missing` (no run engine).

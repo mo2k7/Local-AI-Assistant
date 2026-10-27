@@ -294,3 +294,24 @@ async def github_import_client() -> AsyncIterator[Any]:
             limits=httpx.Limits(max_connections=4, max_keepalive_connections=4),
         ) as client:
             yield client
+
+
+def build_background(config: Config, runs: Any, broadcast: Any, audit: Any, clock: Any
+                     ) -> tuple[Any, Any]:
+    """Background tasks and the Inbox (Session 2) over the run manager. The Inbox is kept
+    beside the audit log, in the always-blocked state folder."""
+    from agent_host.adapters.background.inbox_store import JsonInboxStore
+    from agent_host.core.background.inbox import Inbox
+    from agent_host.core.background.service import BackgroundService
+    from agent_host.core.use_cases.manage_background import BackgroundUseCases
+
+    async def record(event: str, data: dict[str, Any]) -> None:
+        log = getattr(audit, "log_event", None)
+        if callable(log):
+            log(event, data)
+
+    store = JsonInboxStore(Path(config.audit_log_path).parent / "inbox.json")
+    service = BackgroundService(runs, Inbox(clock=clock), store, clock=clock, audit=record)
+    use_cases = BackgroundUseCases(service=service, broadcast=broadcast)
+    service.set_publisher(use_cases.publish)
+    return service, use_cases

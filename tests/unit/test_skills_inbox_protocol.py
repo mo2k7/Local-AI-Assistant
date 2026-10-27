@@ -89,3 +89,33 @@ def test_skill_methods_and_prompt_params_match_the_doc() -> None:
     assert event["system"]["domain"] == "skill" and event["system"]["action"] == "changed"
     assert list(event["system"]["payload"]) == ["keys"]
     assert '"domain": "skill", "action": "changed"' in _section("### 1.8 Events")
+
+
+def test_inbox_doc_lists_exactly_the_fields() -> None:
+    from agent_host.contracts.types.runs import (
+        RunEvent, RunEventKind, RunId, RunSnapshot, RunSpec, RunState,
+    )
+    from agent_host.core.background.inbox import Inbox
+    from agent_host.core.use_cases.manage_background import BACKGROUND_METHODS
+
+    run = RunId("run-" + "0123456789abcdef" * 2)
+    snapshot = RunSnapshot(id=run, spec=RunSpec(task="Compare prices"), state=RunState.DONE,
+                           step="", started_ms=1, tokens=1, cost_usd=0.1, files_touched=0,
+                           approvals_waiting=0, background=True)
+    inbox = Inbox(clock=_Clock())
+    inbox.apply(RunEvent(id=run, seq=1, kind=RunEventKind.FINISHED,
+                         payload={"outcome": "done", "task_id": "t"}), snapshot)
+    wire = inbox.items()[0].to_wire()
+    assert _table_fields("### 2.3 `InboxItem`") == list(wire)
+    assert list(_fixture("inbox_item.json")) == list(wire)
+    assert _table_fields("### 2.3 `InboxItem`", table=1) == list(wire["result"])
+    assert list(_fixture("inbox_item.json")["result"]) == list(wire["result"])
+    methods = re.findall(r"^\| `((?:run|inbox)\.[a-z_]+)` \|", _section("### 2.2 Requests"),
+                         flags=re.MULTILINE)
+    assert tuple(methods) == BACKGROUND_METHODS
+    event = _fixture("inbox_upsert_event.json")["system"]
+    assert (event["domain"], event["action"]) == ("inbox", "upsert")
+    assert list(event["payload"]) == ["item", "open_count", "running_background"]
+    assert list(event["payload"]["item"]) == list(wire)
+    actions = re.findall(r"^\| `([a-z]+)` \|", _section("### 2.4 Events"), flags=re.MULTILINE)
+    assert actions == ["upsert", "remove"]
