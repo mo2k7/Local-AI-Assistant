@@ -138,6 +138,9 @@ Before the lock (branch at 46c5f2b7, main merged through Session 6 at 62b03168):
 - Swift via `swift-slot.sh`: the merged suites passed (107; Session 6's timing gates skip outside
   `AI_AGENT_PERF_GATE=1`). Session 6's chat performance gate run alone at high load: 5 of 6 passed;
   `switchingChatsTakesUnder100Milliseconds` worst 136 ms vs 100 ms (per-switch CPU 0.4–6 ms). This
-  branch adds one empty loop on that path; the re-run at lower load is recorded below.
+  branch adds one empty loop on that path. A/B at equal load (1-minute load 22–29, back to back,
+  only this branch's UI files swapped): baseline (main 62b03168 UI) passed 6/6, worst switch 93.1 ms,
+  streaming CPU p95 1.77–2.02 ms; this branch passed 6/6, worst 84.0 ms, CPU p95 1.22–1.47 ms. No
+  regression; the earlier misses were load.
 - Under the lock: merge main again, the landing check (`LANDING=1` full Swift, full Python), then
   fast-forward.
