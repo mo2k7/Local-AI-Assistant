@@ -19,6 +19,7 @@ from agent_host.contracts.types.inbox import InboxChange
 from agent_host.contracts.types.ipc_errors import ErrorReason, reason_error
 from agent_host.contracts.types.ipc_messages import IncomingRequest, ResultMessage
 from agent_host.contracts.types.runs import RunId, is_run_id
+from agent_host.core.background.inbox import running_entry
 from agent_host.core.background.service import BackgroundService, InboxItemGone
 
 logger = logging.getLogger(__name__)
@@ -116,7 +117,9 @@ class BackgroundUseCases:
     async def handle_inbox_list(self, request: IncomingRequest,
                                 client: ClientConnection) -> None:
         async def work(service: BackgroundService) -> dict[str, Any]:
-            return {"items": [item.to_wire() for item in service.items()], **self._counts()}
+            return {"items": [item.to_wire() for item in service.items()],
+                    "running": [running_entry(run) for run in service.running_tasks()],
+                    **self._counts()}
         await self._reply(request, client, work)
 
     async def handle_inbox_act(self, request: IncomingRequest, client: ClientConnection) -> None:

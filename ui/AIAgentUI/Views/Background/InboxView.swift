@@ -6,7 +6,10 @@
 //  (docs/skills-inbox-protocol.md §2), grouped Questions · Approvals · Results. An approval is
 //  the real approval card (shared with the chat through `ApprovalCardRegistry`, answered with
 //  `tool.confirm`, Touch ID for high risk, Esc denies); a question has one equal-weight button
-//  per choice; a result offers Run Again and Dismiss. Return presses nothing.
+//  per choice; a result offers Run Again and Dismiss. Return presses nothing. Between what needs
+//  you and the results, the Running group lists each background task still going with its
+//  spend, a Cap menu (`run.budget`) and Stop; the last group sets the cap new background tasks
+//  start with (the owner's "routine budgets").
 //
 
 import SwiftUI
@@ -14,6 +17,7 @@ import SwiftUI
 struct InboxView: View {
     @ObservedObject var model: InboxModel
     var responder: ApprovalResponding?
+    @ObservedObject var caps: BackgroundCapStore = .shared
 
     static let emptyCopy = "Nothing needs you. Questions, approvals and results from your tasks "
         + "show up here."
@@ -42,21 +46,28 @@ struct InboxView: View {
                 if let error = model.errorMessage {
                     SettingsNoticeRow(text: error, icon: .warn)
                 }
-                if model.groups.isEmpty {
+                if model.groups.isEmpty && model.running.isEmpty {
                     SettingsCard { SettingsNoticeRow(text: Self.emptyCopy, icon: .bell) }
                 }
-                ForEach(model.groups) { group in
-                    SettingsGroup(title: group.title) {
-                        VStack(alignment: .leading, spacing: Theme.Spacing.m) {
-                            ForEach(group.items) { item in row(item) }
-                        }
-                    }
+                ForEach(model.groups.filter { $0.id != "result" }) { group in itemGroup(group) }
+                if !model.running.isEmpty {
+                    SettingsGroup(title: "Running") { BackgroundRunningRows(model: model) }
                 }
+                ForEach(model.groups.filter { $0.id == "result" }) { group in itemGroup(group) }
+                SettingsGroup(title: "New Background Tasks") { BackgroundNewTaskCapRow(caps: caps) }
             }
             .padding(Theme.Spacing.l)
         }
         .background(Theme.panelBackground)
         .task { await model.reload() }
+    }
+
+    private func itemGroup(_ group: InboxModel.Group) -> some View {
+        SettingsGroup(title: group.title) {
+            VStack(alignment: .leading, spacing: Theme.Spacing.m) {
+                ForEach(group.items) { item in row(item) }
+            }
+        }
     }
 
     @ViewBuilder

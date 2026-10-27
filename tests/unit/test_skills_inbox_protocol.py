@@ -118,3 +118,18 @@ def test_inbox_doc_lists_exactly_the_fields() -> None:
     assert list(event["payload"]) == ["id", "kind", "open_count", "running_background"]
     actions = re.findall(r"^\| `([a-z]+)` \|", _section("### 2.4 Events"), flags=re.MULTILINE)
     assert actions == ["upsert", "remove"]
+
+
+def test_inbox_running_tasks_match_the_doc() -> None:
+    from agent_host.contracts.types.runs import RunBudget, RunId, RunSnapshot, RunSpec, RunState
+    from agent_host.core.background.inbox import running_entry
+
+    snapshot = RunSnapshot(
+        id=RunId("run-" + "0123456789abcdef" * 2),
+        spec=RunSpec(task="Compare M4 laptop prices", budget=RunBudget(max_cost_usd=0.5)),
+        state=RunState.WORKING, step="", started_ms=1793059200000, tokens=812,
+        cost_usd=0.0123, files_touched=0, approvals_waiting=0, background=True)
+    wire = running_entry(snapshot)
+    assert _table_fields("### 2.2 Requests", table=1) == list(wire)
+    assert _fixture("inbox_running.json") == wire
+    assert '"running": [RunningTask]' in _section("### 2.2 Requests")

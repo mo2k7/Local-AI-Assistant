@@ -89,6 +89,23 @@ final class FakeSkillsInboxTransport: SkillsInboxTransport {
     func setRunBackground(id: String, on: Bool) async throws {
         calls.append("run.background \(id) \(on)")
     }
+
+    /// Thrown by the next cap or stop (the run already ended, say).
+    var runControlError: Error?
+
+    func capBackgroundRun(id: String, budget: RunBudget) async throws {
+        if let runControlError { throw runControlError }
+        func text<T>(_ value: T?) -> String { value.map { "\($0)" } ?? "nil" }
+        calls.append("run.budget \(id) tokens=\(text(budget.maxTokens)) "
+                     + "seconds=\(text(budget.maxSeconds)) cost=\(text(budget.maxCostUSD))")
+    }
+
+    func stopBackgroundRun(id: String) async throws {
+        if let runControlError { throw runControlError }
+        calls.append("run.stop \(id)")
+        inbox.running.removeAll { $0.runID == id }
+        inbox.runningBackground = inbox.running.count
+    }
 }
 
 extension SkillEntryWire {

@@ -165,7 +165,10 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   `skill.*`, `inbox.*`, `run.background` answer only the local owner connection (UI-only); `inbox`
   broadcasts are hints without content. A background run's cards wait 24 h (owner decision,
   CONFLICTS C36), not charged to the prompt budget; auto-retry happens once, background only,
-  never after a Stop, denial/expiry or used-up budget, with the error fenced as data (C37).
+  never after a Stop, denial/expiry or used-up budget, with the error fenced as data (C37), and
+  at most once per ending (catch-up after a broken run stream never doubles it). A background
+  task's cost cap is `budget.max_cost_usd`, set by the Inbox (`run.budget`). `inbox.json` keeps
+  only results; an open card's or question's text is never written to disk.
   State: `skills-state.json` and `inbox.json` in the always-blocked state folder.
 
 ## Code Style

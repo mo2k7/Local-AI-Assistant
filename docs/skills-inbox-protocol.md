@@ -212,7 +212,9 @@ previewed it.
 
 Any run (`docs/runs-protocol.md`) can work in the background. The composer's **Run in
 Background** (⌘⌥Return) sends `run.start` and then `run.background{id}` on the same connection;
-a Run board card's **Background** button sends `run.background{id}`. A background run:
+the draft's attached files go in the spec's `input_paths` (checked at prompt time exactly like a
+chat's: blocked set, allowed roots), and attachments alone are the task "See attached". A Run
+board card's **Background** button sends `run.background{id}`. A background run:
 
 - gets **24 hours** for each approval card instead of the default 2 minutes (owner decision),
   then the card expires as denied. The card is the same card, with the same risk levels and
@@ -228,18 +230,34 @@ a Run board card's **Background** button sends `run.background{id}`. A backgroun
   (`The app quit before it finished.`), and their open questions and approvals are gone.
 
 A background run's cost cap is its `RunSpec.budget.max_cost_usd` (the owner's "routine
-budget"). Reaching it asks "Budget reached" in the Inbox (`Continue` / `Stop`).
+budget"). Reaching it asks "Budget reached" in the Inbox (`Continue` / `Stop`). Run in
+Background starts a task with the owner's **Cap for new background tasks** (an app setting in
+the Inbox: No Cap, $0.25, $0.50, $1, $2 or $5). The Inbox's **Running** group lists each
+background task still going, with its spend, a **Cap** menu (it sends `run.budget` with the new
+`max_cost_usd` and the run's other caps unchanged) and **Stop** (`run.stop`).
 
 ### 2.2 Requests (app → backend)
 
 | Method | Params | Reply |
 |---|---|---|
 | `run.background` | `id`, `on`? (default `true`) | `{"run": RunSnapshot}` |
-| `inbox.list` | none | `{"items": [InboxItem], "open_count", "running_background"}` |
+| `inbox.list` | none | `{"items": [InboxItem], "running": [RunningTask], "open_count", "running_background"}` |
 | `inbox.act` | `id`, `action` (`answer`, `dismiss` or `run_again`), `choice`? | `{"ok": true}`, plus `run_id` for `run_again` |
 
 - `inbox.list` items are newest first. `open_count` counts questions and approvals (what needs
   the owner); `running_background` counts background runs still working (the quit prompt).
+- `running` lists those same runs, newest first (`RunningTask`; a finished run moves to the
+  results, a resumed one (`run.resume`) comes back here, and a foreground run is never listed):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `run_id` | string | The run. |
+| `title` | string | The first line of its task (at most 80 characters). |
+| `state` | string | `queued`, `working` or `needs_you`. |
+| `started_ms` | integer | When it started. |
+| `cost_usd` | number | Its estimated spend so far. |
+| `budget` | object | Its caps: `max_tokens`, `max_seconds`, `max_cost_usd`, each `null` for no cap. |
+
 - `answer` needs one of the question's `choices`. `dismiss` and `run_again` apply to results;
   `run_again` starts the same task in the background and removes the old result.
 - Approvals are answered with `tool.confirm` (`request_id` = `approval.approval_id`), as on

@@ -106,4 +106,13 @@ extension IPCClient: SkillsInboxTransport {
         _ = try await skillsInboxRPC("run.background", ["id": AnyCodable(id), "on": AnyCodable(on)],
                                      as: Empty.self)
     }
+
+    // The runs protocol's own requests (RunsClient), not new ones.
+    func capBackgroundRun(id: String, budget: RunBudget) async throws {
+        _ = try await setRunBudget(id, budget)
+    }
+
+    func stopBackgroundRun(id: String) async throws {
+        _ = try await stopRun(id)
+    }
 }
