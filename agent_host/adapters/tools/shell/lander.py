@@ -159,6 +159,7 @@ class UndoStep:
     path: str                       # the real item
     backup: str | None              # where its original went
     after: Fingerprint | None       # the real item's state right after landing
+    root: str = ""                  # the granted folder it landed in (real path)
 
 
 @dataclass
@@ -181,6 +182,7 @@ class LandingUndo:
     def __init__(self, *, trash_dir: Path | None = None, max_records: int = 5_000,
                  clock: Callable[[], float] = time.time) -> None:
         self.trash_dir = trash_dir
+        self.lander: Lander | None = None  # set by the Lander that records here: its rules
         self._records: dict[str, LandingRecord] = {}
         self._by_request: dict[str, list[str]] = {}
         self._max = max_records
@@ -231,34 +233,27 @@ class LandingUndo:
         return [token for _, _, token in sorted(found, key=lambda f: (f[0], f[1]), reverse=True)]
 
     def reverse(self, token: str) -> list[str]:
-        """Undoes one landing record; returns the paths put back or moved away."""
+        """Undoes one landing record; returns the paths put back or moved away.
+
+        Every step is judged first, all or nothing, by the landing's own rules as they are
+        NOW (`Lander.undo_refusal`: the folder still granted; nothing inside a Read Only
+        folder, an always-blocked or a protected location), and each item is reached from
+        its granted folder one real folder at a time (O_NOFOLLOW): a link planted on the way
+        since refuses, never redirects the undo. Nothing is deleted: what is undone goes to
+        the Trash and a kept original is put back. Raises ValueError("Cannot undo: …")."""
         with self._lock:
             record = self._records.get(token)
         if record is None or not record.steps:
             raise ValueError("Unknown landing undo token")
+        lander = self.lander
+        if lander is None:
+            raise ValueError("Cannot undo: the landing rules aren't available")
         for step in record.steps:
-            current = _lstat(step.path)
-            if step.kind in ("created", "replaced", "folder"):
-                if current is None:
-                    raise ValueError(f"Cannot undo: {step.path} is gone")
-                if step.kind != "folder" and fingerprint_of(current) != step.after:
-                    raise ValueError(f"Cannot undo: {step.path} changed after it landed")
-            elif current is not None:
-                raise ValueError(f"Cannot undo: {step.path} exists again")
-            if step.backup is not None and _lstat(step.backup) is None:
-                raise ValueError(f"Cannot undo: the kept original of {step.path} is gone")
+            lander.check_undo(step)
         touched: list[str] = []
-        trash = self.trash_dir
+        trash = self.trash_dir or _default_trash()
         for step in reversed(record.steps):
-            if step.kind == "folder":
-                with contextlib.suppress(OSError):  # only an empty folder the landing made
-                    os.rmdir(step.path)
-                touched.append(step.path)
-                continue
-            if step.kind in ("created", "replaced"):
-                _move_to_trash(Path(step.path), trash or _default_trash(), record.task_id)
-            if step.backup is not None:
-                os.rename(step.backup, step.path)
+            lander.undo_step(step, trash, record.task_id)
             touched.append(step.path)
         with self._lock:
             self._forget(token)
@@ -295,21 +290,6 @@ def _trash_name(folder: Path, name: str) -> Path:
     return folder / f"{uuid.uuid4().hex[:8]} {name}"
 
 
-def _move_to_trash(path: Path, trash_dir: Path, task_id: str) -> Path:
-    """Moves `path` into the Trash (same volume) or the root-local Trash (another volume);
-    never deletes."""
-    target = _trash_name(_trash_folder(trash_dir, task_id), path.name)
-    try:
-        os.rename(path, target)
-    except OSError as exc:
-        if exc.errno != 18:  # EXDEV
-            raise
-        local = _trash_name(_trash_folder(path.parent / ROOT_TRASH_NAME, task_id), path.name)
-        os.rename(path, local)
-        return local
-    return target
-
-
 class Lander:
     def __init__(self, *, home: Path, allowed_roots: Sequence[Path] | Callable[[], Sequence[Path]],
                  trash_dir: Path, workspaces_base: Path, undo: LandingUndo,
@@ -322,6 +302,7 @@ class Lander:
         self.undo = undo
         if undo.trash_dir is None:
             undo.trash_dir = trash_dir
+        undo.lander = self
         self.is_blocked = is_blocked
         self._read_only = read_only_folders
 
@@ -337,6 +318,90 @@ class Lander:
     def _granted(self) -> list[str]:
         roots = self._roots() if callable(self._roots) else self._roots
         return [os.path.realpath(r) for r in roots]
+
+    # Undo ----------------------------------------------------------------------------
+
+    def undo_refusal(self, root: str, path: str) -> str | None:
+        """Why the landing rules refuse to change `path` (in granted folder `root`) now; None
+        when they allow it. The same rules `land` applies, judged at undo time."""
+        if not root or root not in self._granted():
+            return f"Cannot undo: {path}: its folder is not a granted folder"
+        if not path.startswith(root.rstrip("/") + "/"):
+            return f"Cannot undo: {path} is not inside its folder"
+        try:
+            parts = _parts(path[len(root.rstrip("/")) + 1:])
+        except ValueError:
+            return f"Cannot undo: {path} is not inside its folder"
+        if _is_root_trash(parts[0]):
+            return f"Cannot undo: {path} is in the agent's Trash, a protected location"
+        read_only = self._read_only_folders()
+        if read_only is None or (read_only and inside_any(path, read_only)):
+            return f"Cannot undo: {path} is inside a Read Only folder"
+        if self.is_blocked is not None and self.is_blocked(Path(path)):
+            return f"Cannot undo: {path} is an always-blocked location"
+        if live_git_hook(Path(path)) or protected_destination(Path(path), self.home) \
+                or head_write_denied(Path(path)):
+            return f"Cannot undo: {path} is a protected location"
+        return None
+
+    def _undo_parent(self, step: UndoStep) -> tuple[int, int, str]:
+        """(root fd, parent fd, name) for a step, reached one real folder at a time; the
+        caller closes both. Raises ValueError when the rules refuse or the way changed."""
+        refusal = self.undo_refusal(step.root, step.path)
+        if refusal is not None:
+            raise ValueError(refusal)
+        parts = _parts(step.path[len(step.root.rstrip("/")) + 1:])
+        try:
+            root_fd = os.open(step.root, _DIR_FLAGS)
+        except OSError:
+            raise ValueError(f"Cannot undo: {step.path}: its folder is gone or is now a link") from None
+        try:
+            parent = _open_chain(root_fd, parts[:-1], create=False)
+        except FileNotFoundError:
+            os.close(root_fd)
+            raise ValueError(f"Cannot undo: the folder holding {step.path} is gone") from None
+        except OSError:
+            os.close(root_fd)
+            raise ValueError(f"Cannot undo: a folder on the way to {step.path} is now a link "
+                             "or a file (changed after it landed)") from None
+        return root_fd, parent, parts[-1]
+
+    def check_undo(self, step: UndoStep) -> None:
+        """Raises ValueError("Cannot undo: …") unless `step` can be reversed now."""
+        root_fd, parent, name = self._undo_parent(step)
+        try:
+            current = _stat_at(name, parent)
+        finally:
+            os.close(parent)
+            os.close(root_fd)
+        if step.kind in ("created", "replaced", "folder"):
+            if current is None:
+                raise ValueError(f"Cannot undo: {step.path} is gone")
+            if step.kind == "folder" and not stat.S_ISDIR(current.st_mode):
+                raise ValueError(f"Cannot undo: {step.path} changed after it landed")
+            if step.kind != "folder" and fingerprint_of(current) != step.after:
+                raise ValueError(f"Cannot undo: {step.path} changed after it landed")
+        elif current is not None:
+            raise ValueError(f"Cannot undo: {step.path} exists again")
+        if step.backup is not None and _lstat(step.backup) is None:
+            raise ValueError(f"Cannot undo: the kept original of {step.path} is gone")
+
+    def undo_step(self, step: UndoStep, trash: Path, task_id: str) -> None:
+        """Reverses one checked step, fd-relative: the landed item to the Trash, a kept
+        original back in its place, a folder the landing made removed when empty."""
+        root_fd, parent, name = self._undo_parent(step)
+        try:
+            if step.kind == "folder":
+                with contextlib.suppress(OSError):  # only an empty folder the landing made
+                    os.rmdir(name, dir_fd=parent)
+                return
+            if step.kind in ("created", "replaced"):
+                _trash_at(parent, root_fd, name, trash, task_id)
+            if step.backup is not None:
+                os.rename(step.backup, name, dst_dir_fd=parent)
+        finally:
+            os.close(parent)
+            os.close(root_fd)
 
     def land(self, *, real_root: Path, clone_root: Path, changes: Sequence[Change],
              baseline: Mapping[str, Fingerprint], task_id: str,
@@ -444,7 +509,7 @@ class Lander:
                         raise
                     backup = _trash_name(_trash_folder(Path(real) / ROOT_TRASH_NAME, task_id), name)
                     os.rename(name, backup, src_dir_fd=parent)
-                record.steps.append(UndoStep("deleted", real_path, os.fspath(backup), None))
+                record.steps.append(UndoStep("deleted", real_path, os.fspath(backup), None, real))
                 return Landed(change.relative, "deleted", record.token, None, backup=os.fspath(backup))
             finally:
                 os.close(parent)
@@ -461,7 +526,7 @@ class Lander:
                                  create=True, created=created_dirs)
             try:
                 for created in created_dirs:
-                    record.steps.append(UndoStep("folder", os.path.join(real, created), None, None))
+                    record.steps.append(UndoStep("folder", os.path.join(real, created), None, None, real))
                 if stat.S_ISDIR(source.st_mode):
                     if created_dirs:
                         return Landed(change.relative, "folder", record.token, None)
@@ -541,9 +606,34 @@ class Lander:
             raise
         after = fingerprint_of(os.stat(name, dir_fd=parent, follow_symlinks=False))
         action: Literal["created", "replaced"] = "replaced" if backup else "created"
-        record.steps.append(UndoStep(action, real_path, backup, after))
+        record.steps.append(UndoStep(action, real_path, backup, after, real))
         return Landed(change.relative, action, record.token, after, exec_stripped=stripped,
                       backup=backup)
+
+
+def _trash_at(parent: int, root_fd: int, name: str, trash: Path, task_id: str) -> None:
+    """Moves `name` (in folder `parent`) to the Trash; across volumes, to the granted
+    folder's own Trash, reached from `root_fd`. Never deletes, never follows a link."""
+    try:
+        os.rename(name, _trash_target(trash, task_id, name), src_dir_fd=parent)
+        return
+    except OSError as exc:
+        if exc.errno != 18:  # EXDEV
+            raise
+    folder = os.dup(root_fd)
+    try:
+        for part in (ROOT_TRASH_NAME, task_id):
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(part, 0o700, dir_fd=folder)
+            child = os.open(part, _DIR_FLAGS, dir_fd=folder)
+            os.close(folder)
+            folder = child
+            status = os.fstat(folder)
+            if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.getuid():
+                raise PermissionError("the folder's Trash must be a real folder owned by this user")
+        os.rename(name, f"{uuid.uuid4().hex[:8]} {name}", src_dir_fd=parent, dst_dir_fd=folder)
+    finally:
+        os.close(folder)
 
 
 def _bulk_key(parts: tuple[str, ...]) -> str | None:
