@@ -111,3 +111,32 @@ async def test_pump_feeds_facts_layouts_and_mission(tmp_path):
     assert layout["id"] == rid and layout["system"]["domain"] == "run"
     assert layout["system"]["payload"]["intent"] == "data"
     assert bridge.lifecycle[0][:2] == ("mission", "changed")
+
+
+@pytest.mark.asyncio
+async def test_layout_falls_back_to_the_bridge_without_enqueue_broadcast(tmp_path):
+    class PlainServer:
+        def __init__(self):
+            self.handlers = {}
+
+        def register_handler(self, name, handler):
+            self.handlers[name] = handler
+
+    class SystemBridge(Bridge):
+        def __init__(self):
+            super().__init__()
+            self.system = []
+
+        async def broadcast_system_message(self, message):
+            self.system.append(json.loads(message.to_json()))
+
+    runs, bridge, clock = FakeRuns(), SystemBridge(), Clock()
+    spend = build_spend_ledger(tmp_path / "mission", clock)
+    services = build_mission_control(
+        spend=spend, state_dir=tmp_path / "mission", server=PlainServer(), ipc_bridge=bridge,
+        audit_logger=Audit(), gemini_client=None, clock=clock, owner_auth=None,
+        run_manager=runs)
+    rid = runs.add(snapshot(RunSpec("Plot the CSV"), state=RunState.WORKING)).id
+    await services.layouts.on_event(runs.event(rid, RunEventKind.STATUS, text="go"))
+    layout, = bridge.system
+    assert layout["id"] == rid and layout["system"]["action"] == "layout"
