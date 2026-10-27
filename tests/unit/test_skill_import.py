@@ -13,8 +13,8 @@ import httpx
 import pytest
 
 from agent_host.adapters.skills.archive import pack_skill_zip, unpack_skill_zip
-from agent_host.adapters.skills.github import GitHubRef, GitHubSkillFetcher, github_policy, \
-    parse_github_url
+from agent_host.adapters.skills.github import GitHubRef, GitHubSkillFetcher, parse_github_url
+from agent_host.composition import github_import_policy as github_policy
 from agent_host.adapters.skills.library import FileSkillLibrary
 from agent_host.adapters.skills.state_store import JsonSkillStateStore
 from agent_host.adapters.tools.browse_web.security import URLSecurityViolation

@@ -1,9 +1,10 @@
 """Import a skill from a GitHub link, under the same network rules as ``browse_web``.
 
-Requests go through the ``SSRFProxy`` (DNS over HTTPS, private and metadata addresses refused,
-byte, request and time budgets) with a policy that admits only ``api.github.com`` and
-``raw.githubusercontent.com``; this module checks every URL and every redirect against the same
-allowlist before sending. The commit is resolved first and every file is downloaded at that
+The composition root injects the HTTP client: in the app it goes through the ``SSRFProxy``
+(DNS over HTTPS, private and metadata addresses refused, byte, request and time budgets) with
+a policy that admits only ``api.github.com`` and ``raw.githubusercontent.com``
+(``agent_host.composition.github_import_client``). This module checks every URL and every
+redirect against the same allowlist before sending. The commit is resolved first and every file is downloaded at that
 exact commit, so the listing and the bytes can't come from different versions. Nothing is
 written: the result is a staged skill the owner previews before saving.
 """
@@ -11,9 +12,10 @@ written: the result is a staged skill the owner previews before saving.
 from __future__ import annotations
 
 import json
+import logging
 import re
-from collections.abc import AsyncIterator, Callable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit
@@ -21,13 +23,12 @@ from urllib.parse import quote, unquote, urlsplit
 import httpx
 
 from agent_host.adapters.skills.archive import safe_rel, stage_files
-from agent_host.adapters.tools.browse_web.security import URLSecurityViolation
-from agent_host.adapters.tools.browse_web.ssrf_proxy import SSRFProxy
 from agent_host.contracts.ports.skills import SkillImportError
 from agent_host.contracts.types.skills import (
     MAX_FILE_BYTES, MAX_FILES, MAX_SKILL_BYTES, MAX_SKILL_MD_BYTES, StagedSkill,
 )
 
+logger = logging.getLogger(__name__)
 ALLOWED_HOSTS = frozenset({"api.github.com", "raw.githubusercontent.com"})
 _OWNER = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 _REPO = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
@@ -82,30 +83,19 @@ def _allowed(url: str) -> bool:
             and parts.port in (None, 443) and not parts.username)
 
 
-async def github_policy(url: str) -> None:
-    """``SSRFProxy`` policy hook: only GitHub's API and raw-file hosts."""
-    if (urlsplit(url).hostname or "").lower() not in ALLOWED_HOSTS:
-        raise URLSecurityViolation("Only GitHub is allowed for skill imports")
+def is_github_host(url: str) -> bool:
+    """For the proxy's policy: only GitHub's API and raw-file hosts."""
+    return (urlsplit(url).hostname or "").lower() in ALLOWED_HOSTS
 
 
 ClientFactory = Callable[[], AbstractAsyncContextManager[httpx.AsyncClient]]
 
 
-@asynccontextmanager
-async def _proxied_client() -> AsyncIterator[httpx.AsyncClient]:
-    async with SSRFProxy(policy_check=github_policy, max_bytes=4 * 1024 * 1024,
-                         total_bytes=12 * 1024 * 1024, timeout=15) as proxy:
-        async with httpx.AsyncClient(
-            proxy=httpx.Proxy(proxy.url, auth=(proxy.username, proxy.password)),
-            verify=True, trust_env=False, follow_redirects=False, timeout=10,
-            limits=httpx.Limits(max_connections=4, max_keepalive_connections=4),
-        ) as client:
-            yield client
-
-
 class GitHubSkillFetcher:
-    def __init__(self, *, client_factory: ClientFactory | None = None) -> None:
-        self._client_factory = client_factory or _proxied_client
+    """``client_factory`` comes from the composition root (the SSRF-proxied client)."""
+
+    def __init__(self, *, client_factory: ClientFactory) -> None:
+        self._client_factory = client_factory
 
     async def fetch(self, url: str) -> StagedSkill:
         ref = parse_github_url(url)
@@ -134,7 +124,8 @@ class GitHubSkillFetcher:
                     files[rel] = data
         except SkillImportError:
             raise
-        except (httpx.HTTPError, URLSecurityViolation, TimeoutError, OSError):
+        except Exception as exc:  # network, proxy policy, TLS, timeouts
+            logger.warning("GitHub skill import failed (%s)", type(exc).__name__)
             raise SkillImportError("Couldn't reach GitHub. Check the link and try again.") \
                 from None
         source = f"github:{ref.owner}/{ref.repo}" + (f"/{ref.path}" if ref.path else "") + \

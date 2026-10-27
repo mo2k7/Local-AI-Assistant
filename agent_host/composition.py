@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import os
 import logging
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -265,4 +266,31 @@ def build_skill_service(config: Config, audit: Any, clock: Any) -> Any:
                                lambda: list(config.allowed_roots))
     store = JsonSkillStateStore(Path(config.audit_log_path).parent / "skills-state.json")
     return SkillService(library, store, clock=clock, audit=getattr(audit, "log_event", None),
-                        fetcher=GitHubSkillFetcher())
+                        fetcher=GitHubSkillFetcher(client_factory=github_import_client))
+
+
+async def github_import_policy(url: str) -> None:
+    """``SSRFProxy`` policy for skill imports: GitHub's API and raw-file hosts only."""
+    from agent_host.adapters.skills.github import is_github_host
+    from agent_host.adapters.tools.browse_web.security import URLSecurityViolation
+
+    if not is_github_host(url):
+        raise URLSecurityViolation("Only GitHub is allowed for skill imports")
+
+
+@asynccontextmanager
+async def github_import_client() -> AsyncIterator[Any]:
+    """An HTTP client for skill imports behind the browse_web SSRF proxy (DNS over HTTPS,
+    private and metadata addresses refused, byte/request/time budgets, GitHub only)."""
+    import httpx
+
+    from agent_host.adapters.tools.browse_web.ssrf_proxy import SSRFProxy
+
+    async with SSRFProxy(policy_check=github_import_policy, max_bytes=4 * 1024 * 1024,
+                         total_bytes=12 * 1024 * 1024, timeout=15) as proxy:
+        async with httpx.AsyncClient(
+            proxy=httpx.Proxy(proxy.url, auth=(proxy.username, proxy.password)),
+            verify=True, trust_env=False, follow_redirects=False, timeout=10,
+            limits=httpx.Limits(max_connections=4, max_keepalive_connections=4),
+        ) as client:
+            yield client
