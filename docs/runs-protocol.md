@@ -179,14 +179,17 @@ Every other timeline item (§4.6).
 | Field | Type | Meaning |
 |---|---|---|
 | `task` | string | What the owner asked, 1–20,000 characters. |
-| `workspace_id` | string | 1–64 of `A-Z a-z 0-9 . _ -`, starting with a letter or digit. Default `default`. |
+| `workspace_id` | string | 1–64 of `A-Z a-z 0-9 . _ -`, starting with a letter or digit. Default `general` (the built-in General workspace). |
 | `mode` | string | `direct` (default), `plan` or `teacher`. |
 | `skills` | array of strings | Skill names to enable (Session 2), at most 16, lowercase `a-z 0-9 -`. |
+| `skill_mode` | string | `assistant` (default), `code` or `research`: which skills apply (Session 2). |
 | `budget` | object | A `RunBudget`. Default: no caps. |
 | `parent` | string or null | The lead run that delegated this one (Session 3). |
 | `model` | string or null | Model id; null = the backend default. |
 | `deep_think` | boolean | Deep Think for every model call of the run. Default false. |
 | `retry_of` | string or null | The failed run this one retries (Session 2). |
+| `continues` | string or null | A finished run whose conversation this run carries on: it reuses that run's chat session (memory and shell session). |
+| `continues_session` | string or null | An existing chat session to carry on the same way. Not with `continues`. |
 
 Unknown fields are refused.
 
