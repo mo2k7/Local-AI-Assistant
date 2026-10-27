@@ -1004,9 +1004,7 @@ async def run_server(
 
     # Start server
     try:
-        # Before the first await: a Plan Mode prompt then always finds the warm-up to wait
-        # for (it was refused as "startup failed" while services started), and it warms
-        # alongside them.
+        # Before any await: a Plan Mode prompt always finds the warm-up to wait for.
         plan_mode_nlp_preload_task = asyncio.create_task(_plan_mode_nlp_preload_worker())
         infra.set_nlp_preload_task(plan_mode_nlp_preload_task)
         await mission_services.start()
