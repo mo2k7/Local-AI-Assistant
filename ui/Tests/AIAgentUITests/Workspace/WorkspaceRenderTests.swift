@@ -64,7 +64,7 @@ struct WorkspaceRenderTests {
         let store = RunFixtures.demoStore()
         let entry = try #require(store.entry("run-demo-1"))
         let shots = WorkspaceRender.allModes(
-            RunCardView(entry: entry, number: 1, isTarget: true, isSelected: true,
+            AgentRunCard(entry: entry, number: 1, isTarget: true, isSelected: true,
                         onSelect: {}, onSteer: {}, onStop: {}).frame(width: 240),
             name: "card")
         let light = try #require(shots.light), dark = try #require(shots.dark)
@@ -76,7 +76,7 @@ struct WorkspaceRenderTests {
     @Test func boardRendersFourColumnsWithDemo() throws {
         let store = RunFixtures.demoStore()
         let navigation = WorkspaceNavigation(steering: SteeringController(sender: PreviewSteerSender()))
-        let board = RunBoardView(index: BoardIndex(store: store), store: store, workspaceID: "ledger-app",
+        let board = WorkspaceBoardView(index: BoardIndex(store: store), store: store, workspaceID: "ledger-app",
                                  navigation: navigation, onStop: { _ in })
             .frame(width: 960, height: 620)
         let shots = WorkspaceRender.allModes(board, name: "board")

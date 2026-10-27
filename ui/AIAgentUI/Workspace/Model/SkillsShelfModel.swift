@@ -64,18 +64,23 @@ final class SkillsShelfModel {
 
     /// Flips the skill for one workspace at once, and puts it back if the engine refuses.
     func toggle(_ key: String, workspaceID: String) async {
-        guard let index = rows.firstIndex(where: { $0.id == key }) else { return }
+        guard let index = rows.firstIndex(where: { $0.id == key }), Self.canToggle(rows[index].status) else { return }
+        let name = rows[index].name
         let on = !rows[index].enabledIn.contains(workspaceID)
-        if on { rows[index].enabledIn.insert(workspaceID) } else { rows[index].enabledIn.remove(workspaceID) }
+        setEnabled(key, workspaceID: workspaceID, on)
         do {
             try await source.setEnabled(key, workspaceID: workspaceID, on)
             lastError = nil
         } catch {
-            if let i = rows.firstIndex(where: { $0.id == key }) {
-                if on { rows[i].enabledIn.remove(workspaceID) } else { rows[i].enabledIn.insert(workspaceID) }
-            }
-            lastError = "Couldn't change \(rows[index].name). Try again."
+            // The rows may have reloaded while waiting: look the skill up again by key.
+            setEnabled(key, workspaceID: workspaceID, !on)
+            lastError = "Couldn't change \(name). Try again."
         }
+    }
+
+    private func setEnabled(_ key: String, workspaceID: String, _ on: Bool) {
+        guard let index = rows.firstIndex(where: { $0.id == key }) else { return }
+        if on { rows[index].enabledIn.insert(workspaceID) } else { rows[index].enabledIn.remove(workspaceID) }
     }
 
     static func lastUsedLabel(_ ms: Int?, nowMs: Int) -> String {
@@ -87,6 +92,10 @@ final class SkillsShelfModel {
         if seconds < 86_400 { return plural(seconds / 3_600, "hour") }
         return plural(seconds / 86_400, "day")
     }
+
+    /// Only reviewed skills can be switched; a skill that needs review, was denied or is
+    /// invalid stays off whatever the view does (the backend enforces this too).
+    static func canToggle(_ status: String) -> Bool { status == "enabled" || status == "disabled" }
 
     static func statusTitle(_ status: String) -> String? {
         switch status {

@@ -68,6 +68,10 @@ final class PreviewRunsClient: RunsClient {
     func answerRun(_ id: RunID, questionID: String, choice: String) async throws {
         answers.append("\(questionID): \(choice)")
     }
+
+    func confirmRunApproval(_ id: String, approved: Bool) async throws {
+        answers.append("\(id): \(approved ? "approved" : "denied")")
+    }
 }
 
 /// The prototype's nine runs, with events for the ones a preview opens.

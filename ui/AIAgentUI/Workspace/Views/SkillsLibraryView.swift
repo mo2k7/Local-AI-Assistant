@@ -128,7 +128,7 @@ struct SkillsLibraryView: View {
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .labelsHidden()
-                    .disabled(!engineAvailable || skill.status == "needs_review" || skill.status == "denied")
+                    .disabled(!engineAvailable || !SkillsShelfModel.canToggle(skill.status))
                     .accessibilityLabel(Text(verbatim: "\(skill.name) enabled in \(workspaceName)"))
                 }
                 Text(verbatim: SkillsShelfModel.lastUsedLabel(skill.lastUsedMs, nowMs: now))

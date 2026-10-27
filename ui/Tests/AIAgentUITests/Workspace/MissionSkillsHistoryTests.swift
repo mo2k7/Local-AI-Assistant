@@ -53,6 +53,31 @@ struct MissionSkillsHistoryTests {
         #expect(model.lastError == "Couldn't change csv-tools. Try again.")
     }
 
+    @Test func unreviewedSkillsCannotBeEnabled() async {
+        for status in ["needs_review", "denied", "invalid"] {
+            let source = FakeSkillSource([skill("x", "", status: status)])
+            let model = SkillsShelfModel(source: source)
+            await model.toggle("x", workspaceID: "ledger-app")
+            #expect(source.calls.isEmpty, "\(status)")
+            #expect(model.rows.first?.enabledIn == [], "\(status)")
+            #expect(SkillsShelfModel.canToggle(status) == false)
+        }
+        #expect(SkillsShelfModel.canToggle("enabled"))
+        #expect(SkillsShelfModel.canToggle("disabled"))
+    }
+
+    @Test func failedToggleRevertsTheRightRowAfterReload() async {
+        let source = FakeSkillSource([skill("a", ""), skill("b", "")])
+        source.fail = true
+        let model = SkillsShelfModel(source: source)
+        let pending = Task { await model.toggle("b", workspaceID: "w") }
+        source.skills = [skill("b", ""), skill("a", "")]
+        model.reload()
+        await pending.value
+        #expect(model.rows.first { $0.id == "b" }?.enabledIn == [])
+        #expect(model.rows.first { $0.id == "a" }?.enabledIn == [])
+    }
+
     @Test func lastUsedLabel() {
         let now = 10_000_000
         #expect(SkillsShelfModel.lastUsedLabel(nil, nowMs: now) == "Never used")

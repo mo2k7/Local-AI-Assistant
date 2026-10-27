@@ -1,5 +1,5 @@
 //
-//  RunBoardView.swift
+//  WorkspaceBoardView.swift
 //  AIAgentUI
 //
 //  Session 4 (Canvas pick A). The workspace's Run board: Queued · Working · Needs You · Done.
@@ -9,7 +9,7 @@
 
 import SwiftUI
 
-struct RunBoardView: View {
+struct WorkspaceBoardView: View {
     let index: BoardIndex
     let store: RunStore
     let workspaceID: String
@@ -84,7 +84,7 @@ private struct BoardColumnView: View {
     @ViewBuilder private var cards: some View {
         ForEach(Array(ids.enumerated()), id: \.element) { offset, id in
             if let entry = store.entry(id) {
-                RunCardView(
+                AgentRunCard(
                     entry: entry,
                     number: navigation.numbering.number(for: id),
                     isTarget: navigation.steering.target?.id == id,

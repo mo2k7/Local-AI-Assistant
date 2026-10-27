@@ -1,5 +1,5 @@
 //
-//  RunCardView.swift
+//  AgentRunCard.swift
 //  AIAgentUI
 //
 //  Session 4 (Run card pick B: Detailed). One agent on the board: live dot, task, ⌘ number,
@@ -12,7 +12,7 @@
 
 import SwiftUI
 
-struct RunCardView: View {
+struct AgentRunCard: View {
     let entry: RunEntry
     let number: Int?
     let isTarget: Bool
