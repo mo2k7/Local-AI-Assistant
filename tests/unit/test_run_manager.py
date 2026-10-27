@@ -382,3 +382,20 @@ async def _take(stream: Any, limit: int, *, stop_kind: str) -> Any:
         count += 1
         if event.kind.value == stop_kind or count >= limit:
             return
+
+
+@pytest.mark.asyncio
+async def test_repeated_requeues_back_off():
+    attempts: list[float] = []
+
+    async def body(run: RunHandle) -> RunOutcome:
+        attempts.append(asyncio.get_running_loop().time())
+        if len(attempts) < 4:
+            return RunOutcome(RunState.QUEUED, requeue=True)
+        return RunOutcome(RunState.DONE)
+
+    manager = _manager(_Executor(body), requeue_delay_ms=20)
+    run_id = await manager.start(RunSpec(task="Busy backend"))
+    await _settle(manager, run_id, RunState.DONE)
+    gaps = [b - a for a, b in zip(attempts, attempts[1:])]
+    assert gaps[0] >= 0.019 and gaps[1] >= 0.039 and gaps[2] >= 0.079  # 20, 40, 80 ms

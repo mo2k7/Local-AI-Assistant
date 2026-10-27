@@ -149,3 +149,21 @@ def test_doc_example_matches_the_prompt_refusal():
                          extra={"spent_usd": 2.5, "limit_usd": 2.0})
     assert example == json.loads(built.to_json())
     assert str(SpendLimitReachedError(2.5, 2.0)) == example["error"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_run_prompts_pass_the_prompt_gate_and_wait_on_the_run_gate():
+    """A run's own prompt is not refused here: the run manager's spend gate parks the run
+    in needs_you ("Daily limit reached") instead of failing it."""
+    infra, _, _, client = make(Model([]))
+    infra._spend_gate = Gate(allowed=False)
+    infra._runtime = SimpleNamespace(extract_correlation_id=lambda request: "corr-1")
+    client.run_admitted = True
+    request = SimpleNamespace(id="req-run", method="prompt",
+                              params={"prompt": "hello", "session_id": "s1"})
+    try:
+        await infra.handle_prompt(request, client)
+    except Exception:
+        pass   # the bare harness can't run a prompt; only the spend refusal matters here
+    assert not any(e.get("error", {}).get("data", {}).get("reason") == "spend_limit_reached"
+                   for e in client.errors())

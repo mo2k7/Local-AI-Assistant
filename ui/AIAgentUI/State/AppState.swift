@@ -3286,8 +3286,6 @@ final class AppState: ObservableObject {
             RunEventRouter.shared.handle(.approvalResolved(id, decision))
             return
         }
-        // Agent runs carry their own per-run `seq` (docs/runs-protocol.md §3).
-        if RunStore.shared.receive(event) { return }
         // Before the lifecycle `seq` guard: shell events have their own state and ordering.
         if Self.routeShellEvent(event) { return }
         if let seq = event.seq {

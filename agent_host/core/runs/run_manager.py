@@ -53,6 +53,7 @@ logger = logging.getLogger(__name__)
 Audit = Callable[[str, dict[str, Any]], Awaitable[None]]
 
 PUBLISH_INTERVAL_MS: Final = 500
+MAX_REQUEUE_DELAY_S: Final = 10.0
 MAX_SUBSCRIBER_BACKLOG: Final = 20_000
 BUDGET_REASON: Final = "Budget reached"
 APPROVAL_REASON: Final = "Waiting for your approval"
@@ -103,6 +104,7 @@ class _Run:
     subscribers: set[asyncio.Queue[RunEvent | None]] = field(default_factory=set)
     driver: asyncio.Task[None] | None = None
     held: bool = False
+    requeues: int = 0
     stop_reason: str = ""
     question: _Question | None = None
     meter_seen: tuple[int, int, int] = (0, 0, 0)
@@ -176,12 +178,19 @@ class RunHandle:
 
     def record_usage(self, usage: Usage) -> None:
         """Fold in the current prompt's cumulative usage (counts only what is new)."""
-        current = (usage.tokens_in or 0, usage.tokens_out or 0, usage.tokens_thinking or 0)
+        self.record_usage_counts(usage.models[-1] if usage.models else "",
+                                 usage.tokens_in or 0, usage.tokens_out or 0,
+                                 usage.tokens_thinking or 0)
+
+    def record_usage_counts(self, model: str, tokens_in: int, tokens_out: int,
+                            tokens_thinking: int) -> None:
+        current = (tokens_in, tokens_out, tokens_thinking)
         delta = tuple(max(0, now - seen) for now, seen in zip(current, self._run.meter_seen))
-        self._run.meter_seen = current
+        self._run.meter_seen = tuple(max(now, seen) for now, seen in  # type: ignore[assignment]
+                                     zip(current, self._run.meter_seen))
         if not any(delta):
             return
-        model = usage.models[-1] if usage.models else (self._run.spec.model or "default")
+        model = model or self._run.spec.model or "default"
         self._run.tokens += sum(delta)
         self._run.cost_usd += estimate_cost_usd(model, *delta)
         self._manager._publish(self._run)
@@ -223,8 +232,14 @@ class RunManager:
     async def start(self, spec: RunSpec, *, client: object | None = None) -> RunId:
         if sum(not r.state.is_terminal for r in self._runs.values()) >= self._max_live:
             raise TooManyRunsError(f"At most {self._max_live} runs can be live at once")
+        session_id = spec.continues_session
+        if spec.continues is not None:
+            earlier = self._get(spec.continues)
+            if not earlier.state.is_terminal:
+                raise ValueError("That run is still going: finish or stop it first")
+            session_id = earlier.session_id
         run = _Run(id=RunId(f"run-{uuid.uuid4().hex}"), spec=spec, budget=spec.budget,
-                   client=client, started_ms=self._clock.wall_ms())
+                   client=client, started_ms=self._clock.wall_ms(), session_id=session_id)
         run.events = deque(maxlen=self._max_events)
         run.control = RunControl(
             run.id, emit=lambda kind, payload: self._emit(run, kind, payload),
@@ -387,7 +402,9 @@ class RunManager:
         if outcome.requeue and not run.stop_reason:
             run.held, run.step = True, "Queued"
             self._set_state(run, RunState.QUEUED, "Waiting for a free slot")
-            asyncio.get_running_loop().call_later(self._requeue_delay_s, self._release, run.id)
+            delay = min(MAX_REQUEUE_DELAY_S, self._requeue_delay_s * 2 ** run.requeues)
+            run.requeues += 1
+            asyncio.get_running_loop().call_later(delay, self._release, run.id)
         else:
             self._finish(run, outcome)
         self._pump()
