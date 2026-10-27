@@ -110,14 +110,14 @@ import Testing
         let runs = FakeRunsClient()
         let transport = FakeSkillsInboxTransport()
         let id = try await BackgroundTaskLauncher.start(task: "  Tidy Downloads  ", mode: .code,
-                                                        runs: runs, transport: transport)
+                                                        cap: nil, runs: runs, transport: transport)
         #expect(id == "run-0000000000000000000000000000000c")
         #expect(runs.started.map(\.task) == ["Tidy Downloads"])
         #expect(runs.started.first?.skillMode == "code")
         #expect(transport.calls.contains("run.background run-0000000000000000000000000000000c true"))
         await #expect(throws: BackgroundTaskLauncher.Failure.emptyTask) {
-            _ = try await BackgroundTaskLauncher.start(task: "  ", mode: .assistant, runs: runs,
-                                                       transport: transport)
+            _ = try await BackgroundTaskLauncher.start(task: "  ", mode: .assistant, cap: nil,
+                                                       runs: runs, transport: transport)
         }
     }
 }
@@ -128,6 +128,11 @@ import Testing
         let model = InboxModel(transport: PreviewSkillsInboxTransport(), reloadDelay: .zero)
         await model.reload()
         #expect(model.groups.count == 3)
+        #expect(model.running.map(\.title) == ["Find flights to Lisbon in May",
+                                                "Summarise this week's changes"])
+        #expect(InboxView.runningLabel("working") == "Working")
+        #expect(InboxView.runningLabel("needs_you") == "Needs You")
+        #expect(InboxView.runningLabel("queued") == "Waiting to Start")
         for dark in [false, true] {
             let png = try await renderOffscreen(InboxView(model: model),
                                                 size: CGSize(width: 620, height: 760), dark: dark)

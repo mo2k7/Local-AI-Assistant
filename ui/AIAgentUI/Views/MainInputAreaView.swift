@@ -134,10 +134,11 @@ struct MainInputAreaView: View {
                 let task = chatState.currentInput
                 let mode = skillModes.mode(for: appState.activeSessionId)
                 let client = appState.ipcClientForSkillsInbox
+                let cap = BackgroundCapStore.shared.cap
                 chatState.currentInput = ""
                 Task { @MainActor in
                     do {
-                        _ = try await BackgroundTaskLauncher.start(task: task, mode: mode,
+                        _ = try await BackgroundTaskLauncher.start(task: task, mode: mode, cap: cap,
                                                                    runs: client, transport: client)
                         await InboxModel.shared.reload()
                     } catch {

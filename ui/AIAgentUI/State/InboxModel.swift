@@ -24,6 +24,8 @@ final class InboxModel: ObservableObject {
     @Published private(set) var items: [InboxItemWire] = []
     @Published private(set) var openCount = 0
     @Published private(set) var runningBackground = 0
+    /// The background tasks still going (the Running group), newest first.
+    @Published private(set) var running: [InboxRunningWire] = []
     @Published var errorMessage: String?
 
     private var transportOverride: SkillsInboxTransport?
@@ -75,6 +77,7 @@ final class InboxModel: ObservableObject {
             items = list.items
             openCount = list.openCount
             runningBackground = list.runningBackground
+            running = list.running
             errorMessage = nil
             await onItemsChanged?(list.items)
         } catch {
@@ -106,6 +109,16 @@ final class InboxModel: ObservableObject {
         await pendingReload?.value
     }
 
+    /// While the Inbox is open: refresh the Running group's spend every `interval`, but only
+    /// while a background task runs (nothing else changes without an `inbox` event).
+    func followRunning(every interval: Duration) async {
+        while !Task.isCancelled {
+            try? await Task.sleep(for: interval)
+            guard !Task.isCancelled else { return }
+            if !running.isEmpty { await reload() }
+        }
+    }
+
     // MARK: Actions
 
     func answer(id: String, choice: String) async {
@@ -120,6 +133,30 @@ final class InboxModel: ObservableObject {
     @discardableResult
     func runAgain(id: String) async -> String? {
         await act(id: id, action: "run_again", choice: nil)
+    }
+
+    /// The Running group's Cap menu: a new cost cap, the task's token and time caps unchanged.
+    /// A task that already left the group is left alone.
+    func setCap(runID: String, usd: Double?) async {
+        guard let transport, let task = running.first(where: { $0.runID == runID }) else { return }
+        await control { try await transport.capBackgroundRun(
+            id: runID, budget: BackgroundCap.budget(task.budget, cap: usd)) }
+    }
+
+    /// The Running group's Stop (`run.stop`); its result then arrives as an Inbox item.
+    func stop(runID: String) async {
+        guard let transport else { return }
+        await control { try await transport.stopBackgroundRun(id: runID) }
+    }
+
+    private func control(_ request: () async throws -> Void) async {
+        do {
+            try await request()
+            errorMessage = nil
+            await reload()
+        } catch {
+            errorMessage = error.skillsInboxMessage
+        }
     }
 
     @discardableResult

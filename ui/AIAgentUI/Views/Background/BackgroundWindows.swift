@@ -28,14 +28,15 @@ enum BackgroundTaskLauncher {
         case emptyTask
     }
 
-    /// Starts `task` as a run in the chat's skill mode and moves it to the background.
-    /// Returns the run's id.
-    static func start(task: String, mode: SkillMode, runs: BackgroundRunStarting,
+    /// Starts `task` as a run in the chat's skill mode, with the owner's cost cap for new
+    /// background tasks (`nil`: no cap), and moves it to the background. Returns the run's id.
+    static func start(task: String, mode: SkillMode, cap: Double?, runs: BackgroundRunStarting,
                       transport: SkillsInboxTransport) async throws -> String {
         let text = task.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw Failure.emptyTask }
         var spec = RunSpec(task: text)
         spec.skillMode = mode.rawValue
+        spec.budget = BackgroundCap.budget(spec.budget, cap: cap)
         let run = try await runs.startRun(spec)
         try await transport.setRunBackground(id: run.id, on: true)
         return run.id

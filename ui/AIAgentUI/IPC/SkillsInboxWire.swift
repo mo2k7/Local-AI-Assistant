@@ -163,10 +163,40 @@ struct InboxListWire: Codable, Equatable, Sendable {
     var items: [InboxItemWire]
     var openCount: Int
     var runningBackground: Int
+    /// The background tasks still going, newest first (§2.2 `RunningTask`).
+    var running: [InboxRunningWire] = []
 
     enum CodingKeys: String, CodingKey {
-        case items
+        case items, running
         case openCount = "open_count", runningBackground = "running_background"
+    }
+}
+
+extension InboxListWire {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        items = try c.decode([InboxItemWire].self, forKey: .items)
+        openCount = try c.decode(Int.self, forKey: .openCount)
+        runningBackground = try c.decode(Int.self, forKey: .runningBackground)
+        running = try c.decodeIfPresent([InboxRunningWire].self, forKey: .running) ?? []
+    }
+}
+
+/// A background task still going: its spend so far and its caps (`run.budget` changes them).
+struct InboxRunningWire: Codable, Equatable, Identifiable, Sendable {
+    var runID: String
+    var title: String
+    /// `queued`, `working` or `needs_you`.
+    var state: String
+    var startedMs: Int
+    var costUSD: Double
+    var budget: RunBudget
+
+    var id: String { runID }
+
+    enum CodingKeys: String, CodingKey {
+        case title, state, budget
+        case runID = "run_id", startedMs = "started_ms", costUSD = "cost_usd"
     }
 }
 
@@ -186,6 +216,10 @@ protocol SkillsInboxTransport: AnyObject {
     /// Returns the new run's id for `run_again`.
     func actOnInbox(id: String, action: String, choice: String?) async throws -> String?
     func setRunBackground(id: String, on: Bool) async throws
+    /// The Running group's Cap menu: `run.budget` (the whole budget, other caps unchanged).
+    func capBackgroundRun(id: String, budget: RunBudget) async throws
+    /// The Running group's Stop: `run.stop`.
+    func stopBackgroundRun(id: String) async throws
 }
 
 enum SkillsInboxError: Error, Equatable {
