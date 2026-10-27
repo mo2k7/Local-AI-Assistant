@@ -1,0 +1,35 @@
+{
+  "jsonrpc": "2.0",
+  "id": "run-0123456789abcdef0123456789abcdef",
+  "type": "system",
+  "system": {
+    "event": "lifecycle",
+    "domain": "run",
+    "action": "layout",
+    "payload": {
+      "run_id": "run-0123456789abcdef0123456789abcdef",
+      "intent": "code",
+      "panels": [
+        {
+          "id": "run-0123456789abcdef0123456789abcdef.timeline",
+          "kind": "timeline",
+          "role": "primary"
+        },
+        {
+          "id": "run-0123456789abcdef0123456789abcdef.terminal",
+          "kind": "terminal",
+          "role": "side"
+        },
+        {
+          "id": "run-0123456789abcdef0123456789abcdef.diff",
+          "kind": "diff",
+          "role": "side"
+        }
+      ],
+      "reason": "classified",
+      "pinned": false,
+      "layout_seq": 2,
+      "can_undo": true
+    }
+  }
+}

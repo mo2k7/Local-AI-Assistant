@@ -1,0 +1,51 @@
+{
+  "a": {
+    "run_id": "run-0123456789abcdef0123456789abcdef",
+    "task": "Fix the flaky test",
+    "state": "done",
+    "model": "gemini-3-flash",
+    "tokens": 9000,
+    "cost_usd": 0.012,
+    "duration_ms": 30000,
+    "files_touched": 1,
+    "approvals": 0,
+    "steps": 1,
+    "answer": "Retry the request.\nAdd a 2 s timeout."
+  },
+  "b": {
+    "run_id": "run-fedcba9876543210fedcba9876543210",
+    "task": "Fix the flaky test",
+    "state": "done",
+    "model": "gemini-3-flash",
+    "tokens": 14000,
+    "cost_usd": 0.019,
+    "duration_ms": 50000,
+    "files_touched": 2,
+    "approvals": 1,
+    "steps": 2,
+    "answer": "Retry the request.\nMock the clock."
+  },
+  "answer_diff": [
+    {
+      "op": "same",
+      "text": "Retry the request."
+    },
+    {
+      "op": "removed",
+      "text": "Add a 2 s timeout."
+    },
+    {
+      "op": "added",
+      "text": "Mock the clock."
+    }
+  ],
+  "answer_diff_truncated": false,
+  "files_only_a": [],
+  "files_only_b": [
+    "src/clock.ts"
+  ],
+  "files_both": [
+    "src/api.ts"
+  ],
+  "files_known": true
+}

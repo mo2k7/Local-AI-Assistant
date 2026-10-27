@@ -1,0 +1,66 @@
+{
+  "version": 12,
+  "at_ms": 1793059329000,
+  "live": [
+    {
+      "run_id": "run-0123456789abcdef0123456789abcdef",
+      "task": "Compare M4 laptop prices",
+      "state": "needs_you",
+      "step": "Reading apple.com",
+      "step_index": 4,
+      "started_ms": 1793059209000,
+      "ended_ms": null,
+      "tokens": 18250,
+      "cost_usd": 0.0213,
+      "files_touched": 0,
+      "approvals_waiting": 1,
+      "workspace_id": "general",
+      "background": false,
+      "intent": "research",
+      "group_id": null,
+      "variant": null
+    }
+  ],
+  "ended": [
+    {
+      "run_id": "run-fedcba9876543210fedcba9876543210",
+      "task": "Fix the flaky test",
+      "state": "done",
+      "step": "",
+      "step_index": 9,
+      "started_ms": 1793059209000,
+      "ended_ms": 1793059324000,
+      "tokens": 12000,
+      "cost_usd": 0.0138,
+      "files_touched": 2,
+      "approvals_waiting": 0,
+      "workspace_id": "general",
+      "background": false,
+      "intent": "code",
+      "group_id": "bestof-00112233445566778899aabbccddeeff",
+      "variant": "B · Thorough"
+    }
+  ],
+  "ended_total": 1,
+  "ended_cursor": null,
+  "totals": {
+    "live": 1,
+    "working": 0,
+    "needs_you": 1,
+    "queued": 0,
+    "paused": 0,
+    "ended": 1,
+    "tokens": 30250,
+    "cost_usd": 0.0351,
+    "approvals_waiting": 1,
+    "files_touched": 2
+  },
+  "spend": {
+    "day": "2026-10-26",
+    "spent_usd": 1.234567,
+    "limit_usd": 5.0,
+    "blocked": false,
+    "estimated": false,
+    "reset": false
+  }
+}

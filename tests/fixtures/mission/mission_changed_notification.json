@@ -1,0 +1,31 @@
+{
+  "jsonrpc": "2.0",
+  "id": "6f1c2b9e-0d4a-4a8e-9b51-3c2d7e8f9a10",
+  "type": "system",
+  "system": {
+    "event": "lifecycle",
+    "domain": "mission",
+    "action": "changed",
+    "payload": {
+      "version": 12,
+      "totals": {
+        "live": 1,
+        "working": 0,
+        "needs_you": 1,
+        "queued": 0,
+        "paused": 0,
+        "ended": 1,
+        "tokens": 30250,
+        "cost_usd": 0.0351,
+        "approvals_waiting": 1,
+        "files_touched": 2
+      },
+      "spend": {
+        "spent_usd": 1.234567,
+        "limit_usd": 5.0,
+        "blocked": false
+      }
+    },
+    "seq": 41
+  }
+}

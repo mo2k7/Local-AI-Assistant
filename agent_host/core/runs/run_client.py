@@ -147,6 +147,7 @@ class RunClient:
                    tool.get("error") if status == "failed" else tool_summary(name, arguments))
         self._run.emit(RunEventKind.TOOL, {"name": name, "status": status or "executing",
                                            "summary": _clip(summary)})
+        self._run.set_current_tool(name if status == "executing" else None)
         if status == "executing":
             line = tool_summary(name, arguments)
             self._run.set_step(f"{name}: {line}" if line else f"Using {name}")

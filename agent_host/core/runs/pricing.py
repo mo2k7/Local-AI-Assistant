@@ -1,39 +1,30 @@
-"""Estimated model cost for run budgets and the board (USD per 1M tokens, list prices).
+"""Estimated model cost of a run: mission control's price table (one table, one truth).
 
-An estimate, not a bill: it is what the board shows and what ``max_cost_usd`` caps.
-Thinking tokens bill as output. Unknown models use the ``default`` row.
+The board's per-run cost and the daily spend cap (Session 3, ``core/mission/pricing.py``) use
+the same prices, so a run can't look cheap on its card and still hit the cap. Unknown models
+are priced at the highest rates there.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Final
 
-from agent_host.contracts.types.usage import Usage
+from agent_host.contracts.types.usage import MAX_MODEL_ID_CHARS, ModelCallUsage, Usage
+from agent_host.core.mission.pricing import call_cost
 
-# (input, output) USD per 1M tokens. Matched by the longest prefix of the bare model id.
-PRICE_TABLE: Final[Mapping[str, tuple[float, float]]] = {
-    "gemini-2.5-pro": (1.25, 10.00),
-    "gemini-2.5-flash-lite": (0.10, 0.40),
-    "gemini-2.5-flash": (0.30, 2.50),
-    "gemini-3-pro": (2.00, 12.00),
-    "gemini-3-flash": (0.50, 3.00),
-    "default": (0.30, 2.50),
-}
-
-
-def _row(model: str) -> tuple[float, float]:
-    bare = model.rsplit("/", 1)[-1].strip().lower()
-    matches = [key for key in PRICE_TABLE if key != "default" and bare.startswith(key)]
-    return PRICE_TABLE[max(matches, key=len)] if matches else PRICE_TABLE["default"]
+_UNKNOWN_MODEL: Final = "unknown"
 
 
 def estimate_cost_usd(model: str, tokens_in: int, tokens_out: int,
                       tokens_thinking: int) -> float:
-    price_in, price_out = _row(model)
-    billed_in = max(0, tokens_in)
-    billed_out = max(0, tokens_out) + max(0, tokens_thinking)
-    return (billed_in * price_in + billed_out * price_out) / 1_000_000
+    """USD for these counts (a delta of a run's usage, folded in before each model call)."""
+    counts = [max(0, value) for value in (tokens_in, tokens_out, tokens_thinking)]
+    if not any(counts):
+        return 0.0
+    name = (model or "").strip()[:MAX_MODEL_ID_CHARS] or _UNKNOWN_MODEL
+    return float(call_cost(ModelCallUsage(name, prompt_tokens=counts[0],
+                                          candidates_tokens=counts[1],
+                                          thoughts_tokens=counts[2])).usd)
 
 
 def run_tokens(usage: Usage) -> int:

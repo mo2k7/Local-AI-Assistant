@@ -1,0 +1,158 @@
+//
+//  RunBoardModels.swift
+//  AIAgentUI
+//
+//  Pure models behind the Run board and live steering (power features Session 1):
+//  board columns and state chips, which run the composer steers, and how its keys map
+//  to steering. Views (the minimal board here, Session 4's workspace) build on these.
+//
+
+import Foundation
+import Observation
+
+// MARK: - Board columns and chips
+
+enum RunBoardColumn: String, CaseIterable, Hashable, Sendable {
+    case queued, working, needsYou, done
+
+    var title: String {
+        switch self {
+        case .queued: "Queued"
+        case .working: "Working"
+        case .needsYou: "Needs You"
+        case .done: "Done"
+        }
+    }
+}
+
+struct RunChip: Equatable, Sendable {
+    let title: String
+    let icon: IconKey
+    let tone: TimelineTone
+}
+
+enum RunListModel {
+    static func column(for state: RunState) -> RunBoardColumn {
+        switch state {
+        case .queued: .queued
+        case .working, .paused: .working
+        case .needsYou: .needsYou
+        case .done, .failed, .stopped: .done
+        }
+    }
+
+    /// Live columns in start order; Done newest-ended first.
+    static func columns(_ runs: [RunSnapshot]) -> [RunBoardColumn: [RunSnapshot]] {
+        var columns: [RunBoardColumn: [RunSnapshot]] = [:]
+        for run in runs.sorted(by: startOrder) {
+            columns[column(for: run.state), default: []].append(run)
+        }
+        columns[.done]?.sort { ($0.endedMs ?? 0, $0.id) > ($1.endedMs ?? 0, $1.id) }
+        return columns
+    }
+
+    /// The live runs (not ended) in start order: what ⌘1–9 number on the minimal board.
+    static func liveOrder(_ runs: [RunSnapshot]) -> [RunID] {
+        runs.filter { !$0.state.isTerminal }.sorted(by: startOrder).map(\.id)
+    }
+
+    static func chip(for state: RunState) -> RunChip {
+        switch state {
+        case .queued: RunChip(title: "Queued", icon: .clock, tone: .idle)
+        case .working: RunChip(title: "Working", icon: .play, tone: .thinking)
+        case .needsYou: RunChip(title: "Needs You", icon: .hand, tone: .waiting)
+        case .paused: RunChip(title: "Paused", icon: .pause, tone: .idle)
+        case .done: RunChip(title: "Done", icon: .checkCircle, tone: .ok)
+        case .failed: RunChip(title: "Failed", icon: .fail, tone: .error)
+        case .stopped: RunChip(title: "Stopped", icon: .stop, tone: .idle)
+        }
+    }
+
+    private static func startOrder(_ lhs: RunSnapshot, _ rhs: RunSnapshot) -> Bool {
+        (lhs.startedMs, lhs.id) < (rhs.startedMs, rhs.id)
+    }
+}
+
+// MARK: - Steer target
+
+/// Which run the composer is talking to. Keyed by run id, so it survives the board
+/// reordering; numbering (⌘1–9) is the caller's, passed in as a lookup.
+@MainActor
+@Observable
+final class SteerTargetModel {
+    private(set) var target: RunID?
+
+    init() {}
+
+    func select(_ id: RunID) { target = id }
+
+    func clear() { target = nil }
+
+    /// ⌘1–9: the run the caller numbers `number`. False if there is none.
+    @discardableResult
+    func select(number: Int, lookup: (Int) -> RunID?) -> Bool {
+        guard (1...9).contains(number), let id = lookup(number) else { return false }
+        target = id
+        return true
+    }
+
+    /// Let go of a target that ended or went away; keep it across any reordering.
+    func reconcile(liveIDs: [RunID]) {
+        if let target, !liveIDs.contains(target) { self.target = nil }
+    }
+}
+
+// MARK: - Steering composer
+
+enum SteerKey: Sendable { case returnKey, period, escape }
+
+struct SteerModifiers: OptionSet, Sendable {
+    let rawValue: Int
+    static let command = SteerModifiers(rawValue: 1 << 0)
+    static let option = SteerModifiers(rawValue: 1 << 1)
+    static let shift = SteerModifiers(rawValue: 1 << 2)
+}
+
+enum SteerKeyAction: Equatable, Sendable {
+    case steer(SteerHow)
+    case release
+    case none
+}
+
+enum SteeringComposerModel {
+    static let maxNoteCharacters = 4_000
+    static let targetTitleCharacters = 40
+    /// What ⌘. sends when the field is empty: the step stops and the agent waits for a note.
+    static let defaultInterruptNote =
+        "I stopped that step. Tell me briefly where you are, then wait for my next note."
+
+    /// Return = steer at the next step · ⌥Return = queue for the turn's end · ⌘. = interrupt
+    /// now · ⇧Return = new line · Esc = let go of the target.
+    static func action(for key: SteerKey, modifiers: SteerModifiers) -> SteerKeyAction {
+        switch key {
+        case .returnKey:
+            if modifiers.contains(.shift) { return .none }
+            return .steer(modifiers.contains(.option) ? .queue : .nextStep)
+        case .period:
+            return modifiers.contains(.command) ? .steer(.interrupt) : .none
+        case .escape:
+            return .release
+        }
+    }
+
+    static func placeholder(targetTask: String?) -> String {
+        guard let task = targetTask?.trimmingCharacters(in: .whitespacesAndNewlines), !task.isEmpty else {
+            return "Pick an agent to steer"
+        }
+        let title = task.count > targetTitleCharacters
+            ? String(task.prefix(targetTitleCharacters - 1)) + "\u{2026}" : task
+        return "Steer \u{201C}\(title)\u{201D}"
+    }
+
+    /// The note to send, or nil when there is nothing valid to send.
+    static func note(from text: String, how: SteerHow) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return how == .interrupt ? defaultInterruptNote : nil }
+        return trimmed.count <= maxNoteCharacters ? trimmed : nil
+    }
+}

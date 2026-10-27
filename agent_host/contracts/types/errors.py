@@ -214,3 +214,18 @@ class SystemPromptLoadError(RuntimeError):
 class AuditLogError(Exception):
     """Raised when audit logging fails."""
     pass
+
+
+# ---------------------------------------------------------------------------
+# Daily spend cap (Session 3)
+# ---------------------------------------------------------------------------
+
+
+class SpendLimitReachedError(RuntimeError):
+    """Today's model spend reached the owner's daily limit; no model call may start."""
+
+    def __init__(self, spent_usd: float, limit_usd: float) -> None:
+        super().__init__(f"Today's spend limit (${limit_usd:.2f}) is reached. "
+                         "Raise it to continue.")
+        self.spent_usd = spent_usd
+        self.limit_usd = limit_usd

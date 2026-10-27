@@ -37,6 +37,7 @@ from agent_host.contracts.types.computer_shell import ComputerShellContext
 from agent_host.contracts.types.ipc_errors import reason_error
 from agent_host.contracts.types.runs import is_run_id
 from agent_host.contracts.ports.computer_checkpoints import ComputerCheckpoints
+from agent_host.contracts.ports.spend import SpendGatePort
 from agent_host.contracts.ports.owner_auth import (
     OwnerAuthClaim,
     OwnerAuthVerifier,
@@ -155,8 +156,11 @@ class InfrastructureHandlers:
         # Owner-approval answers (T0), shared by reference with IPCApprovalPort.
         approval_responses: dict[str, tuple[str, bool]] | None = None,
         owner_auth: OwnerAuthVerifier | None = None,
+        # Session 3: the daily spend cap (None: no cap).
+        spend_gate: SpendGatePort | None = None,
         # The background preload task — set after construction
     ):
+        self._spend_gate = spend_gate
         self._approval_responses = approval_responses
         self._owner_auth = owner_auth
         self._runtime = runtime
@@ -275,6 +279,18 @@ class InfrastructureHandlers:
             # Agent runs (core/runs) are admitted by the RunManager's governor: they count
             # toward the global cap but never against the owner's own chat prompts.
             run_admitted = getattr(client, "run_admitted", False) is True
+            # Session 3's daily cap refuses the owner's new chat prompts here; a run instead
+            # waits on the owner through the run manager's spend gate ("Daily limit reached").
+            spend = (self._spend_gate.check()
+                     if self._spend_gate is not None and not run_admitted else None)
+            if spend is not None and not spend.allowed:
+                limit = spend.status.limit_usd or 0.0
+                await client.send(reason_error(
+                    request_id, "spend_limit_reached",
+                    f"Today's spend limit (${limit:.2f}) is reached. Raise it to continue.",
+                    extra={"spent_usd": round(spend.status.spent_usd, 6),
+                           "limit_usd": round(limit, 6)}).to_bytes())
+                return
             admission_key = f"{client.address}#runs" if run_admitted else client.address
             count = self._prompt_admissions.get(admission_key, 0)
             if ((not run_admitted and count >= self.MAX_CLIENT_PROMPTS)
@@ -1143,6 +1159,13 @@ class InfrastructureHandlers:
             await self._computer_reply_error(request, client, str(exc))
             return
         await client.send(ResultMessage.create(request.id, status).to_bytes())
+
+    def steer_live_computer(self, text: str) -> bool:
+        """An agent run's typed note to the live computer-use session (run.steer)."""
+        if self._computer_live is None:
+            return False
+        self._computer_live.controls.steer("type", text=text)
+        return True
 
     async def handle_computer_steer(self, request, client) -> None:
         """``computer.steer{kind, text?, point?, element_id?, ask_id?}`` → the session.

@@ -1,0 +1,146 @@
+//
+//  MissionClient.swift
+//  AIAgentUI
+//
+//  The Session 3 requests (docs/mission-protocol.md §2): `mission.*`, `spend.*`, `layout.*`,
+//  `run.compare`, `run.report` and `bestof.*`. Replies carry a JSON string in
+//  `result.content`; `IPCClient` conforms to `MissionTransport` below.
+//
+//  Raising or clearing the daily limit loosens the cap: the client runs owner authentication
+//  (Touch ID, injected as `ownerAuth`) first and only then sends `owner_authenticated: true`.
+//  Lowering it, or setting the first limit, needs no authentication.
+//
+
+import Foundation
+
+@MainActor
+protocol MissionTransport: AnyObject {
+    func sendMissionRPC(method: String, params: [String: AnyCodable]) async throws -> String
+}
+
+enum MissionClientError: Error, Equatable {
+    case malformedReply(method: String)
+}
+
+private struct GroupsReply: Decodable { let groups: [BestOfGroup] }
+private struct ComparisonsReply: Decodable { let comparisons: [RunComparison] }
+
+@MainActor
+final class MissionClient {
+    private let transport: MissionTransport
+    private let ownerAuth: @MainActor () async throws -> Void
+
+    init(transport: MissionTransport, ownerAuth: @escaping @MainActor () async throws -> Void) {
+        self.transport = transport
+        self.ownerAuth = ownerAuth
+    }
+
+    private func call<Reply: Decodable>(_ method: String, _ params: [String: Any] = [:],
+                                        as type: Reply.Type) async throws -> Reply {
+        let content = try await transport.sendMissionRPC(method: method,
+                                                         params: params.mapValues(AnyCodable.init))
+        guard let reply = try? JSONDecoder().decode(Reply.self, from: Data(content.utf8)) else {
+            throw MissionClientError.malformedReply(method: method)
+        }
+        return reply
+    }
+
+    // MARK: Mission control and spend
+
+    func snapshot(endedLimit: Int = 50, cursor: String? = nil) async throws -> MissionSnapshot {
+        var params: [String: Any] = ["ended_limit": endedLimit]
+        if let cursor { params["ended_cursor"] = cursor }
+        return try await call("mission.snapshot", params, as: MissionSnapshot.self)
+    }
+
+    func spendStatus() async throws -> SpendStatus {
+        try await call("spend.status", as: SpendStatus.self)
+    }
+
+    /// Raising the limit or turning it off (nil) loosens the cap.
+    static func isLoosening(_ new: Double?, current: Double?) -> Bool {
+        guard let current else { return false }
+        guard let new else { return true }
+        return new > current
+    }
+
+    func setSpendLimit(_ usd: Double?, current: SpendStatus) async throws -> SpendStatus {
+        var params: [String: Any] = ["limit_usd": usd.map { $0 as Any } ?? NSNull()]
+        if Self.isLoosening(usd, current: current.limitUSD) {
+            try await ownerAuth()
+            params["owner_authenticated"] = true
+        }
+        return try await call("spend.set_limit", params, as: SpendStatus.self)
+    }
+
+    // MARK: Layouts
+
+    func layout(_ run: RunID) async throws -> RunLayout {
+        try await call("layout.get", ["run_id": run], as: RunLayout.self)
+    }
+
+    func pin(_ run: RunID) async throws -> RunLayout {
+        try await call("layout.pin", ["run_id": run], as: RunLayout.self)
+    }
+
+    func unpin(_ run: RunID) async throws -> RunLayout {
+        try await call("layout.unpin", ["run_id": run], as: RunLayout.self)
+    }
+
+    func undo(_ run: RunID) async throws -> RunLayout {
+        try await call("layout.undo", ["run_id": run], as: RunLayout.self)
+    }
+
+    func setLayout(_ run: RunID, intent: LayoutIntent) async throws -> RunLayout {
+        try await call("layout.set", ["run_id": run, "intent": intent.rawValue], as: RunLayout.self)
+    }
+
+    // MARK: Reports and comparison
+
+    func compare(_ a: RunID, _ b: RunID) async throws -> RunComparison {
+        try await call("run.compare", ["a": a, "b": b], as: RunComparison.self)
+    }
+
+    func report(_ run: RunID) async throws -> RunReportDocument {
+        try await call("run.report", ["run_id": run, "format": "markdown"],
+                       as: RunReportDocument.self)
+    }
+
+    // MARK: Best-of-N
+
+    func bestOfStart(task: String, n: Int, workspaceID: String = "general",
+                     mode: AgentMode = .direct, model: String? = nil,
+                     approaches: [Approach]? = nil, models: [String?]? = nil,
+                     deepThink: Bool = false) async throws -> BestOfGroup {
+        var params: [String: Any] = ["task": task, "n": n, "workspace_id": workspaceID,
+                                     "mode": mode.rawValue, "deep_think": deepThink]
+        if let model { params["model"] = model }
+        if let approaches { params["approaches"] = approaches.map(\.rawValue) }
+        if let models { params["models"] = models.map { $0.map { $0 as Any } ?? NSNull() } }
+        return try await call("bestof.start", params, as: BestOfGroup.self)
+    }
+
+    func bestOf(_ group: String) async throws -> BestOfGroup {
+        try await call("bestof.get", ["group_id": group], as: BestOfGroup.self)
+    }
+
+    func bestOfList() async throws -> [BestOfGroup] {
+        try await call("bestof.list", as: GroupsReply.self).groups
+    }
+
+    func bestOfChoose(_ group: String, run: RunID) async throws -> BestOfGroup {
+        try await call("bestof.choose", ["group_id": group, "run_id": run], as: BestOfGroup.self)
+    }
+
+    func bestOfCancel(_ group: String) async throws -> BestOfGroup {
+        try await call("bestof.cancel", ["group_id": group], as: BestOfGroup.self)
+    }
+
+    func bestOfCompare(_ group: String) async throws -> [RunComparison] {
+        try await call("bestof.compare", ["group_id": group], as: ComparisonsReply.self).comparisons
+    }
+}
+
+#if os(macOS)
+extension IPCClient: MissionTransport {}
+#endif

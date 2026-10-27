@@ -140,6 +140,11 @@ class RunHarness:
             _FakeServer.latest.release()
         assert await asyncio.wait_for(self._run, timeout=10) == main_module.EXIT_SUCCESS
 
+    @property
+    def run_manager(self) -> Any:
+        """The composition root's RunManager (behind the orchestrator's run-hooks lookup)."""
+        return self.orchestrator._run_hooks.__self__
+
     # -- driving ---------------------------------------------------------------------
 
     async def session(self) -> str:
