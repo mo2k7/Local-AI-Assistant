@@ -273,6 +273,25 @@ struct ProjectFoldersTests {
         #expect(h.prompts == 2)                                          // the grant, then the loosening
     }
 
+    // An id the backend has no entry for starts from General's mode (Session 5 slice B), so binding
+    // a new project at Edit while General is Read Only loosens: the grant's approval can't cover it.
+    @Test func aNewWorkspaceWhileGeneralIsReadOnlyStillAsksToLoosen() async {
+        let h = await Harness.make()
+        h.backend.modes[AgentWorkspace.general] = "read_only"
+        try? await h.env.access?.refresh()
+        let added = await h.env.addWorkspace(folder: "/Users/me/thesis")
+        #expect(added?.id == "thesis")
+        #expect(h.prompts == 2)                                          // the grant, then Edit above Read Only
+    }
+
+    @Test func aNewWorkspaceWhileGeneralIsFullAsksOnce() async {
+        let h = await Harness.make()
+        h.backend.modes[AgentWorkspace.general] = "full"
+        try? await h.env.access?.refresh()
+        _ = await h.env.addWorkspace(folder: "/Users/me/thesis")
+        #expect(h.prompts == 1)                                          // unbound runs under Edit, never Full
+    }
+
     @Test func aRefusedBindingAddsNoWorkspaceAndSaysWhy() async {
         let h = await Harness.make()
         h.backend.refuse = ("locked", "folder_in_use", "ledger-app")

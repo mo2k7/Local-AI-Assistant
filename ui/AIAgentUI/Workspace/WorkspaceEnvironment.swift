@@ -807,8 +807,12 @@ final class WorkspaceEnvironment {
         // The backend binds the granted folder, so the new workspace's mode holds for its runs.
         if let access {
             // The grant's Touch ID covers binding exactly this folder to this new project, never a
-            // loosening (an id the backend already holds tighter still asks).
-            if !AccessModesModel.isLoosening(access.entry(workspace.id).mode, .edit) {
+            // loosening. The baseline is the id's own entry, else General's mode capped at Edit
+            // (what an unregistered workspace runs under, Session 5 slice B), so an id held tighter
+            // or a Read Only General still asks.
+            let general = access.entry(AgentWorkspace.general).mode
+            let baseline = access.modes[workspace.id]?.mode ?? (general == .full ? .edit : general)
+            if !AccessModesModel.isLoosening(baseline, .edit) {
                 folderApproval?.arm(path: path, project: workspace.id)
                 folderApproval?.begin(path: path, project: workspace.id)
             }
