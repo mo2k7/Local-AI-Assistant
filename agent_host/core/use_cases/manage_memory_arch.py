@@ -27,8 +27,10 @@ class MemoryArchUseCases:
                  fresh_window: Callable[[str], bool] | None = None,
                  knowledge: Any = None,
                  session_title: Callable[[str], str] | None = None,
-                 projects: Callable[[], list[tuple[str, str]]] | None = None) -> None:
+                 projects: Callable[[], list[tuple[str, str]]] | None = None,
+                 usage_journal: Any = None) -> None:
         self._manifests = manifests
+        self._usage_journal = usage_journal
         self._knowledge, self._session_title = knowledge, session_title
         self._projects = projects
         self._flags, self._on_flag = flags, on_flag
@@ -49,6 +51,8 @@ class MemoryArchUseCases:
                           "knowledge.correct": self._knowledge_correct,
                           "knowledge.make_preference": self._knowledge_make_preference,
                           "knowledge.remember": self._knowledge_remember})
+        if self._usage_journal is not None:
+            table["arch.run_usage"] = self._run_usage
         return {name: self._wrap(method) for name, method in table.items()}
 
     async def _context_compact(self, params: Mapping[str, Any]) -> dict[str, Any]:
@@ -78,6 +82,21 @@ class MemoryArchUseCases:
                     "note": "From your next message, this chat starts a fresh context. Earlier "
                             "messages stay in the chat and are still found when they matter."}
         raise ValueError("give request_id or run_id (a running task) or session_id (a chat)")
+
+    async def _run_usage(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        """A run's usage for its inspector (spec §21.2), from the per-call journal."""
+        import asyncio
+
+        from agent_host.contracts.types.runs import is_run_id
+        from agent_host.core.accounting.usage_journal import run_usage_wire
+
+        run_id = params.get("run_id")
+        if not is_run_id(run_id):
+            raise ValueError("run_id must be a run id (run- and 32 hex digits)")
+        await self._usage_journal.flush()          # the last second's calls too
+        entries = await asyncio.to_thread(self._usage_journal.entries, run_id=run_id,
+                                          limit=100_000)
+        return run_usage_wire(str(run_id), entries)
 
     # -- the memory inspector (M10, spec §20.2 / §21.1) ---------------------------------------
 

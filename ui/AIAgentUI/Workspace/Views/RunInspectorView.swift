@@ -79,6 +79,9 @@ struct RunInspectorView: View {
             pins(snapshot)
             RunApprovalsSection(entry: entry, responder: actions.approvalResponder, onConfirm: actions.onConfirm)
             RunLandingsSection(runID: entry.id)
+            // Session 7 (§21.2): measured vs estimated, and calls that may have been charged.
+            RunUsageSection(runID: entry.id,
+                            refreshKey: "\(snapshot.state)|\(Int(snapshot.costUSD * 10_000))")
             panelGrid(info, isLive: RunPresentation.isLive(snapshot.state))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

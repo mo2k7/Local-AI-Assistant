@@ -36,6 +36,7 @@ GOLDEN_METHODS = [
     'knowledge.correct',
     'knowledge.make_preference',
     'knowledge.remember',
+    'arch.run_usage',
     'prompt',
     'cancel',
     'ipc.ack',

@@ -226,5 +226,29 @@ def summarize(entries: list[UsageEntry]) -> JournalSummary:
                           unknown_calls=unknown, possibly_charged_calls=possible)
 
 
+def run_usage_wire(run_id: str, entries: list[UsageEntry]) -> dict[str, Any]:
+    """A run's usage for its inspector (spec §21.2): counts, model names and amounts only.
+    Measured (the provider's own report) and estimated stay apart; a call whose cost isn't
+    known is counted as unpriced, never as $0, and one that may have been charged says so."""
+    summary = summarize(entries)
+    models: dict[str, list[Any]] = {}
+    unpriced = 0
+    for entry in entries:
+        slot = models.setdefault(entry.model[:64], [0, ZERO])
+        slot[0] += 1
+        if entry.status in (UsageStatus.ACTUAL, UsageStatus.ESTIMATE):
+            slot[1] += entry.cost.total
+        else:
+            unpriced += 1
+    ranked = sorted(models.items(), key=lambda item: (-item[1][1], -item[1][0], item[0]))
+    return {"run_id": run_id, "calls": summary.calls,
+            "measured_usd": format(summary.actual_usd, "f"),
+            "estimated_usd": format(summary.estimate_usd, "f"),
+            "possibly_charged_calls": summary.possibly_charged_calls,
+            "unpriced_calls": unpriced,
+            "models": [{"model": name, "calls": calls, "usd": format(usd, "f")}
+                       for name, (calls, usd) in ranked[:8]]}
+
+
 def _text(value: object) -> str | None:
     return value[:200] if isinstance(value, str) and value else None

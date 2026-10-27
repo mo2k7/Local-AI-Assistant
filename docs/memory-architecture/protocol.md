@@ -132,3 +132,32 @@ What reaches the model, in memory-on chats only:
   (retrieval, 1,000-token budget).
 
 Section-marker shapes inside that text are escaped anywhere in the line.
+
+## 5. `arch.run_usage`: a run's usage in its inspector (spec §21.2)
+
+UI-only, answered only for the Mac app's own connection (`owner_auth_required` otherwise).
+Offered only when the per-call usage journal is running.
+
+Request: `{"run_id": "run-<32 hex>"}` (a run id, not a prompt id; every start of the run's
+prompt, `<run id>.<n>`, counts toward it). Anything else is `invalid_params`.
+
+The backend writes the journal's pending entries first, so the reply includes the last
+second's calls. Reply (counts, model names and amounts only; amounts are exact decimal
+strings in US dollars, never floats):
+
+```json
+{"run_id": "run-…", "calls": 14,
+ "measured_usd": "0.0412", "estimated_usd": "0.0031",
+ "possibly_charged_calls": 1, "unpriced_calls": 1,
+ "models": [{"model": "gemini-3.6-flash", "calls": 12, "usd": "0.0398"}]}
+```
+
+- `measured_usd`: calls the provider reported usage for, priced by the one catalog.
+- `estimated_usd`: calls priced from an estimate (for example input counted from the request).
+- `unpriced_calls`: calls whose cost isn't known; they are not in either amount, never $0.
+- `possibly_charged_calls`: calls that ended without a usage report (failed, cancelled, lost)
+  and may still have been billed.
+- `models`: at most 8, the most expensive first.
+
+A run with no calls yet answers zeros. The app shows the section only once a reply arrives, so
+an older backend without the method simply has no Usage section (the cost chip still shows).
