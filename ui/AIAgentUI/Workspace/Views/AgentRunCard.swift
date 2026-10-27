@@ -98,9 +98,7 @@ struct AgentRunCard: View {
                     Button(action: onSteer) { Label("Steer", systemImage: "steeringwheel") }
                         .buttonStyle(WorkspaceButtonStyle())
                         .help("Make this agent the steer target")
-                    Button(action: onStop) { Label("Stop", systemImage: "stop.fill") }
-                        .buttonStyle(WorkspaceButtonStyle(kind: .danger))
-                        .help("Stop this agent")
+                    StopConfirmButton(task: facts.title, onStop: onStop)
                 }
             }
             if let chip = RunPresentation.steerChip(entry.latestSteer) {

@@ -86,9 +86,7 @@ struct RunInspectorView: View {
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if RunPresentation.isLive(snapshot.state) {
-                    Button(action: actions.onStop) { Label("Stop", systemImage: "stop.fill") }
-                        .buttonStyle(WorkspaceButtonStyle(kind: .danger, fill: false))
-                        .help("Stop this agent")
+                    StopConfirmButton(task: snapshot.spec.task, fill: false, onStop: actions.onStop)
                 }
                 if actions.canExport || !actions.compareCandidates.isEmpty {
                     Menu {

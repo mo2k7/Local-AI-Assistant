@@ -176,8 +176,7 @@ private struct MissionRowView: View {
                 HStack(spacing: 6) {
                     Button(action: onSelect) { Label("Steer", systemImage: "steeringwheel") }
                         .buttonStyle(WorkspaceButtonStyle(fill: false))
-                    Button(action: onStop) { Label("Stop", systemImage: "stop.fill") }
-                        .buttonStyle(WorkspaceButtonStyle(kind: .danger, fill: false))
+                    StopConfirmButton(task: facts.title, fill: false, onStop: onStop)
                 }
             } else {
                 Text(verbatim: facts.stateTitle).font(Theme.Fonts.caption).foregroundStyle(Theme.fg3).frame(width: 128, alignment: .trailing)
