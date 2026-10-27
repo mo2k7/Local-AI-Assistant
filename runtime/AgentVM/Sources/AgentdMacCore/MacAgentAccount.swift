@@ -66,39 +66,9 @@ public struct MacAgentAccount: Sendable, Equatable {
 
 /// The secret the hidden Mac's agent shares with the app (one-time setup writes both copies).
 public enum MacAgentSecret {
-    public enum LoadError: Error, CustomStringConvertible {
-        case unreadable(String), notPrivate(String), malformed
-
-        public var description: String {
-            switch self {
-            case .unreadable(let why): return "the secret can't be read: \(why)"
-            case .notPrivate(let why): return "the secret file isn't private: \(why)"
-            case .malformed: return "the secret file must hold exactly one 32-byte secret in hex"
-            }
-        }
-    }
-
     /// Reads `path` (a regular file, never through a link, owned by `owner`, readable by
     /// nobody else) holding the secret as hex.
     public static func load(path: String, owner: uid_t) throws -> Data {
-        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else { throw LoadError.unreadable(String(cString: strerror(errno))) }
-        defer { close(fd) }
-        var info = stat()
-        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
-            throw LoadError.unreadable("not a regular file")
-        }
-        guard info.st_uid == owner else { throw LoadError.notPrivate("owned by uid \(info.st_uid)") }
-        guard info.st_mode & 0o077 == 0 else {
-            throw LoadError.notPrivate(String(format: "mode %o", info.st_mode & 0o777))
-        }
-        var bytes = [UInt8](repeating: 0, count: 256)
-        let count = bytes.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
-        guard count > 0, count < bytes.count else { throw LoadError.malformed }
-        let text = String(decoding: bytes[0..<count], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let secret = AgentdProtocol.data(hex: text), secret.count == AgentdProtocol.secretBytes else {
-            throw LoadError.malformed
-        }
-        return secret
+        try SecretFile.load(path: path, owner: owner)
     }
 }

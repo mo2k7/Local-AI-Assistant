@@ -7,8 +7,9 @@ import Virtualization
 /// A machine lives in one folder: its disk, auxiliary storage, and the hardware model and
 /// machine identifier it was installed with (a macOS VM must keep these to boot again).
 /// `install` makes one from a restore image (IPSW); `start` boots it headless, with folders
-/// shared through VirtioFS (`VZVirtioFileSystemDeviceConfiguration.macOSGuestAutomountTag`:
-/// they appear under /Volumes/My Shared Files) and a vsock device for the guest agent.
+/// shared read-only through VirtioFS (`VZVirtioFileSystemDeviceConfiguration.macOSGuestAutomountTag`:
+/// they appear under /Volumes/My Shared Files) and a vsock device for the guest agent
+/// (`agentd-mac`, one port per lane from 10100), which the one-time setup installs.
 public final class MacMachine: @unchecked Sendable {
     public struct Folder: Sendable {
         public let url: URL
@@ -18,13 +19,26 @@ public final class MacMachine: @unchecked Sendable {
         public var machineIdentifier: URL { url.appendingPathComponent("machine-identifier.bin") }
         /// Written last: a machine without it never finished installing.
         public var installedMarker: URL { url.appendingPathComponent("installed") }
+        /// The app's copy of the guest agent's secret (0600; setup installs the other copy).
+        public var agentSecret: URL { url.appendingPathComponent("agent-secret") }
+        /// Written once the guest agent first proved it holds the secret: setup is done.
+        public var agentReadyMarker: URL { url.appendingPathComponent("agent-ready") }
+        /// What the one-time setup shares with the guest (removed once the agent answers).
+        public var setupKit: URL { url.appendingPathComponent("setup-kit", isDirectory: true) }
 
         public init(_ url: URL) { self.url = url }
 
         public var isInstalled: Bool { FileManager.default.fileExists(atPath: installedMarker.path) }
+        public var isAgentReady: Bool { FileManager.default.fileExists(atPath: agentReadyMarker.path) }
+
+        /// Where the app keeps the hidden Mac.
+        public static var standard: Folder {
+            Folder(FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support/AIAgent/macvm/base", isDirectory: true))
+        }
     }
 
-    public struct Share: Sendable {
+    public struct Share: Sendable, Equatable {
         public let name: String
         public let hostURL: URL
         public let readOnly: Bool
@@ -49,23 +63,37 @@ public final class MacMachine: @unchecked Sendable {
         }
     }
 
-    /// The vsock port the guest agent (AgentdMac) listens on.
+    /// The vsock port of the guest agent's lane 0 (lane n listens on agentPort + n).
     public static let agentPort: UInt32 = 10_100
+    /// Lanes the guest agent serves (process groups as the guest user).
+    public static let lanes = 2
     /// At most two macOS VMs may run at once (Apple's licence).
     public static let maxRunning = 2
+    /// Where the guest sees the shared folders (the automount tag's mount point).
+    public static let guestSharesRoot = "/Volumes/My Shared Files"
 
     public let folder: Folder
     public let cpuCount: Int
     public let memoryBytes: UInt64
-    public let shares: [Share]
-    private let queue = DispatchQueue(label: "agentvm.mac")
+    private let queue: DispatchQueue
     private var vm: VZVirtualMachine?
+    private let lock = NSLock()
+    private var currentShares: [Share]
+    private var openLanes: [Int: VsockLane] = [:]
 
-    public init(folder: Folder, cpuCount: Int = 4, memoryBytes: UInt64 = 8 << 30, shares: [Share] = []) {
+    /// `queue`: the VM's queue; a VM shown in a `VZVirtualMachineView` must use `.main`.
+    public init(folder: Folder, cpuCount: Int = 4, memoryBytes: UInt64 = 8 << 30, shares: [Share] = [],
+                queue: DispatchQueue? = nil) {
         self.folder = folder
         self.cpuCount = cpuCount
         self.memoryBytes = memoryBytes
-        self.shares = shares
+        currentShares = shares
+        self.queue = queue ?? DispatchQueue(label: "agentvm.mac")
+    }
+
+    public var shares: [Share] {
+        lock.lock(); defer { lock.unlock() }
+        return currentShares
     }
 
     // MARK: Install
@@ -157,17 +185,56 @@ public final class MacMachine: @unchecked Sendable {
         config.memoryBalloonDevices = [VZVirtioTraditionalMemoryBalloonDeviceConfiguration()]
         config.keyboards = [VZUSBKeyboardConfiguration()]
         config.pointingDevices = [VZUSBScreenCoordinatePointingDeviceConfiguration()]
-        if !shares.isEmpty {
-            var directories: [String: VZSharedDirectory] = [:]
-            for share in shares {
-                directories[share.name] = VZSharedDirectory(url: share.hostURL, readOnly: share.readOnly)
-            }
-            let fs = VZVirtioFileSystemDeviceConfiguration(tag: VZVirtioFileSystemDeviceConfiguration.macOSGuestAutomountTag)
-            fs.share = VZMultipleDirectoryShare(directories: directories)
-            config.directorySharingDevices = [fs]
-        }
+        // Always present, so the folders can change while the machine runs (`setShares`).
+        let fs = VZVirtioFileSystemDeviceConfiguration(tag: VZVirtioFileSystemDeviceConfiguration.macOSGuestAutomountTag)
+        fs.share = Self.directoryShare(shares)
+        config.directorySharingDevices = [fs]
         try config.validate()
         return config
+    }
+
+    private static func directoryShare(_ shares: [Share]) -> VZMultipleDirectoryShare {
+        var directories: [String: VZSharedDirectory] = [:]
+        for share in shares {
+            directories[share.name] = VZSharedDirectory(url: share.hostURL, readOnly: share.readOnly)
+        }
+        return VZMultipleDirectoryShare(directories: directories)
+    }
+
+    /// The owner's granted folders as read-only shares, one name each (the folder's name,
+    /// made safe and unique: "site", "site-2").
+    public static func readOnlyShares(forRoots roots: [String]) -> [Share] {
+        var used: Set<String> = []
+        return roots.map { root in
+            let base = URL(fileURLWithPath: root).lastPathComponent
+            var safe = String(base.unicodeScalars.map { scalar -> Character in
+                CharacterSet.alphanumerics.contains(scalar) || "._-".unicodeScalars.contains(scalar)
+                    ? Character(scalar) : "-"
+            })
+            if safe.isEmpty || safe.hasPrefix(".") { safe = "folder" + safe }
+            var name = String(safe.prefix(64))
+            var n = 2
+            while used.contains(name.lowercased()) {
+                name = "\(safe.prefix(60))-\(n)"
+                n += 1
+            }
+            used.insert(name.lowercased())
+            return Share(name: name, hostURL: URL(fileURLWithPath: root), readOnly: true)
+        }
+    }
+
+    /// Where a host path appears in the guest: inside a share, under /Volumes/My Shared
+    /// Files/<name>; nil when no share holds it.
+    public static func guestPath(forHostPath path: String, shares: [Share]) -> String? {
+        let target = URL(fileURLWithPath: path).standardizedFileURL.path
+        for share in shares {
+            let root = share.hostURL.standardizedFileURL.path
+            if target == root { return "\(guestSharesRoot)/\(share.name)" }
+            if target.hasPrefix(root.hasSuffix("/") ? root : root + "/") {
+                return "\(guestSharesRoot)/\(share.name)/" + target.dropFirst(root.count).drop(while: { $0 == "/" })
+            }
+        }
+        return nil
     }
 
     // MARK: Run
@@ -185,19 +252,105 @@ public final class MacMachine: @unchecked Sendable {
     }
 
     public var state: VZVirtualMachine.State? {
-        queue.sync { vm?.state }
+        if queue === DispatchQueue.main, Thread.isMainThread { return vm?.state }
+        return queue.sync { vm?.state }
     }
 
-    /// A stream to the guest agent (fails until AgentdMac is installed and listening).
+    /// The running machine, for a `VZVirtualMachineView` (only on a machine made with `.main`).
+    @MainActor
+    public var virtualMachine: VZVirtualMachine? { queue === DispatchQueue.main ? vm : nil }
+
+    /// Replaces the shared folders while the machine runs (and for its next start).
+    public func setShares(_ shares: [Share]) async {
+        lock.lock()
+        currentShares = shares
+        lock.unlock()
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            queue.async { [self] in
+                if let device = vm?.directorySharingDevices.first as? VZVirtioFileSystemDevice {
+                    device.share = Self.directoryShare(shares)
+                }
+                cont.resume()
+            }
+        }
+    }
+
+    /// A stream to the guest agent's lane 0 (fails until `agentd-mac` is installed and listening).
     public func connectAgent() async throws -> VZVirtioSocketConnection {
+        try await connect(port: Self.agentPort)
+    }
+
+    private func connect(port: UInt32) async throws -> VZVirtioSocketConnection {
         try await withCheckedThrowingContinuation { cont in
             queue.async { [self] in
                 guard let device = vm?.socketDevices.first as? VZVirtioSocketDevice else {
                     return cont.resume(throwing: MacVMError.failed("not running"))
                 }
-                device.connect(toPort: Self.agentPort) { cont.resume(with: $0) }
+                device.connect(toPort: port) { cont.resume(with: $0) }
             }
         }
+    }
+
+    /// Connects and authenticates every lane, retrying while the guest boots (the agent
+    /// starts with it). An agent that answers but fails the handshake is never retried.
+    public func connectLanes(secret: Data, timeout: Double) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        for index in 0..<Self.lanes {
+            lock.lock()
+            let existing = openLanes[index]
+            lock.unlock()
+            if let existing, !existing.isClosed { continue }
+            let lane = try await openLane(index, secret: secret, deadline: deadline)
+            lock.lock()
+            openLanes[index] = lane
+            lock.unlock()
+        }
+    }
+
+    private func openLane(_ index: Int, secret: Data, deadline: Date) async throws -> VsockLane {
+        var lastError: Error = MacVMError.failed("the guest agent never listened")
+        while Date() < deadline {
+            do {
+                let connection = try await connect(port: Self.agentPort + UInt32(index))
+                let lane = VsockLane(index: index, connection: connection)
+                try await Task.detached {
+                    try lane.authenticate(secret: secret, timeout: max(1, deadline.timeIntervalSinceNow))
+                }.value
+                lane.startReading()
+                return lane
+            } catch let error as AgentVMError {
+                throw error  // reached an agent but it refused us: never retry blindly
+            } catch {
+                lastError = error  // not listening yet
+                try await Task.sleep(nanoseconds: 500_000_000)
+            }
+        }
+        throw MacVMError.failed("lane \(index): \(lastError)")
+    }
+
+    /// Runs `command` (`/bin/sh -c` as the guest user) on `lane`.
+    public func run(_ command: String, lane: Int, cwd: String, env: [String: String] = [:], timeout: Double,
+                    runId: String = UUID().uuidString.lowercased(),
+                    onOutput: (@Sendable (LaneStream, Data) -> Void)? = nil) async throws -> CommandResult {
+        lock.lock()
+        let target = openLanes[lane]
+        lock.unlock()
+        guard let target, !target.isClosed else { throw AgentVMError.laneClosed(lane: lane) }
+        return try await target.run(command, cwd: cwd, env: env, user: .lane, timeout: timeout, tickets: [],
+                                    runId: runId, onOutput: onOutput)
+    }
+
+    public func signal(lane: Int, _ sig: LaneSignal) {
+        lock.lock()
+        let target = openLanes[lane]
+        lock.unlock()
+        target?.signal(sig)
+    }
+
+    /// The lanes free to take a command now.
+    public var idleLanes: [Int] {
+        lock.lock(); defer { lock.unlock() }
+        return openLanes.filter { !$0.value.isClosed && !$0.value.isBusy }.map(\.key).sorted()
     }
 
     /// Suspends to `file` (resumed with `restore`), for the idle timeout.
@@ -216,6 +369,11 @@ public final class MacMachine: @unchecked Sendable {
     }
 
     public func stop() async {
+        lock.lock()
+        let lanes = Array(openLanes.values)
+        openLanes.removeAll()
+        lock.unlock()
+        for lane in lanes { lane.close() }
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             queue.async { [self] in
                 guard let vm, vm.canStop else { return cont.resume() }
