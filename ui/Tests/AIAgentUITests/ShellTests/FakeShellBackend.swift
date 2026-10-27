@@ -228,6 +228,13 @@ final class GatedLoopbackListener: @unchecked Sendable {
 
 private enum GatedLoopbackError: Error { case listenerNotReady }
 
+extension FakeShellBackend {
+    /// The reply wait for an `IPCClient` driving this fake. The app's 3 s default was sized for
+    /// an idle machine: under load the main actor can be busy longer than that, and an
+    /// `auth.hello` that the fake answered at once still timed out.
+    static let rpcTimeout: Duration = .seconds(20)
+}
+
 /// Polls `condition` on the main actor until it holds or `seconds` pass.
 @MainActor
 func eventually(_ seconds: Double = 15, _ condition: @MainActor () -> Bool) async -> Bool {

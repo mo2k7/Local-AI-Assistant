@@ -410,11 +410,8 @@ final class CancelAfterPoster: EventPosting, @unchecked Sendable {
 // MARK: Fix round 3
 
 private func waitGone(_ pid: pid_t) async -> Bool {
-    for _ in 0..<60 {
-        if kill(pid, 0) != 0 && errno == ESRCH { return true }
-        try? await Task.sleep(nanoseconds: 50_000_000)
-    }
-    return false
+    // A condition with a generous deadline (it was 3 s): a loaded machine reaps slower.
+    await eventually(20) { kill(pid, 0) != 0 && errno == ESRCH }
 }
 
 @Test func runShellKillsGroupWhoseLeaderIgnoresSigterm() async throws {
@@ -431,18 +428,17 @@ private func waitGone(_ pid: pid_t) async -> Bool {
                                   isHalted: { false })
         }
         if variant == "cancel" {
-            for _ in 0..<40 where !FileManager.default.fileExists(atPath: pidFile) {
-                try await Task.sleep(nanoseconds: 25_000_000)
-            }
+            _ = await eventually(20) { FileManager.default.fileExists(atPath: pidFile) }
             try await Task.sleep(nanoseconds: 100_000_000)
             task.cancel()
         }
         let result = await task.value
         let elapsed = Date().timeIntervalSince(started)
         #expect(result.error != nil, "\(variant)")
-        // Generous: a leader that was never killed would never return at all. The bound only
-        // rules out "not escalated"; it must not measure scheduler speed (load 45 → 3.2 s).
-        let limit = 10.0
+        // Generous: a leader that was never killed would never return at all, and in the cancel
+        // variant only its 60 s timeout would end it. The bound only rules out "not escalated"
+        // (it stays below that 60 s); it must not measure scheduler speed (load 299 → 21 s).
+        let limit = 30.0
         #expect(elapsed < limit, "\(variant): run took \(elapsed)s")
         let text = (try? String(contentsOfFile: pidFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
         let shell = try #require(text.flatMap { pid_t($0) }, "\(variant)")
