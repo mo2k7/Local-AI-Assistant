@@ -17,11 +17,8 @@ def _function(name: str) -> str:
     return match.group()
 
 
-def _sign_frontend(tmp_path, *, identity=True, fail_sign=False, revoked=False, fail_verify=False,
-                   math_fonts=True):
-    resolver = _function("_resolve_sign_identity")
-    block = _function("_sign_and_verify_bundle") + "\n_sign_and_verify_bundle\n"
-    bundle = tmp_path / "fixture.app"
+def _app_resources(bundle: Path, *, math_fonts: bool = True) -> None:
+    """The resources the verify step checks: the app's own bundle and SwiftMath's fonts."""
     resources = bundle / "Contents/Resources/AIAgentUI_AIAgentApp.bundle"
     resources.mkdir(parents=True)
     (resources / "secrets.json").write_text("[]")
@@ -29,6 +26,14 @@ def _sign_frontend(tmp_path, *, identity=True, fail_sign=False, revoked=False, f
         fonts = bundle / "Contents/Resources/SwiftMath_SwiftMath.bundle/Contents/Resources/mathFonts.bundle"
         fonts.mkdir(parents=True)
         (fonts / "latinmodern-math.otf").write_bytes(b"OTTO")
+
+
+def _sign_frontend(tmp_path, *, identity=True, fail_sign=False, revoked=False, fail_verify=False,
+                   math_fonts=True):
+    resolver = _function("_resolve_sign_identity")
+    block = _function("_sign_and_verify_bundle") + "\n_sign_and_verify_bundle\n"
+    bundle = tmp_path / "fixture.app"
+    _app_resources(bundle, math_fonts=math_fonts)
     env = {key: value for key, value in os.environ.items()
            if not key.startswith("AI_AGENT_") and key not in {"BASH_ENV", "ENV"}}
     env.update(APP_BUNDLE=str(bundle), LOG_FILE=str(tmp_path / "sign.log"),
@@ -105,9 +110,7 @@ def test_the_helper_is_signed_before_the_app_that_seals_it(tmp_path):
     resolver = _function("_resolve_sign_identity")
     block = _function("_sign_and_verify_bundle") + "\n_sign_and_verify_bundle\n"
     bundle = tmp_path / "fixture.app"
-    resources = bundle / "Contents/Resources/AIAgentUI_AIAgentApp.bundle"
-    resources.mkdir(parents=True)
-    (resources / "secrets.json").write_text("[]")
+    _app_resources(bundle)
     (bundle / "Contents/MacOS").mkdir(parents=True)
     (bundle / "Contents/MacOS/AIAgentHelper").write_text("")
     calls = tmp_path / "calls.log"

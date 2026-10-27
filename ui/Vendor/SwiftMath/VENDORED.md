@@ -5,6 +5,16 @@
   GUST Font License (`Sources/SwiftMath/mathFonts.bundle/GUST-FONT-LICENSE.txt`).
 - Owner approved SwiftMath for chat math on 2026-10-27 (power features Session 1).
 
+## Licensing (docs/licensing_policy.md: third-party parts keep their own licenses)
+
+- **SwiftMath code: MIT.** Use and modification in this proprietary app are allowed; the
+  condition is that the copyright and permission notice travel with copies, so `LICENSE` stays
+  in this folder. If the app is ever distributed (the policy needs written permission for that),
+  the notice must also ship with the binary, e.g. in the app's acknowledgements.
+- **Latin Modern Math font: GUST Font License** (LPPL 1.3c). The font ships unmodified, with
+  `GUST-FONT-LICENSE.txt` beside it in the same resource bundle (so it's inside the app too). The
+  license asks that modified fonts be renamed; this copy isn't modified.
+
 ## Differences from upstream
 
 1. **Asserts compiled out** (`-assert-config Release` in `Package.swift`). The app is built in
