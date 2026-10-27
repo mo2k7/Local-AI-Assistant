@@ -1,0 +1,140 @@
+import Darwin
+import Foundation
+
+/// A run's APFS clones of the granted folders (agent environment, clone-and-land). Edit runs
+/// in the VM see a clone read-write at the real folder's path; the backend lands what
+/// changed (see agent_host/adapters/tools/shell/lander.py), so the real folder only ever
+/// changes through the file rules. `clonefile` makes a clone in about the time a stat walk
+/// takes and shares every block until one side writes.
+///
+/// Layout: `<base>/<id>/<n>` for the n-th folder, `base` created 0700 and checked to be a
+/// real folder owned by this user. The backend's baseline (taken before the clone) decides
+/// conflicts, so this type keeps no fingerprints.
+final class ClonedWorkspace: @unchecked Sendable {
+    enum Failure: Error, Equatable {
+        case unsupported(String)  // another volume (EXDEV) or a file system without clones
+        case refused(String)      // a symlinked root or base, a bad id or path
+        case failed(String)
+    }
+
+    typealias Cloner = (_ source: String, _ destination: String) -> Int32
+
+    let id: String
+    let folder: URL
+    private(set) var clones: [(real: String, clone: String)] = []
+    private let cloner: Cloner
+
+    /// `~/Library/Caches/com.aiagent.AIAgentApp/workspaces`.
+    static var defaultBase: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Caches/com.aiagent.AIAgentApp/workspaces", isDirectory: true)
+    }
+
+    static func clonefileNoFollow(_ source: String, _ destination: String) -> Int32 {
+        clonefile(source, destination, UInt32(CLONE_NOFOLLOW | CLONE_NOOWNERCOPY))
+    }
+
+    static func isValidID(_ id: String) -> Bool {
+        !id.isEmpty && id.count <= 128 && id != "." && id != ".."
+            && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0)) }
+    }
+
+    /// The real path (symlinks resolved, never stripping /private), or nil if it can't be read.
+    static func realPath(_ path: String) -> String? {
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+
+    init(id: String, roots: [URL], base: URL = ClonedWorkspace.defaultBase,
+         cloner: @escaping Cloner = ClonedWorkspace.clonefileNoFollow) throws {
+        guard Self.isValidID(id) else { throw Failure.refused("invalid workspace id") }
+        self.id = id
+        self.cloner = cloner
+        try Self.ensurePrivateFolder(base)
+        guard let baseReal = Self.realPath(base.path) else { throw Failure.failed("workspaces folder unreadable") }
+        folder = URL(fileURLWithPath: baseReal).appendingPathComponent(id, isDirectory: true)
+        try Self.ensurePrivateFolder(folder)
+        do {
+            for (index, root) in roots.enumerated() {
+                var info = stat()
+                guard lstat(root.path, &info) == 0 else { throw Failure.failed("\(root.path) is missing") }
+                guard (info.st_mode & S_IFMT) == S_IFDIR else {
+                    throw Failure.refused("\(root.path) is a symbolic link or not a folder")
+                }
+                guard let real = Self.realPath(root.path) else { throw Failure.failed("\(root.path) is unreadable") }
+                let destination = folder.appendingPathComponent(String(index)).path
+                if lstat(destination, &info) == 0 {  // reused workspace: keep the agent's clone
+                    clones.append((real, destination))
+                    continue
+                }
+                guard cloner(real, destination) == 0 else {
+                    let code = errno
+                    if code == EXDEV || code == ENOTSUP {
+                        throw Failure.unsupported("\(real) can't be cloned (\(String(cString: strerror(code))))")
+                    }
+                    throw Failure.failed("clone of \(real) failed: \(String(cString: strerror(code)))")
+                }
+                clones.append((real, destination))
+            }
+        } catch {
+            discard()
+            throw error
+        }
+    }
+
+    /// The clone that stands in for the real folder `real`, if any.
+    func clonePath(forReal real: String) -> String? {
+        clones.first { $0.real == real }?.clone
+    }
+
+    /// Brings files the owner changed in the real folder into the clone (the backend sends
+    /// the list before an edit run). A path the owner deleted goes from the clone too.
+    /// Folders and symlinks are never refreshed.
+    func refresh(relativePaths: [String], root: Int) throws {
+        guard clones.indices.contains(root) else { throw Failure.refused("no folder \(root)") }
+        let (real, clone) = clones[root]
+        for relative in relativePaths {
+            guard Self.isPlainRelative(relative) else { throw Failure.refused("bad path \(relative)") }
+            let source = real + "/" + relative
+            let target = clone + "/" + relative
+            var info = stat()
+            let targetExists = lstat(target, &info) == 0
+            if targetExists, (info.st_mode & S_IFMT) == S_IFDIR { continue }
+            let sourceExists = lstat(source, &info) == 0
+            if sourceExists, (info.st_mode & S_IFMT) != S_IFREG { continue }
+            if targetExists, unlink(target) != 0 { throw Failure.failed("refresh of \(relative) failed") }
+            guard sourceExists else { continue }
+            let parent = (target as NSString).deletingLastPathComponent
+            try FileManager.default.createDirectory(atPath: parent, withIntermediateDirectories: true)
+            guard cloner(source, target) == 0 else { throw Failure.failed("refresh of \(relative) failed") }
+        }
+    }
+
+    /// Removes every clone (task end); unlanded changes go with it.
+    func discard() {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    static func isPlainRelative(_ path: String) -> Bool {
+        !path.isEmpty && !path.hasPrefix("/") && !path.contains("\0")
+            && !path.split(separator: "/", omittingEmptySubsequences: false)
+                .contains(where: { $0.isEmpty || $0 == "." || $0 == ".." })
+    }
+
+    private static func ensurePrivateFolder(_ url: URL) throws {
+        var info = stat()
+        if lstat(url.path, &info) != 0 {
+            do {
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true,
+                                                        attributes: [.posixPermissions: 0o700])
+            } catch {
+                throw Failure.failed("can't create \(url.path)")
+            }
+            guard lstat(url.path, &info) == 0 else { throw Failure.failed("can't create \(url.path)") }
+        }
+        guard (info.st_mode & S_IFMT) == S_IFDIR, info.st_uid == getuid() else {
+            throw Failure.refused("\(url.path) must be a real folder owned by this user")
+        }
+    }
+}

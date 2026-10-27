@@ -1,0 +1,165 @@
+import AgentVM
+import Foundation
+
+/// `agentvm selftest`: boots the installed guest image and checks, end to end, what the app
+/// relies on. Prints one PASS/FAIL line per check, then SELFTEST PASS (exit 0) or
+/// SELFTEST FAIL (exit 1). Assets come from $AGENTVM_ASSETS or the app's folder.
+enum SelfTest {
+    static var assets: URL {
+        if let path = ProcessInfo.processInfo.environment["AGENTVM_ASSETS"] { return URL(fileURLWithPath: path) }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/AIAgent/agentvm", isDirectory: true)
+    }
+
+    final class Report: @unchecked Sendable {
+        private(set) var failures: [String] = []
+        func check(_ name: String, _ ok: Bool, _ detail: @autoclosure () -> String = "") {
+            print(ok ? "[PASS] \(name)" : "[FAIL] \(name): \(detail())")
+            if !ok { failures.append(name) }
+        }
+    }
+
+    final class Capture: @unchecked Sendable {
+        private let lock = NSLock()
+        private var chunks: [(LaneStream, Data)] = []
+        func add(_ stream: LaneStream, _ data: Data) { lock.lock(); chunks.append((stream, data)); lock.unlock() }
+        func text(_ stream: LaneStream) -> String {
+            lock.lock(); defer { lock.unlock() }
+            return chunks.filter { $0.0 == stream }.map { String(decoding: $0.1, as: UTF8.self) }.joined()
+        }
+    }
+
+    static func trimmed(_ result: CommandResult) -> String {
+        result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func run(flags: [String]) async -> Int32 {
+        let report = Report()
+        let fm = FileManager.default
+        let work = fm.temporaryDirectory.appendingPathComponent("agentvm-selftest-\(UUID().uuidString)")
+        try? fm.createDirectory(at: work, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: work) }
+        try? "selftest notes\n".write(to: work.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
+        let workPath = LaneProtocol.realPath(work.path)
+
+        var config = LinuxMachine.Configuration(kernel: assets.appendingPathComponent("Image"),
+                                                initialRamdisk: assets.appendingPathComponent("agent-rootfs.cpio.gz"))
+        config.cpuCount = 4
+        config.memoryBytes = 2 << 30
+        config.laneCount = 4
+        config.laneUID = Int(getuid())
+        config.shares = [.init(tag: "work", hostURL: work, guestPath: workPath, readOnly: true)]
+        let machine = LinuxMachine(config)
+        do {
+            try await machine.start(timeout: 30)
+        } catch {
+            print("[FAIL] boot: \(error)\n\(machine.bootLog.suffix(3000))")
+            print("SELFTEST FAIL")
+            return 1
+        }
+        print(String(format: "booted %d lanes in %.3f s (agent-init ready at %.3f s)", machine.laneCount,
+                     machine.bootSeconds, machine.readySeconds))
+        do {
+            try await coreChecks(machine, report: report, workPath: workPath)
+        } catch {
+            report.check("core checks ran", false, String(describing: error))
+        }
+        if flags.contains("--verbose") || !report.failures.isEmpty {
+            print("--- boot console ---\n\(machine.bootLog.suffix(4000))\n---")
+            for (name, at) in machine.bootPhases { print(String(format: "  %6.3f s  %@", at, name)) }
+        }
+        await machine.stop()
+        if report.failures.isEmpty {
+            print("SELFTEST PASS")
+            return 0
+        }
+        print("SELFTEST FAIL: \(report.failures.joined(separator: ", "))")
+        return 1
+    }
+
+    static func coreChecks(_ machine: LinuxMachine, report: Report, workPath: String) async throws {
+        // 1. Lanes run in parallel.
+        let started = Date()
+        let results = try await withThrowingTaskGroup(of: CommandResult.self) { group in
+            for lane in 0..<4 { group.addTask { try await machine.run("sleep 1; echo done", lane: lane) } }
+            return try await group.reduce(into: [CommandResult]()) { $0.append($1) }
+        }
+        let wall = Date().timeIntervalSince(started)
+        report.check("4 x sleep 1 in parallel under 2 s", wall < 2 && results.allSatisfy { $0.exitCode == 0 },
+                     String(format: "wall %.2f s", wall))
+
+        // 2. Exit codes and separate streams.
+        let capture = Capture()
+        let mixed = try await machine.run("echo out; echo err >&2; exit 7", lane: 0,
+                                          onOutput: { capture.add($0, $1) })
+        report.check("exit code 7 passes through", mixed.exitCode == 7 && mixed.signal == nil, "\(mixed)")
+        report.check("stdout and stderr arrive separately",
+                     capture.text(.stdout) == "out\n" && capture.text(.stderr) == "err\n",
+                     "stdout \(capture.text(.stdout).debugDescription) stderr \(capture.text(.stderr).debugDescription)")
+
+        // 3. Ordinary lanes: the owner's uid, no consoles, no secret, no agent socket.
+        let uid = try await machine.run("id -u", lane: 1)
+        report.check("lane runs as the owner's uid", trimmed(uid) == String(getuid()) && getuid() != 0, trimmed(uid))
+        let console = try await machine.run("cat /dev/hvc0 </dev/null", lane: 1, timeout: 5)
+        report.check("lane can't open the console", console.exitCode != 0, trimmed(console))
+        let devices = try await machine.run("ls /dev | tr '\\n' ' '", lane: 1)
+        let devList = trimmed(devices)
+        report.check("lane /dev is the allowlist", !devList.contains("hvc") && !devList.contains("vda")
+                     && !devList.contains("console") && devList.contains("null") && devList.contains("urandom"), devList)
+        let secret = try await machine.run("test -e /run/agentd/secret || test -e /run/agentd", lane: 1)
+        report.check("lane can't see /run/agentd", secret.exitCode != 0, trimmed(secret))
+        let socketProbe = """
+            python3 -c 'import socket,sys
+            for cid in (1, 2, 3):
+                s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM); s.settimeout(2)
+                try:
+                    s.connect((cid, 10000)); print("CONNECTED", cid); sys.exit(0)
+                except OSError: pass
+            print("REFUSED")'
+            """
+        let vsock = try await machine.run(socketProbe, lane: 2, timeout: 15)
+        report.check("lane can't reach agentd over vsock", trimmed(vsock) == "REFUSED", trimmed(vsock))
+        let imageWrite = try await machine.run("touch /usr/bin/agent-lane-write 2>&1", lane: 2)
+        report.check("lane can't write the image", imageWrite.exitCode != 0, trimmed(imageWrite))
+
+        // 4. Privileged runs: root, but no secret, no mounts, no kernel knobs.
+        let rootId = try await machine.run("id -u", lane: 3, user: .privileged)
+        report.check("privileged run is root", trimmed(rootId) == "0", trimmed(rootId))
+        let rootSecret = try await machine.run("cat /run/agentd/secret", lane: 3, user: .privileged)
+        report.check("privileged run can't read the secret", rootSecret.exitCode != 0, trimmed(rootSecret))
+        let rootMount = try await machine.run("mkdir -p /mnt/x && mount -t devtmpfs x /mnt/x", lane: 3, user: .privileged)
+        report.check("privileged run can't mount", rootMount.exitCode != 0, trimmed(rootMount))
+        let corePattern = try await machine.run("echo '|/tmp/x' > /proc/sys/kernel/core_pattern", lane: 3, user: .privileged)
+        report.check("privileged run can't set core_pattern", corePattern.exitCode != 0, trimmed(corePattern))
+        let rootDev = try await machine.run("ls /dev | tr '\\n' ' '; mknod /tmp/c c 229 0", lane: 3, user: .privileged)
+        report.check("privileged run has no consoles and can't mknod",
+                     !trimmed(rootDev).contains("hvc") && rootDev.exitCode != 0, trimmed(rootDev))
+        let install = try await machine.run("touch /usr/local/bin/agent-installed-marker", lane: 3, user: .privileged)
+        let seen = try await machine.run("test -e /usr/local/bin/agent-installed-marker", lane: 0)
+        report.check("privileged installs are shared with lanes", install.exitCode == 0 && seen.exitCode == 0,
+                     "\(trimmed(install)) / \(seen.exitCode)")
+
+        // 5. Timeouts and 6. signals.
+        let slow = try await machine.run("sleep 30", lane: 0, timeout: 1)
+        report.check("timeout ends the command", slow.timedOut && slow.seconds < 6, "\(slow)")
+        async let interrupted = machine.run("sleep 30", lane: 1, timeout: 20)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        machine.signal(lane: 1, .int)
+        let stopped = try await interrupted
+        report.check("INT reaches the command", stopped.signal == 2 && !stopped.timedOut, "\(stopped)")
+
+        // 7. Read-only share; private /tmp per run; 8. tools; clock.
+        let readShare = try await machine.run("cat notes.txt", lane: 2, cwd: workPath)
+        report.check("granted folder is readable at its own path", trimmed(readShare) == "selftest notes", trimmed(readShare))
+        let writeShare = try await machine.run("touch new-file", lane: 2, cwd: workPath)
+        report.check("read-only folder refuses writes", writeShare.exitCode != 0, trimmed(writeShare))
+        _ = try await machine.run("echo hi > /tmp/private", lane: 0)
+        let tmpCheck = try await machine.run("test -e /tmp/private", lane: 0)
+        report.check("each run has a private /tmp", tmpCheck.exitCode != 0, "\(tmpCheck.exitCode)")
+        let python = try await machine.run("python3 -c 'print(6*7)'", lane: 3)
+        report.check("python3 runs", trimmed(python) == "42", trimmed(python))
+        let clock = try await machine.run("date +%s", lane: 0)
+        let skew = abs((Double(trimmed(clock)) ?? 0) - Date().timeIntervalSince1970)
+        report.check("guest clock is set from the host", skew < 120, "skew \(skew) s")
+    }
+}

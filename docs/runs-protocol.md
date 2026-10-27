@@ -1,0 +1,315 @@
+# Runs protocol (backend ↔ Mac app)
+
+The wire contract for **agent runs**: many agent tasks working at once, each with its own
+conversation, shell session, task journal entry and budget. The owner starts runs, watches
+them on the Run board, steers one at a time, pins rules, rewinds to a checkpoint and stops
+them. Transport is the existing JSON-RPC 2.0 over WebSocket (`agent_host/ipc`).
+
+Code: contracts `agent_host/contracts/types/runs.py` (types, `to_wire`, parsers) and
+`agent_host/contracts/ports/runs.py` (`RunManagerPort`); engine `agent_host/core/runs/`;
+IPC handlers `agent_host/core/use_cases/manage_runs.py`. Fixtures: `tests/fixtures/runs/`.
+Tests keep this file, the fixtures and the code in sync (`tests/unit/test_runs_protocol.py`).
+
+The LLM is an untrusted principal. Runs change none of the security invariants in
+`CLAUDE.md`: every tool call in a run goes through the same validation, approval cards,
+sandbox and audit as a chat prompt. A run never gets broader access than a chat prompt.
+
+## 1. Runs
+
+A run is started with `run.start` and gets a backend-minted id: `run-` followed by 32
+lowercase hex digits. Its state moves like this:
+
+```
+queued ──▶ working ◀──▶ needs_you          (approval card, or a question like "Budget reached")
+   │          │  ▲
+   │          ▼  │
+   │        paused                          (reserved; not entered in Session 1)
+   ▼          ▼
+stopped    done | failed | stopped          (terminal)
+```
+
+- `queued`: admitted, waiting for a free run slot. The slot count comes from the
+  backend's concurrency governor.
+- Runs in the same workspace never share a shell session: each run has its own chat
+  session (`run-…` session id), and the app keeps one shell session per chat session.
+- Writes from different runs still serialize through the tool scheduler's path claims.
+
+## 2. Requests (app → backend)
+
+Ordinary JSON-RPC requests. A reply is a `result` message whose `result.content` is a JSON
+**string** holding the object shown (the same convention as `notes.list`). Errors are
+`error` messages; see §6.
+
+### 2.1 `run.start`
+
+Params are a `RunSpec` (§4.1). Only `task` is required. Reply: `{"run": RunSnapshot}`.
+
+### 2.2 `run.stop`
+
+| Param | Type | Meaning |
+|---|---|---|
+| `id` | string | The run. |
+
+Stops the run through the existing Stop path (the current shell command gets Ctrl-C,
+computer use stops, pending approval cards are denied). Idempotent: stopping an ended run
+returns its snapshot. Reply: `{"run": RunSnapshot}`.
+
+### 2.3 `run.list`
+
+No params. Reply: `{"runs": [RunSnapshot, …]}` in start order, oldest first. Ended runs
+stay listed until evicted (the newest 50 ended runs are kept).
+
+### 2.4 `run.subscribe` / `run.unsubscribe`
+
+| Param | Type | Meaning |
+|---|---|---|
+| `id` | string | The run. |
+| `from_seq` | integer, optional | Replay events with `seq` greater than this (default 0 = all kept events). |
+
+Reply: `{"run": RunSnapshot}`. Then the backend sends this connection every kept event of
+the run after `from_seq`, in order, followed by live ones, as the notifications in §3.
+A subscription ends after the run's `finished` event, on `run.unsubscribe{id}` (reply `{}`)
+or when the connection closes. Each run keeps its newest 5,000 events; text and thought
+deltas are what get evicted first in practice, so replay after a long run may start with a
+gap (`seq` then jumps; the snapshot is always complete).
+
+### 2.5 `run.steer`
+
+| Param | Type | Meaning |
+|---|---|---|
+| `id` | string | The run the note is aimed at. |
+| `text` | string | The owner's note, 1–4,000 characters. |
+| `how` | string | `next_step`, `queue` or `interrupt` (§5). |
+
+Reply: `{"steer_id": "steer-…"}`. Delivery is reported by `run.steer.status` (§3.3).
+
+### 2.6 `run.pin` / `run.unpin`
+
+`run.pin{id, rule}` adds a standing rule (1–500 characters, at most 20 per run). Reply:
+`{"rule_id": "rule-…"}`. `run.unpin{id, rule_id}` removes it. Reply: `{}`.
+
+### 2.7 `run.rewind`
+
+| Param | Type | Meaning |
+|---|---|---|
+| `id` | string | The run. |
+| `checkpoint` | string | A `checkpoint` id from the snapshot or a `checkpoint` event. |
+
+Undoes every file change the run made after the checkpoint (through the task journal's
+undo, so files go to the Trash, never a hard delete), cuts the conversation back to that
+point and resumes the run from there. Reply: `{"run": RunSnapshot, "undone": <int>}`.
+A change that can't be undone any more (the file moved since) is reported in `undone`
+by omission and as an `error` event.
+
+### 2.8 `run.budget`
+
+| Param | Type | Meaning |
+|---|---|---|
+| `id` | string | The run. |
+| `budget` | object | A `RunBudget` (§4.2) that replaces the run's caps. |
+
+A run waiting on "Budget reached" resumes when the new caps are above what it used.
+Reply: `{"run": RunSnapshot}`.
+
+### 2.9 `run.answer`
+
+| Param | Type | Meaning |
+|---|---|---|
+| `id` | string | The run. |
+| `question_id` | string | From the `question` event. |
+| `choice` | string | One of the event's `choices`. |
+
+Answers the run's own question. Today the only question is "Budget reached" with choices
+`Continue` (each cap that was reached is raised by its original amount) and `Stop`.
+Approval cards are **not** answered here: they keep using `tool.confirm`. Reply: `{}`.
+
+## 3. Notifications (backend → app)
+
+Every backend→app message uses the system lifecycle-event envelope (Ruling 45), domain
+`run`. The envelope `id` is the run id.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": "run-0123456789abcdef0123456789abcdef",
+  "type": "system",
+  "system": {
+    "event": "lifecycle",
+    "domain": "run",
+    "action": "state" | "event" | "steer_status",
+    "payload": { ... }
+  }
+}
+```
+
+| Notification | `action` | `payload` |
+|---|---|---|
+| `run.state` | `state` | `{"seq", "run": RunSnapshot}` |
+| `run.event` | `event` | a `RunEvent` (§4.5) |
+| `run.steer.status` | `steer_status` | `{"id", "seq", "steer_id", "status", "step"}` |
+
+Lifecycle actions can't contain a dot, so `run.steer.status` travels as `steer_status`.
+All three share the run's one `seq` counter: an app that applies them in `seq` order sees
+the same history the backend has. Events of kind `state` and `steer_status` (§4.6) are sent
+only as `run.state` and `run.steer.status`.
+
+### 3.1 `run.state`
+
+Sent when the snapshot changes in a way the board shows: state, step, usage (at most every
+500 ms while working), approvals waiting, pinned rules, checkpoints, background.
+
+### 3.2 `run.event`
+
+Every other timeline item (§4.6).
+
+### 3.3 `run.steer.status`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | The run. |
+| `seq` | integer | The run's event sequence number. |
+| `steer_id` | string | From the `run.steer` reply. |
+| `status` | string | `sent`, `queued`, `interrupted`, `applied` or `dropped`. |
+| `step` | integer or null | For `applied`: the step index the note landed before. Else null. |
+
+## 4. Objects
+
+### 4.1 `RunSpec`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `task` | string | What the owner asked, 1–20,000 characters. |
+| `workspace_id` | string | 1–64 of `A-Z a-z 0-9 . _ -`, starting with a letter or digit. Default `default`. |
+| `mode` | string | `direct` (default), `plan` or `teacher`. |
+| `skills` | array of strings | Skill names to enable (Session 2), at most 16, lowercase `a-z 0-9 -`. |
+| `budget` | object | A `RunBudget`. Default: no caps. |
+| `parent` | string or null | The lead run that delegated this one (Session 3). |
+| `model` | string or null | Model id; null = the backend default. |
+| `deep_think` | boolean | Deep Think for every model call of the run. Default false. |
+| `retry_of` | string or null | The failed run this one retries (Session 2). |
+
+Unknown fields are refused.
+
+### 4.2 `RunBudget`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `max_tokens` | integer or null | Input + output + thinking tokens over the whole run. |
+| `max_seconds` | integer or null | Wall time since the run started working. |
+| `max_cost_usd` | number or null | Estimated cost from the model price table. |
+
+Checked before every model call. When a cap is reached the run moves to `needs_you`, emits a
+`budget` event and a `question` ("Budget reached", choices `Continue` / `Stop`).
+
+### 4.3 `RunSnapshot`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | The run id. |
+| `spec` | object | The `RunSpec`. |
+| `state` | string | §1. |
+| `step` | string | The live step, owner-facing ("Running `npm test`"). |
+| `step_index` | integer | Model calls made so far. |
+| `started_ms` | integer | Unix ms when it was admitted. |
+| `ended_ms` | integer or null | Unix ms when it ended. |
+| `tokens` | integer | Tokens used so far. |
+| `cost_usd` | number | Estimated cost so far. |
+| `files_touched` | integer | Distinct files the run changed (task journal). |
+| `approvals_waiting` | integer | Approval cards of this run waiting on the owner. |
+| `last_seq` | integer | The newest event `seq`. |
+| `reason` | string | Why it needs you, failed or stopped; empty otherwise. |
+| `error` | string or null | The terminal error text (sanitized) of a failed run. |
+| `background` | boolean | Keeps running when its client disconnects (Session 2). |
+| `task_id` | string or null | The task journal / receipt id. |
+| `pinned_rules` | array | `PinnedRule` objects, oldest first. |
+| `checkpoints` | array | The newest 20 `CheckpointRef` objects, oldest first. |
+
+### 4.4 `PinnedRule` and `CheckpointRef`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `rule_id` | string | `rule-…`. |
+| `text` | string | The rule as the owner wrote it. |
+
+| Field | Type | Meaning |
+|---|---|---|
+| `checkpoint` | string | `ckpt-…`. |
+| `step` | integer | The step index it was taken after. |
+| `label` | string | What had just finished ("After `files`"). |
+| `created_ms` | integer | Unix ms. |
+
+### 4.5 `RunEvent`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | The run. |
+| `seq` | integer | 1, 2, 3… per run, no gaps at emit time. |
+| `kind` | string | §4.6. |
+| `payload` | object | Exactly the keys listed for the kind. |
+| `at_ms` | integer | Unix ms. |
+
+### 4.6 Event kinds
+
+`key?` is optional; every other key is always present.
+
+| Kind | Payload keys | Meaning |
+|---|---|---|
+| `status` | `text` | A progress line ("Thinking…", "Calling browse_web"). |
+| `thought` | `delta` | Thought-summary text, when the owner turned them on. |
+| `text` | `delta` | Answer text as it streams. |
+| `tool` | `name`, `status`, `summary` | `status` is `executing`, `success` or `failed`; `summary` is the backend's summary, never raw output. |
+| `approval` | `approval_id`, `tool`, `title`, `detail`, `risk`, `requires_owner_auth`, `expires_at_ms` | An approval card of this run is waiting. Answer it with `tool.confirm`. `expires_at_ms` may be null. |
+| `approval_resolved` | `approval_id`, `decision` | `decision` is `approved`, `denied` or `expired`. |
+| `question` | `question_id`, `text`, `choices` | The run asks the owner; answer with `run.answer`. |
+| `steer` | `steer_id`, `text`, `how` | The owner's note, shown as a "You" node. |
+| `steer_status` | `steer_id`, `status`, `step` | Sent as `run.steer.status` (§3.3). |
+| `pin` | `rule_id`, `text`, `pinned` | A rule was pinned (`true`) or unpinned (`false`). |
+| `checkpoint` | `checkpoint`, `step`, `label` | A rewind point was taken. |
+| `budget` | `limit`, `used`, `cap` | A cap was reached: `limit` is `tokens`, `time` or `cost`. |
+| `state` | `state`, `reason` | Sent as `run.state` (§3.1). |
+| `finished` | `outcome`, `task_id`, `sentence?`, `error?` | The last event of a run. `outcome` is `done`, `failed` or `stopped`. |
+| `error` | `message` | A non-fatal problem the owner should see. |
+
+## 5. Steering
+
+Every steer is aimed at exactly one run (the app's composer names its target). Steers are
+delivered at **step boundaries**: a step is one model call plus the tools it asked for.
+A note is never spliced into a model call that is streaming.
+
+| `how` | Statuses | Behaviour |
+|---|---|---|
+| `next_step` | `sent` → `applied` | Injected as a user turn `[Owner steering] …` right before the next model call (after the current tool finishes). |
+| `interrupt` | `sent` → `interrupted` → `applied` | Cancels the current step now, through the same Stop path the Stop button uses for that tool (shell Ctrl-C, computer-use stop, approval denied), then injects the note before the next model call. With no step running it behaves like `next_step`. |
+| `queue` | `sent` → `queued` → `applied` | Held until the run's current turn ends (the model gives a final answer); then the run continues with the note as the next turn instead of finishing. |
+
+Any status can end in `dropped` instead: the run ended first. The app offers a follow-up
+run with the note.
+
+**Pinned rules** go into a "Standing rules from the owner" block of the system instruction of
+every model call after they are pinned, until unpinned.
+
+**Checkpoints** are taken after every completed step: the task journal position plus the
+conversation length. `run.rewind` undoes the journal's file changes after the checkpoint,
+truncates the conversation to the checkpoint's length and resumes.
+
+**Audit:** every steer, pin and rewind is audited with the run id, `how` and a SHA-256 of
+the text. The text itself is never stored in the audit log.
+
+## 6. Errors
+
+Errors are JSON-RPC `error` messages with `error.data.reason`:
+
+| Reason | When |
+|---|---|
+| `invalid_params` | A param is missing, has the wrong type, or breaks a limit above. |
+| `unknown_run` | No run has this id (or it was evicted). |
+| `run_ended` | `run.steer`, `run.pin`, `run.rewind`, `run.budget` or `run.answer` on an ended run. |
+| `unknown_checkpoint` | `run.rewind` with a checkpoint the run doesn't have. |
+| `unknown_question` | `run.answer` with no such open question, or a choice it doesn't offer. |
+| `too_many_runs` | More than 50 live runs (`queued` + `working` + `needs_you` + `paused`). |
+
+## 7. Rate limits
+
+Per connection (Rulings 76h/76i): `run.subscribe` shares the 2,000-per-10 s run-reply
+bucket; `run.stop`, `run.steer` and `run.answer` use the owner-control bucket; every other
+`run.*` method keeps 30 per 10 s.

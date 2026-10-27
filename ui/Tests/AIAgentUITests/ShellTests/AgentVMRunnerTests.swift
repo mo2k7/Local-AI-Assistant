@@ -19,7 +19,53 @@ func guestSystemFoldersAreNeverMountPoints() {
 }
 
 @Test
-func laneCommandStartsInTheSessionCwd() {
-    #expect(AgentVMRunner.framed(command: "rg -n todo", cwd: "/Users/me/it's here")
-        == "cd '/Users/me/it'\\''s here' && rg -n todo")
+func rootsAreSharedReadOnlyAtTheirOwnPaths() {
+    let shares = AgentVMRunner.shares(for: ["/Users/me/Docs", "/Users/me/Projects/site"])
+    #expect(shares.map(\.tag) == ["root0", "root1"])
+    #expect(shares.map(\.guestPath) == ["/Users/me/Docs", "/Users/me/Projects/site"])
+    #expect(shares.allSatisfy { $0.readOnly && $0.hostURL.path == $0.guestPath })
+}
+
+@Test
+func signalDeathsHaveNoExitCodeAndTimeoutsAreNotStops() {
+    var killed = CommandResultFixture.make(exitCode: 130)
+    killed.signal = 2
+    #expect(AgentVMRunner.output(from: killed, stopped: true)
+        == .init(exitCode: nil, output: "x", timedOut: false, stopped: true, signal: 2))
+    var late = CommandResultFixture.make(exitCode: 137)
+    late.timedOut = true
+    late.signal = 9
+    #expect(AgentVMRunner.output(from: late, stopped: true).stopped == false)
+    #expect(AgentVMRunner.output(from: CommandResultFixture.make(exitCode: 3), stopped: false).exitCode == 3)
+}
+
+/// The VM path streams chunks into one collector: the drawer sees them as they come and the
+/// model's text equals one redaction pass over the whole raw capture (Ruling 62h), even when
+/// a secret is split across chunks.
+@Test
+func vmOutputStreamsAndRedactsOnce() {
+    let token = "sk-ant-FaKe0123456789abcdefXYZ0123"
+    let first = Data("build ok\nkey \(token.prefix(12))".utf8)
+    let second = Data("\(token.dropFirst(12))\ndone\n".utf8)
+    let shown = ShownText()
+    let sink = VMRunOutput(cap: 1_048_576, forward: { shown.append($0) })
+    sink.ingest(first)
+    sink.ingest(second)
+    sink.finish(.exited)
+
+    let reference = VMRunOutput(cap: 1_048_576, forward: nil)
+    reference.ingest(first + second)
+    reference.finish(.exited)
+
+    #expect(sink.collector.modelOutput == reference.collector.modelOutput)
+    #expect(!sink.collector.modelOutput.contains(token))
+    #expect(sink.collector.modelOutput.contains("build ok") && sink.collector.modelOutput.contains("done"))
+    #expect(!shown.text.contains(token) && shown.text.contains("build ok"))
+}
+
+private final class ShownText: @unchecked Sendable {
+    private let lock = NSLock()
+    private var parts: [String] = []
+    func append(_ text: String) { lock.lock(); parts.append(text); lock.unlock() }
+    var text: String { lock.lock(); defer { lock.unlock() }; return parts.joined() }
 }

@@ -1,15 +1,12 @@
 import AgentVM
 import Foundation
 
-/// Builds the agent's guest image: Alpine minirootfs + developer tools + kernel modules,
-/// packed as one initramfs. Package installs go through apk, which verifies Alpine's
-/// signatures; the minirootfs tarball is checked against its published SHA-256 first.
+/// Builds the agent's guest image (see GuestImageRecipe). Package installs go through apk,
+/// which verifies Alpine's signatures; the downloads were checked against pinned SHA-256
+/// values by build-guest-image.sh first.
 enum GuestImageBuilder {
-    static let packages = ["python3", "py3-pip", "nodejs", "npm", "git", "ripgrep", "bash",
-                           "coreutils", "findutils", "grep", "sed", "curl", "ca-certificates",
-                           "make", "file", "jq", "openssh-client"]
-
-    static func build(kernel: URL, bootInitramfs: URL, minirootfs: URL, outDir: URL) async throws {
+    static func build(kernel: URL, bootInitramfs: URL, minirootfs: URL, modloop: URL, guestDir: URL,
+                      outDir: URL) async throws {
         let fm = FileManager.default
         try fm.createDirectory(at: outDir, withIntermediateDirectories: true)
         // The guest gets a fresh, empty staging folder, never the folder holding the
@@ -19,16 +16,29 @@ enum GuestImageBuilder {
                                attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: staging) }
         try fm.copyItem(at: minirootfs, to: staging.appendingPathComponent("minirootfs.tar.gz"))
+        try fm.copyItem(at: modloop, to: staging.appendingPathComponent("modloop-virt"))
+        let guest = staging.appendingPathComponent("guest")
+        try fm.createDirectory(at: guest, withIntermediateDirectories: false)
+        for name in GuestImageRecipe.guestFiles {
+            try fm.copyItem(at: guestDir.appendingPathComponent(name), to: guest.appendingPathComponent(name))
+        }
 
-        var config = LinuxMachine.Configuration(kernel: kernel, initialRamdisk: bootInitramfs)
-        config.cpuCount = 4
-        config.memoryBytes = 3 << 30
-        config.laneCount = 1
-        config.networkEnabled = true
-        config.readOnlyShares = false
-        config.sharedFolders = ["build": staging]
-        let machine = LinuxMachine(config)
-        try await machine.start(timeout: 30)
+        // The stock initramfs's console shell sometimes never answers the first probe; a
+        // fresh boot does. Three attempts, then give up with what the console printed.
+        var machine = LinuxMachine(GuestImageRecipe.builderConfiguration(
+            kernel: kernel, initramfs: bootInitramfs, staging: staging))
+        for attempt in 1...3 {
+            do {
+                try await machine.start(timeout: 30)
+                break
+            } catch {
+                await machine.stop()
+                print("[boot] attempt \(attempt) failed: \(error)")
+                guard attempt < 3 else { throw error }
+                machine = LinuxMachine(GuestImageRecipe.builderConfiguration(
+                    kernel: kernel, initramfs: bootInitramfs, staging: staging))
+            }
+        }
         do {
             try await runSteps(machine)
         } catch {
@@ -55,29 +65,14 @@ enum GuestImageBuilder {
     }
 
     static func runSteps(_ machine: LinuxMachine) async throws {
-
-        let steps: [(String, String, Double)] = [
-            ("network", "ip -4 addr show eth0 | grep -q inet && wget -q -T 15 -O /dev/null "
-                + "https://dl-cdn.alpinelinux.org/alpine/ && echo NET-OK", 60),
-            ("unpack", "rm -rf /build && mkdir -p /build/root && tar -xzf /mac/build/minirootfs.tar.gz "
-                + "-C /build/root && cp /etc/resolv.conf /build/root/etc/resolv.conf && echo UNPACKED", 120),
-            ("install", "mount -t proc proc /build/root/proc && /build/root/bin/busybox chroot /build/root /sbin/apk add "
-                + "--no-cache \(packages.joined(separator: " ")) && umount /build/root/proc", 900),
-            ("modules", "mkdir -p /build/root/lib/modules && cp -a /lib/modules/. /build/root/lib/modules/ "
-                + "&& echo MODULES", 120),
-            ("versions", "/build/root/bin/busybox chroot /build/root sh -c 'python3 --version; node --version; git --version; "
-                + "rg --version | head -1; bash --version | head -1'", 60),
-            ("pack", "cd /build/root && find . | /build/root/bin/busybox cpio -o -H newc 2>/dev/null | gzip -1 > "
-                + "/mac/build/agent-rootfs.cpio.gz && ls -la /mac/build/agent-rootfs.cpio.gz", 600),
-        ]
-        for (name, command, timeout) in steps {
+        for step in GuestImageRecipe.steps() {
             let started = Date()
-            let result = try await machine.run(command, lane: 0, timeout: timeout,
-                                               isolate: false, privileged: true)
+            let result = try await machine.runConsole(step.command, lane: 0, timeout: step.timeout,
+                                                      isolate: false, privileged: true)
             let tail = result.output.split(separator: "\n").suffix(6).joined(separator: "\n  ")
-            print(String(format: "[%@] exit %d in %.1f s\n  %@", name, result.exitCode,
+            print(String(format: "[%@] exit %d in %.1f s\n  %@", step.name, result.exitCode,
                          Date().timeIntervalSince(started), tail))
-            guard result.exitCode == 0 else { throw AgentVMError.startFailed("image step \(name) failed") }
+            guard result.exitCode == 0 else { throw AgentVMError.startFailed("image step \(step.name) failed") }
         }
     }
 }

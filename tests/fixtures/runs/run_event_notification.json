@@ -1,0 +1,17 @@
+{
+  "jsonrpc": "2.0",
+  "id": "run-0123456789abcdef0123456789abcdef",
+  "type": "system",
+  "system": {
+    "event": "lifecycle",
+    "domain": "run",
+    "action": "event",
+    "payload": {
+      "id": "run-0123456789abcdef0123456789abcdef",
+      "seq": 12,
+      "kind": "tool",
+      "payload": {"name": "browse_web", "status": "success", "summary": "Read apple.com/shop"},
+      "at_ms": 1793059209000
+    }
+  }
+}
