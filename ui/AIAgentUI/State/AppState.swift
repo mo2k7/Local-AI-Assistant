@@ -598,6 +598,7 @@ final class AppState: ObservableObject {
     /// Available sessions retrieved from backend storage
     @Published var sessions: [SessionListItem] = [] {
         didSet {
+            ChatProjects.shared.update(sessions)  // Session 4: a project chat's prompts run in its project
             let removedIDs = Set(oldValue.map(\.sessionId)).subtracting(sessions.map(\.sessionId))
             guard !removedIDs.isEmpty else { return }
             // Initial restore has no prior IDs. Confirmed deletions and realtime
