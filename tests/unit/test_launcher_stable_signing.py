@@ -132,3 +132,41 @@ def test_the_bundle_carries_the_helper_and_its_daemon_plist():
     assert plist["BundleProgram"] == "Contents/MacOS/AIAgentHelper"
     assert plist["MachServices"] == {"com.aiagent.helper.xpc": True}
     assert plist["AssociatedBundleIdentifiers"] == ["com.aiagent.AIAgentApp"]
+
+
+def test_the_hidden_macs_guest_agent_is_signed_before_the_app(tmp_path):
+    """Phase H: agentd-mac (nested code the app copies into the hidden Mac's setup) gets the
+    same stable identity, its own identifier and the hardened runtime, before the app."""
+    resolver = _function("_resolve_sign_identity")
+    block = _function("_sign_and_verify_bundle") + "\n_sign_and_verify_bundle\n"
+    bundle = tmp_path / "fixture.app"
+    resources = bundle / "Contents/Resources/AIAgentUI_AIAgentApp.bundle"
+    resources.mkdir(parents=True)
+    (resources / "secrets.json").write_text("[]")
+    (bundle / "Contents/Helpers").mkdir(parents=True)
+    (bundle / "Contents/Helpers/agentd-mac").write_text("")
+    calls = tmp_path / "calls.log"
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("AI_AGENT_") and key not in {"BASH_ENV", "ENV"}}
+    env.update(APP_BUNDLE=str(bundle), LOG_FILE=str(tmp_path / "sign.log"),
+               SIGN_BUNDLE_ID="com.aiagent.AIAgentApp", PRODUCTS_DIR=str(tmp_path), CALLS=str(calls))
+    script = '''set -euo pipefail
+security() { printf '1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "Fixture Dev"\\n'; }
+codesign() { printf '%s\\n' "$*" >> "$CALLS"; return 0; }
+spctl() { return 0; }
+'''
+    result = subprocess.run(["/bin/bash", "-c", script + resolver + "\n" + block],
+                            env=env, text=True, capture_output=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    lines = calls.read_text().splitlines()
+    agent = next(i for i, line in enumerate(lines) if line.endswith("Contents/Helpers/agentd-mac"))
+    app = next(i for i, line in enumerate(lines) if "--identifier com.aiagent.AIAgentApp" in line)
+    assert agent < app
+    assert "--identifier com.aiagent.agentd-mac --options runtime --sign Fixture Dev" in lines[agent]
+
+
+def test_the_bundle_carries_the_hidden_macs_guest_agent():
+    source = (ROOT / "scripts/start_latest_app.sh").read_text()
+    assemble = _function("_assemble_bundle")
+    assert 'Contents/Helpers/agentd-mac' in assemble
+    assert "--package-path runtime/AgentVM -c release --product agentd-mac" in source

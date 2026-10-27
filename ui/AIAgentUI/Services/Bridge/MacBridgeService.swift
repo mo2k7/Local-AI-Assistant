@@ -64,12 +64,14 @@ final class MacBridgeService {
         }
         return await executor.execute(route: route, argv: request.argv, open: plan, stdin: request.stdin,
                                       runId: request.runId, roots: roots(request.runId), services: services,
-                                      cwd: decision["cwd"] as? String)
+                                      cwd: decision["cwd"] as? String,
+                                      shareRoots: decision["share_roots"] as? [String] ?? [])
     }
 
     /// The VM command ended: host commands its `mac` calls started end with it.
     func runEnded(_ runId: String) async {
         await FullAccessHelper.shared.stop(vmRunId: runId)
+        await HiddenMac.shared.stop(vmRunId: runId)
     }
 }
 #endif

@@ -75,12 +75,15 @@ final class HostActionExecutor {
     private let effects: Effects
     private let viewCopies: URL
     private let hostCommands: (any HostCommandRunning)?
+    private let hiddenMac: (any HiddenMacRunning)?
 
     init(effects: Effects = .live, viewCopies: URL = HostActionExecutor.defaultViewCopies,
-         hostCommands: (any HostCommandRunning)? = FullAccessHelper.shared) {
+         hostCommands: (any HostCommandRunning)? = FullAccessHelper.shared,
+         hiddenMac: (any HiddenMacRunning)? = HiddenMac.shared) {
         self.effects = effects
         self.viewCopies = viewCopies
         self.hostCommands = hostCommands
+        self.hiddenMac = hiddenMac
     }
 
     /// A host command (Full Access), as the owner or as root, through the helper.
@@ -91,17 +94,31 @@ final class HostActionExecutor {
         return await hostCommands.run(runId: runId, argv: argv, asRoot: asRoot, cwd: cwd, stdin: stdin)
     }
 
+    /// The run's folders the backend also allows the hidden Mac to see (by real path).
+    nonisolated static func visibleRoots(_ roots: [String], allowed: [String]) -> [String] {
+        let allowedReal = Set(allowed.map(LaneProtocol.realPath))
+        return roots.filter { allowedReal.contains(LaneProtocol.realPath($0)) }
+    }
+
     nonisolated static var defaultViewCopies: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Caches/com.aiagent.AIAgentApp/view-copies", isDirectory: true)
     }
 
     /// Runs one allowed call. `roots` are the run's granted folders (nil: the run is gone).
+    /// `shareRoots`: the folders the backend lets the hidden Mac see (`hidden_mac` only).
     func execute(route: String, argv: [String], open plan: OpenPlan?, stdin: Data, runId: String,
-                 roots: [String]?, services: ServiceRelay?, cwd: String? = nil) async -> BridgeReply {
+                 roots: [String]?, services: ServiceRelay?, cwd: String? = nil,
+                 shareRoots: [String] = []) async -> BridgeReply {
         switch route {
         case "hidden_mac":
-            return .refused("mac: the hidden Mac this mode runs commands in isn't set up yet", code: 127)
+            // Below Full Access: the command runs in the hidden Mac, the run's folders read-only.
+            guard let roots else { return .refused("mac: the command this call belongs to has ended") }
+            guard let hiddenMac else {
+                return .refused("mac: the hidden Mac isn't available in this build of the app", code: 127)
+            }
+            return await hiddenMac.run(runId: runId, argv: argv, cwd: cwd, stdin: stdin,
+                                       roots: Self.visibleRoots(roots, allowed: shareRoots))
         case "host_root":
             // `mac sudo …`: the words after sudo run as root (the helper never runs sudo itself).
             guard argv.first == "sudo", argv.count >= 2, !argv[1].hasPrefix("-") else {

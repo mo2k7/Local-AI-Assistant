@@ -32,9 +32,39 @@ private func folder(_ name: String) -> String {
 }
 
 @MainActor
-private func executor(_ recorder: Recorder, copies: String,
-                      host: (any HostCommandRunning)? = nil) -> HostActionExecutor {
-    HostActionExecutor(effects: recorder.effects, viewCopies: URL(fileURLWithPath: copies), hostCommands: host)
+private func executor(_ recorder: Recorder, copies: String, host: (any HostCommandRunning)? = nil,
+                      hiddenMac: (any HiddenMacRunning)? = nil) -> HostActionExecutor {
+    HostActionExecutor(effects: recorder.effects, viewCopies: URL(fileURLWithPath: copies), hostCommands: host,
+                       hiddenMac: hiddenMac)
+}
+
+/// Stands in for the hidden Mac.
+@MainActor
+private final class FakeHiddenMac: HiddenMacRunning {
+    var calls: [(runId: String, argv: [String], cwd: String?, stdin: Data, roots: [String])] = []
+
+    func run(runId: String, argv: [String], cwd: String?, stdin: Data, roots: [String]) async -> BridgeReply {
+        calls.append((runId, argv, cwd, stdin, roots))
+        return BridgeReply(stdout: Data("15.0\n".utf8), code: 0)
+    }
+}
+
+@Test @MainActor
+func belowFullAccessMacCommandsRunInTheHiddenMacWithTheRunsFolders() async {
+    let hidden = FakeHiddenMac()
+    let run = executor(Recorder(), copies: folder("copies"), hiddenMac: hidden)
+    let reply = await run.execute(route: "hidden_mac", argv: ["sw_vers", "-productVersion"], open: nil,
+                                  stdin: Data("in".utf8), runId: "r9", roots: ["/Users/o/site"], services: nil,
+                                  cwd: "/Users/o/site/src", shareRoots: ["/Users/o/site"])
+    #expect(reply == BridgeReply(stdout: Data("15.0\n".utf8), code: 0))
+    #expect(hidden.calls.count == 1)
+    let call = hidden.calls[0]
+    #expect(call.runId == "r9" && call.argv == ["sw_vers", "-productVersion"] && call.cwd == "/Users/o/site/src")
+    #expect(call.stdin == Data("in".utf8) && call.roots == ["/Users/o/site"])
+    let ended = await run.execute(route: "hidden_mac", argv: ["ls"], open: nil, stdin: Data(), runId: "r9",
+                                  roots: nil, services: nil, shareRoots: ["/Users/o/site"])
+    #expect(String(decoding: ended.stderr, as: UTF8.self) == "mac: the command this call belongs to has ended\n")
+    #expect(hidden.calls.count == 1)
 }
 
 /// Stands in for the Full Access helper.
@@ -266,4 +296,17 @@ func hostCommandsStartWhereTheBackendSaysNotWhereTheGuestAsked() async throws {
     answer = #"{"ok": true, "route": "host", "open": null, "cwd": null}"#
     _ = await service.handle(request, services: nil)
     #expect(host.calls.last?.cwd == nil)  // the owner's home
+}
+
+@Test @MainActor
+func theHiddenMacSeesOnlyFoldersBothTheRunAndTheBackendAllow() async {
+    let hidden = FakeHiddenMac()
+    let run = executor(Recorder(), copies: folder("copies"), hiddenMac: hidden)
+    let a = folder("a"), b = folder("b"), c = folder("c")
+    _ = await run.execute(route: "hidden_mac", argv: ["ls"], open: nil, stdin: Data(), runId: "r1",
+                          roots: [a, b], services: nil, shareRoots: [b, c])
+    #expect(hidden.calls.last?.roots == [b])  // c isn't the run's; a holds something the backend withholds
+    _ = await run.execute(route: "hidden_mac", argv: ["ls"], open: nil, stdin: Data(), runId: "r2",
+                          roots: [a, b], services: nil)
+    #expect(hidden.calls.last?.roots == [])  // an answer without a share list shares nothing
 }

@@ -720,7 +720,8 @@ Start these on day 1, in parallel tool calls:
 | F security | done | every VM run has its own network namespace; `mac port` tunnels are signed; port grants end with their run |
 | G1–G2 helper + Full host execution | done in code; **[OWNER]** to turn on | `runtime/AIAgentHelper` (LaunchDaemon via SMAppService, same-team code signing both ways, Touch ID-signed Full token per app process, fork-and-drop to the owner, `mac sudo` as root, own process group, restore points); launcher bundles and signs it (`frontend --assemble-only` verified: team 3624QVY239, hardened runtime, meets the app's requirement) |
 | H1 hidden macOS VM spike | installed and boots | `MacMachine` (persisted hardware model, machine id, auxiliary storage; VirtioFS automount share; vsock), `agentvm mac-install` / `mac-boot`; macOS 27.2 (26B123) installed in 8 min into ~/Library/Application Support/AIAgent/macvm/base (25 GB used of an 80 GB sparse disk); boots headless and runs; the Xcode-over-VirtioFS step needs the guest set up |
-| H2–H3 guest agent + routing | **blocked on [OWNER]** | a fresh macOS guest needs one-time setup inside it (an account, the guest agent installed as root) and the H1 Xcode-over-VirtioFS result decides O2 |
+| H2 guest agent + setup | done in code; **[OWNER]** one-time setup | `agentd-mac` (`runtime/AgentVM/Sources/AgentdMacCore`): agentd's protocol on vsock 10100 + lane, `/bin/sh -c` in its own process group as the hidden standard user `aiagent` (as root it drops with the helper's fork-and-drop; never runs a command as root), nothing a run started outlives it, a Stop sent while a run starts is held; 27 end-to-end tests drive the app's real lane client against the real agent. Setup kit (`MacSetupKit`: the agent, its LaunchDaemon, the secret, `install.sh`; 11 tests) and Settings › Agent Environment › Hidden Mac: Install… (downloads and installs macOS), Set Up… (a window with the hidden Mac's screen and the one command; Done marks it ready only once the agent proves the secret), Ready/Running/Stop. `agentvm mac-selftest` proves a set-up machine; the launcher bundles and signs `agentd-mac` |
+| H3 routing | done | below Full, `mac <cmd>` runs in the hidden Mac (`HiddenMac`: boots on the first call, the run's folders shared read-only under /Volumes/My Shared Files/<folder>, cwd mapped, stdin up to 128 KB, 120 s, two lanes, stops after 5 idle minutes); Full: the host via the helper. The model is told how to use `mac` (system prompt) |
 | I1 parallel files reads | done | files read/find/info in batches through the card path; concurrent cards |
 | I2 parallel shell in the VM | done | VM runs release the chat lock; workspace edits and installs stay serial; `ShellSession` runs VM runs side by side |
 | I3 governor → VM | done | `shell.governor`; lane limit + balloon (guest loads `virtio_balloon`); selftest proves both |
@@ -736,7 +737,7 @@ Decisions made in this session (the owner can revisit):
 
 [OWNER] steps:
 1. Settings › Agent Environment › Full Access Helper › Turn On, then allow "AI Agent" in System Settings › General › Login Items (S4: confirms SMAppService with the Apple Development identity).
-2. Hidden Mac (H): after `agentvm mac-install` finishes, boot it with a display once, create the guest account, and decide O2.
+2. Hidden Mac (H): Settings › Agent Environment › Hidden Mac › Set Up…: finish its Setup Assistant, run the one command the window shows in its Terminal, click Done. Then `agentvm mac-selftest` (its Xcode line decides O2).
 3. Phase checkpoints after B and E (launch the app, edit a file in a granted folder, switch modes).
 
 Requests to other sessions:
@@ -746,3 +747,6 @@ Requests to other sessions:
 Known gaps:
 - Harm guards read command text: a script file can still hide a send in Full Access (spec "Known gaps").
 - In Full Access a host command can still reach a Read Only workspace's folder by a path the classifier can't see (inside a script); `files` and VM edits are checked per path.
+- The hidden Mac has no network (by design, like the Linux VM before its egress proxy): Swift packages and other downloads must already be present.
+- The hidden Mac sees folders read-only: Edit-mode writes from it wait for clone-and-land there (builds write elsewhere, e.g. `--scratch-path` or DerivedData in its home). A command there that starts its own session (`setsid`, a daemon) leaves its process group; the idle stop ends it.
+- The "prefix with mac" hint for Mac-only programs typed without `mac` waits for J (until then they run in the Mac's sandbox).

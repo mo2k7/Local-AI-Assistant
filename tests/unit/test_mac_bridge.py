@@ -217,3 +217,17 @@ def test_unsafe_open_targets_are_host_commands(target: str) -> None:
     assert edit.route is None and edit.open_plan is None
     full = route(F, ["open", target], is_read_only=ro, inspect_path=inspect)
     assert full.route is BridgeRoute.HOST and full.open_plan is None
+
+
+def test_the_model_is_told_how_to_reach_the_mac_from_the_shell() -> None:
+    """`mac` only works when the model writes it literally; without this it never would."""
+    from agent_host.system_prompt import format_tool_belt
+
+    shell = {"name": "shell", "description": "Run a terminal command",
+             "parameters": {"type": "object", "properties": {"command": {"type": "string"}}}}
+    belt = format_tool_belt([shell])
+    line = next(text for text in belt.splitlines() if "`mac <command>`" in text)
+    for words in ("`mac xcodebuild -version`", "hidden Mac", "read-only",
+                  "/Volumes/My Shared Files/<folder>", "Full Access", "literally"):
+        assert words in line, words
+    assert "`mac <command>`" not in format_tool_belt([{**shell, "name": "files"}])
