@@ -57,7 +57,8 @@ enum RichMarkdownText {
         if let cached = attributedCache[markdown] { return cached }
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
-        let value = (try? AttributedString(markdown: markdown, options: options)) ?? AttributedString(markdown)
+        let parsed = (try? AttributedString(markdown: markdown, options: options)) ?? AttributedString(markdown)
+        let value = ModelTextLinks.sanitized(parsed)  // model text: only web links stay clickable
         attributedCache[markdown] = value
         attributedOrder.append(markdown)
         if attributedOrder.count > attributedCacheLimit {
@@ -150,6 +151,7 @@ struct RichMarkdownView: View {
     let text: String
     let isStreaming: Bool
     var style: RichMarkdownStyle = .chat
+    @Environment(\.openURL) private var openURL
 
     init(text: String, isStreaming: Bool, style: RichMarkdownStyle = .chat) {
         self.text = text
@@ -176,6 +178,7 @@ struct RichMarkdownView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .environment(\.openURL, ModelTextLinks.guardAction(openURL))
     }
 }
 
