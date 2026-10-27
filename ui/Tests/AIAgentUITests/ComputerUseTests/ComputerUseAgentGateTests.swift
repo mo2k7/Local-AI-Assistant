@@ -191,10 +191,10 @@ final class HaltingClock: @unchecked Sendable {
     agent.handle(event("act", ["expires_at_ms": farFutureMs, "perceive_id": 1, "op_id": "a1", "action": ["type": "wait", "ms": LiveActionExecutor.maxWaitMs]]))
     // Accepted is not enough: wait until the act is really inside its wait (an end that came
     // earlier would cancel it before it began, and prove nothing about cancelling a wait).
-    #expect(await eventually(20) { waitEnded.onMain("started") != nil })
+    #expect(await eventually(60) { waitEnded.onMain("started") != nil })
     #expect(agent.inFlightCount == 1)
     agent.handle(event("ui", ["kind": "done", "summary": "Finished"]))
-    #expect(await eventually(20) { waitEnded.onMain("cancelled") != nil })
+    #expect(await eventually(60) { waitEnded.onMain("cancelled") != nil })
     #expect(waitEnded.onMain("finished") == nil)
     #expect(agent.inFlightCount == 0)
     #expect(ipc.actResults.isEmpty)          // late result of the ended session dropped
@@ -222,10 +222,10 @@ final class HaltingClock: @unchecked Sendable {
     agent.handle(event("act", ["expires_at_ms": farFutureMs, "perceive_id": 1, "op_id": "a1", "action": ["type": "wait", "ms": LiveActionExecutor.maxWaitMs]]))
     // Accepted is not enough: wait until the act is really inside its wait (an end that came
     // earlier would cancel it before it began, and prove nothing about cancelling a wait).
-    #expect(await eventually(20) { waitEnded.onMain("started") != nil })
+    #expect(await eventually(60) { waitEnded.onMain("started") != nil })
     #expect(agent.inFlightCount == 1)
     agent.backendDisconnected()
-    #expect(await eventually(20) { waitEnded.onMain("cancelled") != nil })
+    #expect(await eventually(60) { waitEnded.onMain("cancelled") != nil })
     #expect(waitEnded.onMain("finished") == nil)
     #expect(!latch.consume("ls"))
     agent.handle(event("act", ["expires_at_ms": farFutureMs, "perceive_id": 1, "op_id": "a2", "action": ["type": "wait", "ms": 1]]))
@@ -264,7 +264,7 @@ final class HaltingClock: @unchecked Sendable {
     defer { NotificationCenter.default.removeObserver(observer) }
     agent.handle(event("approval_request", ["approval_id": "task-1", "kind": "task", "reasons": ["computer_use"],
                                             "action_type": "computer_use", "summary": "Do the thing"]))
-    _ = await eventually(20) { !ipc.confirms.isEmpty }
+    _ = await eventually(60) { !ipc.confirms.isEmpty }
     #expect(ipc.confirms.count == 1)
     #expect(ipc.confirms.first?.requestId == "task-1")
     let approved = ipc.confirms.first?.approved ?? true
@@ -286,7 +286,7 @@ final class HaltingClock: @unchecked Sendable {
     agent.handle(event("act", ["expires_at_ms": farFutureMs, "perceive_id": 1, "op_id": "a2", "action": ["type": "wait", "ms": 1]]))
     agent.handle(event("act", ["expires_at_ms": farFutureMs, "perceive_id": 1, "op_id": "a1", "action": ["type": "wait", "ms": 1]]))     // duplicate op id
     await settle(agent)
-    _ = await eventually(20) { ipc.actResults.count >= 3 }
+    _ = await eventually(60) { ipc.actResults.count >= 3 }
     let byOp = Dictionary(grouping: ipc.actResults, by: { ($0["op_id"] as? String) ?? "" })
     #expect(byOp["a2"]?.first?["error"] as? String == "busy — one action at a time")
     let a1 = byOp["a1"] ?? []

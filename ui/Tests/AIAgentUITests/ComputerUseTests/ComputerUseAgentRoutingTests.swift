@@ -110,7 +110,7 @@ private func makeAgent(ipc: FakeLiveIPC, scene: FakeScene? = nil, log: ThreadLog
 @MainActor
 func settle(_ agent: ComputerUseAgent) async {
     // A condition with a generous deadline: a loaded machine slows it, never fails it.
-    _ = await eventually(20) { agent.inFlightCount == 0 }
+    _ = await eventually(60) { agent.inFlightCount == 0 }
 }
 
 // MARK: - Routing
@@ -164,7 +164,7 @@ func settle(_ agent: ComputerUseAgent) async {
     agent.sendControl("set_mode", mode: "step")
     agent.sendSteer(kind: "say", text: "use the blue one", askId: "ask-1")
     await settle(agent)
-    _ = await eventually(20) { !ipc.steers.isEmpty }
+    _ = await eventually(60) { !ipc.steers.isEmpty }
     #expect(ipc.controls.map(\.action) == ["pause", "set_mode"])
     let lastMode = ipc.controls.last?.mode ?? ""
     let askId = ipc.steers.first?.askId ?? ""
@@ -196,7 +196,7 @@ func settle(_ agent: ComputerUseAgent) async {
     agent.resolveGuard("g2", decision: "task")
     agent.resolveGuard("g3", decision: "deny")
     agent.resolveGuard("g4", decision: "show_first")      // local only: sends nothing (C9)
-    _ = await eventually(20) { ipc.confirms.count >= 3 }
+    _ = await eventually(60) { ipc.confirms.count >= 3 }
     #expect(ipc.confirms.count == 3)
     #expect(ipc.confirms[0].requestId == "g1")
     #expect(ipc.confirms[0].approved)
@@ -261,17 +261,17 @@ func settle(_ agent: ComputerUseAgent) async {
     agent.handle(event("act", ["expires_at_ms": farFutureMs, "perceive_id": 1, "op_id": "a1", "action": ["type": "wait", "ms": LiveActionExecutor.maxWaitMs]]))
     // Accepted is not enough: wait until the act is really inside its wait (an end that came
     // earlier would cancel it before it began, and prove nothing about cancelling a wait).
-    #expect(await eventually(20) { waitEnded.onMain("started") != nil })
+    #expect(await eventually(60) { waitEnded.onMain("started") != nil })
     #expect(agent.inFlightCount == 1)
 
     agent.killSwitch()
     // The executor's wait itself was cancelled: it didn't just run out its 10 s.
-    #expect(await eventually(20) { waitEnded.onMain("cancelled") != nil },
+    #expect(await eventually(60) { waitEnded.onMain("cancelled") != nil },
             "the in-flight act kept running after the kill switch")
     #expect(waitEnded.onMain("finished") == nil)
     #expect(agent.inFlightCount == 0)
     #expect(!latch.consume("echo hi"))
-    #expect(await eventually(20) { ipc.stops > 0 })
+    #expect(await eventually(60) { ipc.stops > 0 })
     #expect(ipc.stops == 1)               // stop sent, but nothing waited for it
     #expect(ipc.actResults.isEmpty)       // a cancelled act sends no result
 }

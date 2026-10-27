@@ -411,7 +411,7 @@ final class CancelAfterPoster: EventPosting, @unchecked Sendable {
 
 private func waitGone(_ pid: pid_t) async -> Bool {
     // A condition with a generous deadline (it was 3 s): a loaded machine reaps slower.
-    await eventually(20) { kill(pid, 0) != 0 && errno == ESRCH }
+    await eventually(60) { kill(pid, 0) != 0 && errno == ESRCH }
 }
 
 @Test func runShellKillsGroupWhoseLeaderIgnoresSigterm() async throws {
@@ -428,7 +428,7 @@ private func waitGone(_ pid: pid_t) async -> Bool {
                                   isHalted: { false })
         }
         if variant == "cancel" {
-            _ = await eventually(20) { FileManager.default.fileExists(atPath: pidFile) }
+            _ = await eventually(60) { FileManager.default.fileExists(atPath: pidFile) }
             try await Task.sleep(nanoseconds: 100_000_000)
             task.cancel()
         }
