@@ -205,7 +205,9 @@ final class HiddenMacTests {
         let mac = hiddenMac(idle: 0.1)
         _ = await mac.run(runId: "a", argv: ["true"], cwd: nil, stdin: Data(), roots: [])
         #expect(mac.state == .running)
-        try await Task.sleep(nanoseconds: 400_000_000)
+        #expect(machine.stops == 0)  // not before the idle time
+        let deadline = Date().addingTimeInterval(5)
+        while machine.stops == 0, Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
         #expect(machine.stops == 1)
         #expect(mac.state == .ready)
     }
