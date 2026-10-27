@@ -301,6 +301,22 @@ struct ProjectFoldersTests {
         #expect(h.env.projectFolders("ledger-app").map(\.path) == ["/Users/me/ledger-app"])
     }
 
+    @Test func anUnboundProjectsChatsNeverGetMoreThanGeneral() async {
+        let h = await Harness.make(bound: false)
+        let chats = ChatProjects()
+        h.env.bindChatProjects(chats)
+        var chat = SessionListItem(sessionId: "s1", title: "Plan", memoryMode: .on, updatedAt: 1, status: "active")
+        chat.projectID = "ledger-app"
+        chats.update([chat])
+        h.env.navigation.destination = .chat("s1")
+        #expect(chats.workspace(for: "s1") == AgentWorkspace.general)
+        #expect(h.env.currentWorkspaceID == Workspace.generalID)
+        await h.env.enforceProject("ledger-app")
+        #expect(h.env.accessEnforced("ledger-app"))
+        #expect(chats.workspace(for: "s1") == "ledger-app")
+        #expect(h.env.currentWorkspaceID == "ledger-app")
+    }
+
     @Test func addingAFolderToAnUnboundProjectBindsItsOwnFolderFirst() async {
         let h = await Harness.make(bound: false)
         await h.env.addProjectFolder("ledger-app", path: "/Users/me/site")

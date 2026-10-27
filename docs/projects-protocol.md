@@ -71,9 +71,12 @@ owner's general memory. Ring 0 names: `agent_host/contracts/types/projects.py`.
 - Removing an editable folder is instant. Removing a Read Only one asks the owner: the folder
   stays granted app-wide, so lifting the project's tightening would let General change it.
   Clearing Read Only asks; setting it never does.
-- Launch never asks. A project the backend doesn't enforce yet stays unbound (today's cards
-  across every granted folder) and its page says "Not enforced yet. Asks before every change;
-  the agent isn't limited to this project's folders yet."
+- Launch never asks. A project the backend doesn't enforce yet stays unbound. Its chats send
+  `workspace_id: general`, so they never get more access than General has; their instructions
+  and memory still follow the chat's signed project. Its runs take Session 5's unregistered
+  path: a card before every change, across every granted folder. Its page says "Not enforced
+  yet. Chats here use General's access; agent runs here ask before every change. Neither is
+  limited to this project's folders yet."
 - The owner's first act binds it with one confirmation: Enforce…, a mode choice, or Add Folder
   (which binds the project's own folder first).
 - Refusals are plain words that name the project holding a folder; the page states the Mac

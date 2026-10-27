@@ -161,7 +161,7 @@ final class WorkspaceEnvironment {
         case .board(let id), .history(let id), .project(let id): return id
         case .allChats(let id?): return id
         case .chat(let session):
-            let workspace = ChatProjects.shared.workspace(for: session)
+            let workspace = chatProjects.workspace(for: session)
             return workspace == AgentWorkspace.general ? Workspace.generalID : workspace
         default: return workspaces.selectedID
         }
@@ -242,7 +242,7 @@ final class WorkspaceEnvironment {
             toast = projects.lastError ?? "Couldn't start a chat. Try again."
             return
         }
-        ChatProjects.shared.set(id, project: projectID)
+        chatProjects.set(id, project: projectID)
         navigation.destination = .chat(id)
     }
 
@@ -253,7 +253,7 @@ final class WorkspaceEnvironment {
     func moveChat(_ sessionID: String, to projectID: String?) async {
         guard let projects else { return }
         if await projects.move(chat: sessionID, to: projectID) {
-            ChatProjects.shared.set(sessionID, project: projectID)
+            chatProjects.set(sessionID, project: projectID)
             toast = projectID.map { "Moved to \(projectName($0))." } ?? "Moved to Recents."
         } else {
             toast = projects.lastError
@@ -381,6 +381,15 @@ final class WorkspaceEnvironment {
         } catch {
             toast = ProjectFolderCopy.message(for: error, projectName: projectName)
         }
+    }
+
+    /// Which project each chat belongs to (the composer's `ChatProjects.shared` in the app).
+    @ObservationIgnored private(set) var chatProjects = ChatProjects.shared
+
+    /// A project's chats send it as their workspace only once the backend enforces it.
+    func bindChatProjects(_ chats: ChatProjects) {
+        chatProjects = chats
+        chats.enforced = { [weak self] id in self?.accessEnforced(id) ?? false }
     }
 
     /// The owner's explicit Enforce on a project the backend doesn't enforce yet: binds its

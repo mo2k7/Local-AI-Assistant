@@ -70,6 +70,7 @@ extension WorkspaceEnvironment {
         MissionEvents.sink = { [weak env] note in env?.receiveMission(note) }
         WorkspaceAccessEvents.sink = { [weak env] payload in env?.receiveAccess(payload) }
         ProjectEvents.sink = { [weak env] in Task { await env?.projects?.load() } }
+        env.bindChatProjects(ChatProjects.shared)
         // Session 3's delegated agents in the chat: live rows and Open in Run Board.
         DelegatedAgentLinks.follow = { [weak env] id in Task { await env?.follow(id) } }
         DelegatedAgentLinks.open = { id in Task { _ = await AgentWindowController.shared.revealRun(id) } }
