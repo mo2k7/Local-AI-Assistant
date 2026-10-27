@@ -15,6 +15,7 @@ Progress and the full checklist: `docs/superpowers/plans/2026-10-27-session7-pro
 | §20.2, §21.1 (M10) | **The memory inspector.** Backend: `knowledge.*` (list, including `scope: "all"`, history, forget/undo with purge, correct, make_preference, remember). App: Settings › Privacy › "Everything it remembers": kind, trust and project chips; Current / Preferences / Replaced or Forgotten; a project filter; search; forget with a 30 s undo; correct; make a preference; add one. | n/a | `test_knowledge_rpcs` (6), `MemoryInspectorTests` (10) |
 | §8 stages 2 and 4, §9.1 | **What the owner states reaches the model.** Owner preferences are mandatory in memory-on prompts (`[OWNER_PREFERENCES]`, near the stable start, labelled as guidance that never grants anything). Owner facts and decisions are chosen by relevance (`[OWNER_FACTS]`). Memory is private per project: the chat's signed binding decides. | n/a | `test_owner_knowledge_prompt` (5, incl. project A never in B) |
 | §25 (M10 rollout) | **Speed and Cost** in Settings › Model: each optimization with its reason and a switch. Unbuilt or launch-disabled ones can't be switched; a stopped one says so in plain words. | per flag | `OptimizationFlagsTests` (3) |
+| Integrator (owner) | **Totals from a big CSV or sheet in two tool calls** (was 26+). A truncated table read reads on through the files tool itself (executor validation and the tool's own checks on every part, within part, size, row and time limits; a failed part keeps what was read, says so and keeps `next`). Sheets' pipe tables parse into cells; `aggregate` returns `table_markdown`; routing names the two-call path and find's `query`. | `artifact_capture` (on) | `test_table_fast_path` (7, the real files plugin and reader; tool-call count asserted) |
 | §21.4 | No implementation vocabulary in owner-facing strings. | n/a | `test_plain_words` (26) |
 | §24 (M11) | **Ready for the owner's supervised run** ($15 authorized, never run here): `python -m tests.benchmarks.m11` (plan, PriceCatalog estimate, typed RUN); HardBudget plus BudgetedClient; full isolation; report; dry run through the real backend. Runbook §7. | n/a | `test_m11_budget` (10), `test_m11_budget_client` (7), `test_m11_runner_report` (5), `test_m11_dry_run` (3) |
 
@@ -80,6 +81,7 @@ Progress and the full checklist: `docs/superpowers/plans/2026-10-27-session7-pro
 - mypy clean (378 files); ruff clean; main.py 1212 (guard 1500); `test_main_wiring_pin` passes.
 - Swift via `swift-slot.sh`: inspector, flags, compaction, settings and QA source-rule suites
   (38 passed on the last run).
+- Check scope (integrator speed rule): **everything**, because the slice changes `ui/`, Python and protocol docs.
 - Under the lock: merge main, then the `LANDING=1` full Swift suite and the full Python suite. The
   assemble-only check is skipped this time: the owner is running the app from the main checkout, and
   until the integrator says otherwise no session runs `start_latest_app.sh` or touches its cache.

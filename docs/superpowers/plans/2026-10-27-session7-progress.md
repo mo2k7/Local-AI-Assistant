@@ -421,3 +421,12 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 - 2026-10-27: M10 rollout control: Settings › Model › Speed and Cost lists each optimization with its plain
   reason and a switch (arch.flags_set); not-built or launch-disabled ones can't be switched, a stopped one
   says so without the internal reason. OptimizationFlagsTests (3); 38 Swift tests passed.
+- 2026-10-27 (integrator, owner's top item): **table-tool step count fixed** (c6941074). Cause, from backend.log
+  (run-8f7af16f…, 17:41–17:48): a find without `query` (schema error), ~15 find iterations, then a truncated
+  read captured partially with a note telling the model to page and append, and sheets' pipe tables parsed
+  badly. Now a truncated table read reads on through the files tool (its checks on every part, bounded,
+  fail closed), pipe tables parse, `aggregate` returns `table_markdown`, routing names the two-call path and
+  find's `query`. Regression `test_table_fast_path` (7): the real files plugin and reader, 3,000-row CSV and
+  13-page sheet, exact totals, the tool-call count asserted as 2 (fails with the continuation off). Verified:
+  544 memory-arch/prompt/executor + 982 files/golden/regression passed; ruff, mypy clean. Lands with the
+  follow-up.
