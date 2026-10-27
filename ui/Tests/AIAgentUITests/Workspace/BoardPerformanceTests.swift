@@ -102,7 +102,12 @@ struct BoardPerformanceTests {
     /// Main-thread CPU time per frame (store updates + SwiftUI update, layout and draw),
     /// gated at the display's highest refresh rate: p95 under half the frame and no frame over
     /// the frame. Wall-clock times are printed too. Best of three 3-second trials.
-    @Test func eightStreamingRunsStayUnderTheFrameBudget() async throws {
+    /// A timing gate needs the machine to itself, so it runs in its own invocation:
+    /// `AI_AGENT_PERF_GATE=1 swift test --package-path ui --filter BoardPerformanceTests`.
+    /// Inside the full parallel suite (2,000 tests in one process) it is skipped, not passed.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AI_AGENT_PERF_GATE"] == "1",
+                   "timing gate: run alone with AI_AGENT_PERF_GATE=1"))
+    func eightStreamingRunsStayUnderTheFrameBudget() async throws {
         // The app's main thread runs at user-interactive QoS; so does this measurement.
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
         let fps = targetFramesPerSecond()

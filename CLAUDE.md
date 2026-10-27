@@ -167,7 +167,8 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   escaped invisibles, capped length (`RunAnswerText`).
 - **120 Hz gate** (`BoardPerformanceTests`): 8 runs at 20 tokens/s each into the real `RunStore` with the open
   run streaming; main-thread CPU per frame at the display's max rate (≥120 Hz): best-of-3 p95 < half a frame
-  and worst < a frame. Keep it green; probe with the PERF lines it prints.
+  and worst < a frame. It runs alone: `AI_AGENT_PERF_GATE=1 swift test --package-path ui --filter
+  BoardPerformanceTests` (skipped inside the full parallel suite). Keep it green; read the PERF lines it prints.
 
 ## Gotchas
 
