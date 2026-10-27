@@ -22,16 +22,46 @@ _MAX_REQUEST_ID: Final = 160
 
 class MemoryArchUseCases:
     def __init__(self, *, manifests: ManifestLog | None, flags: Any = None,
-                 on_flag: Callable[[str, bool], None] | None = None) -> None:
+                 on_flag: Callable[[str, bool], None] | None = None,
+                 compact_running: Callable[[str], None] | None = None,
+                 fresh_window: Callable[[str], bool] | None = None) -> None:
         self._manifests = manifests
         self._flags, self._on_flag = flags, on_flag
+        self._compact_running, self._fresh_window = compact_running, fresh_window
 
     def handlers(self) -> dict[str, Handler]:
         table: dict[str, Callable[[Mapping[str, Any]], Awaitable[Any]]] = {
             "context.manifest": self._context_manifest}
         if self._flags is not None:
             table.update({"arch.flags": self._arch_flags, "arch.flags_set": self._arch_flags_set})
+        if self._compact_running is not None or self._fresh_window is not None:
+            table["context.compact"] = self._context_compact
         return {name: self._wrap(method) for name, method in table.items()}
+
+    async def _context_compact(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        """Compact Now: a running task (``request_id`` or ``run_id``) stores its finished results
+        at its next step; an idle chat (``session_id``) starts a fresh window from its next
+        message. Nothing is deleted: archived results and earlier messages stay reachable."""
+        import asyncio
+
+        target = params.get("request_id") or params.get("run_id")
+        session_id = params.get("session_id")
+        if isinstance(target, str) and 0 < len(target) <= _MAX_REQUEST_ID:
+            if self._compact_running is None:
+                raise RequestRefused("store_unavailable", "Compaction is unavailable.")
+            self._compact_running(target)
+            return {"scheduled": True, "where": "running",
+                    "note": "At its next step, this task stores its finished results and keeps "
+                            "going. It can read any of them back."}
+        if isinstance(session_id, str) and 0 < len(session_id) <= 128:
+            if self._fresh_window is None:
+                raise RequestRefused("store_unavailable", "Compaction is unavailable.")
+            if not await asyncio.to_thread(self._fresh_window, session_id):
+                raise RequestRefused("not_found", "That chat has nothing to compact yet.")
+            return {"scheduled": True, "where": "chat",
+                    "note": "From your next message, this chat starts a fresh context. Earlier "
+                            "messages stay in the chat and are still found when they matter."}
+        raise ValueError("give request_id or run_id (a running task) or session_id (a chat)")
 
     async def _arch_flags(self, params: Mapping[str, Any]) -> dict[str, Any]:
         return {"flags": self._flags.snapshot()}

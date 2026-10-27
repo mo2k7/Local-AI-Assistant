@@ -84,10 +84,17 @@ def fence(label: str, content: str) -> str:
     return f"<<<{tag} {label}\n{neutralize_markers(content)}\n{tag}>>>"
 
 
-def epoch_window(messages: Sequence[Any], base: int = EPOCH) -> list[Any]:
+def epoch_window(messages: Sequence[Any], base: int = EPOCH, floor: int | None = None
+                 ) -> list[Any]:
     """The recent-turn window, fixed for an epoch so it only grows between rollovers: from the
     newest multiple of ``base`` that leaves at least ``base`` messages. Consecutive prompts then
-    share the same leading turns (a cacheable prefix) instead of sliding every turn."""
+    share the same leading turns (a cacheable prefix) instead of sliding every turn.
+
+    ``floor`` (Compact Now on an idle chat): the window starts no earlier than that turn, but
+    always keeps the latest exchange. Older turns stay in the chat and in archive retrieval."""
+    if floor is not None:
+        after = [m for m in messages if m.turn_index >= floor]
+        messages = after if len(after) >= 2 else list(messages[-2:])
     if len(messages) <= base:
         return list(messages)
     last = messages[-1].turn_index

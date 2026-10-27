@@ -14,7 +14,7 @@ import logging
 import uuid
 import json
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
@@ -461,18 +461,28 @@ class RunManager:
 
     # -- Session 7: durable runs (additive) ------------------------------------------------
 
+    def note_status(self, run_id: RunId, text: str) -> None:
+        """A plain status line in the run's timeline (Session 7: "Stored 3 finished results
+        …"). Never a steer, never the owner's words."""
+        run = self._runs.get(run_id)
+        if run is not None and not run.state.is_terminal:
+            self._emit(run, RunEventKind.STATUS, {"text": text[:MAX_STEP_CHARS]})
+
     def set_durability(self, durable: Any | None) -> None:
         """``RunDurabilityPort``: every checkpoint and every run end is handed to it (it only
         enqueues; it persists off the loop)."""
         self._durable = durable
 
     def _durable_checkpoint(self, run: _Run) -> None:
+        durable = self._durable
+        if durable is None:
+            return
         try:
             refs = run.control.checkpoints
             marks = tuple(CheckpointMark(ref.checkpoint, ref.step, ref.label, ref.created_ms,
                                          run.control.checkpoint_history_len(ref.checkpoint) or 0)
                           for ref in refs)
-            self._durable.on_checkpoint(RunDurableState(
+            durable.on_checkpoint(RunDurableState(
                 run_id=run.id, spec_json=json.dumps(run.spec.to_wire(), sort_keys=True),
                 model=run.spec.model or "", scope=scope_for_workspace(run.spec.workspace_id).wire,
                 step=run.control.current_step, attempts=run.attempts,
@@ -485,7 +495,8 @@ class RunManager:
         except Exception:
             logger.warning("durable checkpoint skipped", exc_info=True)
 
-    def restore(self, records: list[Any], *, reason: str = RESTORED_REASON) -> list[RunId]:
+    def restore(self, records: Sequence[Any], *,
+                reason: str = RESTORED_REASON) -> Sequence[RunId]:
         """Runs that were working when the app closed come back STOPPED (never paused), with
         their exact conversation, checkpoints, prompt attempts and chat, so Resume and rewind
         work. Nothing about access comes back: approvals and grants are asked for again."""
@@ -507,10 +518,7 @@ class RunManager:
             now = self._clock.wall_ms()
             run = _Run(run_id, spec, spec.budget, None, now)
             run.events = deque(maxlen=self._max_events)
-            run.control = RunControl(run_id, emit=lambda kind, payload, r=run:
-                                     self._emit(r, kind, payload),
-                                     clock=self._clock,
-                                     gate=lambda step, r=run: self._gate(r, step))
+            run.control = self._restored_control(run)
             run.control.restore(
                 record.history,
                 [(CheckpointRef(m.checkpoint, m.step, m.label or f"Step {m.step}",
@@ -525,6 +533,11 @@ class RunManager:
             self._emit(run, RunEventKind.STATUS, {"text": reason})
             restored.append(run_id)
         return restored
+
+    def _restored_control(self, run: _Run) -> RunControl:
+        # A function of its own so each lambda closes over this run (not the loop variable).
+        return RunControl(run.id, emit=lambda kind, payload: self._emit(run, kind, payload),
+                          clock=self._clock, gate=lambda step: self._gate(run, step))
 
     def _reopen(self, run: _Run, reason: str = "Rewound") -> None:
         """An ended run goes on (a rewind or resume): back in the queue with the same id."""

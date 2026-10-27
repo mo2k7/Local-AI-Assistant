@@ -5,6 +5,9 @@ launch environment can force any flag off (``AI_AGENT_ARCH_DISABLE=name,name``) 
 A failure inside an optimization trips its breaker for this process: the optimization turns
 off, the reason is kept, and work falls back to the same model and effort; it never retries in
 a loop. Turning an optimization off never changes a permission.
+
+A flag whose optimization has no code path yet is ``available=False``: it reads off, says so,
+and can't be turned on, so no switch claims work that isn't happening (honest labels).
 """
 
 from __future__ import annotations
@@ -28,13 +31,18 @@ class FlagSpec:
     default: bool
     label: str
     why: str
+    available: bool = True
 
 
 FLAGS: Final[tuple[FlagSpec, ...]] = (
     FlagSpec("structured_context", True, "Organized context",
              "Keeps your words whole and puts stable parts first so repeats cost less."),
-    FlagSpec("provider_caching", True, "Reuse repeated prompt parts",
-             "Gemini bills repeated leading text at its cached rate."),
+    # Gemini's own implicit caching needs no switch (stable prefixes come from
+    # structured_context; Settings › Privacy says what Google caches). This flag is for explicit
+    # cached contents, which aren't built.
+    FlagSpec("provider_caching", False, "Reuse repeated prompt parts",
+             "This optimization isn't built yet. Gemini already bills repeated leading text at "
+             "its cached rate on its own.", available=False),
     FlagSpec("adaptive_compaction", True, "Archive finished results in long tasks",
              "Old, finished tool results are stored exactly and can be read back."),
     FlagSpec("semantic_reuse", False, "Reuse earlier decisions on unchanged data",
@@ -44,8 +52,9 @@ FLAGS: Final[tuple[FlagSpec, ...]] = (
              "Exact steps reused; judgment calls made fresh each time."),
     FlagSpec("incremental_recompute", True, "Redo only what changed",
              "Unchanged steps of a plan are reused; changed inputs are recomputed."),
-    FlagSpec("prefix_scheduling", True, "Send similar requests together",
-             "Never delays a request you are waiting on."),
+    FlagSpec("prefix_scheduling", False, "Send similar requests together",
+             "This optimization isn't built yet. When it is, it never delays a request you are "
+             "waiting on.", available=False),
     FlagSpec("artifact_capture", True, "Keep big tables exact",
              "Large tables you read are kept as tables instead of being retyped."),
     FlagSpec("durable_runs", True, "Agents survive a restart",
@@ -76,6 +85,8 @@ class ArchFlags:
         spec = _BY_NAME.get(name)
         if spec is None:
             raise KeyError(name)
+        if not spec.available:
+            return False
         with self._lock:
             if name in self._forced_off or name in self._tripped:
                 return False
@@ -84,6 +95,8 @@ class ArchFlags:
     def set(self, name: str, value: bool) -> None:
         if name not in _BY_NAME:
             raise ValueError(f"unknown optimization {name!r}")
+        if value and not _BY_NAME[name].available:
+            raise ValueError(f"{_BY_NAME[name].label}: this optimization isn't built yet")
         with self._lock:
             self._values[name] = bool(value)
             if value:
@@ -104,8 +117,9 @@ class ArchFlags:
             with self._lock:
                 forced = spec.name in self._forced_off
                 tripped = self._tripped.get(spec.name, "")
-                value = self._values.get(spec.name, spec.default)
+                value = self._values.get(spec.name, spec.default) and spec.available
             out.append({"name": spec.name, "label": spec.label, "why": spec.why,
                         "enabled": value and not forced and not tripped, "default": spec.default,
-                        "set": value, "forced_off": forced, "stopped_reason": tripped})
+                        "set": value, "available": spec.available, "forced_off": forced,
+                        "stopped_reason": tripped})
         return out

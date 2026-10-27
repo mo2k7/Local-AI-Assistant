@@ -95,6 +95,8 @@ class MemoryManager:
         self._request_retention: dict[tuple[str, str], _RequestRetention] = {}
         self._embedding_service: object | None = None
         self._composer: PromptComposer | None = PromptComposer()
+        # Session 7: Compact Now on an idle chat sets where its next window starts.
+        self._window_floor: Callable[[str], int | None] = lambda _session_id: None
 
         try:
             key = get_or_create_master_key()
@@ -102,6 +104,9 @@ class MemoryManager:
             raise RuntimeError(f"Memory key initialization failed: {exc}") from exc
 
         self.store = MemoryStore(root_dir=root_dir, master_key=key.raw)
+
+    def set_window_floor_source(self, source: Callable[[str], int | None]) -> None:
+        self._window_floor = source
 
     def set_prompt_composer(self, composer: PromptComposer | None) -> None:
         """Session 7: the structured L1 composer; None restores the legacy composition."""
@@ -274,7 +279,8 @@ class MemoryManager:
         # persistent mode
         if self._composer is not None:
             # A window fixed per epoch (20-39 messages): consecutive prompts share leading turns.
-            recent_messages = epoch_window(self.store.list_recent_messages(session_id, limit=40))
+            recent_messages = epoch_window(self.store.list_recent_messages(session_id, limit=40),
+                                           floor=self._window_floor(session_id))
         else:
             recent_messages = self.store.list_recent_messages(session_id, limit=20)
         recent_turns = tuple((msg.role, msg.content) for msg in recent_messages)

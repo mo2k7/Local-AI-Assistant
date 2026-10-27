@@ -163,6 +163,8 @@ class CompactionService:
                               "is safer than dropping anything", future_keep, future_keep)
             return decide(CompactionOutcome.KEEP, "nothing finished is large enough to be worth "
                           "archiving", future_keep, future_keep)
+        # RECOVERY: the owner asked (Compact Now). Economics don't veto it; the protected
+        # content, validation and the fence below still do.
         if trigger == CompactionTrigger.ECONOMIC and benefit <= 0:
             return decide(CompactionOutcome.KEEP, "keeping the warm prefix is cheaper than "
                           "rewriting it", future_keep,

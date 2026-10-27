@@ -1,0 +1,201 @@
+import Foundation
+import Testing
+@testable import AIAgentApp
+
+/// Session 7: compaction the owner can see (`context.compacted` → a timeline marker) and trigger
+/// (Compact Now: `/compact` in the composer and a pinned palette row → `context.compact`).
+@MainActor
+private final class FakeCompacting: ContextCompacting {
+    var calls: [(String?, String?)] = []
+    var failure: Error?
+    var reply = ContextCompactReply(scheduled: true, place: "running",
+                                    note: "At its next step, this task stores its finished results")
+
+    func compactContext(requestId: String?, sessionId: String?) async throws -> ContextCompactReply {
+        calls.append((requestId, sessionId))
+        if let failure { throw failure }
+        return reply
+    }
+}
+
+private func compactedEvent(archived: Int, forced: Bool) -> IPCSystemEvent {
+    IPCSystemEvent(domain: "context", action: "compacted",
+                   payload: ["archived": archived, "ids": ["ev-1", "ev-2"], "tokens_before": 9000,
+                             "tokens_after": 2100, "forced": forced, "readable": true],
+                   seq: nil, requestID: "req-1")
+}
+
+@MainActor
+private func liveRecorder(_ row: UUID) -> TimelineRunRecorder {
+    let recorder = TimelineRunRecorder(clock: { Date(timeIntervalSince1970: 1) })
+    recorder.observe(TimelineLiveSnapshot(
+        streamingRowID: row, status: .thinking, toolCall: nil, pendingApprovalID: nil,
+        isCancellationInFlight: false, isConnected: true, mode: .direct, deepThink: false,
+        attachmentCount: 0))
+    return recorder
+}
+
+@MainActor
+private func waitUntil(_ condition: () -> Bool) async {
+    for _ in 0..<200 where !condition() { await Task.yield() }
+}
+
+@MainActor
+@Suite struct ContextCompactionTests {
+    // MARK: The marker
+
+    @Test func aCompactionEventMarksTheLiveRunInPlainWords() throws {
+        let row = UUID()
+        let recorder = liveRecorder(row)
+        let events = ContextEvents()
+        #expect(events.receive(compactedEvent(archived: 3, forced: false), recorder: recorder))
+        #expect(events.receive(compactedEvent(archived: 1, forced: true), recorder: recorder))
+        let notes = try #require(recorder.ledger.record(for: row)?.contextNotes)
+        #expect(notes.map(\.text) == [
+            "Stored 3 finished results to keep this task light. The agent can read them back.",
+            "Compacted as you asked: stored 1 finished result to keep this task light. The agent can read them back.",
+        ])
+    }
+
+    @Test func nothingArchivedLeavesNoMarkerAndOtherDomainsPassThrough() {
+        let row = UUID()
+        let recorder = liveRecorder(row)
+        let events = ContextEvents()
+        #expect(events.receive(compactedEvent(archived: 0, forced: false), recorder: recorder))
+        #expect(events.receive(IPCSystemEvent(domain: "context", action: "other", payload: [:], seq: nil),
+                               recorder: recorder))
+        #expect(recorder.ledger.record(for: row)?.contextNotes.isEmpty == true)
+        #expect(events.receive(IPCSystemEvent(domain: "steer", action: "pause", payload: [:], seq: nil),
+                               recorder: recorder) == false)
+    }
+
+    @Test func theRouterConsumesContextEventsSynchronously() {
+        let row = UUID()
+        let recorder = liveRecorder(row)
+        var others: [String] = []
+        let router = SystemEventRouter(computer: { _ in }, other: { others.append($0.domain) },
+                                       context: ContextEvents(), recorder: recorder)
+        router.receive(compactedEvent(archived: 2, forced: false))
+        // Applied before receive returns (no queue), and never handed to the lifecycle handler.
+        #expect(recorder.ledger.record(for: row)?.contextNotes.count == 1)
+        #expect(others.isEmpty)
+    }
+
+    @Test func theMarkerIsAnEventNodeInItsRun() {
+        let user = TimelineRowSnapshot(id: UUID(), role: .user, content: "Summarise the logs",
+                                       timestamp: Date(timeIntervalSince1970: 0), isStreaming: false, toolCall: nil)
+        let row = UUID()
+        var ledger = TimelineRunLedger()
+        ledger.observe(TimelineLiveSnapshot(
+            streamingRowID: row, status: .thinking, toolCall: nil, pendingApprovalID: nil,
+            isCancellationInFlight: false, isConnected: true, mode: .direct, deepThink: false,
+            attachmentCount: 0), now: Date(timeIntervalSince1970: 1))
+        ledger.noteContext(TimelineContextNote(text: ContextCompactionCopy.compacted(count: 4, forced: false),
+                                               at: Date(timeIntervalSince1970: 5)))
+        let assistant = TimelineRowSnapshot(id: row, role: .assistant, content: "",
+                                            timestamp: Date(timeIntervalSince1970: 1), isStreaming: true, toolCall: nil)
+        let runs = TimelineBuilder.build(rows: [user, assistant], ledger: ledger, live: TimelineLiveContext(), now: Date())
+        let events = runs.last?.items.compactMap { item -> (String, IconKey, String)? in
+            if case .event(let text, let icon, _) = item.kind { return (text, icon, item.id) } else { return nil }
+        } ?? []
+        #expect(events.count == 1)
+        #expect(events.first?.0 == "Stored 4 finished results to keep this task light. The agent can read them back.")
+        #expect(events.first?.1 == .summary)
+        #expect(events.first?.2.hasSuffix("-context-0") == true)
+    }
+
+    @Test func aMarkerWithNoRunSeenIsDropped() {
+        var ledger = TimelineRunLedger()
+        ledger.noteContext(TimelineContextNote(text: "x", at: Date()))
+        #expect(ledger.records.isEmpty)
+    }
+
+    // MARK: Compact Now
+
+    @Test func aRunningPromptIsCompactedByItsRequestOnly() async {
+        let client = FakeCompacting()
+        var result: (Bool, String)?
+        ContextCompactNow.run(client: client, runningRequestID: "req-7", sessionID: "sess-1") { result = ($0, $1) }
+        await waitUntil { result != nil }
+        #expect(client.calls.count == 1)
+        #expect(client.calls.first?.0 == "req-7" && client.calls.first?.1 == nil)
+        #expect(result?.0 == true && result?.1 == "At its next step, this task stores its finished results")
+    }
+
+    @Test func anIdleChatIsCompactedBySessionAndAFailureSaysNotSent() async {
+        let client = FakeCompacting()
+        client.reply = ContextCompactReply(scheduled: true, place: "chat", note: "From your next message")
+        var result: (Bool, String)?
+        ContextCompactNow.run(client: client, runningRequestID: nil, sessionID: "sess-1") { result = ($0, $1) }
+        await waitUntil { result != nil }
+        #expect(client.calls.first?.0 == nil && client.calls.first?.1 == "sess-1")
+        #expect(result?.1 == "From your next message")
+
+        client.failure = IPCRequestError.refused(reason: "owner_auth_required", message: "no")
+        result = nil
+        ContextCompactNow.run(client: client, runningRequestID: nil, sessionID: "sess-1") { result = ($0, $1) }
+        await waitUntil { result != nil }
+        #expect(result?.0 == false && result?.1 == "Compact Now not sent")
+
+        // The handler's own refusal words reach the toast (an empty chat), not a generic line.
+        client.failure = IPCRequestError.refused(reason: "not_found",
+                                                 message: "That chat has nothing to compact yet.")
+        result = nil
+        ContextCompactNow.run(client: client, runningRequestID: nil, sessionID: "sess-1") { result = ($0, $1) }
+        await waitUntil { result != nil }
+        #expect(result?.0 == false && result?.1 == "That chat has nothing to compact yet.")
+    }
+
+    @Test func theReplyDecodesTheBackendsWhereKey() throws {
+        let json = #"{"scheduled": true, "where": "chat", "note": "From your next message, this chat starts a fresh context."}"#
+        let reply = try JSONDecoder().decode(ContextCompactReply.self, from: Data(json.utf8))
+        #expect(reply == ContextCompactReply(scheduled: true, place: "chat",
+                                             note: "From your next message, this chat starts a fresh context."))
+    }
+
+    // MARK: Composer
+
+    @Test func theSlashCommandRunsOnlyWhenTheBackendTakesIt() throws {
+        var context = ComposerContext()
+        let off = try #require(ComposerMenus.items(for: .slash(query: "comp"), context: context).first)
+        #expect(off.title == "/compact" && !off.isEnabled && off.sub == ContextCompactionCopy.slashSub)
+
+        context.canCompact = true
+        let idle = try #require(ComposerMenus.items(for: .slash(query: "comp"), context: context).first)
+        #expect(idle.action == .compactNow && idle.sub == "Starts a fresh context from your next message")
+
+        context.agentState = .running
+        let busy = try #require(ComposerMenus.items(for: .slash(query: "comp"), context: context).first)
+        #expect(busy.action == .compactNow && busy.sub == "Stores this task's finished results at its next step")
+        #expect(ComposerMenus.items(for: .slash(query: "comp"), context: context).map(\.title) == ["/compact"])
+    }
+
+    // MARK: Palette
+
+    #if os(macOS)
+    @Test func thePinnedRowCompactsAndShowsTheBackendsNote() throws {
+        var input = PaletteLiveInput()
+        input.now = Date(timeIntervalSince1970: 100)
+        let stub = PaletteLiveCatalog.build(input, actions: PaletteActions())
+        let unavailable = try #require(stub.items.first { $0.id == "compact" })
+        #expect(unavailable.group == .pinned && !unavailable.isEnabled)
+
+        var asked = 0
+        var actions = PaletteActions()
+        actions.compactNow = { done in asked += 1; done(true, "From your next message, this chat starts a fresh context.") }
+        let catalog = PaletteLiveCatalog.build(input, actions: actions)
+        let row = try #require(catalog.items.first { $0.id == "compact" })
+        #expect(row.isEnabled && row.title == "Compact Now")
+        #expect(row.subtitle == "Starts a fresh context from your next message")
+        let model = PaletteModel(isOpen: true)
+        model.run(row, alt: false, in: catalog)
+        #expect(asked == 1)
+        #expect(model.toast?.text == "From your next message, this chat starts a fresh context.")
+
+        input.agentState = .running
+        let running = PaletteLiveCatalog.build(input, actions: actions)
+        #expect(running.items.first { $0.id == "compact" }?.subtitle
+                == "Stores this task's finished results at its next step")
+    }
+    #endif
+}

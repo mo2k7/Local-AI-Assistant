@@ -1596,8 +1596,17 @@ class PromptOrchestrator:
                         if revision_of is not None else (lambda: 0),
                         max_steps=self._max_tool_chain_depth)
                     if compacted is not None:
-                        conversation_history[:] = compacted
+                        new_history, compaction = compacted
+                        conversation_history[:] = new_history
                         history_modified = True
+                        # The timeline marker (counts and ids only); the run's own note too.
+                        await self._ipc_bridge.send_request_message(
+                            client=client, request_id=request_id,
+                            payload=SystemMessage.lifecycle_event(
+                                request_id, domain="context", action="compacted",
+                                payload=memory_arch.note_compaction(str(request_id),
+                                                                    compaction)).to_bytes(),
+                            require_in_flight=True)
                 try:
                     # The first call sends the prompt unless the owner's notes (or a rewind)
                     # already changed the conversation; then the whole conversation goes.

@@ -50,6 +50,10 @@ async def test_finished_results_are_archived_and_read_back_exactly(monkeypatch, 
     async with RunHarness(monkeypatch, tmp_path, script) as h:
         run_id = (await h.call("run.start", {"task": TASK}))["run"]["id"]
         await h.wait_for(lambda: h.run_manager.get(run_id).state.value == "done", timeout=20)
+        notes = [e.payload.get("text", "") for e in h.run_manager._runs[run_id].events
+                 if e.kind.value == "status"]
+        # The run's own timeline says so, in plain words.
+        assert any(n.startswith("Stored ") and "read them back" in n for n in notes), notes
 
     assert readback.get("read"), "an older tool result was archived and stubbed"
     stubbed_call = next(c for c in seen if _stub_ids(c))

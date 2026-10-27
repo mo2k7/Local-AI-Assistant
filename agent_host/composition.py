@@ -660,6 +660,8 @@ class MemoryArchServices:
         self.durable_pump: Any = None
         self.compactor: Any = None
         self.persist_allowed: Any = None
+        self.forced: set[str] = set()                # request or run ids: compact next step
+        self.runs: Any = None
         self.cache_ratio: dict[str, float] = {}      # measured cached share per model
         self.finished_steps: list[int] = []          # model calls of finished runs (forecast)
 
@@ -692,15 +694,51 @@ class MemoryArchServices:
         except Exception:
             return
 
+    def request_compaction(self, target: str) -> None:
+        """Compact Now (owner): the running prompt or run ``target`` compacts at its next step,
+        whatever the economics say (protected content and validation still apply)."""
+        self.forced.add(target)
+
+    def _take_forced(self, request_id: str) -> bool:
+        from agent_host.contracts.types.runs import run_id_of
+
+        run_id = run_id_of(request_id)
+        hit = request_id in self.forced or (run_id is not None and run_id in self.forced)
+        self.forced.discard(request_id)
+        if run_id is not None:
+            self.forced.discard(run_id)
+        return hit
+
+    def note_compaction(self, request_id: str, decision: Any) -> dict[str, Any]:
+        """What the timeline shows (counts and ids only), and a plain status for a run."""
+        from agent_host.contracts.types.runs import run_id_of
+
+        payload = {"archived": len(decision.archived),
+                   "ids": [ref.evidence_id for ref in decision.archived][:20],
+                   "tokens_before": decision.tokens_before,
+                   "tokens_after": decision.tokens_after,
+                   "forced": decision.trigger is not None and decision.trigger.value == "recovery",
+                   "readable": True}
+        run_id = run_id_of(request_id)
+        note = getattr(self.runs, "note_status", None)
+        if run_id is not None and callable(note):
+            count = payload["archived"]
+            note(run_id, f"Stored {count} finished result{'s' if count != 1 else ''} to keep "
+                         "this task light; the agent can read them back.")
+        return payload
+
     async def compact(self, request_id: str, history: list[Any], model: str | None, *,
-                      revision: Any = lambda: 0, max_steps: int = 30) -> list[Any] | None:
-        """A compacted history to use from the next call, or None to keep this one."""
+                      revision: Any = lambda: 0, max_steps: int = 30
+                      ) -> tuple[list[Any], Any] | None:
+        """``(compacted history, decision)`` to use from the next call, or None to keep this
+        one."""
         import asyncio
         from datetime import date
 
         from agent_host.adapters.llm.gemini_capabilities import capabilities_for
         from agent_host.contracts.types.memory_arch import RunIdentity
         from agent_host.core.accounting.price_catalog import DEFAULT_CATALOG
+        from agent_host.contracts.types.memory_arch import CompactionTrigger
         from agent_host.core.context.compaction import (
             CompactionRequest, Economics, remaining_calls_forecast,
         )
@@ -737,6 +775,7 @@ class MemoryArchServices:
                                 cache_hit_ratio=ratio, remaining_calls=remaining,
                                 assumptions=(f"forecast: {why}",)),
             input_limit_tokens=self.input_limit(name), reserve_tokens=8_000,
+            trigger_hint=CompactionTrigger.RECOVERY if self._take_forced(request_id) else None,
             current_revision=revision, current_length=lambda: len(history))
         try:
             result = await asyncio.to_thread(self.compactor.compact_context, request)
@@ -752,7 +791,7 @@ class MemoryArchServices:
                 logger.warning("compaction decision not logged", exc_info=True)
         if not result.decision.committed or len(history) != request.snapshot_event_seq:
             return None
-        return result.history
+        return result.history, result.decision
 
 
 def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any, gemini: Any,
@@ -783,8 +822,33 @@ def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any,
                         gemini=gemini)
     if store is not None and runs is not None and services.flags.enabled("durable_runs"):
         _wire_durable_runs(services, store=store, runs=runs, gemini=gemini)
-    use_cases = MemoryArchUseCases(manifests=services.manifests, flags=services.flags,
-                                   on_flag=lambda name, value: _apply_flag(memory, name, value))
+    services.runs = runs
+
+    def fresh_window(session_id: str) -> bool:
+        """Compact Now on an idle chat: its next window starts after its latest exchange."""
+        latest = memory.store.list_recent_messages(session_id, limit=2)
+        if not latest or store is None:
+            return False
+        store.put_doc(f"window-floor:{session_id}", {"turn": int(latest[0].turn_index)})
+        return True
+
+    def window_floor(session_id: str) -> int | None:
+        if store is None:
+            return None
+        try:
+            doc = store.get_doc(f"window-floor:{session_id}")
+        except Exception:
+            return None
+        turn = doc.get("turn") if doc else None
+        return turn if isinstance(turn, int) else None
+
+    if callable(getattr(memory, "set_window_floor_source", None)):
+        memory.set_window_floor_source(window_floor)
+    use_cases = MemoryArchUseCases(
+        manifests=services.manifests, flags=services.flags,
+        on_flag=lambda name, value: _apply_flag(memory, name, value),
+        compact_running=services.request_compaction if store is not None else None,
+        fresh_window=fresh_window if store is not None else None)
     for name, handler in use_cases.handlers().items():
         server.register_handler(name, handler)
     return services

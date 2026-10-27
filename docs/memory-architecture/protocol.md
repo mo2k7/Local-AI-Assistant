@@ -32,7 +32,9 @@ Reply:
 ## 2. `arch.flags` and `arch.flags_set`
 
 The independent optimization switches (spec §25). Reply to both: `{"flags": [{"name", "label",
-"why", "enabled", "default", "set", "forced_off", "stopped_reason"}]}`.
+"why", "enabled", "default", "set", "available", "forced_off", "stopped_reason"}]}`.
+`available: false` means the optimization isn't built yet: it is off, `why` says so, and
+`arch.flags_set` refuses to turn it on (`invalid_params`).
 
 `arch.flags_set {name, enabled}` stores the choice (encrypted, in `arch.db`). Turning an
 optimization on or off never changes a permission, so it needs no owner authentication.
@@ -41,3 +43,37 @@ optimization on or off never changes a permission, so it needs no owner authenti
 and effort. Names: `structured_context`, `provider_caching`, `adaptive_compaction`,
 `semantic_reuse`, `procedures`, `incremental_recompute`, `prefix_scheduling`,
 `artifact_capture`, `durable_runs`.
+
+## 3. `context.compact` (Compact Now) and the `context.compacted` event
+
+Owner's ruling: compaction is automatic, and the owner can force it. Nothing is deleted either way.
+
+| Param | Type | Meaning |
+|---|---|---|
+| `request_id` / `run_id` | string | A running task: at its next step it stores its finished tool results (`RECOVERY` trigger, so the economics gate is skipped) and keeps going. |
+| `session_id` | string | An idle chat: from its next message the window starts fresh (`window-floor:<session>` in `arch.db`). Earlier messages stay in the chat and are still recalled when they matter. |
+
+Reply: `{"scheduled": true, "where": "running" | "chat", "note": "<plain words for a toast>"}`.
+Refusals: `store_unavailable` (no archive store), `not_found` ("That chat has nothing to compact
+yet."), `invalid_params` (neither target given). A temporary chat (memory off or ephemeral) never
+writes an archive, so a forced compaction of one does nothing.
+
+When a prompt or run compacts (automatically or because the owner asked), the backend sends a
+request-scoped lifecycle event, `domain: "context"`, `action: "compacted"`, with counts and ids only:
+
+```json
+{"archived": 3, "ids": ["ev-…", "ev-…", "ev-…"], "tokens_before": 41250, "tokens_after": 12880,
+ "forced": false, "readable": true}
+```
+
+`ids` holds at most 20. The model reads any of them back with `artifact action=read_archived`
+(scope-checked, from the encrypted evidence store). A run also gets a plain status line on its
+board card: "Stored N finished result(s) to keep this task light; the agent can read them back."
+
+The Mac app (`ui/AIAgentUI/Memory/ContextCompaction.swift`):
+- `SystemEventRouter` hands `context` events to `ContextEvents` synchronously. The live chat run
+  gets a timeline event node ("Stored 3 finished results to keep this task light. The agent can
+  read them back."; "Compacted as you asked: …" when forced). Nothing archived means no marker.
+- Compact Now is `/compact` in the composer and a pinned **Compact Now** row in the palette. Both
+  appear only when the backend lists `context.compact`. A running prompt is compacted by its
+  request id, an idle chat by its session id. The toast shows the backend's note or refusal.

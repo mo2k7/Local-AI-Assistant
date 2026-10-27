@@ -175,6 +175,15 @@ enum PaletteLiveSource {
             actions.pause = control(true)
             actions.continueTask = control(false)
         }
+        #if os(macOS)
+        if appState.supportsBackendFeature("context.compact") {
+            actions.compactNow = { done in
+                ContextCompactNow.run(client: appState.ipcClientForSkillsInbox,
+                                      runningRequestID: appState.currentPromptRequestID,
+                                      sessionID: appState.activeSessionId, done: done)
+            }
+        }
+        #endif
         return actions
     }
 

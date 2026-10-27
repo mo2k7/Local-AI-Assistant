@@ -92,7 +92,8 @@ struct MainInputAreaView: View {
             lastMessage: last?.content,
             lastMessageAge: last.map { ComposerCopy.age(of: $0.timestamp) },
             clipboardPreview: nil,
-            hasReplyToSave: lastReply != nil)
+            hasReplyToSave: lastReply != nil,
+            canCompact: appState.supportsBackendFeature("context.compact"))
     }
 
     private var hostBanner: ComposerBanner? {
@@ -157,8 +158,25 @@ struct MainInputAreaView: View {
                 }
                 #endif
             },
-            continueTask: continueAction
+            continueTask: continueAction,
+            compactNow: compactNowAction
         )
+    }
+
+    /// Session 7: Compact Now. A running prompt stores its finished results at its next step;
+    /// an idle chat starts a fresh context from its next message.
+    private var compactNowAction: (@MainActor (_ done: @escaping @MainActor (Bool, String) -> Void)
+                                   -> Void)? {
+        #if os(macOS)
+        guard appState.supportsBackendFeature("context.compact") else { return nil }
+        return { done in
+            ContextCompactNow.run(client: appState.ipcClientForSkillsInbox,
+                                  runningRequestID: appState.currentPromptRequestID,
+                                  sessionID: appState.activeSessionId, done: done)
+        }
+        #else
+        return nil
+        #endif
     }
 
     /// Session 1: the paused chat prompt goes on (`prompt.continue`), when the backend can.

@@ -112,7 +112,8 @@ def test_the_composition_root_opens_arch_db_and_wires_everything(manager, tmp_pa
                                          orchestrator=orchestrator,
                                          gemini=SimpleNamespace(model_name=""), server=server)
     assert orchestrator.services is services and services.manifests is not None
-    assert set(registered) == {"context.manifest", "arch.flags", "arch.flags_set"}
+    assert set(registered) == {"context.manifest", "context.compact", "arch.flags",
+                               "arch.flags_set"}
     db = Path(manager.root_dir) / "arch.db"
     assert db.exists() and stat.S_IMODE(db.stat().st_mode) == 0o600
     # The key is the memory master key's own purpose key: a second open reads the same data.
@@ -170,3 +171,62 @@ def test_flags_rpc_lists_and_sets_and_env_forces_off(manager, tmp_path, monkeypa
     assert bad["error"]["data"]["reason"] == "invalid_params"
     flags.trip("adaptive_compaction", "validation kept failing")
     assert flags.enabled("adaptive_compaction") is False
+
+
+def test_optimizations_not_built_yet_read_off_and_cannot_be_turned_on(tmp_path):
+    """No flag may claim an optimization that isn't running (honest labels): explicit provider
+    caching and prefix scheduling have no code path yet, so they read off and say why."""
+    from agent_host.core.knowledge.flags import ArchFlags
+
+    store = ArchStore(tmp_path / "arch", key=b"x" * 32)
+    flags = ArchFlags(store, env={})
+    by_name = {f["name"]: f for f in flags.snapshot()}
+    not_built = {"provider_caching", "prefix_scheduling"}
+    for name in not_built:
+        flag = by_name[name]
+        assert (flag["available"], flag["enabled"], flag["default"]) == (False, False, False)
+        assert "isn't built yet" in flag["why"]
+        assert flags.enabled(name) is False
+        with pytest.raises(ValueError, match="isn't built yet"):
+            flags.set(name, True)
+        flags.set(name, False)                                   # turning it off is harmless
+    assert all(f["available"] for name, f in by_name.items() if name not in not_built)
+    store.put_doc("arch-flags", {"prefix_scheduling": True})     # a value stored by any build
+    assert ArchFlags(store, env={}).enabled("prefix_scheduling") is False
+    uc = MemoryArchUseCases(manifests=None, flags=flags, on_flag=None)
+    refused = _call(uc.handlers()["arch.flags_set"], {"name": "provider_caching",
+                                                      "enabled": True})
+    assert refused["error"]["data"]["reason"] == "invalid_params"
+
+
+def test_compact_now_schedules_a_running_task_or_freshens_an_idle_chat(manager, tmp_path):
+    registered: dict[str, object] = {}
+    server = SimpleNamespace(register_handler=lambda name, fn: registered.__setitem__(name, fn))
+    config = Config(gemini_api_key="test-key", memory_root=manager.root_dir)
+    services = build_memory_architecture(config=config, memory=manager,
+                                         orchestrator=SimpleNamespace(set_memory_arch=lambda s:
+                                                                      None),
+                                         gemini=SimpleNamespace(model_name="m"), server=server)
+    compact = registered["context.compact"]
+    running = json.loads(_call(compact, {"request_id": "req-42"})["result"]["content"])
+    assert running["where"] == "running" and "req-42" in services.forced
+    assert services._take_forced("req-42") is True and services._take_forced("req-42") is False
+    session = manager.create_session(memory_mode=MemoryMode.ON)
+    for n in range(6):
+        manager.record_interaction(session_id=session.session_id, memory_mode=MemoryMode.ON,
+                                   user_prompt=f"question {n}", assistant_response=f"answer {n}",
+                                   model_name="m")
+    before = manager.prepare_prompt_context(session_id=session.session_id, prompt="next",
+                                            memory_mode=MemoryMode.ON).augmented_prompt
+    assert "question 0" in before
+    chat = json.loads(_call(compact, {"session_id": session.session_id})["result"]["content"])
+    assert chat["where"] == "chat"
+    after = manager.prepare_prompt_context(session_id=session.session_id, prompt="next",
+                                           memory_mode=MemoryMode.ON).augmented_prompt
+    recent = after.split("[RECENT_SESSION_CONTEXT]", 1)[1].split("[/RECENT_SESSION_CONTEXT]")[0]
+    assert "question 5" in recent and "question 0" not in recent     # a fresh window
+    assert len(manager.list_session_messages(session.session_id)) == 12  # nothing deleted
+    empty = manager.create_session(memory_mode=MemoryMode.ON)
+    refused = _call(compact, {"session_id": empty.session_id})
+    assert refused["error"]["data"]["reason"] == "not_found"
+    assert _call(compact, {})["error"]["data"]["reason"] == "invalid_params"

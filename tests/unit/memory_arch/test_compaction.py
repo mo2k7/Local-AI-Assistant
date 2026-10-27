@@ -204,3 +204,16 @@ def test_the_forecast_comes_from_observed_runs_not_a_constant():
     capped, _ = remaining_calls_forecast(steps_so_far=28, finished_run_steps=[50] * 6,
                                          max_steps=30)
     assert capped == 2.0
+
+
+def test_compact_now_overrides_the_economics_but_never_the_protections(store):
+    h = history()
+    warm = request(h, remaining=1, hit=0.95)
+    assert service(store).compact_context(warm).decision.outcome == CompactionOutcome.KEEP
+    forced = CompactionRequest(**{**warm.__dict__, "trigger_hint": CompactionTrigger.RECOVERY})
+    result = service(store).compact_context(forced)
+    assert result.decision.outcome == CompactionOutcome.COMPACTED
+    assert result.decision.trigger == CompactionTrigger.RECOVERY
+    assert result.history[0].parts[0].text == PROMPT
+    pending = CompactionRequest(**{**forced.__dict__, "history": history()[:-1]})
+    assert service(store).compact_context(pending).decision.outcome == CompactionOutcome.DEFER
