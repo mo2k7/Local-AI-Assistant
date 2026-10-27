@@ -11,6 +11,7 @@ poetry install                           # deps into in-project .venv (Python 3.
 poetry run playwright install webkit      # browser for browse_web JS rendering
 poetry env use python3.13 && poetry install   # recreate .venv if it breaks (see Environment)
 poetry run pytest                        # run tests (coverage auto-enabled)
+poetry run pytest -n 3                   # same suite on 3 workers (pytest-xdist); never more than 3 (16 GB RAM)
 poetry run pytest tests/unit/test_X.py   # single file
 poetry run ruff check .                  # lint
 poetry run mypy agent_host               # type-check (tests/ and ui/ excluded)
