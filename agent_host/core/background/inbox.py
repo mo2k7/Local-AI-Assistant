@@ -129,10 +129,13 @@ class Inbox:
         return self.close(item_id)
 
     def set_retried_by(self, run_id: str, retry_id: str) -> list[InboxChange]:
+        return self.update_result(run_id, retried_by=retry_id)
+
+    def update_result(self, run_id: str, **fields: Any) -> list[InboxChange]:
         item = self._items.get(f"inbox-result-{run_id}")
         if item is None or item.result is None:
             return []
-        updated = replace(item, result={**item.result, "retried_by": retry_id},
+        updated = replace(item, result={**item.result, **fields},
                           updated_ms=self._clock.wall_ms())
         self._items[item.id] = updated
         return [InboxChange("upsert", updated)]

@@ -80,11 +80,12 @@ class InboxChange:
 
 @dataclass(frozen=True)
 class TrackedRun:
-    """A background run this launch started or moved to the background, until it ends."""
+    """A background run: its spec is kept for Run Again until its result leaves the Inbox."""
 
     run_id: str
     spec: Mapping[str, Any]   # RunSpec.to_wire(), for Run Again
     started_ms: int
+    running: bool = True      # False once it ended (kept while its result is in the Inbox)
 
 
 @dataclass(frozen=True)
