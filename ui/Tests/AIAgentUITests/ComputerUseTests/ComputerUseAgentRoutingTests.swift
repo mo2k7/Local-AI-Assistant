@@ -109,7 +109,11 @@ private func makeAgent(ipc: FakeLiveIPC, scene: FakeScene? = nil, log: ThreadLog
 
 @MainActor
 func settle(_ agent: ComputerUseAgent) async {
-    for _ in 0..<200 where agent.inFlightCount > 0 { try? await Task.sleep(nanoseconds: 5_000_000) }
+    // A condition with a generous deadline: a loaded machine slows it, never fails it. If work
+    // is still in flight at the deadline, say so here rather than as an empty result later.
+    if !(await eventually(120) { agent.inFlightCount == 0 }) {
+        Issue.record("settle: \(agent.inFlightCount) operation(s) still in flight after 120 s")
+    }
 }
 
 // MARK: - Routing
@@ -163,7 +167,7 @@ func settle(_ agent: ComputerUseAgent) async {
     agent.sendControl("set_mode", mode: "step")
     agent.sendSteer(kind: "say", text: "use the blue one", askId: "ask-1")
     await settle(agent)
-    for _ in 0..<50 where ipc.steers.isEmpty { try await Task.sleep(nanoseconds: 5_000_000) }
+    _ = await eventually(60) { !ipc.steers.isEmpty }
     #expect(ipc.controls.map(\.action) == ["pause", "set_mode"])
     let lastMode = ipc.controls.last?.mode ?? ""
     let askId = ipc.steers.first?.askId ?? ""
@@ -195,7 +199,7 @@ func settle(_ agent: ComputerUseAgent) async {
     agent.resolveGuard("g2", decision: "task")
     agent.resolveGuard("g3", decision: "deny")
     agent.resolveGuard("g4", decision: "show_first")      // local only: sends nothing (C9)
-    for _ in 0..<50 where ipc.confirms.count < 3 { try await Task.sleep(nanoseconds: 5_000_000) }
+    _ = await eventually(60) { ipc.confirms.count >= 3 }
     #expect(ipc.confirms.count == 3)
     #expect(ipc.confirms[0].requestId == "g1")
     #expect(ipc.confirms[0].approved)
@@ -243,30 +247,37 @@ func settle(_ agent: ComputerUseAgent) async {
     let scene = FakeScene()
     var executor = scene.executor()
     let waitEnded = ThreadLog()
-    executor.sleep = { ms in                                   // a real, long wait
-        defer { waitEnded.mark("ended") }
-        try await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000)
+    executor.sleep = { ms in       // a real, long wait; records whether it was cancelled or ran out
+        // Only the act's own wait is recorded, not the executor's short internal pauses.
+        let theWait = ms == LiveActionExecutor.maxWaitMs
+        if theWait { waitEnded.mark("started") }
+        // The act's wait blocks for an hour here, so only a cancel ends it: a stalled main actor
+        // (load 172) can delay the kill past a real 10 s wait, but can't fake a cancel.
+        let duration: UInt64 = theWait ? 3_600_000_000_000 : UInt64(ms) * 1_000_000
+        do { try await Task.sleep(nanoseconds: duration); if theWait { waitEnded.mark("finished") } }
+        catch { if theWait { waitEnded.mark("cancelled") }; throw error }
     }
     let latch = ShellApprovalLatch()
     approveThroughOverlay(latch, "echo hi", scope: .once)
     let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(), executor: executor,
                                  registry: scene.registry, latch: latch, startHalted: false)
     agent.uiSink = RecordingUISink()
-    agent.handle(event("act", ["expires_at_ms": farFutureMs, "perceive_id": 1, "op_id": "a1", "action": ["type": "wait", "ms": 10_000]]))
-    try await Task.sleep(nanoseconds: 50_000_000)
+    // The longest wait an act may ask for (10 s). The checks below ask HOW it ended (cancelled,
+    // not run out), so a loaded machine can only slow them (conditions, not fixed sleeps).
+    agent.handle(event("act", ["expires_at_ms": farFutureMs, "perceive_id": 1, "op_id": "a1", "action": ["type": "wait", "ms": LiveActionExecutor.maxWaitMs]]))
+    // Accepted is not enough: wait until the act is really inside its wait (an end that came
+    // earlier would cancel it before it began, and prove nothing about cancelling a wait).
+    #expect(await eventually(60) { waitEnded.onMain("started") != nil })
     #expect(agent.inFlightCount == 1)
 
     agent.killSwitch()
-    // The executor's wait itself ends (it was cancelled), well before its 10 s.
-    var ended = false
-    for _ in 0..<100 where !ended {
-        try await Task.sleep(nanoseconds: 5_000_000)
-        ended = waitEnded.onMain("ended") != nil
-    }
-    #expect(ended, "the in-flight act kept running after the kill switch")
+    // The executor's wait itself was cancelled: it didn't just run out its 10 s.
+    #expect(await eventually(60) { waitEnded.onMain("cancelled") != nil },
+            "the in-flight act kept running after the kill switch")
+    #expect(waitEnded.onMain("finished") == nil)
     #expect(agent.inFlightCount == 0)
     #expect(!latch.consume("echo hi"))
-    for _ in 0..<50 where ipc.stops == 0 { try await Task.sleep(nanoseconds: 5_000_000) }
+    #expect(await eventually(60) { ipc.stops > 0 })
     #expect(ipc.stops == 1)               // stop sent, but nothing waited for it
     #expect(ipc.actResults.isEmpty)       // a cancelled act sends no result
 }

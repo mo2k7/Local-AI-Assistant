@@ -35,6 +35,16 @@ logger = logging.getLogger(__name__)
 
 # Shared across the separate event loops used by concurrent extraction workers.
 _RENDER_SLOTS = threading.BoundedSemaphore(2)
+#: How long cleanup waits for a cancelled driver start before giving it up.
+_STARTUP_GIVE_UP_S = 2.0
+
+
+def _driver_process(manager: Any) -> Any:
+    """The Playwright driver's subprocess, reached through its connection's transport
+    (Playwright has no public kill; tests pin this path), or None."""
+    connection = getattr(manager, "_connection", None)
+    transport = getattr(connection, "_transport", None)
+    return getattr(transport, "_proc", None)
 
 
 class RenderError(AdapterError):
@@ -447,9 +457,7 @@ async def _render_page(
                 # Last-resort cleanup for a broken startup/pipe. Playwright does not
                 # expose the driver process publicly; only this failure path uses
                 # its transport handle, never another request's process.
-                connection = getattr(manager, "_connection", None)
-                transport = getattr(connection, "_transport", None)
-                process = getattr(transport, "_proc", None)
+                process = _driver_process(manager)
                 if process is not None and process.returncode is None:
                     process.kill()
                     try:
@@ -459,4 +467,12 @@ async def _render_page(
             if startup is not None:
                 if not startup.done():
                     startup.cancel()
-                await asyncio.gather(startup, return_exceptions=True)
+                # Bounded: a driver start that ignores its cancellation (wedged on a loaded
+                # machine) once made an unbounded wait here hang forever, and with it the
+                # event loop's teardown. Give it up after a while instead.
+                finished, _ = await asyncio.wait({startup}, timeout=_STARTUP_GIVE_UP_S)
+                if finished:
+                    await asyncio.gather(startup, return_exceptions=True)  # consume its error
+                else:
+                    logger.warning("JavaScript rendering: the browser driver didn't stop after "
+                                   "%.0f s; abandoned it", _STARTUP_GIVE_UP_S)
