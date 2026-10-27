@@ -1,0 +1,32 @@
+"""How a run's work is carried out: the seam between the RunManager and the agent loop."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Protocol
+
+from agent_host.contracts.types.runs import RunState
+
+if TYPE_CHECKING:
+    from agent_host.core.runs.run_manager import RunHandle
+
+
+@dataclass(frozen=True)
+class RunOutcome:
+    """How one execution of a run ended. ``requeue``: the backend was busy, try again later."""
+
+    state: RunState
+    reason: str = ""
+    error: str | None = None
+    sentence: str | None = None
+    requeue: bool = False
+
+
+class RunExecutor(Protocol):
+    async def execute(self, run: RunHandle) -> RunOutcome:
+        """Work on the run until it ends; never raises for an ordinary failure."""
+        ...
+
+    async def stop(self, run: RunHandle) -> None:
+        """Stop the run's current execution through the existing Stop path."""
+        ...

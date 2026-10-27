@@ -38,7 +38,9 @@ MAX_ERROR_CHARS: Final = 2_000
 _WORKSPACE_ID_RE: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _SKILL_RE: Final = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _RUN_ID_RE: Final = re.compile(r"^run-[a-f0-9]{32}$")
-DEFAULT_WORKSPACE_ID: Final = "default"
+_SESSION_RE: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$")
+DEFAULT_WORKSPACE_ID: Final = "general"
+SKILL_MODES: Final = frozenset({"code", "research", "assistant"})
 
 
 def is_run_id(value: object) -> bool:
@@ -159,11 +161,14 @@ class RunSpec:
     workspace_id: str = DEFAULT_WORKSPACE_ID
     mode: ExecutionMode = ExecutionMode.DIRECT
     skills: tuple[str, ...] = ()
+    skill_mode: str = "assistant"     # code | research | assistant (Session 2)
     budget: RunBudget = field(default_factory=RunBudget)
     parent: RunId | None = None       # the lead run that delegated this one (Session 3)
     model: str | None = None          # None: the backend's default model
     deep_think: bool = False
     retry_of: RunId | None = None     # the failed run this one retries (Session 2)
+    continues: RunId | None = None    # a finished run whose conversation this one carries on
+    continues_session: str | None = None  # or an existing chat session to carry on
 
     def __post_init__(self) -> None:
         _check_task_text("task", self.task, MAX_TASK_CHARS)
@@ -177,10 +182,19 @@ class RunSpec:
         if len(set(self.skills)) != len(self.skills) or not all(
                 isinstance(s, str) and _SKILL_RE.fullmatch(s) for s in self.skills):
             raise ValueError("skills must be distinct lowercase names")
+        if self.skill_mode not in SKILL_MODES:
+            raise ValueError("skill_mode must be code, research or assistant")
         if not isinstance(self.budget, RunBudget):
             raise ValueError("budget must be a RunBudget")
         _optional_run_id("parent", self.parent)
         _optional_run_id("retry_of", self.retry_of)
+        _optional_run_id("continues", self.continues)
+        if self.continues_session is not None and (
+                not isinstance(self.continues_session, str)
+                or not _SESSION_RE.fullmatch(self.continues_session)):
+            raise ValueError("continues_session must be a session id")
+        if self.continues is not None and self.continues_session is not None:
+            raise ValueError("continue a run or a session, not both")
         if self.model is not None and (
                 not isinstance(self.model, str) or not self.model.strip()
                 or len(self.model) > MAX_MODEL_CHARS):
@@ -190,9 +204,11 @@ class RunSpec:
 
     def to_wire(self) -> dict[str, Any]:
         return {"task": self.task, "workspace_id": self.workspace_id, "mode": self.mode.value,
-                "skills": list(self.skills), "budget": self.budget.to_wire(),
+                "skills": list(self.skills), "skill_mode": self.skill_mode,
+                "budget": self.budget.to_wire(),
                 "parent": self.parent, "model": self.model, "deep_think": self.deep_think,
-                "retry_of": self.retry_of}
+                "retry_of": self.retry_of, "continues": self.continues,
+                "continues_session": self.continues_session}
 
     @classmethod
     def from_wire(cls, value: object) -> RunSpec:
@@ -215,16 +231,20 @@ class RunSpec:
             workspace_id=value.get("workspace_id", DEFAULT_WORKSPACE_ID),
             mode=mode,
             skills=tuple(skills_raw),
+            skill_mode=value.get("skill_mode", "assistant"),
             budget=RunBudget.from_wire(value.get("budget")),
             parent=_optional_run_id("parent", value.get("parent")),
             model=value.get("model"),
             deep_think=value.get("deep_think", False),
             retry_of=_optional_run_id("retry_of", value.get("retry_of")),
+            continues=_optional_run_id("continues", value.get("continues")),
+            continues_session=value.get("continues_session"),
         )
 
 
-_SPEC_FIELDS: Final = frozenset({"task", "workspace_id", "mode", "skills", "budget", "parent",
-                                 "model", "deep_think", "retry_of"})
+_SPEC_FIELDS: Final = frozenset({"task", "workspace_id", "mode", "skills", "skill_mode",
+                                 "budget", "parent", "model", "deep_think", "retry_of",
+                                 "continues", "continues_session"})
 
 
 @dataclass(frozen=True)
@@ -383,5 +403,5 @@ __all__ = [
     "BudgetLimit", "CheckpointRef", "DEFAULT_WORKSPACE_ID", "EVENT_PAYLOAD_KEYS",
     "MAX_PINNED_RULES", "MAX_RULE_CHARS", "MAX_SKILLS", "MAX_STEER_CHARS", "MAX_TASK_CHARS",
     "PinnedRule", "QuestionChoice", "RunBudget", "RunEvent", "RunEventKind", "RunId",
-    "RunSnapshot", "RunSpec", "RunState", "SteerHow", "SteerStatus", "is_run_id",
+    "RunSnapshot", "RunSpec", "RunState", "SKILL_MODES", "SteerHow", "SteerStatus", "is_run_id",
 ]
