@@ -12,6 +12,18 @@ Five Claude sessions are running at the same time. **Codex is off.** All of its 
 
 These rules override the merge steps in your session prompt wherever they differ. In particular, **skip the prompt's "merge the latest `codex/desktop-reliability`" step**: that branch is frozen and fully merged.
 
+## 0. Owner directive: no shortcuts (2026-10-27)
+
+- **End to end:** every feature must be usable in the app. An engine nobody can reach is not done; neither is a feature hidden behind a menu-bar-only item. If the screen belongs to another lane, coordinate so it ships.
+- **No stubs** where the real feature belongs. For example, a chat box that locks with "…aren't available yet" must be wired, backend and UI.
+- **Highest quality, verified offline only:** suites with fake LLMs, `swift build` / `swift test`, and `start_latest_app.sh frontend --assemble-only`. Cover the owner's real flow with offline tests. **Never launch the app or run live tests** (the Gemini key is off); the owner tests live once everything has landed. Report honestly.
+- **Fast and parallel:** parallel tool calls, and background builds and suites while you keep coding. No subagents.
+- **Finish completely, with credible tests.** A feature is done when every goal is met and all tests pass. Tests must be credible:
+  - they check real behavior with exact expected values;
+  - they cover failure and edge paths;
+  - every bug fix comes with a regression test;
+  - no tautologies, and never mock the thing under test.
+
 ## 1. Stay in your lane
 
 - Edit only what your row owns. If you need a change in another stream's area, put a thin stub on your side behind the exact name from the brief, and list it in your status as a request. Don't edit their files.
@@ -43,6 +55,15 @@ These rules override the merge steps in your session prompt wherever they differ
 
    If anything goes red, fix forward right away: fix in your worktree, then fast-forward again. Never release the lock with `main` red.
 5. **Release the lock:** `rm -rf "$LOCK"`.
+
+**The owner is away for long stretches.** Never wait for the owner's input, and never hold the lock while waiting on anyone. Send questions to the integrator session (`personal-ai-agent-da`). If a decision can't wait, make the sensible call, write it in your status doc, and carry on.
+
+**Lock time limit: 45 minutes.**
+- In the lock's `owner` file, include your check's log path, for example `Session N (branch) log=<path> <date>`, so its progress can be checked.
+- If the lock is held past 45 minutes, the integrator (with the owner's standing authorization) messages the holder. If there's no progress (no new output for 10 minutes, or the check process is gone) and no release within 10 more minutes, it stops that check's processes and removes the lock, then tells everyone.
+- `main` is never changed by this. The holder simply verifies again later.
+
+**Never hold the lock on a hung check.** Run every verification under the lock with a hard time limit: `timeout 1800 poetry run pytest …` (a full suite takes about 11 minutes), and `timeout 1200` for the Swift steps. If a check times out, release the lock, investigate on your branch, and come back. On 2026-10-27 a check of main hung for 6 hours in a busy-wait (`WorkspaceService.settle()`) while every session waited behind it, until the owner had the lock cleared.
 
 The main checkout has uncommitted files that aren't yours (for example `docs/backend-plan/*`). Never commit, stash or revert them. A fast-forward that would touch them fails safely; ask the owner if that happens.
 

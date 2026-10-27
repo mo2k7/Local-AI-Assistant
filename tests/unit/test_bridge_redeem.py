@@ -228,3 +228,55 @@ def test_a_host_command_starts_only_in_a_granted_folder_and_the_card_says_where(
     asyncio.run(service.redeem({"run_id": "r2", "argv": guarded, "cwd": "/etc",
                                 "ticket": dataclasses.asdict(ticket)}))
     assert ctx.cards[0].detail.endswith("in your home folder")
+
+
+def _hidden_mac_service(tmp_path: Path, roots: list[Path], blocked: Any) -> BridgeService:
+    return BridgeService(tickets=TicketBook(), roots=lambda: roots, access=lambda: Modes(AccessMode.EDIT),
+                         is_read_only=lambda argv: True, blocked=lambda: blocked)
+
+
+def test_the_hidden_mac_sees_only_folders_free_of_always_blocked_locations(tmp_path) -> None:
+    """Its guest paths are beyond the shell's checks, so a granted folder that is, or holds,
+    an always-blocked location (keys, ~/Library, the agent's own install) is never shared."""
+    from agent_host.contracts.ports.roots import BlockedEntry, BlockedSet, fold_path
+
+    home = tmp_path / "home"
+    site = home / "Projects" / "site"
+    (site / "src").mkdir(parents=True)
+    (home / ".ssh").mkdir()
+    install = tmp_path / "agent"
+    (install / "sub").mkdir(parents=True)
+    blocked = BlockedSet((
+        BlockedEntry(fold_path(os.path.realpath(home / ".ssh")), "SSH keys"),
+        BlockedEntry(fold_path(os.path.realpath(install)), "The agent's own folder"),
+    ))
+    service = _hidden_mac_service(tmp_path, [site, home, install / "sub", tmp_path], blocked)
+    service.register_run("r1", Ctx(), "site")
+    argv = ["xcodebuild", "-version"]
+    ticket = service.tickets.mint(run_id="r1", lane_id="r1", argv=argv)
+    reply = asyncio.run(service.redeem({"run_id": "r1", "argv": argv, "ticket": dataclasses.asdict(ticket),
+                                        "cwd": str(site / "src")}))
+    assert reply["ok"] is True and reply["route"] == "hidden_mac"
+    # home holds ~/.ssh, install/sub is inside the agent's folder, tmp_path holds both.
+    assert reply["share_roots"] == [os.path.realpath(site)]
+    assert reply["cwd"] == os.path.realpath(site / "src")
+
+
+def test_without_a_blocked_set_the_hidden_mac_sees_no_folders(tmp_path) -> None:
+    site = tmp_path / "site"
+    site.mkdir()
+    service = _hidden_mac_service(tmp_path, [site], None)
+    service.register_run("r1", Ctx(), "site")
+    argv = ["sw_vers"]
+    ticket = service.tickets.mint(run_id="r1", lane_id="r1", argv=argv)
+    reply = asyncio.run(service.redeem({"run_id": "r1", "argv": argv, "ticket": dataclasses.asdict(ticket)}))
+    assert reply["route"] == "hidden_mac" and reply["share_roots"] == []
+
+
+def test_host_routes_carry_no_share_list(tmp_path) -> None:
+    service, _ = _service(tmp_path, AccessMode.FULL)
+    service.register_run("r1", Ctx(), "site")
+    argv = ["brew", "list"]
+    ticket = service.tickets.mint(run_id="r1", lane_id="r1", argv=argv)
+    reply = _call(service, "r1", argv, ticket)
+    assert reply["route"] == "host" and "share_roots" not in reply
