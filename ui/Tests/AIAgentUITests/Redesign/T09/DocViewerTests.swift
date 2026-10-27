@@ -172,7 +172,7 @@ private func cite(_ n: Int, _ page: Int, _ hex: String = "3f9a1c0b7d2e", _ quote
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: DocumentViewerModal(url: url) {})
-        window.orderFront(nil)
+        HiddenTestWindow.orderIn(window)   // Ruling 46: laid out and drawn, never seen
         defer { window.close() }
         for _ in 0..<40 {
             try await Task.sleep(for: .milliseconds(25))
@@ -201,7 +201,7 @@ private func cite(_ n: Int, _ page: Int, _ hex: String = "3f9a1c0b7d2e", _ quote
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: OverlayProbe(model: model))
-        window.orderFront(nil)
+        HiddenTestWindow.orderIn(window)   // Ruling 46: laid out and drawn, never seen
         defer { window.close() }
         func pump(_ turns: Int = 6) async throws {
             for _ in 0..<turns {

@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 
@@ -27,6 +28,8 @@ class ChatAdmission:
         self._on_release = on_release
         self._owner = 0
         self._sessions: dict[str, str] = {}
+        self._released_waiters: dict[str, asyncio.Event] = {}  # chat → set when its holder lets go
+        self._holder_tasks: dict[str, asyncio.Task[None]] = {}  # chat → its holder's prompt task
 
     @property
     def governor(self) -> ConcurrencyGovernor:
@@ -63,9 +66,37 @@ class ChatAdmission:
         self._sessions[session_id] = request_id
         return True
 
+    def bind_task(self, session_id: str, request_id: str, task: asyncio.Task[None]) -> None:
+        """The chat's holder handed its prompt to ``task`` (until then it is preparing)."""
+        if self._sessions.get(session_id) == request_id:
+            self._holder_tasks[session_id] = task
+
+    def holder_task(self, session_id: str) -> asyncio.Task[None] | None:
+        """The holder's prompt task, once bound (None while it prepares)."""
+        return self._holder_tasks.get(session_id)
+
     def release_session(self, session_id: str, request_id: str) -> None:
         if self._sessions.get(session_id) == request_id:
             del self._sessions[session_id]
+            self._holder_tasks.pop(session_id, None)
+            waiter = self._released_waiters.pop(session_id, None)
+            if waiter is not None:
+                waiter.set()
+
+    async def wait_released(self, session_id: str, request_id: str, timeout: float) -> bool:
+        """True once ``request_id`` no longer holds the chat; False if it still does after
+        ``timeout`` seconds. Cancelling the caller only ends its own wait."""
+        deadline = asyncio.get_running_loop().time() + timeout
+        while self._sessions.get(session_id) == request_id:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return False
+            waiter = self._released_waiters.setdefault(session_id, asyncio.Event())
+            try:
+                await asyncio.wait_for(waiter.wait(), remaining)
+            except TimeoutError:
+                return self._sessions.get(session_id) != request_id
+        return True
 
     def answering(self, session_id: str) -> bool:
         return session_id in self._sessions
