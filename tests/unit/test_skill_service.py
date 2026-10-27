@@ -114,6 +114,21 @@ def test_project_skill_needs_approval_per_hash(env: Env) -> None:
     assert env.entry("titrate").status is SkillStatus.DENIED
 
 
+def test_review_shows_every_file_the_hash_covers(env: Env) -> None:
+    folder = write_skill(env.project_skills, "titrate",
+                         extra={"refs/notes.md": "hidden instructions", "scripts/run.sh": "x"})
+    (folder / "logo.png").write_bytes(b"\x89PNG\x00\xff")
+    (folder / "big.txt").write_text("y" * (300 * 1024))
+    review = env.service.review(env.entry("titrate").meta.key)
+    files = {item["path"]: item for item in review["files"]}
+    assert set(files) == set(env.entry("titrate").meta.files)
+    assert files["refs/notes.md"] == {"path": "refs/notes.md", "text": "hidden instructions",
+                                      "shown": True, "note": None}
+    assert files["logo.png"]["shown"] is False and files["logo.png"]["note"] == "Not text"
+    assert files["big.txt"]["shown"] is False and "larger than" in files["big.txt"]["note"]
+    assert "STEPS" not in review and review["skill_md"].startswith("---")
+
+
 def test_decide_with_stale_hash_is_refused(env: Env) -> None:
     folder = write_skill(env.project_skills, "titrate")
     key = env.entry("titrate").meta.key

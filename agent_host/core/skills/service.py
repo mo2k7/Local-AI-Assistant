@@ -130,18 +130,31 @@ class SkillService:
             return self._by_key(key)[0]
 
     def review(self, key: str) -> dict[str, Any]:
-        """Exactly the bytes the approval would cover: SKILL.md, the file list, the scripts."""
+        """Everything the approval would cover: every hashed file, as text where it is text
+        and with an explicit "not shown" note otherwise, so nothing is approved unseen."""
         _, record = self._by_key(key)
         fresh = self._library.rescan(record.meta) or record
-        texts: dict[str, str] = {}
-        for rel in ("SKILL.md", *(f for f in fresh.meta.files if f.startswith("scripts/"))):
-            data = self._library.read_file(fresh.meta, rel)
+        files: list[dict[str, Any]] = []
+        skill_md = ""
+        for rel in fresh.meta.files:
+            try:
+                data = self._library.read_file(fresh.meta, rel)
+            except SkillFileError:
+                files.append({"path": rel, "text": None, "shown": False,
+                              "note": "Not shown: larger than 256 KB"})
+                continue
             if hashlib.sha256(data).hexdigest() != fresh.file_digests.get(rel):
                 raise SkillChangedError("The skill changed while loading it; try again.")
-            texts[rel] = data.decode("utf-8", errors="replace")
+            try:
+                text = data.decode("utf-8")
+            except UnicodeDecodeError:
+                files.append({"path": rel, "text": None, "shown": False, "note": "Not text"})
+                continue
+            if rel == "SKILL.md":
+                skill_md = text
+            files.append({"path": rel, "text": text, "shown": True, "note": None})
         return {"key": key, "name": fresh.meta.name, "content_hash": fresh.meta.content_hash,
-                "skill_md": texts.pop("SKILL.md"), "files": list(fresh.meta.files),
-                "scripts": [{"path": path, "text": text} for path, text in texts.items()]}
+                "skill_md": skill_md, "files": files}
 
     def decide(self, key: str, content_hash: str, approve: bool) -> SkillEntry:
         with self._lock:
