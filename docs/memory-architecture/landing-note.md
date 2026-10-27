@@ -104,6 +104,9 @@ Found while preparing this landing (each fixed with a regression check):
   `[CURRENT_USER_REQUEST]` block (the request is no longer repeated as an unfinished one).
 - `tests/unit/test_purpose_keys.py`: 14 purposes (adds `memory-arch`).
 - `tests/regression/test_ui_only_methods_unreachable.py`: `context.*` and `arch.*` are UI-only.
+- `tests/unit/test_mission_restart.py` (Session 3's landing 1): its scripted model found the task by
+  the old `event=request:` anchor; it now reads `[CURRENT_USER_REQUEST]` first, the same change as
+  `test_lead_and_workers.py`, and still understands the old anchor.
 - `tests/unit/test_speculative_recall.py` (Session 6, agreed with them): the embedding cost is
   0.20e-6 per token, not 0.15e-6. `gemini-embedding-001` isn't on Google's pricing page of
   2026-10-27, so the catalog prices it at the highest listed embedding rate, marked estimated.
