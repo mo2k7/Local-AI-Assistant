@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from agent_host.adapters.tools.shell.vm_egress import (
-    FREE_HOSTS, TaskHostMemory, VmEgressPolicy, VmEgressProxy,
+    FREE_HOSTS, REGISTRY_HOSTS, TaskHostMemory, VmEgressPolicy, VmEgressProxy,
 )
 from agent_host.contracts.types.agent_environment import AccessMode
 
@@ -73,9 +73,9 @@ async def test_free_host_allowed_without_card() -> None:
     world, memory = World(), TaskHostMemory()
     server, handle = await _proxy(world, AccessMode.EDIT, memory, "t1")
     try:
-        assert (await _request(handle, "http://pypi.org/simple/")).endswith(b"ok")
+        assert (await _request(handle, "http://files.pythonhosted.org/pkg.whl")).endswith(b"ok")
         assert world.asked == [] and world.dials == [PUBLIC]
-        assert {"pypi.org", "registry.npmjs.org", "github.com", "dl-cdn.alpinelinux.org"} <= FREE_HOSTS
+        assert {"files.pythonhosted.org", "codeload.github.com", "dl-cdn.alpinelinux.org"} <= FREE_HOSTS
     finally:
         await handle.close()
         server.close()
@@ -166,3 +166,18 @@ def test_memory_is_bounded() -> None:
     for index in range(10):
         memory.approved(f"t{index}").add("x")
     assert len(memory._tasks) == 3  # noqa: SLF001
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host", sorted(REGISTRY_HOSTS))
+async def test_hosts_that_accept_uploads_ask_outside_full(host) -> None:
+    assert host not in FREE_HOSTS
+    world, memory = World(), TaskHostMemory()
+    server, handle = await _proxy(world, AccessMode.EDIT, memory, "t1")
+    try:
+        await _request(handle, f"http://{host}/")
+        assert world.asked == [host]
+    finally:
+        await handle.close()
+        server.close()

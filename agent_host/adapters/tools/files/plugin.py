@@ -252,6 +252,25 @@ class FilesPlugin:
         action = arguments.get("action")
         return f"files:{action}" if action in _ACTIONS else "files"
 
+    def _change_paths(self, arguments: Mapping[str, Any]) -> list[str] | None:
+        """Every path a change touches: its arguments, an apply's stored plan, an undo's
+        record. None when an apply's plan or an undo's record can't be found (the caller
+        refuses: fail closed)."""
+        paths = _argument_paths(arguments)
+        action = arguments.get("action")
+        changes = getattr(self, "changes", None)
+        if action == "apply":
+            plan = changes.store.get_plan(str(arguments.get("plan_id"))) if changes else None
+            if not isinstance(plan, Mapping):
+                return None
+            paths += _argument_paths(plan.get("ops", []))
+        elif action == "undo":
+            record = changes.undo.records.get(str(arguments.get("undo_token"))) if changes else None
+            if record is None:
+                return None
+            paths += [str(record.path)] + ([str(record.original)] if record.original else [])
+        return paths
+
     def _check_active(self) -> None:
         revoked = self._revoked.get()
         if revoked is not None and revoked.is_set():
@@ -275,8 +294,9 @@ class FilesPlugin:
                 raise ToolExecutionError(READ_ONLY_FILES_TEXT, error_type="permission")
             # Any run: never a change inside a Read Only workspace's folder (fail closed by path).
             folders = access.read_only_folders()
-            if folders and any(inside_any(os.path.realpath(os.path.expanduser(p)), folders)
-                               for p in _argument_paths(arguments)):
+            touched = self._change_paths(arguments) if folders else []
+            if folders and (touched is None or any(
+                    inside_any(os.path.realpath(os.path.expanduser(p)), folders) for p in touched)):
                 raise ToolExecutionError(READ_ONLY_FILES_TEXT, error_type="permission")
         read_permit = None
         if arguments.get("action") == "read":

@@ -16,6 +16,7 @@ workspace's folder (``read_only_folders``); elsewhere today's cards stay.
 from __future__ import annotations
 
 import re
+import unicodedata
 from contextvars import ContextVar, Token
 from typing import Final, Protocol
 
@@ -51,9 +52,16 @@ class AccessModes(Protocol):
         ...
 
 
+def _canonical(path: str) -> str:
+    # APFS compares names case- and normalization-insensitively.
+    return unicodedata.normalize("NFC", path).casefold().rstrip("/") or "/"
+
+
 def inside_any(path: str, folders: list[str]) -> bool:
-    """``path`` (resolved) is one of ``folders`` or inside one."""
-    return any(path == f or path.startswith(f.rstrip("/") + "/") for f in folders)
+    """``path`` (resolved) is one of ``folders`` or inside one, compared as APFS does."""
+    candidate = _canonical(path)
+    return any(candidate == f or candidate.startswith(f + "/")
+               for f in (_canonical(folder) for folder in folders))
 
 
 _CURRENT_WORKSPACE: ContextVar[str | None] = ContextVar("agent_host_current_workspace",

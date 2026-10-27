@@ -6,9 +6,10 @@ the app, which relays it here. The proxy is the host-scoped egress proxy (token 
 over HTTPS, every address vetted, numeric dial, budgets) with a policy in place of a fixed
 host list:
 
-- package and source hosts (``FREE_HOSTS``) are free in every mode;
-- any other host asks the owner once per task in Read Only and Edit (CONNECT is opaque TLS,
-  so "uploads ask" is enforced per host: open decision O1, recommended option);
+- read-only package and source mirrors (``FREE_HOSTS``) are free in every mode;
+- registries and forges that accept uploads (``REGISTRY_HOSTS``) and any other host ask
+  the owner once per task in Read Only and Edit (CONNECT is opaque TLS, so "uploads ask"
+  is enforced per host: open decision O1, recommended option);
 - Full Access allows any public host;
 - private, loopback, link-local and metadata addresses are refused in every mode.
 """
@@ -31,12 +32,16 @@ from agent_host.adapters.tools.browse_web.ssrf_proxy import (
 from agent_host.adapters.tools.shell.egress_proxy import ProxyHandle, _ScopedProxy, normalise_host
 from agent_host.contracts.types.agent_environment import AccessMode
 
+#: Read-only mirrors: free in every mode (they don't accept uploads).
 FREE_HOSTS = frozenset({
-    "pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "crates.io", "static.crates.io",
-    "index.crates.io", "proxy.golang.org", "sum.golang.org", "dl-cdn.alpinelinux.org",
-    "github.com", "codeload.github.com", "objects.githubusercontent.com",
-    "raw.githubusercontent.com",
+    "files.pythonhosted.org", "static.crates.io", "index.crates.io", "proxy.golang.org",
+    "sum.golang.org", "dl-cdn.alpinelinux.org", "codeload.github.com",
+    "objects.githubusercontent.com", "raw.githubusercontent.com",
 })
+#: Package registries and forges that also accept writes (publish, push) with someone's
+#: token: asked once per task outside Full Access, so an injected command can't publish
+#: the owner's data under an attacker's account unnoticed.
+REGISTRY_HOSTS = frozenset({"pypi.org", "registry.npmjs.org", "crates.io", "github.com"})
 
 
 class TaskHostMemory:

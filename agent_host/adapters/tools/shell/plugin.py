@@ -688,11 +688,16 @@ class ShellPlugin:
         mode = (self._access.mode_for(workspace)
                 if self._access is not None and workspace is not None else None)
         mode_refusal = self._mode_refusal(mode, plan) if mode is not None else None
-        if (mode_refusal is None and workspace is None and self._access is not None
-                and not plan.card_free
-                and inside_any(os.path.realpath(session.cwd), self._access.read_only_folders())):
-            # Unbound run: still never a change inside a Read Only workspace's folder.
-            mode_refusal = READ_ONLY_MODE_TEXT
+        if mode_refusal is None and workspace is None and self._access is not None \
+                and not plan.card_free:
+            # Unbound run: still never a change inside a Read Only workspace's folder (its
+            # cwd, its resolved writes, or a folder named in the command).
+            folders = self._access.read_only_folders()
+            targets = [os.path.realpath(session.cwd), *plan.extra_write_paths,
+                       *assessment.outside_writes]
+            if folders and (any(inside_any(path, folders) for path in targets)
+                            or any(folder.casefold() in command.casefold() for folder in folders)):
+                mode_refusal = READ_ONLY_MODE_TEXT
         if mode_refusal is not None:
             self._audit_decision(ctx, command, assessment, "refused", plan, run_id=run_id)
             return _failure(mode_refusal, refused=mode_refusal)

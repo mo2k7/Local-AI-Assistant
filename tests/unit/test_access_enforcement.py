@@ -259,3 +259,34 @@ def test_unbound_files_changes_inside_a_read_only_folder_are_refused(tmp_path) -
         asyncio.run(plugin.execute_scoped(
             {"action": "propose", "ops": [{"op": "move", "src": str(tmp_path / "x"),
                                            "dest": str(folder / "y")}]}, ctx=None))  # type: ignore[arg-type]
+
+
+
+def test_read_only_folders_compare_as_apfs_does() -> None:
+    from agent_host.contracts.ports.access import inside_any
+
+    assert inside_any("/Users/O/Site/x.txt", ["/users/o/site"])
+    assert inside_any("/Users/o/Cafe\u0301/x", ["/Users/o/Caf\u00e9"])  # NFD vs NFC
+    assert not inside_any("/Users/o/site2/x", ["/Users/o/site"])
+
+
+def test_unbound_apply_and_undo_check_their_recorded_paths(tmp_path) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from agent_host.adapters.tools.files.plugin import FilesPlugin
+    from agent_host.contracts.types.errors import ToolExecutionError
+
+    folder = (tmp_path / "ro").resolve()
+    folder.mkdir()
+    plugin = FilesPlugin.__new__(FilesPlugin)
+    plugin.access = Modes(AccessMode.READ_ONLY, str(folder))
+    plugin.validate = lambda arguments: arguments  # type: ignore[method-assign]
+    plans = {"p1": {"ops": [{"op": "trash", "path": str(folder / "a.txt")}]}}
+    record = SimpleNamespace(path=folder / "b.txt", original=None)
+    plugin.changes = SimpleNamespace(store=SimpleNamespace(get_plan=plans.get),
+                                     undo=SimpleNamespace(records={"u1": record}))
+    for arguments in ({"action": "apply", "plan_id": "p1"}, {"action": "undo", "undo_token": "u1"},
+                      {"action": "apply", "plan_id": "unknown"}):
+        with pytest.raises(ToolExecutionError, match="Read Only"):
+            asyncio.run(plugin.execute_scoped(arguments, ctx=None))  # type: ignore[arg-type]
