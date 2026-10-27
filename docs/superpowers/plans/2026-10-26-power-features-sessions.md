@@ -259,5 +259,5 @@ Generate the prompt from `docs/design/power-features/index.html` (the "Session 4
 |---|---|
 | 1 | not started |
 | 2 | not started |
-| 3 | not started |
+| 3 | done (2026-10-27, `feat/mission-control`): task-aware layouts (classifier + hysteresis, pin/undo, per-workspace memory, cheap model hint, stable panel ids), mission control (`mission.snapshot` with paged ended runs, `mission.changed`), daily spend cap (Touch ID to raise, parks working runs via the run manager's `spend_gate`), Markdown/PDF run reports, run compare, best-of-N (write-free Plan-mode variants, winner acts under normal cards). Swift models/client in `ui/AIAgentUI/Mission/`; views are Session 4's. Wire: `docs/mission-protocol.md`. Not built (not picked): `panel.show`, replay, memory inspector, lead + workers. |
 | 4 | prompt ready |

@@ -20,6 +20,7 @@ from google.genai import types
 from google.genai import errors as genai_errors
 
 from agent_host.contracts.ports.llm_provider import CancellationSignal, StreamCallback
+from agent_host.contracts.types.usage import check_model_call
 
 # Canonical definitions in contracts/types/errors.py; re-exported for backward compat.
 from agent_host.contracts.types.errors import (  # noqa: F401
@@ -659,6 +660,27 @@ class GeminiClient:
             model_name=model_name, contents=contents, config=config, label="agent_step_generate",
         )
 
+    async def classify_text(self, *, model: str, instruction: str, text: str,
+                            choices: List[str]) -> Optional[str]:
+        """One label from ``choices`` for ``text`` (Session 3's layout hint).
+
+        The reply is constrained to the enum and checked again here. The spend cap and
+        usage accounting apply like any other call.
+        """
+        config = types.GenerateContentConfig(
+            system_instruction=instruction,
+            response_mime_type="text/x.enum",
+            response_schema={"type": "STRING", "enum": list(choices)},
+            temperature=0.0,
+            max_output_tokens=16,
+        )
+        response = await self._aio_generate_with_retry(
+            model_name=self._normalize_model_name(model), contents=[text], config=config,
+            label="classify_text",
+        )
+        reply = (getattr(response, "text", None) or "").strip()
+        return reply if reply in choices else None
+
     async def _aio_generate_with_retry(
         self,
         *,
@@ -673,6 +695,7 @@ class GeminiClient:
         call in flight. Non-retryable API errors are raised as ``GeminiAPIError``
         with the model named, so the user knows what to change.
         """
+        check_model_call()  # the daily spend cap (raises SpendLimitReachedError)
         last_exc: Optional[Exception] = None
         delay = self.retry_delay
         for attempt in range(self.max_retries + 1):
@@ -940,6 +963,7 @@ class GeminiClient:
                 raise GeminiClientError("Generation cancelled")
 
         check_cancelled()
+        check_model_call()  # the daily spend cap (raises SpendLimitReachedError)
         stream = None
         parts: list[types.Part] = []
         last_response: types.GenerateContentResponse | None = None
@@ -1042,6 +1066,7 @@ class GeminiClient:
             GeminiServerError: If server error after all retries.
             GeminiAPIError: For other API errors.
         """
+        check_model_call()  # the daily spend cap (raises SpendLimitReachedError)
         last_exception: Optional[Exception] = None
         delay = self.retry_delay
         

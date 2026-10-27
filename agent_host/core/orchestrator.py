@@ -50,9 +50,11 @@ from agent_host.contracts.types.errors import (
     GeminiRateLimitError,
     MalformedResponseError,
     SchemaNotFoundError,
+    SpendLimitReachedError,
     ToolExecutionError,
     ValidationFailedError,
 )
+from agent_host.core.mission.spend import spend_limit_error_data
 from agent_host.contracts.types.ipc_messages import (
     ErrorMessage,
     ResultMessage,
@@ -654,6 +656,10 @@ class PromptOrchestrator:
             "The computer was NOT operated. Do not call computer_use again for this "
             "request; tell the user to pick a model with image input and function calling."
         )
+
+    def set_run_hooks(self, lookup: Callable[[str], RunStepHooks | None] | None) -> None:
+        """Agent runs: the steering hooks lookup (wired at the composition root)."""
+        self._run_hooks = lookup
 
     def set_computer_use_launcher(self, launcher: Any) -> None:
         """Wire the computer-use session entry point (set from main.py)."""
@@ -3126,6 +3132,16 @@ class PromptOrchestrator:
                 code=ErrorMessage.REQUEST_TIMEOUT,
                 message=timeout_message,
                 data=timeout_data or None,
+                require_in_flight=True,
+            )
+        except SpendLimitReachedError as e:
+            # Session 3: the daily spend cap stopped a model call before it started.
+            await self._ipc_bridge.send_request_error(
+                client=client,
+                request_id=request_id,
+                code=-32600,
+                message=str(e),
+                data=spend_limit_error_data(e),
                 require_in_flight=True,
             )
         except GeminiRateLimitError as e:

@@ -61,6 +61,9 @@ _TRACE_METHODS = frozenset({
     "skill.import_confirm", "skill.export", "skill.remove",
     "run.background", "inbox.list", "inbox.act",
     "reload", "version",
+    # Agent runs (docs/runs-protocol.md)
+    "run.start", "run.stop", "run.list", "run.subscribe", "run.unsubscribe", "run.steer",
+    "run.pin", "run.unpin", "run.rewind", "run.budget", "run.answer",
 })
 _TRACE_TYPES = frozenset({"stream", "thought", "tool_call", "result", "error", "status"})
 
@@ -116,10 +119,12 @@ class _SlidingWindowRateLimiter:
     RUN_REPLY_METHODS = frozenset({
         "shell.output", "shell.done", "shell.stop", "shell.jobs",
         "computer.screen_state", "computer.act_result",
+        "run.subscribe",  # a board subscribes to every live run at once
     })
     RUN_REPLY_MAX = 2000
     RUN_REPLY_WINDOW_S = 10.0
-    OWNER_CONTROL_METHODS = frozenset({"tool.confirm", "computer.control", "computer.stop"})
+    OWNER_CONTROL_METHODS = frozenset({"tool.confirm", "computer.control", "computer.stop",
+                                       "run.stop", "run.steer", "run.answer"})
     OWNER_CONTROL_METHODS |= {"inbox.act", "run.background"}  # Session 2
     OWNER_CONTROL_MAX = 300
     OWNER_CONTROL_WINDOW_S = 10.0

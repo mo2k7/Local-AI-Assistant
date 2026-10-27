@@ -183,6 +183,10 @@ struct MenuBarView: View {
             Button(action: { AgentWindowController.shared.show(tab: .timeline) }) {
                 Label("Open Workspace", systemImage: "macwindow")
             }
+            Button(action: { RunBoardWindowController.shared.show() }) {
+                Label("Run Board", systemImage: IconKey.list.systemName)
+            }
+            .keyboardShortcut("b", modifiers: [.command, .shift])
             // Session 2: the Inbox (what needs you) and the Skills library.
             Button(action: { BackgroundWindows.shared.showInbox() }) {
                 Label(inbox.openCount > 0 ? "Inbox (\(inbox.openCount))" : "Inbox",

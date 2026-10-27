@@ -1,0 +1,47 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "$id": "blackboard",
+    "title": "blackboard",
+    "description": "The shared notes page of the current workspace: every agent working in it can read what the others found and post its own findings. Use action=read before starting work that other agents may have covered, and action=post to share a finding, decision or open question in a few lines. It is shared, so never post secrets, passwords or personal data.",
+    "type": "object",
+    "properties": {
+        "action": {
+            "type": "string",
+            "enum": [
+                "read",
+                "post"
+            ],
+            "description": "read: the whole page. post: add one entry."
+        },
+        "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000,
+            "description": "The entry to post (Markdown). Required for post."
+        }
+    },
+    "required": [
+        "action"
+    ],
+    "additionalProperties": false,
+    "if": {
+        "properties": {
+            "action": {
+                "const": "post"
+            }
+        }
+    },
+    "then": {
+        "required": [
+            "text"
+        ]
+    },
+    "security": {
+        "tier": "T1",
+        "note": "read is T0; post writes only this workspace's own notes page inside the always-blocked memory root (no files, shell or network).",
+        "per_action_tier": {
+            "read": "T0",
+            "post": "T1"
+        }
+    }
+}

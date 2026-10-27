@@ -28,6 +28,7 @@ PROTOCOL_VERSION = "2.0.0"
 BROADCAST_DOMAINS: frozenset[str] = frozenset({
     "permissions", "rules", "folders", "privacy", "notes", "owner_auth",
     "skill", "inbox",  # Session 2 (docs/skills-inbox-protocol.md)
+    "mission",  # Session 3: mission.changed (docs/mission-protocol.md)
 })
 REQUEST_DOMAINS: frozenset[str] = frozenset({"task", "step", "plan", "approval", "doc"})
 _EVENT_ACTION_RE = re.compile(r"^[a-z][a-z_]{0,39}$")

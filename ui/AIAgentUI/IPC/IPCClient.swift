@@ -1267,6 +1267,10 @@ final class IPCClient: ObservableObject {
     }
     
     private func handleToolCall(_ toolCall: ToolCall, requestId: String) {
+        // Agent runs: a run's approval card goes to the Run board, not the chat stream.
+        if toolCall.status == .pending, RunStore.shared.receiveApproval(toolCall, requestID: requestId) {
+            return
+        }
         guard let activeRequestId = currentRequestId, requestId == activeRequestId else { return }
         guard cancellationPendingRequestId != requestId else { return }
         
@@ -1756,6 +1760,15 @@ extension IPCClient {
     /// `skill.*`, `inbox.*` and `run.background` requests for `SkillsInboxTransport`
     /// (IPC/IPCClient+SkillsInbox.swift); the reply's `result.content`.
     func sendSkillsInboxRPC(method: String, params: [String: AnyCodable]) async throws -> String {
+        try await sendRPC(method: method, params: params)
+    }
+}
+
+// MARK: - Mission control, layouts, spend, best-of-N (docs/mission-protocol.md)
+
+extension IPCClient {
+    /// Session 3 requests for `MissionClient` (Mission/MissionClient.swift); the reply's `result.content`.
+    func sendMissionRPC(method: String, params: [String: AnyCodable]) async throws -> String {
         try await sendRPC(method: method, params: params)
     }
 }

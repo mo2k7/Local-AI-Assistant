@@ -38,7 +38,8 @@ enum TimelineLive {
             isConnected: isConnected,
             mode: app.executionMode,
             deepThink: app.deepThinkEnabled,
-            attachmentCount: app.droppedFilePaths.count, usage: chat.lastResultUsage)
+            attachmentCount: app.droppedFilePaths.count, usage: chat.lastResultUsage,
+            toolCalls: streamingRow?.laneCalls ?? [])
     }
 }
 
