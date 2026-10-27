@@ -89,10 +89,31 @@ struct AccessBindingTests {
     }
 
     @Test func aProjectTheBackendDoesntKnowRegistersItsFolderAndMode() async {
+        // Binding a folder the backend doesn't have loosens (its runs may then change it), so
+        // the backend takes it only with the owner's confirmation (Session 5 slice A).
         let h = Harness()
         await h.env.connect()
-        #expect(h.backend.sets == [["workspace_id": h.ledgerID, "mode": "edit", "folder": "/Users/me/ledger-app"]])
+        #expect(h.backend.sets == [["workspace_id": h.ledgerID, "mode": "edit", "folder": "/Users/me/ledger-app",
+                                    "owner_authenticated": "true"]])
         #expect(h.env.accessEnforced(h.ledgerID))
+        #expect(h.ownerAuthCalls == 1)
+    }
+
+    @Test func aDeclinedRegistrationLeavesTheProjectUnbound() async {
+        let h = Harness()
+        h.ownerAllows = false
+        await h.env.connect()
+        #expect(h.backend.sets.isEmpty)
+        #expect(!h.env.accessEnforced(h.ledgerID))
+    }
+
+    @Test func aViewFromBeforeSeveralFoldersKeepsItsFolderKnown() async {
+        // The one-folder view: re-sending its folder is not a new folder, so tightening
+        // asks nothing.
+        let h = Harness(knownLedgerMode: "edit")
+        await h.env.connect()
+        #expect(h.env.access?.entry(h.ledgerID).folders.map(\.path) == ["/Users/me/ledger-app"])
+        await h.env.setMode(.readOnly)
         #expect(h.ownerAuthCalls == 0)
     }
 
