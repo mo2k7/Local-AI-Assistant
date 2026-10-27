@@ -90,3 +90,45 @@ async def test_a_held_runs_prompt_binds_the_flag_end_to_end(monkeypatch, tmp_pat
         answer = h.model_calls[-1].function_responses()
         assert "only in its own copy" in str(answer[0])
         assert answer[1] == {"ok": False, "error": HELD_DELEGATE_TEXT}
+
+
+def _computer_script(model_call: ModelCall) -> dict:
+    responses = model_call.function_responses()
+    if not responses:
+        return call("computer_use", task="Open Safari and change the homepage")
+    return text(str(responses[0].get("output") or responses[0].get("error") or responses[0]))
+
+
+@pytest.mark.asyncio
+async def test_a_held_variant_never_gets_computer_use_and_never_asks(monkeypatch, tmp_path):
+    from agent_host.contracts.types.runs import RunEventKind
+    from agent_host.core.orchestrator import HELD_COMPUTER_TEXT
+
+    async with RunHarness(monkeypatch, tmp_path, _computer_script) as h:
+        rid = await h.run_manager.start(RunSpec("Try a fix", held_edits=True,
+                                                workspace_id="general"), client=h.client)
+        await h.wait_for(lambda: h.run_manager.get(rid).state.is_terminal, timeout=20)
+        events = h.run_manager._runs[RunId(rid)].events
+        assert not any(e.kind is RunEventKind.APPROVAL for e in events)   # no card at all
+        assert HELD_COMPUTER_TEXT in str(h.model_calls[-1].function_responses()[0])
+
+
+@pytest.mark.asyncio
+async def test_the_computer_session_itself_refuses_a_held_prompt():
+    """The backstop under the orchestrator's refusal: the session never perceives or acts."""
+    from tests.unit.test_cu_live_ipc import Model, call as cu_call, make
+
+    infra, app, _audit, client = make(Model([cu_call("done", intent="Finish", summary="x",
+                                                      evidence="x")]))
+    perceived: list[str] = []
+    app.on_perceive = lambda op_id, n: perceived.append(op_id)
+    token = bind_held_edits()
+    try:
+        outcome = await infra.run_computer_session(task="Open Safari", client=client,
+                                                   envelope_request_id="req-held",
+                                                   model="gemini-3.8-flash")
+    finally:
+        reset_held_edits(token)
+    assert outcome == {"ok": False, "output": "A Best-of-N version can't use the computer",
+                       "steps": 0}
+    assert perceived == []

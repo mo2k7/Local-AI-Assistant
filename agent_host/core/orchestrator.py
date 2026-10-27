@@ -18,6 +18,7 @@ from typing import Any, Callable, Optional
 
 from google.genai import types
 
+from agent_host.contracts.ports.access import held_edits
 from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.computer_scope import ComputerTaskRequest
 from agent_host.contracts.ports.skills import SkillPromptSource
@@ -88,6 +89,9 @@ _DEVICE_PROXY_TIMEOUT_SECONDS = 30.0
 # ``computer_use`` hands the real mouse/keyboard/shell to an autonomous loop
 # driven by an untrusted model, so a system-prompt instruction is not a gate.
 ALWAYS_CONFIRM_TOOL_NAMES: frozenset[str] = frozenset({"computer_use"})
+# Session 3: a best-of-N variant changes files only in its own copy; it never drives the Mac.
+HELD_COMPUTER_TEXT = ("A Best-of-N version works only in its own copy of the files, so it can't "
+                      "use the computer. Nothing was done; finish the task with files and shell.")
 
 _COMPUTER_USE_DENIED_TEXT = (
     "The user DENIED permission to operate the computer for this task, so no "
@@ -2236,6 +2240,9 @@ class PromptOrchestrator:
                         )
                         continue
 
+                if _is_computer_use and computer_use_refusal is None and held_edits():
+                    # A held best-of-N variant: refused before any card reaches the owner.
+                    computer_use_refusal = HELD_COMPUTER_TEXT
                 if _is_computer_use and computer_use_refusal is None:
                     # Refuse up front, before asking the owner to approve a task the
                     # selected model can't run (never substitute another model).

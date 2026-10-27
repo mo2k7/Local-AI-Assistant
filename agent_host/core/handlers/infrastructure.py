@@ -36,7 +36,7 @@ from agent_host.contracts.types.audit import audit_digest
 from agent_host.contracts.types.computer_scope import TaskScope
 from agent_host.contracts.types.computer_shell import ComputerShellContext
 from agent_host.contracts.ports.access import (
-    AccessModes, bind_held_edits, bind_workspace, current_workspace,
+    AccessModes, bind_held_edits, bind_workspace, current_workspace, held_edits,
 )
 from agent_host.contracts.types.agent_environment import AccessMode
 from agent_host.contracts.types.ipc_errors import reason_error
@@ -1398,6 +1398,9 @@ class InfrastructureHandlers:
         from agent_host.computer_use.types import SessionPolicy
         from agent_host.contracts.types.ipc_messages import SystemMessage
 
+        if held_edits():   # a best-of-N variant never drives the Mac (the orchestrator refuses first)
+            return await self._computer_refused(client, envelope_request_id, require_in_flight,
+                                               "A Best-of-N version can't use the computer")
         approved_scope = TaskScope.from_mapping(scope)
         if (save_progress and self._computer_checkpoints is None) or (resume_id and not save_progress):
             return await self._computer_refused(client, envelope_request_id, require_in_flight,
