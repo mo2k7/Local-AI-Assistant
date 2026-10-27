@@ -176,16 +176,26 @@ final class HaltingClock: @unchecked Sendable {
     let scene = FakeScene()
     var executor = scene.executor()
     let waitEnded = ThreadLog()
-    executor.sleep = { ms in defer { waitEnded.mark("ended") }; try await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000) }
+    executor.sleep = { ms in       // records how the wait ended: cancelled, or ran its full time
+        // Only the act's own wait is recorded, not the executor's short internal pauses.
+        let theWait = ms == LiveActionExecutor.maxWaitMs
+        if theWait { waitEnded.mark("started") }
+        do { try await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000); if theWait { waitEnded.mark("finished") } }
+        catch { if theWait { waitEnded.mark("cancelled") }; throw error }
+    }
     let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(), executor: executor,
                                  registry: scene.registry, latch: ShellApprovalLatch(), startHalted: false)
     agent.uiSink = RecordingUISink()
-    agent.handle(event("act", ["expires_at_ms": farFutureMs, "perceive_id": 1, "op_id": "a1", "action": ["type": "wait", "ms": 10_000]]))
-    try await Task.sleep(nanoseconds: 30_000_000)
+    // The longest wait an act may ask for (10 s). The assertions check HOW it ended (cancelled,
+    // not run out), so a loaded machine can only slow them, never fool or fail them.
+    agent.handle(event("act", ["expires_at_ms": farFutureMs, "perceive_id": 1, "op_id": "a1", "action": ["type": "wait", "ms": LiveActionExecutor.maxWaitMs]]))
+    // Accepted is not enough: wait until the act is really inside its wait (an end that came
+    // earlier would cancel it before it began, and prove nothing about cancelling a wait).
+    #expect(await eventually(60) { waitEnded.onMain("started") != nil })
+    #expect(agent.inFlightCount == 1)
     agent.handle(event("ui", ["kind": "done", "summary": "Finished"]))
-    var ended = false
-    for _ in 0..<100 where !ended { try await Task.sleep(nanoseconds: 5_000_000); ended = waitEnded.onMain("ended") != nil }
-    #expect(ended)
+    #expect(await eventually(60) { waitEnded.onMain("cancelled") != nil })
+    #expect(waitEnded.onMain("finished") == nil)
     #expect(agent.inFlightCount == 0)
     #expect(ipc.actResults.isEmpty)          // late result of the ended session dropped
 }
@@ -195,18 +205,28 @@ final class HaltingClock: @unchecked Sendable {
     let scene = FakeScene()
     var executor = scene.executor()
     let waitEnded = ThreadLog()
-    executor.sleep = { ms in defer { waitEnded.mark("ended") }; try await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000) }
+    executor.sleep = { ms in       // records how the wait ended: cancelled, or ran its full time
+        // Only the act's own wait is recorded, not the executor's short internal pauses.
+        let theWait = ms == LiveActionExecutor.maxWaitMs
+        if theWait { waitEnded.mark("started") }
+        do { try await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000); if theWait { waitEnded.mark("finished") } }
+        catch { if theWait { waitEnded.mark("cancelled") }; throw error }
+    }
     let latch = ShellApprovalLatch()
     approveThroughOverlay(latch, "ls", scope: .once)
     let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(), executor: executor,
                                  registry: scene.registry, latch: latch, startHalted: false)
     agent.uiSink = RecordingUISink()
-    agent.handle(event("act", ["expires_at_ms": farFutureMs, "perceive_id": 1, "op_id": "a1", "action": ["type": "wait", "ms": 10_000]]))
-    try await Task.sleep(nanoseconds: 30_000_000)
+    // The longest wait an act may ask for (10 s). The assertions check HOW it ended (cancelled,
+    // not run out), so a loaded machine can only slow them, never fool or fail them.
+    agent.handle(event("act", ["expires_at_ms": farFutureMs, "perceive_id": 1, "op_id": "a1", "action": ["type": "wait", "ms": LiveActionExecutor.maxWaitMs]]))
+    // Accepted is not enough: wait until the act is really inside its wait (an end that came
+    // earlier would cancel it before it began, and prove nothing about cancelling a wait).
+    #expect(await eventually(60) { waitEnded.onMain("started") != nil })
+    #expect(agent.inFlightCount == 1)
     agent.backendDisconnected()
-    var ended = false
-    for _ in 0..<100 where !ended { try await Task.sleep(nanoseconds: 5_000_000); ended = waitEnded.onMain("ended") != nil }
-    #expect(ended)
+    #expect(await eventually(60) { waitEnded.onMain("cancelled") != nil })
+    #expect(waitEnded.onMain("finished") == nil)
     #expect(!latch.consume("ls"))
     agent.handle(event("act", ["expires_at_ms": farFutureMs, "perceive_id": 1, "op_id": "a2", "action": ["type": "wait", "ms": 1]]))
     await settle(agent)
@@ -244,7 +264,7 @@ final class HaltingClock: @unchecked Sendable {
     defer { NotificationCenter.default.removeObserver(observer) }
     agent.handle(event("approval_request", ["approval_id": "task-1", "kind": "task", "reasons": ["computer_use"],
                                             "action_type": "computer_use", "summary": "Do the thing"]))
-    for _ in 0..<50 where ipc.confirms.isEmpty { try await Task.sleep(nanoseconds: 5_000_000) }
+    _ = await eventually(60) { !ipc.confirms.isEmpty }
     #expect(ipc.confirms.count == 1)
     #expect(ipc.confirms.first?.requestId == "task-1")
     let approved = ipc.confirms.first?.approved ?? true
@@ -266,7 +286,7 @@ final class HaltingClock: @unchecked Sendable {
     agent.handle(event("act", ["expires_at_ms": farFutureMs, "perceive_id": 1, "op_id": "a2", "action": ["type": "wait", "ms": 1]]))
     agent.handle(event("act", ["expires_at_ms": farFutureMs, "perceive_id": 1, "op_id": "a1", "action": ["type": "wait", "ms": 1]]))     // duplicate op id
     await settle(agent)
-    for _ in 0..<100 where ipc.actResults.count < 3 { try await Task.sleep(nanoseconds: 10_000_000) }
+    _ = await eventually(60) { ipc.actResults.count >= 3 }
     let byOp = Dictionary(grouping: ipc.actResults, by: { ($0["op_id"] as? String) ?? "" })
     #expect(byOp["a2"]?.first?["error"] as? String == "busy — one action at a time")
     let a1 = byOp["a1"] ?? []

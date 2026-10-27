@@ -89,12 +89,12 @@ final class AXTestWindow {
     }
 
     /// This window's AX element, found by title among the test process's windows.
-    func axWindow() -> AXUIElement? {
+    func axWindow(within seconds: TimeInterval = 15) -> AXUIElement? {
         // Cold SwiftPM/AppKit accessibility registration can take several seconds.
         // Pump only this test process's run loop until AX exposes the real fixture;
         // never activate it or substitute a fake element. Assertions retain their
         // original traversal budgets after this bounded fixture-readiness wait.
-        let deadline = Date().addingTimeInterval(15)
+        let deadline = Date().addingTimeInterval(seconds)
         repeat {
             let app = AXUIElementCreateApplication(getpid())
             var raw: CFTypeRef?
@@ -126,9 +126,64 @@ private func button(_ title: String, _ frame: NSRect) -> NSButton {
     return b
 }
 
+// MARK: - Can this runner read its own windows through AX?
+
+/// Trust alone isn't enough: a runner can be trusted for Accessibility yet get no AX windows
+/// for its own process. Each AX test then spun the main run loop for its full 15 s fixture wait
+/// (8 tests: about 2 minutes), starving every other @MainActor test in the run. The suite now
+/// runs only where AX really reads the runner's windows: probed once (trust, then one probe
+/// window with the same 15 s cold-start allowance), and otherwise skipped, visibly, with why.
+enum AXRunnerAccess {
+    /// nil when the AX suite can run; otherwise why it's skipped. The window probe runs only
+    /// for a trusted runner.
+    @MainActor
+    static func skipReason(trusted: Bool, seesOwnWindow: @MainActor () -> Bool) -> String? {
+        guard trusted else { return "the test runner is not trusted for Accessibility" }
+        guard seesOwnWindow() else { return "Accessibility can't see the test runner's own windows" }
+        return nil
+    }
+
+    /// The live answer, computed once for the whole run.
+    @MainActor static let liveSkipReason: String? = {
+        let reason = skipReason(trusted: AXIsProcessTrusted()) {
+            let probe = AXTestWindow(views: [])
+            defer { probe.close() }
+            return probe.axWindow() != nil
+        }
+        if let reason { print("AXElementMapTests skipped: \(reason).") }
+        return reason
+    }()
+
+    static func canRun() async -> Bool {
+        await MainActor.run { liveSkipReason == nil }
+    }
+}
+
+@Suite("Accessibility gate for the AX suite")
+@MainActor
+struct AXRunnerAccessTests {
+    @Test func theAXSuiteRunsOnlyWhereAXReadsTheRunnersOwnWindows() {
+        var probed = 0
+        #expect(AXRunnerAccess.skipReason(trusted: false) { probed += 1; return true }
+                == "the test runner is not trusted for Accessibility")
+        #expect(probed == 0)                                     // no probe window when untrusted
+        #expect(AXRunnerAccess.skipReason(trusted: true) { probed += 1; return false }
+                == "Accessibility can't see the test runner's own windows")
+        #expect(AXRunnerAccess.skipReason(trusted: true) { probed += 1; return true } == nil)
+        #expect(probed == 2)
+    }
+
+    @Test func theAXSuiteIsGatedByTheLiveProbe() throws {
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath), encoding: .utf8)
+        #expect(source.contains(".enabled(\"needs Accessibility to read the test runner's own windows\") "
+                                + "{ await AXRunnerAccess.canRun() }"))
+    }
+}
+
 // MARK: - AX suite (in-process window)
 
-@Suite(.serialized, .enabled(if: AXIsProcessTrusted(), "test process is not trusted for Accessibility"))
+@Suite(.serialized,
+       .enabled("needs Accessibility to read the test runner's own windows") { await AXRunnerAccess.canRun() })
 @MainActor
 struct AXElementMapTests {
 

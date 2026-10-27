@@ -172,8 +172,10 @@ struct FakeScene {
 
 /// A fresh (disconnected) payload, so it can be `sending`-passed to the
 /// `@concurrent` executor even when `action` is reused by the test.
-/// Ruling 84: every act carries an expiry; tests use one a minute ahead.
-var farFutureMs: Double { Date().timeIntervalSince1970 * 1000 + 60_000 }
+/// Ruling 84: every act carries an expiry; tests that don't test expiry use one an hour ahead.
+/// (A minute ran out mid-typing on a loaded machine: "expired; 3 characters were typed".)
+/// Expiry itself is tested with explicit past expiries.
+var farFutureMs: Double { Date().timeIntervalSince1970 * 1000 + 3_600_000 }
 
 /// Ruling 86: an act names the perceive it was planned against. A FakeScene
 /// registry is built once, so its epoch is 1; pass the real epoch otherwise.
