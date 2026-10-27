@@ -57,6 +57,9 @@ _TRACE_METHODS = frozenset({
     "session.history_page", "models.list", "session.set_mode", "session.rename",
     "session.delete", "session.delete_many", "memory.list", "memory.delete",
     "notes.list", "notes.create", "notes.update", "notes.delete", "notes.list_versions",
+    "skill.list", "skill.get", "skill.set_enabled", "skill.decide", "skill.import_preview",
+    "skill.import_confirm", "skill.export", "skill.remove",
+    "run.background", "inbox.list", "inbox.act",
     "reload", "version",
     # Agent runs (docs/runs-protocol.md)
     "run.start", "run.stop", "run.list", "run.subscribe", "run.unsubscribe", "run.steer",
@@ -122,6 +125,7 @@ class _SlidingWindowRateLimiter:
     RUN_REPLY_WINDOW_S = 10.0
     OWNER_CONTROL_METHODS = frozenset({"tool.confirm", "computer.control", "computer.stop",
                                        "run.stop", "run.steer", "run.answer"})
+    OWNER_CONTROL_METHODS |= {"inbox.act", "run.background"}  # Session 2
     OWNER_CONTROL_MAX = 300
     OWNER_CONTROL_WINDOW_S = 10.0
 

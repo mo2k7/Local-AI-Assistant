@@ -64,6 +64,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // A crash from a layout loop otherwise reports only "abort() called".
         CrashReasonRecorder.install()
+        // Session 2: notify for background tasks' questions, approvals and results.
+        InboxModel.shared.onItemsChanged = { await InboxNotifier.shared.observe($0) }
         if relaunchViaLatestBuildBootstrapIfNeeded() {
             NSApp.terminate(nil)
             return
@@ -303,6 +305,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     
+    /// Session 2: background tasks run only while the app runs, so quitting with some still
+    /// working asks first (QuitGuard). The count is refreshed (at most 1.5 s) before asking.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard ConnectionState.shared.isConnected else { return .terminateNow }
+        Task { @MainActor in
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { await InboxModel.shared.reload() }
+                group.addTask { try? await Task.sleep(for: .milliseconds(1500)) }
+                await group.next()
+                group.cancelAll()
+            }
+            let reply = QuitGuard.decide(running: InboxModel.shared.runningBackground,
+                                         ask: QuitGuard.askWithAlert)
+            NSApp.reply(toApplicationShouldTerminate: reply == .terminateNow)
+        }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         // Unregister hotkey
         hotkeyManager.unregisterHotkey()

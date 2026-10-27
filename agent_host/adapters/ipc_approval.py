@@ -76,6 +76,25 @@ class IPCApprovalPort:
         self._audit_record = audit_record
         self._deliveries: set[asyncio.Task[Any]] = set()
 
+    # Session 2: a per-request card window (ms) that replaces the default, e.g. 24 h for a
+    # background run's cards (owner decision). None leaves every card on the default.
+    _window_policy: Callable[[str], int | None] | None = None
+
+    def set_window_policy(self, policy: Callable[[str], int | None] | None) -> None:
+        self._window_policy = policy
+
+    def _policy_window_ms(self, request_id: str) -> int | None:
+        if self._window_policy is None:
+            return None
+        try:
+            window = self._window_policy(request_id)
+        except Exception as exc:  # fail to the default window, never to "no deadline"
+            logger.warning("approval window policy failed: %s", type(exc).__name__)
+            return None
+        if isinstance(window, bool) or not isinstance(window, int) or window <= 0:
+            return None
+        return window
+
     def requester(self, *, client: Any, request_id: str) -> ApprovalRequester:
         # Owned by this prompt's requester, not a process-global request-id registry.
         # Reserve before awaiting so concurrent cards also respect M5's total cap.
@@ -89,8 +108,14 @@ class IPCApprovalPort:
     async def _ask(self, client: Any, request_id: str, approval: ApprovalRequest,
                    budget: list[int]) -> ApprovalDecision:
         approval_id = f"approval-{uuid.uuid4()}"
-        timeout_ms = min(max(1, round(self._timeout_s * 1000)), budget[0])
-        budget[0] -= timeout_ms
+        policy_window = self._policy_window_ms(request_id)
+        if policy_window is not None:
+            # Not charged to the prompt's total approval budget: the owner chose this window.
+            timeout_ms, charged_ms = policy_window, 0
+        else:
+            timeout_ms = min(max(1, round(self._timeout_s * 1000)), budget[0])
+            charged_ms = timeout_ms
+        budget[0] -= charged_ms
         started_ms = self._clock.monotonic_ms()
         expires_at_ms = self._clock.wall_ms() + timeout_ms
         future = ApprovalFuture(clock=self._clock, deadline_ms=started_ms + timeout_ms)
@@ -169,7 +194,7 @@ class IPCApprovalPort:
             self._pending.pop(approval_id, None)
             answer = self._responses.pop(approval_id, None)
             waited = max(0, self._clock.monotonic_ms() - started_ms)
-            budget[0] += max(0, timeout_ms - waited)
+            budget[0] += max(0, charged_ms - waited) if charged_ms else 0
         decision, via = resolution or (_decide(approval, approved, answer), "card")
         outcome = ApprovalOutcome(approval_id, request_id, approval.tool, decision, via,
                                   bool(answer and answer[1] and decision in ("once", "always")),

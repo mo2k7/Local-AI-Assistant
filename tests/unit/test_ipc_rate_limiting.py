@@ -128,7 +128,8 @@ RUN_REPLIES = ["shell.output", "shell.done", "shell.stop", "shell.jobs",
                "computer.screen_state", "computer.act_result",
                "run.subscribe"]  # agent runs: a board subscribes to every live run at once
 OWNER_CONTROLS = ["tool.confirm", "computer.control", "computer.stop",
-                  "run.stop", "run.steer", "run.answer"]  # agent runs: the owner's own controls
+                  "run.stop", "run.steer", "run.answer",  # agent runs: the owner's own controls
+                  "inbox.act", "run.background"]  # Session 2: Inbox answers, background moves
 
 
 class _Clock:

@@ -51,8 +51,11 @@ struct PromptRequest: Encodable {
         // This UI can display the separate, ephemeral summary channel.
         let thoughtSummaries: Bool = true
         let correlationId: String?
+        /// Session 2: the chat's Code · Research · Assistant pill (docs/skills-inbox-protocol.md §1.3).
+        var skillMode: String? = nil
 
         enum CodingKeys: String, CodingKey {
+            case skillMode = "skill_mode"
             case prompt
             case model
             case sessionId = "session_id"
@@ -82,7 +85,8 @@ struct PromptRequest: Encodable {
         streamingAnimation: String? = nil,
         browseProfile: String? = nil,
         deepThink: Bool? = nil,
-        correlationId: String? = nil
+        correlationId: String? = nil,
+        skillMode: String? = nil
     ) {
         self.id = id
         self.params = PromptParams(
@@ -97,7 +101,8 @@ struct PromptRequest: Encodable {
             streamingAnimation: streamingAnimation,
             browseProfile: browseProfile,
             deepThink: deepThink,
-            correlationId: correlationId
+            correlationId: correlationId,
+            skillMode: skillMode
         )
     }
     

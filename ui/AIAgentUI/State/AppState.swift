@@ -733,6 +733,10 @@ final class AppState: ObservableObject {
     /// IPC client for backend communication
     private let ipcClient: IPCClient
 
+    /// Session 2: the Skills library's and the Inbox's transport and the Inbox cards'
+    /// responder (`tool.confirm`): the same backend connection.
+    var ipcClientForSkillsInbox: IPCClient { ipcClient }
+
     /// Decides when the one-time "Touch ID for sudo" setup sheet may appear.
     let sudoSetupPolicy = SudoSetupPromptPolicy()
 
@@ -3311,6 +3315,10 @@ final class AppState: ObservableObject {
         case "memory":
             let shouldReloadNotes = sessionIdFromSystemPayload(event.payload) == activeSessionId
             scheduleRealtimeRefresh(includeNotes: shouldReloadNotes)
+        case "inbox":  // Session 2: refresh hints (docs/skills-inbox-protocol.md §2.4)
+            InboxModel.shared.handle(action: event.action, payload: event.payload)
+        case "skill":  // Session 2: the library changed (§1.8)
+            Task { await SkillsLibraryModel.shared.reload() }
         case "device":
             if event.action == "screen_capture_requested",
                let requestId = event.payload["request_id"] as? String,

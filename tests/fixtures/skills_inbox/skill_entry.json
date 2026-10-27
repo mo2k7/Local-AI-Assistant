@@ -1,0 +1,19 @@
+{
+  "key": "project:3f1c9a0b2d4e6f81:lab-report",
+  "name": "lab-report",
+  "description": "Use when writing a lab report.",
+  "modes": ["research", "assistant"],
+  "scope": "project",
+  "folder": "/Users/owner/Documents/chem-lab/.aiagent/skills/lab-report",
+  "root_label": "chem-lab",
+  "content_hash": "9b2f4c1e0d8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c",
+  "files": ["SKILL.md", "scripts/check.sh"],
+  "has_scripts": true,
+  "source": null,
+  "status": "enabled",
+  "problem": null,
+  "enabled": true,
+  "workspaces": {"chem-lab": true},
+  "uses": 3,
+  "last_used_ms": 1793059200000
+}

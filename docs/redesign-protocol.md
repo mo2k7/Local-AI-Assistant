@@ -282,8 +282,13 @@ that constant. Listing a method family here reserves its boundary; it does not a
 - `bestof.*`
 - `run.compare`
 - `run.report`
+- `skill.*`
+- `inbox.*`
+- `run.background`
 
-Session 3's methods above are specified in [mission-protocol.md](mission-protocol.md).
+Session 3's methods above are specified in [mission-protocol.md](mission-protocol.md); Session 2's
+(`skill.*`, `inbox.*`, `run.background`) in [skills-inbox-protocol.md](skills-inbox-protocol.md).
+The model-facing `skill` tool is a separate name: it reads skill text only.
 
 ## 7. Enums
 
