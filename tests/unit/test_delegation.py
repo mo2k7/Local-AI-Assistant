@@ -203,3 +203,22 @@ async def test_audit_has_no_task_text():
 async def test_unknown_tool_is_an_error():
     service, _, _ = make()
     assert not (await service.handle("spawn", {}, chat()))["ok"]
+
+
+@pytest.mark.asyncio
+async def test_child_budget_never_exceeds_what_the_lead_has_left():
+    service, runs, _ = make()
+    lead = runs.add(snapshot(RunSpec("Lead", budget=RunBudget(max_tokens=10_000,
+                                                              max_cost_usd=0.5)),
+                             state=RunState.WORKING, tokens=4_000, cost_usd=0.2)).id
+    # A requested budget can only tighten; it never drops or loosens a lead cap.
+    await delegate(service, as_run(lead), "A", budget={"max_tokens": 1_000})
+    assert runs.started[-1].budget == RunBudget(max_tokens=1_000, max_cost_usd=0.3)
+    await delegate(service, as_run(lead), "B", budget={"max_tokens": 99_999,
+                                                       "max_cost_usd": 5.0,
+                                                       "max_seconds": 60})
+    assert runs.started[-1].budget == RunBudget(max_tokens=6_000, max_seconds=60,
+                                                max_cost_usd=0.3)
+    runs.set_state(lead, RunState.WORKING, tokens=10_000)
+    used_up = await delegate(service, as_run(lead), "C")
+    assert not used_up["ok"] and "budget" in used_up["error"]

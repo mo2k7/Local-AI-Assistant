@@ -134,6 +134,11 @@ class DelegationService:
                          "Collect the ones you started before starting more.")
         if len(children) >= self._max_total:
             return _fail(f"At most {self._max_total} agents can be started for one task.")
+        if lead_run is not None:
+            bounded = self._within_lead(budget, lead_run)
+            if bounded is None:
+                return _fail("This run's budget is used up, so it can't start more agents.")
+            budget = bounded
         if self._spend is not None:
             check = self._spend.check()
             if not check.allowed:
@@ -163,11 +168,30 @@ class DelegationService:
                            budget=budget, model=caller.model, deep_think=caller.deep_think,
                            lead_session=caller.session_id)
         lead = self._runs.get(lead_run).spec
-        given = budget != RunBudget()
         return RunSpec(task=task, workspace_id=lead.workspace_id, mode=lead.mode,
-                       skills=lead.skills, skill_mode=lead.skill_mode,
-                       budget=budget if given else lead.budget, parent=lead_run,
-                       model=lead.model, deep_think=lead.deep_think)
+                       skills=lead.skills, skill_mode=lead.skill_mode, budget=budget,
+                       parent=lead_run, model=lead.model, deep_think=lead.deep_think)
+
+    def _within_lead(self, requested: RunBudget, lead_run: RunId) -> RunBudget | None:
+        """Each of the lead's caps bounds the child at what the lead has left; a requested
+        cap can only tighten it. None when the lead has used up a cap."""
+        snap = self._runs.get(lead_run)
+        caps = snap.spec.budget
+        used = {"max_tokens": snap.tokens,
+                "max_seconds": max(0, self._clock.wall_ms() - snap.started_ms) / 1000,
+                "max_cost_usd": snap.cost_usd}
+        merged: dict[str, float | int | None] = {}
+        for name, spent in used.items():
+            cap, asked = getattr(caps, name), getattr(requested, name)
+            if cap is None:
+                merged[name] = asked
+                continue
+            left = cap - spent
+            if left <= 0:
+                return None
+            bound = left if asked is None else min(asked, left)
+            merged[name] = round(bound, 6) if name == "max_cost_usd" else max(1, int(bound))
+        return RunBudget(**merged)  # type: ignore[arg-type]
 
     async def collect(self, arguments: Mapping[str, Any],
                       caller: DelegationCaller) -> dict[str, Any]:
