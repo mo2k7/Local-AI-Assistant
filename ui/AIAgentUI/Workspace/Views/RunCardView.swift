@@ -1,0 +1,113 @@
+//
+//  RunCardView.swift
+//  AIAgentUI
+//
+//  Session 4 (Run card pick B: Detailed). One agent on the board: live dot, task, ⌘ number,
+//  "Step N · live step", step strip, time · tokens · cost · files, chips (approval waiting,
+//  question, pinned rules), equal Steer / Stop buttons and the steer delivery chip.
+//
+//  Reads only its own `RunEntry` (`snapshot` and `latestSteer`), never `events`, so one run's
+//  stream re-renders one card. Clicking anywhere on the card makes it the steer target.
+//
+
+import SwiftUI
+
+struct RunCardView: View {
+    let entry: RunEntry
+    let number: Int?
+    let isTarget: Bool
+    let isSelected: Bool
+    let onSelect: () -> Void
+    let onSteer: () -> Void
+    let onStop: () -> Void
+
+    @Environment(\.staticSnapshotRendering) private var staticRendering
+    @Environment(\.workspaceNowMs) private var fixedNowMs
+    @ReducedMotion private var reduceMotion
+
+    var body: some View {
+        #if DEBUG
+        let _ = RenderProbe.count("card", entry.id)
+        #endif
+        let snapshot = entry.snapshot
+        Group {
+            if let fixedNowMs {
+                content(RunCardFacts.make(snapshot, nowMs: fixedNowMs))
+            } else if staticRendering || snapshot.state.isTerminal {
+                content(RunCardFacts.make(snapshot, nowMs: snapshot.endedMs ?? Self.nowMs()))
+            } else {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    content(RunCardFacts.make(snapshot, nowMs: Int(context.date.timeIntervalSince1970 * 1_000)))
+                }
+            }
+        }
+        .padding(9)
+        .modifier(WorkspaceCardSurface(isTarget: isTarget, isSelected: isSelected))
+        .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.group))
+        .onTapGesture(perform: onSelect)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(verbatim: RunCardFacts.make(snapshot, nowMs: Self.nowMs()).accessibilityLabel))
+        .accessibilityValue(isTarget ? Text("Steer target") : Text(""))
+        .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : .isButton)
+        .accessibilityAction(named: Text("Steer"), onSteer)
+    }
+
+    private static func nowMs() -> Int { Int(Date().timeIntervalSince1970 * 1_000) }
+
+    @ViewBuilder
+    private func content(_ facts: RunCardFacts) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 6) {
+                LiveDot(color: RunStateStyle.color(entry.snapshot.state), live: facts.strip.live)
+                    .padding(.top, 4)
+                Text(verbatim: facts.title)
+                    .font(Theme.Fonts.rowTitle)
+                    .foregroundStyle(Theme.fg1)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let number { KeyHint(text: "⌘\(number)") }
+            }
+            Text(verbatim: facts.stepLine)
+                .font(Theme.Fonts.secondaryBody)
+                .foregroundStyle(Theme.fg2)
+                .lineLimit(1)
+            StepStrip(count: facts.strip.count, live: facts.strip.live)
+            HStack(spacing: 8) {
+                Text(verbatim: facts.elapsed)
+                Text(verbatim: facts.tokens)
+                Text(verbatim: facts.cost)
+                Text(verbatim: facts.files)
+            }
+            .font(Theme.Fonts.monoTimer)
+            .foregroundStyle(Theme.fg3)
+            .lineLimit(1)
+            if !facts.chips.isEmpty {
+                ChipFlow {
+                    ForEach(Array(facts.chips.enumerated()), id: \.offset) { _, chip in
+                        switch chip.kind {
+                        case .approval: WorkspaceChip(chip.text, color: Theme.warning, symbol: "exclamationmark.triangle")
+                        case .question: WorkspaceChip(chip.text, color: Theme.accent, symbol: "questionmark.bubble")
+                        case .pin: WorkspaceChip(chip.text, color: Theme.fg2, symbol: "pin")
+                        }
+                    }
+                }
+            }
+            if facts.showsActions {
+                HStack(spacing: 6) {
+                    Button(action: onSteer) { Label("Steer", systemImage: "steeringwheel") }
+                        .buttonStyle(WorkspaceButtonStyle())
+                        .help("Make this agent the steer target")
+                    Button(action: onStop) { Label("Stop", systemImage: "stop.fill") }
+                        .buttonStyle(WorkspaceButtonStyle(kind: .danger))
+                        .help("Stop this agent")
+                }
+            }
+            if let chip = RunPresentation.steerChip(entry.latestSteer) {
+                WorkspaceChip(chip)
+                    .transition(.opacity)
+                    .id(chip.text)
+            }
+        }
+        .animation(WorkspaceMotion.chip(reduceMotion: reduceMotion), value: entry.latestSteer?.status)
+    }
+}

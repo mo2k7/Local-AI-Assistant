@@ -150,3 +150,12 @@ enum RunFixtures {
         return store
     }
 }
+
+/// A steer sender that sends nothing (previews and render tests).
+@MainActor
+final class PreviewSteerSender: SteeringSending {
+    func steer(runID: String, text: String, how: String) async throws -> String { "steer-preview" }
+    func pin(runID: String, rule: String) async throws -> String { "rule-preview" }
+    func startFollowUp(of runID: String, task: String) async throws -> String { "run-preview" }
+    func startRun(task: String) async throws -> String { "run-preview" }
+}
