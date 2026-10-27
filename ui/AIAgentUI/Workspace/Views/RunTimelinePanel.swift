@@ -191,12 +191,28 @@ struct RunAnswerText: View {
     let text: String
     let isStreaming: Bool
 
-    var body: some View {
-        let attributed = (try? AttributedString(
-            markdown: text,
+    static let maxCharacters = 100_000
+
+    /// Model text is untrusted: capped, invisible and bidi characters escaped line by line
+    /// (the approval card's rule), and every link removed so nothing in an answer can open a
+    /// file, an app or a page.
+    static func attributed(_ text: String) -> AttributedString {
+        let capped = text.count > maxCharacters ? String(text.prefix(maxCharacters)) + "…" : text
+        let visible = capped.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { ApprovalDisplayText.visible(String($0)) }
+            .joined(separator: "\n")
+        var attributed = (try? AttributedString(
+            markdown: visible,
             options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-            ?? AttributedString(text)
-        Text(attributed)
+            ?? AttributedString(visible)
+        let linked = attributed.runs.filter { $0.link != nil }.map(\.range)
+        for range in linked { attributed[range].link = nil }
+        return attributed
+    }
+
+    var body: some View {
+        Text(Self.attributed(text))
+            .environment(\.openURL, OpenURLAction { _ in .discarded })
             .font(Theme.Fonts.body)
             .foregroundStyle(Theme.fg1)
             .textSelection(.enabled)
