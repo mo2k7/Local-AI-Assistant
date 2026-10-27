@@ -20,6 +20,7 @@ from google.genai import types
 from google.genai import errors as genai_errors
 
 from agent_host.contracts.ports.llm_provider import CancellationSignal, StreamCallback
+from agent_host.contracts.types.usage import check_model_call
 
 # Canonical definitions in contracts/types/errors.py; re-exported for backward compat.
 from agent_host.contracts.types.errors import (  # noqa: F401
@@ -673,6 +674,7 @@ class GeminiClient:
         call in flight. Non-retryable API errors are raised as ``GeminiAPIError``
         with the model named, so the user knows what to change.
         """
+        check_model_call()  # the daily spend cap (raises SpendLimitReachedError)
         last_exc: Optional[Exception] = None
         delay = self.retry_delay
         for attempt in range(self.max_retries + 1):
@@ -940,6 +942,7 @@ class GeminiClient:
                 raise GeminiClientError("Generation cancelled")
 
         check_cancelled()
+        check_model_call()  # the daily spend cap (raises SpendLimitReachedError)
         stream = None
         parts: list[types.Part] = []
         last_response: types.GenerateContentResponse | None = None
@@ -1042,6 +1045,7 @@ class GeminiClient:
             GeminiServerError: If server error after all retries.
             GeminiAPIError: For other API errors.
         """
+        check_model_call()  # the daily spend cap (raises SpendLimitReachedError)
         last_exception: Optional[Exception] = None
         delay = self.retry_delay
         

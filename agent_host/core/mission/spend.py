@@ -27,6 +27,12 @@ MAX_LIMIT_USD: Final = 10_000.0
 _log = logging.getLogger(__name__)
 
 
+def spend_limit_error_data(error: SpendLimitReachedError) -> dict[str, object]:
+    """``error.data`` for a refused prompt, run or model call (reason ``spend_limit_reached``)."""
+    return {"reason": "spend_limit_reached", "spent_usd": round(error.spent_usd, 6),
+            "limit_usd": round(error.limit_usd, 6)}
+
+
 def local_day_of(wall_ms: int) -> str:
     return time.strftime("%Y-%m-%d", time.localtime(wall_ms / 1000))
 

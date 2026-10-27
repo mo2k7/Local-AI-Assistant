@@ -113,6 +113,7 @@ no method or backend feature.
 | `blocked_path` | -32600 | The path is in an always-blocked location (D-07). |
 | `outside_ceiling` | -32600 | The path is outside `AI_AGENT_ALLOWED_ROOTS`. |
 | `cap` | -32600 | A count or size cap was reached. |
+| `spend_limit_reached` | -32600 | Today's model spend reached the owner's daily limit (Session 3, [mission-protocol.md](mission-protocol.md)). |
 
 Extra `data` fields by reason:
 
@@ -120,6 +121,8 @@ Extra `data` fields by reason:
 |---|---|---|---|
 | `blocked_path` | `blocked` | string | Label of the blocked location, e.g. `~/.ssh`. |
 | `blocked_path` | `index` | int | Position in `input_paths` (prompt only). |
+| `spend_limit_reached` | `spent_usd` | number | Today's spend so far, US dollars. |
+| `spend_limit_reached` | `limit_usd` | number | The owner's daily limit, US dollars. |
 
 <!-- example: error.blocked_path.input_paths -->
 ```json
@@ -127,6 +130,16 @@ Extra `data` fields by reason:
  "error": {"code": -32600,
            "message": "Invalid request: Invalid input_paths[0]: Path '/Users/me/.ssh/id_ed25519' is in an always-blocked location (~/.ssh). The agent can never read or change anything there, by any path or link; do not retry.",
            "data": {"reason": "blocked_path", "index": 0, "blocked": "~/.ssh"}}}
+```
+
+A prompt, run start or model call refused by the daily spend cap:
+
+<!-- example: error.spend_limit_reached.prompt -->
+```json
+{"jsonrpc": "2.0", "id": "req-2", "type": "error",
+ "error": {"code": -32600,
+           "message": "Today's spend limit ($2.00) is reached. Raise it to continue.",
+           "data": {"reason": "spend_limit_reached", "spent_usd": 2.5, "limit_usd": 2.0}}}
 ```
 
 ## 3. Events
