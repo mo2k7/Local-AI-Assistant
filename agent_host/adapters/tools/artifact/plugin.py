@@ -119,7 +119,8 @@ class ArtifactPlugin:
                     "note": "Saved as a candidate. It becomes a regular procedure only after it "
                             "has worked on several different inputs."}
         procedure_id = str(args.get("procedure_id", ""))
-        inputs = args.get("inputs") if isinstance(args.get("inputs"), Mapping) else {}
+        raw_inputs = args.get("inputs")
+        inputs: Mapping[Any, Any] = raw_inputs if isinstance(raw_inputs, Mapping) else {}
         binding = registry.bind(procedure_id, {str(k): str(v) for k, v in inputs.items()},
                                 columns_of=lambda aid: self._store.columns_of(aid, scope=scope),
                                 scope=scope)

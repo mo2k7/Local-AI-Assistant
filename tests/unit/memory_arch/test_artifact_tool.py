@@ -3,7 +3,6 @@ hooks (table capture, effect journal) and the notes handoff (spec §12–§15, M
 
 from __future__ import annotations
 
-import json
 from decimal import Decimal
 from pathlib import Path
 

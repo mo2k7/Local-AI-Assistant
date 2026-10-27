@@ -35,7 +35,8 @@ OWNER_ID: Final = "owner"
 
 
 class ContinuationCodec(Protocol):
-    format: str
+    @property
+    def format(self) -> str: ...
 
     def encode(self, history: list[Any], *, model: str) -> bytes: ...
 

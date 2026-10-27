@@ -67,6 +67,8 @@ class Plan:
             if not isinstance(step_id, str) or not step_id or len(step_id) > 40:
                 raise PlanError("every step has an id (1-40 characters)")
             try:
+                if not isinstance(op_name, str):
+                    raise ValueError(op_name)
                 op = PlanOp(op_name)
             except ValueError:
                 raise PlanError(f"unknown operation {op_name!r}") from None
@@ -303,9 +305,9 @@ class PlanRunner:
                     return RunResult(outputs, decisions, effects, fence, log, computed, reused,
                                      committed=False,
                                      stale_reason="the task changed before the effect ran")
-                result = self._effect(step.params, inputs[0].value)
-                effects.append(result)
-                outputs[step.id] = NodeOutput(result, key)
+                effect_result = self._effect(step.params, inputs[0].value)
+                effects.append(effect_result)
+                outputs[step.id] = NodeOutput(effect_result, key)
                 continue
             if key in self._cache:
                 outputs[step.id] = NodeOutput(self._cache[key], key, reused=True)
