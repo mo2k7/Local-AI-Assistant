@@ -101,6 +101,11 @@ class AccessStateStore:
             entry = self._entries.get(workspace_id)
         return entry.folder if entry is not None else None
 
+    def read_only_folders(self) -> list[str]:
+        with self._lock:
+            return sorted({e.folder for e in self._entries.values()
+                           if e.mode == AccessMode.READ_ONLY and e.folder is not None})
+
     # The UI's view --------------------------------------------------------------------
 
     def view(self, workspace_id: str) -> dict[str, Any]:

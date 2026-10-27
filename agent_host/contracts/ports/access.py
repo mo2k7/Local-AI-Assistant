@@ -8,8 +8,9 @@ chose a mode keeps today's card-based behaviour (``mode_for`` returns None).
 
 The run executor binds the current workspace (``bind_workspace``) for the task, the way
 ``task_context.bind_task`` binds the task. Code that runs without a binding has no
-workspace (``current_workspace()`` is None): no mode applies there, so today's cards stay
-(it never borrows another workspace's mode, Full Access least of all).
+workspace (``current_workspace()`` is None): it never borrows a workspace's looser mode
+(Edit's or Full's card-free runs), but it may not change anything inside a Read Only
+workspace's folder (``read_only_folders``); elsewhere today's cards stay.
 """
 
 from __future__ import annotations
@@ -43,6 +44,16 @@ class AccessModes(Protocol):
     def folder_for(self, workspace_id: str) -> str | None:
         """The workspace's project folder (set by the UI with its mode), if any."""
         ...
+
+    def read_only_folders(self) -> list[str]:
+        """The folders of every workspace the owner made Read Only. A run without a bound
+        workspace still may not change anything inside them (fail closed by path)."""
+        ...
+
+
+def inside_any(path: str, folders: list[str]) -> bool:
+    """``path`` (resolved) is one of ``folders`` or inside one."""
+    return any(path == f or path.startswith(f.rstrip("/") + "/") for f in folders)
 
 
 _CURRENT_WORKSPACE: ContextVar[str | None] = ContextVar("agent_host_current_workspace",

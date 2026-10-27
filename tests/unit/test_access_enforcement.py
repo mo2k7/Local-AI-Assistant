@@ -33,6 +33,9 @@ class Modes:
     def folder_for(self, workspace_id: str) -> str | None:
         return self.folder if workspace_id == "site" else None
 
+    def read_only_folders(self) -> list[str]:
+        return [self.folder] if self.mode == AccessMode.READ_ONLY and self.folder else []
+
 
 async def _run(ph: dict[str, Any], command: str, modes: Modes, *, answer: str = "once",
                workspace: str = "site") -> tuple[dict[str, Any], list[Any]]:
@@ -216,3 +219,43 @@ async def test_applescript_never_runs_card_free_in_full_access(ph) -> None:
                           answer="deny")
     assert cards or not ph["app"].runs  # carded or refused outright, never run unasked
     assert not ph["app"].runs
+
+
+
+@pytest.mark.asyncio
+async def test_an_unbound_run_still_cant_change_a_read_only_folder(ph) -> None:
+    ph["plugin"].configure(access=Modes(AccessMode.READ_ONLY, str(ph["proj"])))
+    cards: list[Any] = []
+
+    async def approve(request: Any) -> str:
+        cards.append(request)
+        return "once"
+
+    ctx = ShellToolContext(
+        request_id="req-1", session_id="chat-1", client_address=ADDR,
+        execution_mode=ExecutionMode.DIRECT, request_approval=approve,
+        send_event=ph["app"].send_event, send_control=ph["app"].send_control,
+        client_connected=lambda: True,
+        client_capabilities=frozenset({"shell", "shell.install_protection.v1"}),
+        timeout_exempt=contextlib.nullcontext)
+    result = await ph["plugin"].execute({"action": "run", "command": "sed -i s/a/b/ notes.txt"},
+                                        ctx=ctx)
+    assert isinstance(result, Success) and "Read Only" in result.value["refused"]
+    assert cards == [] and ph["app"].runs == []
+
+
+def test_unbound_files_changes_inside_a_read_only_folder_are_refused(tmp_path) -> None:
+    import asyncio
+
+    from agent_host.adapters.tools.files.plugin import FilesPlugin
+    from agent_host.contracts.types.errors import ToolExecutionError
+
+    folder = tmp_path / "ro"
+    folder.mkdir()
+    plugin = FilesPlugin.__new__(FilesPlugin)
+    plugin.access = Modes(AccessMode.READ_ONLY, str(folder.resolve()))
+    plugin.validate = lambda arguments: arguments  # type: ignore[method-assign]
+    with pytest.raises(ToolExecutionError, match="Read Only"):
+        asyncio.run(plugin.execute_scoped(
+            {"action": "propose", "ops": [{"op": "move", "src": str(tmp_path / "x"),
+                                           "dest": str(folder / "y")}]}, ctx=None))  # type: ignore[arg-type]
