@@ -74,6 +74,26 @@ struct SpendStatus: Codable, Hashable, Sendable {
     }
 }
 
+/// The budgets for the agents a chat starts (§4.7, lead + workers): each agent at most
+/// `perHelperUSD`, all the agents of one chat request together at most `perRequestUSD`.
+/// nil turns a budget off. On by default ($0.50 and $2.00).
+struct HelperCaps: Codable, Hashable, Sendable {
+    let perHelperUSD: Double?
+    let perRequestUSD: Double?
+    /// "store_unavailable" when a lowering applied but its audit write failed.
+    var audit: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case perHelperUSD = "per_helper_usd", perRequestUSD = "per_request_usd", audit
+    }
+
+    /// Raising either budget, or turning one off, loosens them (owner authentication first).
+    func loosens(_ current: HelperCaps) -> Bool {
+        MissionClient.isLoosening(perHelperUSD, current: current.perHelperUSD)
+            || MissionClient.isLoosening(perRequestUSD, current: current.perRequestUSD)
+    }
+}
+
 /// The numbers-only spend in `mission.changed`.
 struct SpendChange: Codable, Hashable, Sendable {
     let spentUSD: Double
@@ -105,12 +125,15 @@ struct MissionRunRow: Codable, Hashable, Sendable, Identifiable {
     /// The best-of-N group this run is a variant of, and its label ("B · Thorough").
     let groupID: String?
     let variant: String?
+    /// For an agent (lead + workers): the run that started it, or the chat session that did.
+    var parent: RunID? = nil
+    var leadSession: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case id = "run_id", task, state, step, stepIndex = "step_index", startedMs = "started_ms"
         case endedMs = "ended_ms", tokens, costUSD = "cost_usd", filesTouched = "files_touched"
         case approvalsWaiting = "approvals_waiting", workspaceID = "workspace_id", background
-        case intent, groupID = "group_id", variant
+        case intent, groupID = "group_id", variant, parent, leadSession = "lead_session"
     }
 }
 

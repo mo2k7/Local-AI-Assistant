@@ -43,6 +43,12 @@ _FILE_TOOLS: Final = frozenset({"files", "read_file"})
 _SHELL_CODE: Final = re.compile(
     r"\b(git|diff|patch|pytest|swift|cargo|npm|pnpm|make|xcodebuild|tsc|go|mvn|gradle)\b")
 _SHELL_DATA: Final = re.compile(r"\b(pandas|duckdb|sqlite3|csvkit|jq)\b")
+# Installs in the agent's environment (Session 5 runs them as VM installs): code work.
+_SHELL_INSTALL: Final = re.compile(
+    r"^\s*(apk|apt|apt-get|brew|gem|cargo|pip3?|npm|pnpm|yarn)\b.*\b(add|install)\b")
+# Session 5's `mac` bridge: opening apps or the screen is computer use, anything else code.
+_MAC: Final = re.compile(r"^\s*mac\s+(\S+)")
+_MAC_COMPUTER: Final = frozenset({"open", "screencapture", "osascript"})
 _EXTENSION: Final = re.compile(r"\.([A-Za-z0-9]{1,8})\b")
 
 
@@ -79,6 +85,10 @@ def signals_from_tool(name: str, summary: str) -> tuple[Signal, ...]:
     if name in _TOOL_INTENTS:
         return (_TOOL_INTENTS[name],)
     if name == "shell":
+        if mac := _MAC.match(summary):
+            return (Signal(COMPUTER if mac.group(1) in _MAC_COMPUTER else CODE, 2),)
+        if _SHELL_INSTALL.search(summary):
+            return (Signal(CODE, 2),)
         if _SHELL_DATA.search(summary):
             return (Signal(DATA, 2),)
         return (Signal(CODE, 2 if _SHELL_CODE.search(summary) else 1),)
@@ -88,10 +98,15 @@ def signals_from_tool(name: str, summary: str) -> tuple[Signal, ...]:
     return ()
 
 
-def signals_from_task(task: str, mode: ExecutionMode) -> tuple[Signal, ...]:
+def signals_from_task(task: str, mode: ExecutionMode,
+                      skill_mode: str = "assistant") -> tuple[Signal, ...]:
     signals = [Signal(intent, 1) for intent, words in _TASK_WORDS
                for _ in words.finditer(task)]
     if mode is ExecutionMode.TEACHER:
+        signals.append(Signal(RESEARCH, 1))
+    if skill_mode == "code":               # Session 2's skill mode pill
+        signals.append(Signal(CODE, 1))
+    elif skill_mode == "research":
         signals.append(Signal(RESEARCH, 1))
     return tuple(signals)
 

@@ -109,6 +109,10 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   Lead + workers: the model tools `delegate`/`collect` start child runs (depth 1, ≤6 live and ≤24 per lead, not in
   Plan mode, spend cap applies, a child's caps never exceed what a run lead has left) with the lead's mode, model and
   workspace and no broader access; `collect` reads only the caller's own children (mission-protocol §10).
+  A chat's agents have budgets by default ($0.50 each, $2.00 per chat request; `spend.set_helper_caps`,
+  raising or clearing needs owner auth); an agent at its budget is stopped, never continued unasked,
+  and collected as `cut_short`. Reports and compare survive restarts through `mission/runs.json`
+  (ids, enums and numbers only, ≤ 2,000 runs) plus the run's own prompts in the encrypted store.
 - Agent environment (Session 5; `docs/superpowers/specs/2026-10-26-agent-environment-design.md`, wire in
   `docs/shell-protocol.md` §2.1 `vm*`): VM lanes are authenticated agentd connections (mutual HMAC over vsock,
   secret over hvc0, never the kernel command line); each run pivots into the environment overlay with an
@@ -237,7 +241,9 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
 - Xcode project `ui/AIAgent.xcodeproj`; SwiftPM manifest `ui/Package.swift`.
 - State is split into `AppState` / `ChatState` / `ConnectionState` / `UIThemeState` to scope SwiftUI re-renders — keep them isolated.
 - IPC is JSON-RPC 2.0 over WebSocket; incremental line-by-line streaming parser on the Swift side.
-- Rich chat (`Views/Components/RichMarkdown/`): native Markdown + math, no web views or JS. Math renders through
+- Rich chat (`Views/Components/RichMarkdown/`): native Markdown + math + Mermaid (flowchart, state, sequence, pie,
+  class, ER, Gantt; Copy as Image / Copy Source), no web views or JS. Diagram source is model text: size-capped,
+  labels shortened, and a `click`/`link`/`callback` line (or anything not drawn faithfully) shows the block as code. Math renders through
   the `MathTypesetting` seam, else as Unicode (`TeXUnicode`); `run`-domain events route in `SystemEventRouter`
   (synchronous, beside `computer`), never through `AppState.handleSystemEvent`.
 - **Workspaces → Runs window** (Session 4, `ui/AIAgentUI/Workspace/`): sidebar Inbox · Mission Control ·

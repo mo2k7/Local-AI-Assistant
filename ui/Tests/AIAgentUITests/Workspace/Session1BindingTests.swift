@@ -41,6 +41,21 @@ struct Session1BindingTests {
         #expect(env.toast == "Resumed. It goes on from where it stopped.")
     }
 
+    /// The card and the steer box say who stopped a run, as the backend tells it: only the
+    /// owner's own stop reads "Stopped by you" (a restart under a working agent doesn't).
+    @Test func aStoppedRunSaysWhoStoppedIt() {
+        var restarted = snap("s1", .stopped)
+        restarted.reason = "Stopped when the agent restarted"
+        #expect(RunCardFacts.stepLine(restarted) == "Stopped when the agent restarted")
+        #expect(RunPresentation.stepLabel(restarted) == "Stopped when the agent restarted")
+        var mine = snap("s2", .stopped)
+        mine.reason = "Stopped by you"
+        #expect(RunCardFacts.stepLine(mine) == "Stopped by you" && RunPresentation.stepLabel(mine) == "Stopped by you")
+        let unknown = snap("s3", .stopped)
+        #expect(RunCardFacts.stepLine(unknown) == "Stopped" && RunPresentation.stepLabel(unknown) == "Stopped")
+        #expect(RunCardFacts.make(restarted, nowMs: 0).showsResume)  // it can go on
+    }
+
     @Test func onlyStoppedAndFailedRunsOfferResume() {
         #expect(RunCardFacts.make(snap("a", .stopped), nowMs: 0).showsResume)
         #expect(RunCardFacts.make(snap("b", .failed), nowMs: 0).showsResume)
