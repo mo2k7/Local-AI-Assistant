@@ -35,6 +35,41 @@ struct ShellRunRequest: Sendable {
     /// Wire `vm` (agent environment): the backend proved this run read-only and card-free,
     /// so it may run in the agent's Linux VM with the granted folders mounted read-only.
     var vm = false
+    /// Wire `vm: "edit"` + `vm_workspace` (clone-and-land): the run may write the granted
+    /// folders through its workspace clones in the VM; the backend lands what changed.
+    var vmEdit: VMEditRequest? = nil
+    /// Wire `vm_proxy` (Phase C): the run's guarded egress proxy on the host; the VM has no
+    /// other way out.
+    var vmProxy: VMProxySpec? = nil
+    /// Wire `vm_install` (Phase D): an install into the agent's own environment (apk, pip,
+    /// npm -g): run as the VM's privileged lane, with a disk snapshot first.
+    var vmInstall: Bool = false
+    /// Wire `mac_tickets` (Phase F): the agent's literal `mac` calls in this command, each a
+    /// one-time ticket (JSON object) agentd exports to the run.
+    var macTickets: [Data] = []
+}
+
+struct VMProxySpec: Sendable, Equatable {
+    let port: UInt16
+    let user: String
+    let password: String
+}
+
+/// An edit run's workspace: its id (one set of clones per id) and the files the owner
+/// changed since the backend's baseline, per real folder, to refresh into the clone first.
+struct VMEditRequest: Sendable, Equatable {
+    let workspaceId: String
+    let refresh: [String: [String]]
+    /// The folders this run may write (the workspace's folder); nil: every granted folder.
+    var roots: [String]? = nil
+    /// A card-free Edit Approved Files run: refused when the VM is unavailable, never run
+    /// on the host engine (it would have no undo).
+    var required: Bool = false
+}
+
+struct VMClone: Sendable, Equatable {
+    let real: String
+    let clone: String
 }
 
 struct ShellRunResult: Sendable, Equatable {
@@ -78,6 +113,13 @@ struct ShellRunResult: Sendable, Equatable {
     var backgroundExited: Bool = false
     /// Ruling 82f: where a background run's output goes (set for every background run).
     var logPath: String? = nil
+    /// Clone-and-land: the run executed in the VM against its workspace clones; these are
+    /// the changes the host saw (sent as `shell.done.vm_changes` for the backend to land).
+    var vmEditRan: Bool = false
+    var vmChanges: [WorkspaceChange] = []
+    var vmChangesOverflow: Bool = false
+    /// Each workspace folder: (real folder, its clone), in clone order (`WorkspaceChange.root`).
+    var vmClones: [VMClone] = []
     var logDevice: Int64? = nil
     var logInode: UInt64? = nil
 }
@@ -148,6 +190,19 @@ struct ShellRunResult: Sendable, Equatable {
 /// covered; setsid-before-registration is not. Carried env (Ruling 62f) only
 /// ever reaches default-profile runs, so a variable the family filter misses
 /// can only run code with rights the model already has.
+/// The agent's VM as a chat shell uses it: `AgentVMRunner` (a stand-in in tests).
+protocol ShellVMRunner: Sendable {
+    func run(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
+             proxy: VMProxySpec?, install: Bool, tickets: [Data],
+             onOutput: @escaping @Sendable (Data) -> Void) async -> AgentVMRunner.Output?
+    func runEdit(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
+                 workspace: VMEditRequest, proxy: VMProxySpec?, tickets: [Data],
+                 onOutput: @escaping @Sendable (Data) -> Void) async -> AgentVMRunner.Output?
+    func stop(runId: String) async
+}
+
+extension AgentVMRunner: ShellVMRunner {}
+
 actor ShellSession {
     nonisolated let sessionId: String
     nonisolated let backgroundJobs = BackgroundJobs()
@@ -198,7 +253,10 @@ actor ShellSession {
     private var carriedPathExtras: [String] = []
     private var activeRunId: String?
     /// The run currently in the agent's VM (Stop interrupts its lane).
-    private var vmRunId: String?
+    /// Phase I2: VM runs in flight (each on its own lane; they never use this shell).
+    private var vmRuns: Set<String> = []
+    /// The agent's VM (a stand-in in tests: `useVMRunner`).
+    private var vm: any ShellVMRunner = AgentVMRunner.shared
     private var active: (runId: String, process: ShellProcess, collector: RunCollector)?
     private var stopRequested = false
     /// S4b hook (M-1): stops for runs that haven't started yet, oldest first
@@ -254,6 +312,47 @@ actor ShellSession {
 
     // MARK: Public API
 
+    func useVMRunner(_ runner: any ShellVMRunner) {
+        vm = runner
+    }
+
+    /// Runs the agent's VM may take (it can still decline, and then the host shell runs it).
+    static func vmEligible(_ r: ShellRunRequest) -> Bool {
+        r.vm && !r.background && !r.privileged && r.extraWritePaths.isEmpty
+            && (!r.allowNetwork || r.vmProxy != nil) && !r.allowOpen
+            && r.networkProxyPort == nil && r.envOverrides.isEmpty && r.logReadJobId == nil && r.gitArgv.isEmpty
+    }
+
+    /// Waits for the host command in this shell to finish (M2: a run that was just stopped
+    /// may still be in its SIGTERM→SIGKILL grace). Non-nil: what to answer instead of
+    /// running. The wait is a suspension point: a stop for this run lands in `pendingStops`
+    /// and a terminate sets `terminated`, so both are checked again afterwards (M2 addendum).
+    private func waitForHostShell(_ r: ShellRunRequest, started: Date) async -> ShellRunResult? {
+        if activeRunId != nil {
+            let deadline = Date().addingTimeInterval(graceSeconds + 0.5)
+            while activeRunId != nil, !terminated, !pendingStops.contains(r.runId), Date() < deadline {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            if terminated {
+                return ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: lastCwd,
+                                      timedOut: false, stopped: false, refused: "The shell session has ended.",
+                                      truncatedBytes: 0)
+            }
+            if let index = pendingStops.firstIndex(of: r.runId) {
+                pendingStops.remove(at: index)
+                return ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: lastCwd, timedOut: false,
+                                      stopped: true, refused: nil, truncatedBytes: 0)
+            }
+        }
+        guard activeRunId == nil else {
+            return ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: lastCwd, timedOut: false,
+                                  stopped: false,
+                                  refused: "Another command is still running in this shell; try again in a few seconds.",
+                                  truncatedBytes: 0)
+        }
+        return nil
+    }
+
     func run(_ r: ShellRunRequest, onOutput: @escaping @Sendable (String) -> Void) async -> ShellRunResult {
         let started = Date()
         func refuse(_ message: String) -> ShellRunResult {
@@ -269,26 +368,10 @@ actor ShellSession {
             return ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: lastCwd, timedOut: false,
                                   stopped: true, refused: nil, truncatedBytes: 0)
         }
-        // M2: a run that was just stopped may still be in its SIGTERM→SIGKILL grace; wait
-        // for it to be reaped (up to the grace plus a little) before refusing.
-        // The wait is a suspension point: a stop for this run lands in `pendingStops` (it is
-        // not the active run) and a terminate sets `terminated`, so every pre-spawn check is
-        // made again, in the same order, before anything starts (M2 addendum).
-        if activeRunId != nil {
-            let deadline = Date().addingTimeInterval(graceSeconds + 0.5)
-            while activeRunId != nil, !terminated, !pendingStops.contains(r.runId), Date() < deadline {
-                try? await Task.sleep(nanoseconds: 50_000_000)
-            }
-            if terminated { return refuse("The shell session has ended.") }
-            if let index = pendingStops.firstIndex(of: r.runId) {
-                pendingStops.remove(at: index)
-                return ShellRunResult(exitCode: nil, durationMs: Self.ms(since: started), cwd: lastCwd, timedOut: false,
-                                      stopped: true, refused: nil, truncatedBytes: 0)
-            }
-        }
-        guard activeRunId == nil else {
-            return refuse("Another command is still running in this shell; try again in a few seconds.")
-        }
+        // Phase I2: a VM run uses its own lane, never this shell, so it neither waits for
+        // nor blocks the host command, and several VM runs may overlap.
+        let vmEligible = Self.vmEligible(r)
+        if !vmEligible, let busy = await waitForHostShell(r, started: started) { return busy }
         guard ShellNetworkScope.valid(port: r.networkProxyPort, environment: r.envOverrides,
                                       network: r.allowNetwork, privileged: r.privileged, allowOpen: r.allowOpen) else {
             return refuse(ShellNetworkScope.refusal)
@@ -343,25 +426,55 @@ actor ShellSession {
         // Agent environment ("safe now"): a card-free read-only run goes to the agent's Linux
         // VM, the granted folders mounted read-only at the same paths. Its output takes the
         // same capture and redaction as a host run. Not eligible, or no VM: the host engine.
-        if r.vm, !r.background, r.extraWritePaths.isEmpty, !r.allowNetwork, !r.allowOpen,
-           r.networkProxyPort == nil, r.envOverrides.isEmpty, r.logReadJobId == nil, r.gitArgv.isEmpty {
+        // A networked run is VM-eligible only with its own egress proxy (the VM's only way out);
+        // `allowNetwork` then stays as the approved host fallback when the VM can't run it.
+        // A card-free Edit Approved Files run exists only in the VM (with undo): never let it
+        // reach the host engine, whatever made it ineligible.
+        if r.vmEdit?.required == true, !vmEligible {
+            return refuse("This edit needs the agent's environment, which can't run it, so it was not run.")
+        }
+        if vmEligible {
             let (cwd, cwdNotice) = resolveWorkingDirectory()
-            activeRunId = r.runId
-            vmRunId = r.runId
-            stopRequested = false
-            defer { activeRunId = nil; vmRunId = nil }
+            vmRuns.insert(r.runId)
+            defer { vmRuns.remove(r.runId) }
             let timeout = r.timeout.isFinite ? min(max(r.timeout, 0.1), Self.maxTimeout) : Self.maxTimeout
             let sink = VMRunOutput(cap: outputCap, forward: onOutput)
-            if let output = await AgentVMRunner.shared.run(runId: r.runId, command: r.command, cwd: cwd,
-                                                           allowedRoots: allowedRoots, timeout: timeout,
-                                                           onOutput: { sink.ingest($0) }) {
+            let output: AgentVMRunner.Output?
+            if let edit = r.vmEdit {
+                output = await vm.runEdit(runId: r.runId, command: r.command, cwd: cwd,
+                                                            allowedRoots: allowedRoots, timeout: timeout,
+                                                            workspace: edit, proxy: r.vmProxy,
+                                                            tickets: r.macTickets,
+                                                            onOutput: { sink.ingest($0) })
+            } else {
+                output = await vm.run(runId: r.runId, command: r.command, cwd: cwd,
+                                                        allowedRoots: allowedRoots, timeout: timeout,
+                                                        proxy: r.vmProxy, install: r.vmInstall,
+                                                        tickets: r.macTickets,
+                                                        onOutput: { sink.ingest($0) })
+            }
+            if let output {
                 let notice = [pendingNotice, cwdNotice, output.notice].compactMap { $0 }.first
                 pendingNotice = nil
-                return vmResult(output, sink: sink, cwd: cwd, notice: notice, started: started)
+                var result = vmResult(output, sink: sink, cwd: cwd, notice: notice, started: started)
+                if r.vmEdit != nil {
+                    result.vmEditRan = true
+                    result.vmChanges = output.changes
+                    result.vmChangesOverflow = output.changesOverflow
+                    result.vmClones = output.clones
+                }
+                return result
+            }
+            if r.vmEdit?.required == true {
+                return refuse("The agent's environment is unavailable, so this edit (which needs no approval only "
+                              + "because it runs there, with undo) was not run.")
             }
             // The VM declined (no VM, or the cwd isn't in a granted folder): the host run below
             // must still say the old working directory is gone (resolving it moved lastCwd).
             if pendingNotice == nil { pendingNotice = cwdNotice }
+            // The host shell after all: take its turn like any host command.
+            if let busy = await waitForHostShell(r, started: started) { return busy }
+            if terminated { return refuse("The shell session has ended.") }
         }
         activeRunId = r.runId
         stopRequested = false
@@ -1066,9 +1179,8 @@ actor ShellSession {
     /// and that run never starts; one that lands after a background run's shell
     /// exited kills the job as soon as it is registered.
     func stop(runId: String) async {
-        if vmRunId == runId {
-            stopRequested = true
-            await AgentVMRunner.shared.stop(runId: runId)
+        if vmRuns.contains(runId) {
+            await vm.stop(runId: runId)
             return
         }
         if activeRunId == runId {
@@ -1090,6 +1202,7 @@ actor ShellSession {
         guard !terminated else { return }
         terminated = true
         stopRequested = true
+        for runId in vmRuns { await vm.stop(runId: runId) }
         let running = active
         if let running { running.process.queue.async { running.collector.finish(.stopped) } }
         await backgroundJobs.stopAll(grace: graceSeconds)

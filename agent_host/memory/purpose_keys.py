@@ -6,6 +6,7 @@ from typing import Final, Literal, get_args
 KeyPurpose = Literal[
     "permissions", "rules", "folders", "receipts", "privacy", "owner-auth",
     "shell-allow", "computer-checkpoint", "notes-library", "pairing", "audit-log", "audit-chain",
+    "access",
 ]
 _KEY_PURPOSES: Final[frozenset[str]] = frozenset(get_args(KeyPurpose))
 

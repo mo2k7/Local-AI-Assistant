@@ -352,6 +352,11 @@ class IPCServer:
         self._pairing_endpoint: str | None = None
     
     @property
+    def port(self) -> int:
+        """The bound TCP port (the requested one until ``start``)."""
+        return self._port
+
+    @property
     def endpoint_url(self) -> str:
         """Returns the bound WebSocket endpoint URL."""
         scheme = "wss" if self._tls_enabled else "ws"

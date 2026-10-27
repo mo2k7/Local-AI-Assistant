@@ -57,7 +57,11 @@ cancelled or finished.
 | `session_id` | string | The chat session. One shell session per chat (cwd and exported variables carry over). |
 | `network_proxy_port` | integer, optional | Experimental scoped egress capability. Requires `allow_network=true`, no `privileged` or `allow_open`, a port 1–65535, and the complete bound proxy environment below. The profile denies network except outbound `localhost:<port>`; no DNS service. Absent preserves existing behavior. |
 | `log_read_job_id` | string, optional | Internal log read binding (1–200 UTF-8 bytes). The engine requires a currently held, intact log of this session and pins its descriptor until the read completes. Unknown, expired or replaced logs refuse before execution; no extra privilege is granted. |
-| `vm` | true, optional | Agent environment: the run is card-free, confidently read-only and uses only Linux-portable programs (`plugin.VM_PORTABLE_PROGRAMS`), with no background, network, `open`, extra writes, git argv or privilege. The app may run it in the agent's Linux VM with the granted folders mounted read-only at their own paths, falling back to the sandboxed host engine when the VM is unavailable. Absent means the host engine. |
+| `vm` | true or "edit", optional | Agent environment. `true`: the run is card-free, confidently read-only and uses only Linux-portable programs (`plugin.VM_PORTABLE_PROGRAMS`), with no background, network, `open`, extra writes, git argv or privilege. The app may run it in the agent's Linux VM with the granted folders mounted read-only at their own paths, falling back to the sandboxed host engine when the VM is unavailable. `"edit"` (clone-and-land): an approved run (once, always or allow-listed; the card is unchanged) of `plugin.VM_EDIT_PROGRAMS` with the same exclusions; the app runs it in the VM against the task's APFS workspace clones, read-write at the granted folders' own paths, and reports what changed in `shell.done.vm_changes`; the backend lands it through the file rules with undo (`lander.py`). When the VM or a clone is unavailable (another volume), the app runs it on the host engine and sends no `vm_changes`. Absent means the host engine. Launch flag `AI_AGENT_VM_EDIT=0` keeps every edit on the host. |
+| `vm_workspace` | object, with `vm: "edit"` only | `{id, refresh: [{root, paths}], roots?, required?}`. `roots`: the only folders the run may write (the workspace's folder, Phase E); the other granted folders stay read-only; absent means every granted folder. `required`: a card-free Edit Approved Files run, refused (never run on the host engine, which has no undo) when the VM is unavailable. `id`: the workspace (one per task, `[A-Za-z0-9._-]{1,128}`); the app keeps one set of clones per id under `~/Library/Caches/com.aiagent.AIAgentApp/workspaces/<id>/<n>`. `refresh`: files the owner changed in each real folder since the backend's baseline (taken before the first clone), to re-clone into the workspace before the run (fd-relative, never through a link; at most 10,000). A malformed value refuses the run. |
+| `vm_proxy` | object, with `vm` only | Phase C: `{port, user, password}`, this run's guarded egress proxy on the host (`vm_egress.py`: token auth, DNS over HTTPS, every address vetted; read-only mirrors free, registries that accept uploads and every other host ask once per task outside Full Access, private/loopback/metadata never). The VM has no network device: agentd gives the run `HTTP(S)_PROXY` for its lane's loopback port (`127.0.0.1:3128+lane`) and tunnels each connection over vsock port 9000 to the app, which relays it to this port while the run lasts. Absent: no network in the VM. |
+| `vm_install` | true, with `vm: true` only | Phase D: one plain install into the agent's own environment (`apk add`, a system `pip install`, `npm i -g`; `plugin.is_install_command`). The app syncs the guest, clones the persistent environment disk into a snapshot, marks the install as in progress, runs it as the VM's privileged lane (root without SYS_ADMIN and the other dropped capabilities, the agent's secret and consoles out of reach) and clears the mark. What it installs stays on the disk between tasks; if the VM or the app dies mid-install, the next start rolls the disk back to the snapshot. |
+| `mac_tickets` | [object], with `vm` only | Phase F: one-time tickets (`core.mac_bridge.TicketBook`) for each literal `mac ...` call in the command, bound to this run and the exact words; the app passes them to agentd, which exports them as `AGENT_MAC_TICKETS`. A `mac` call the backend can't read literally (inside `$(...)`, a heredoc, ...) refuses the command before it runs. In the guest, `mac` sends its words and the matching ticket to the run's own `/run/mac.sock`; agentd stamps the run (signed with the boot secret) and forwards it over vsock port 9100; the app checks the stamp and asks the backend `bridge.redeem {run_id, argv, ticket}` (ticket, run, words, mode, cards, audit), then executes only what that returns. Owner Stop revokes every ticket. |
 | `command` | string | What to run, exactly: the normalised command, or the classifier's hardened git form. For a privileged run it is `shlex.join(privileged_argv)` and is for display only. |
 | `timeout_s` | int 1–1800 | Stop the foreground command after this many seconds. For a background run it limits only the start, not the job. |
 | `background` | bool | Run as a background job (`command &`) and report `shell.done` as soon as it has started. |
@@ -321,6 +325,27 @@ session, and drop its state. Sent when:
   `session.deleted` event);
 - the backend drops its least recently used chat beyond 32 live shell sessions.
 
+### 2.4 `shell.governor` (agent environment, I3)
+
+`{limit, previous, reason}`: the backend's tool-concurrency governor changed its limit
+during a parallel batch (`reason` is `memory pressure`, `thermal`, `low power` or
+`headroom`). The limit is in slot weight and a VM command weighs one slot, so the app lets
+at most `floor(limit)` VM lanes run at once (at least one) and sets the VM's memory
+balloon to the same share of its memory (never below 1 GiB). Running commands finish; only
+the next ones wait. The app applies the last limit to every VM it starts.
+
+### 2.5 `shell.landed` (agent environment, B5)
+
+After a VM edit run lands (§2.1 `vm_workspace`), for the owner's controls:
+`{run_id, session_id, request_id, workspace_id, summary, landed: [{root, relative, action,
+undo_token}], refused: [{root, relative, reason}], conflicts: [{root, relative, clone}], more}`
+(at most 200 of each; `more` says some were left out). `run_id` is the shell run;
+`request_id` is the prompt's (a Session 1 run's is `<run id>` or `<run id>.<n>`, so the app
+finds a run's landings without a chat session). The app shows "N changes landed · View
+Changes · Undo" (each `undo_token` through `shell.landing_undo`, newest first) and a card
+per conflict: Keep Yours (Esc) / Take Agent's, through `shell.conflict_resolve`
+`{workspace_id, root, relative, clone, keep: yours|agent}`. Both RPCs are UI-only.
+
 ## 3. App → backend RPCs
 
 These are ordinary JSON-RPC requests. The backend always answers
@@ -385,6 +410,9 @@ starves them. The Settings RPCs (§3.5) and every other RPC stay at 30 per 10 s.
 | `log_path` | string | Background runs: where the job's output goes. Ruling 82f: sent for EVERY background run, also when the job is already gone. The app creates the log itself (`O_CREAT|O_EXCL|O_NOFOLLOW`, mode 0600) and hands it to the job as fd 4; it reads the log only through the descriptor it kept, and only while the path still names that file (same dev/inode, one link, the owner's uid, a regular file). Otherwise the model gets `[the job's log was replaced; not shown]` and nothing is read (82f addendum). M4: on each jobs poll (about once a second) a log past 8 MiB moves its last 8 MiB to `<log_path>.1` (a new file the app creates) and is truncated through the app's descriptor, so a job's logs stay near 16 MiB. |
 | `log_device`, `log_inode` | int, optional | Original pinned log identity for sandboxed `logs` reads. Absent identity refuses the read; no path-only compatibility fallback. |
 | `background_exited` | bool, optional | Ruling 82f: the background job had already exited when the app looked for it. `exit_code` is then the job's own (from the owned child's waitpid status; null for a signal) and `output` ends with the redacted tail of its log. The backend reports `ok: false`, "The background command exited immediately with code N", and records no job (S4b: a background run without `background_pid` is never listed as running). |
+| `vm_changes` | [object], optional | Clone-and-land: present (possibly empty) only when a `vm: "edit"` run executed in the VM; absent means the host engine ran it and there is nothing to land. Each entry `{root, relative, kind: "upsert"\|"delete", is_dir, is_symlink, executable, size}`, `root` the real folder's path. Only the host observes the clones (FSEvents, with a clone-vs-real rescan when events were dropped); the guest never reports changes. At most 50,000. |
+| `vm_clones` | [object], optional | With `vm_changes`: `[{root, clone}]`, each real folder's workspace clone. The lander refuses a clone outside the app's workspaces folder. |
+| `vm_changes_overflow` | bool, optional | More than 50,000 entries changed; only the first 50,000 were reported. |
 
 Only the first `shell.done` for a waiting run counts. Malformed fields are coerced
 safely: a wrong type becomes null, `0` or `false`, except the fail-closed gap flag above.
@@ -628,6 +656,47 @@ later calls. Its log remains readable while its bounded metadata is retained.
   recursive/glob scans, dynamic source lists and unverifiable commands (including expansions
   and arbitrary code) likewise cannot use Always. Ordinary reads
   retain automatic approval. This cards reads; it does not change the OS sandbox's read access.
+
+### 3.6 The `mac` bridge: `bridge.redeem` (agent environment, Phase F)
+
+`bridge.redeem {run_id, argv, ticket}` → the JSON text of `{"ok": false, "reason"}` or
+`{"ok": true, "route", "open"}`. The app sends it for each `mac` call that arrives from the
+VM (vsock 9100) after checking agentd's stamp (HMAC over `run_id|argv digest|ticket id`
+with the boot secret). The backend redeems the one-time ticket (this run, these exact
+words, unexpired, unused), refuses calls for a run that has ended, decides the route by the
+owner's mode for the run's workspace (`core.mac_bridge.route`; Edit's rules when no mode
+was chosen), asks on the run's own card (Touch ID when the harm guard or policy says so),
+and audits `shell.bridge` (the words' digest, never the words) before answering.
+
+- `route`: `host` (the Mac, as the owner), `host_root` (administrator) or `hidden_mac`.
+- `open` (for `mac open` below Full): `{kind, target}` with `kind` `web_page` (an http(s)
+  URL to the browser), `view_copy` (the app re-opens the file with no link anywhere in its
+  path, re-checks it's a regular, non-executable, viewable file in a granted folder and shows
+  a read-only copy from `~/Library/Caches/com.aiagent.AIAgentApp/view-copies/`) or `reveal`
+  (a plain folder, never a bundle, selected in Finder).
+- The app carries out `open`, `clipboard` (write from stdin, or `read`), `notify` and
+  `port N`. `port N` (never the backend's own IPC port) lets the run's own 127.0.0.1:N
+  reach the Mac's 127.0.0.1:N until the run ends. Every VM run has its own network
+  namespace (only loopback), so no other run reaches that port (or the run's proxy port);
+  agentd signs each tunnel (`agentd-service|run_id|port`, vsock 9200) and the app connects
+  only (run, port) pairs it granted to a run that is still running.
+  Other Mac commands (`host`) and `mac sudo …` (`host_root`, the words after `sudo` run as
+  root; `sudo` itself never runs) go to the Full Access helper (Phase G). They start in the
+  folder the call ran from only when the backend finds it inside a granted folder (the
+  answer's `cwd`, shown on any card), else in the owner's home. Without the helper turned on and
+  approved they exit 127 saying how to turn it on; the hidden Mac exits 127 (not set up yet);
+  `screen` points to computer use.
+- The helper (`runtime/AIAgentHelper`, a LaunchDaemon registered with `SMAppService.daemon`)
+  serves only the app signed by the same team and the app talks only to it (code-signing
+  requirements both ways). A command runs only while this app process holds Full Access: a
+  token over `{epoch, app pid, time, nonce}` signed by a Secure Enclave key that needs the
+  owner's Touch ID or login password, pinned by the helper on first use. Leaving Full
+  (`access.changed`), the app quitting or a helper restart voids it; the next command asks
+  again. Owner commands drop to the owner's account (groups, gid, uid; root can't be
+  regained) and run with a fixed environment; every command runs in its own process group,
+  ended on Stop, at the VM command's end, or at the timeout.
+- The app waits up to 150 s for the answer (a card auto-denies at 2:00). If the backend
+  can't be reached or answers malformed, the call exits 127 and nothing acts.
 
 ## 4. Timeouts, cancellation, disconnects (backend behaviour)
 

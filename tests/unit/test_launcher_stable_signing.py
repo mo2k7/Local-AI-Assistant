@@ -97,3 +97,50 @@ swift() {{ printf '%s\\n' {output!r}; return 3; }}
 """ + _function("_swift_build_once") + "\nif _swift_build_once; then echo GREEN; else echo RED=$?; fi\n"
     result = subprocess.run(["/bin/bash", "-c", script], text=True, capture_output=True, timeout=5)
     assert "RED=3" in result.stdout, result.stdout + result.stderr
+
+
+def test_the_helper_is_signed_before_the_app_that_seals_it(tmp_path):
+    """Phase G: the Full Access helper (nested code) gets the same stable identity, its own
+    identifier and the hardened runtime, and is signed before the app."""
+    resolver = _function("_resolve_sign_identity")
+    block = _function("_sign_and_verify_bundle") + "\n_sign_and_verify_bundle\n"
+    bundle = tmp_path / "fixture.app"
+    resources = bundle / "Contents/Resources/AIAgentUI_AIAgentApp.bundle"
+    resources.mkdir(parents=True)
+    (resources / "secrets.json").write_text("[]")
+    (bundle / "Contents/MacOS").mkdir(parents=True)
+    (bundle / "Contents/MacOS/AIAgentHelper").write_text("")
+    calls = tmp_path / "calls.log"
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("AI_AGENT_") and key not in {"BASH_ENV", "ENV"}}
+    env.update(APP_BUNDLE=str(bundle), LOG_FILE=str(tmp_path / "sign.log"),
+               SIGN_BUNDLE_ID="com.aiagent.AIAgentApp", PRODUCTS_DIR=str(tmp_path), CALLS=str(calls))
+    script = '''set -euo pipefail
+security() { printf '1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "Fixture Dev"\\n'; }
+codesign() { printf '%s\\n' "$*" >> "$CALLS"; return 0; }
+spctl() { return 0; }
+'''
+    result = subprocess.run(["/bin/bash", "-c", script + resolver + "\n" + block],
+                            env=env, text=True, capture_output=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    lines = calls.read_text().splitlines()
+    helper = next(i for i, line in enumerate(lines) if line.endswith("Contents/MacOS/AIAgentHelper"))
+    app = next(i for i, line in enumerate(lines) if "--identifier com.aiagent.AIAgentApp" in line)
+    assert helper < app
+    assert "--identifier com.aiagent.helper --options runtime --sign Fixture Dev" in lines[helper]
+    assert "--sign -" not in calls.read_text()
+
+
+def test_the_bundle_carries_the_helper_and_its_daemon_plist():
+    source = (ROOT / "scripts/start_latest_app.sh").read_text()
+    assemble = _function("_assemble_bundle")
+    assert 'Contents/MacOS/AIAgentHelper' in assemble
+    assert "Contents/Library/LaunchDaemons/com.aiagent.helper.plist" in assemble
+    assert "--product AIAgentHelper" in source
+    import plistlib
+
+    plist = plistlib.loads((ROOT / "ui/AIAgentUI/App/LaunchDaemons/com.aiagent.helper.plist").read_bytes())
+    assert plist["Label"] == "com.aiagent.helper"
+    assert plist["BundleProgram"] == "Contents/MacOS/AIAgentHelper"
+    assert plist["MachServices"] == {"com.aiagent.helper.xpc": True}
+    assert plist["AssociatedBundleIdentifiers"] == ["com.aiagent.AIAgentApp"]

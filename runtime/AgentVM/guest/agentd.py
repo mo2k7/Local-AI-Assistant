@@ -33,9 +33,10 @@ import signal
 import socket
 import struct
 import sys
+import threading
 import time
 import traceback
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, NoReturn, Protocol
 
@@ -54,13 +55,17 @@ CGROUP_ROOT = "/sys/fs/cgroup/agentd"
 # pivots into it, so agentd, its interpreter and /run/agentd are out of every lane's reach.
 ENV_ROOT = RUN_DIR + "/env"
 ENV_UPPER = RUN_DIR + "/envstore"
+ENV_DISK = "/dev/vda"  # the persistent environment (Phase D): ext4, made on first boot
 SHARES_DIR = RUN_DIR + "/shares"
 OLD_ROOT = "/.oldroot"
 PYTHON_FLAGS = ("-I", "-S")  # never load site-packages (.pth files) into agentd
 
 BASE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 # Set by agentd only; a run's env can't override them.
-RESERVED_ENV = frozenset({"PATH", "HOME", "USER", "LOGNAME", "SHELL", "AGENT_MAC_TICKETS"})
+PROXY_ENV_KEYS = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy",
+                  "all_proxy", "npm_config_proxy", "npm_config_https_proxy", "PIP_PROXY")
+RESERVED_ENV = frozenset({"PATH", "HOME", "USER", "LOGNAME", "SHELL", "AGENT_MAC_TICKETS",
+                          "NO_PROXY", "no_proxy", *PROXY_ENV_KEYS})
 HANDSHAKE_TIMEOUT_S = 10.0
 OUTPUT_DRAIN_S = 2.0
 DEFAULT_PIDS_MAX = 4096
@@ -69,17 +74,26 @@ QUEUE_HIGH_WATER = 64  # output chunks buffered before agentd stops reading a ru
 SIGNAL_NUMBERS = {"INT": signal.SIGINT, "TERM": signal.SIGTERM, "KILL": signal.SIGKILL}
 
 
-def run_environment(run: proto.RunRequest, extra: Mapping[str, str]) -> dict[str, str]:
+def run_environment(run: proto.RunRequest, extra: Mapping[str, str],
+                    lane: int = 0) -> dict[str, str]:
     """The run's environment: a fixed base, the caller's variables (never the reserved
-    ones), agentd's own (`extra`, e.g. the proxy), then the bridge tickets."""
+    ones), agentd's own (`extra`), the lane's egress proxy when the run has one (no proxy:
+    no network at all, the VM has no network device), then the bridge tickets."""
     env = {"PATH": BASE_PATH, "LANG": "C.UTF-8", "TERM": "dumb", "TMPDIR": "/tmp",
            "SHELL": "/bin/sh"}
     if run.user == "lane":
         env.update(HOME="/tmp", USER="lane", LOGNAME="lane")
     else:
-        env.update(HOME="/root", USER="root", LOGNAME="root")
+        # Installs into the agent's own environment (Alpine marks system Python as
+        # externally managed; this is the agent's machine, not the owner's).
+        env.update(HOME="/root", USER="root", LOGNAME="root", PIP_BREAK_SYSTEM_PACKAGES="1")
     env.update({k: v for k, v in run.env.items() if k not in RESERVED_ENV})
     env.update(extra)
+    if run.proxy is not None:
+        user, password = run.proxy
+        url = f"http://{user}:{password}@127.0.0.1:{proto.PROXY_PORT_BASE + lane}"
+        env.update(dict.fromkeys(PROXY_ENV_KEYS, url))
+        env.update(NO_PROXY="", no_proxy="")
     if run.tickets:
         env["AGENT_MAC_TICKETS"] = json.dumps(list(run.tickets), separators=(",", ":"),
                                               sort_keys=True)
@@ -101,21 +115,35 @@ class RunningProcess(Protocol):
 
 
 class Spawner(Protocol):
-    async def start(self, run: proto.RunRequest, lane: int,
-                    env: dict[str, str]) -> RunningProcess: ...
+    async def start(self, run: proto.RunRequest, lane: int, env: dict[str, str], *,
+                    mac_socket: str | None = None) -> RunningProcess: ...
 
 
 class AgentServer:
     """Authenticates lane connections and runs their commands (one at a time per lane)."""
 
     def __init__(self, secret: bytes, spawner: Spawner, *, kill_grace_s: float = 2.0,
-                 extra_env: Mapping[str, str] | None = None) -> None:
+                 extra_env: Mapping[str, str] | None = None,
+                 sync: Callable[[], None] = os.sync,
+                 bridge_dir: str = RUN_DIR + "/mac",
+                 open_host: Callable[[], Any] | None = None,
+                 open_service: Callable[[], Any] | None = None,
+                 network: Callable[[], Awaitable[Any]] | None = None,
+                 open_tunnel: Callable[[], Any] | None = None) -> None:
         if len(secret) != proto.SECRET_BYTES:
             raise ValueError("the secret must be 32 bytes")
         self.secret = secret
         self.spawner = spawner
         self.kill_grace_s = kill_grace_s
         self.extra_env = dict(extra_env or {})
+        self.sync = sync
+        self.bridge_dir = bridge_dir
+        self.open_host = open_host or _open_bridge_host
+        self.open_service = open_service or _open_service_host
+        self.open_tunnel = open_tunnel
+        # Each run's own network namespace (only `lo`); elsewhere (tests) the current one.
+        self.network = network or (RunNetwork.create if sys.platform.startswith("linux")
+                                   else SharedNetwork.create)
         self.lanes: dict[int, _Connection] = {}
 
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
@@ -201,6 +229,10 @@ class _Connection:
                     await self._send_error("bad_request", str(exc))
                     continue
                 self._run_task = asyncio.create_task(self._execute(run))
+            elif kind == "sync":
+                # Before the host snapshots the environment disk: everything on it now.
+                self.server.sync()
+                await self._send({"type": "synced"})
             elif kind == "signal":
                 sig = msg.get("sig")
                 if sig not in proto.SIGNALS:
@@ -211,13 +243,70 @@ class _Connection:
                 await self._send_error("bad_request", f"unknown message type {kind!r}")
 
     async def _execute(self, run: proto.RunRequest) -> None:
-        env = run_environment(run, self.server.extra_env)
+        env = run_environment(run, self.server.extra_env, self.lane)
         try:
-            proc = await self.server.spawner.start(run, self.lane, env)
+            network = await self.server.network()
+        except Exception as exc:  # noqa: BLE001 - no private network, no run (fail closed)
+            await self._refuse_spawn(run, f"agentd: the run's network: {exc}")
+            return
+        forwards = MacPorts(run.run_id, self.server.secret, self.server.open_service, network)
+        proxy = None
+        bridge = None
+        try:
+            if run.proxy is not None:
+                # The run's proxy port, inside its own namespace: only this run reaches it.
+                lane = self.lane
+                proxy = await network.serve(
+                    proto.PROXY_PORT_BASE + lane,
+                    lambda r, w: tunnel(lane, r, w, open_host=self.server.open_tunnel))
+            bridge = await self._bridge_for(run, forwards) if run.tickets else None
+            await self._execute_with(run, env, bridge, network)
         except Exception as exc:  # noqa: BLE001 - reported to the host, never fatal to agentd
-            await self._send_error("spawn", f"{type(exc).__name__}: {exc}")
-            await self._send({"type": "exit", "run_id": run.run_id, "code": 127,
-                              "signal": None, "timed_out": False})
+            await self._refuse_spawn(run, f"{type(exc).__name__}: {exc}")
+        finally:
+            forwards.close()  # a Mac port lives exactly as long as the run that opened it
+            if proxy is not None:
+                proxy.close()
+            if bridge is not None:
+                server, path = bridge
+                server.close()
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
+            network.close()
+
+    async def _refuse_spawn(self, run: proto.RunRequest, why: str) -> None:
+        await self._send_error("spawn", why)
+        await self._send({"type": "exit", "run_id": run.run_id, "code": 127,
+                          "signal": None, "timed_out": False})
+
+    async def _bridge_for(self, run: proto.RunRequest,
+                          forwards: MacPorts) -> tuple[Any, str] | None:
+        """The run's own `mac` socket (bound into its namespace as /run/mac.sock): each call
+        is stamped with this run, signed with the boot secret, and forwarded to the host."""
+        os.makedirs(self.server.bridge_dir, mode=0o711, exist_ok=True)
+        path = f"{self.server.bridge_dir}/{run.run_id}.sock"
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+
+        async def client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            await bridge_call(run.run_id, self.server.secret, reader, writer, self.server.open_host,
+                              forward=forwards.open)
+
+        server = await asyncio.start_unix_server(client, path=path)
+        os.chmod(path, 0o666)  # the lane user connects; only this run's namespace sees it
+        return server, path
+
+    async def _execute_with(self, run: proto.RunRequest, env: dict[str, str],
+                            bridge: tuple[Any, str] | None, network: Any) -> None:
+        spawn: dict[str, Any] = {}
+        if bridge is not None:
+            spawn["mac_socket"] = bridge[1]
+        if network.fd is not None:
+            spawn["netns"] = network.fd
+        try:
+            proc = await self.server.spawner.start(run, self.lane, env, **spawn)
+        except Exception as exc:  # noqa: BLE001 - reported to the host, never fatal to agentd
+            await self._refuse_spawn(run, f"{type(exc).__name__}: {exc}")
             return
         self._proc, self._run_id = proc, run.run_id
         pump = asyncio.create_task(self._pump(run.run_id, proc))
@@ -242,6 +331,10 @@ class _Connection:
             raise
         finally:
             self._proc = self._run_id = None
+        if run.binds:
+            # An edit run wrote a workspace clone: every write reaches the host before the
+            # app looks at what changed.
+            self.server.sync()
         await self._send({"type": "exit", "run_id": run.run_id, "code": code, "signal": sig,
                           "timed_out": timed_out})
 
@@ -304,6 +397,8 @@ class GuestConfig:
     lane_uid: int
     time: float
     mounts: tuple[Mount, ...]
+    workspaces_tag: str | None = None  # read-write share of the run workspaces (binds only)
+    env_disk: bool = False  # keep the agent's installs on /dev/vda (else a tmpfs)
 
 
 def is_valid_mount_point(path: str) -> bool:
@@ -344,7 +439,15 @@ def parse_config(text: str) -> GuestConfig:
         mounts.append(Mount(tag, path, ro))
     if len({m.tag for m in mounts}) != len(mounts) or len({m.path for m in mounts}) != len(mounts):
         raise ValueError("duplicate share tag or mount point")
-    return GuestConfig(lanes=lanes, lane_uid=uid, time=float(now), mounts=tuple(mounts))
+    workspaces = raw.get("workspaces_tag")
+    if workspaces is not None and (not isinstance(workspaces, str) or not _TAG.fullmatch(workspaces)
+                                   or workspaces in {m.tag for m in mounts}):
+        raise ValueError("invalid workspaces tag")
+    env_disk = raw.get("env_disk", False)
+    if not isinstance(env_disk, bool):
+        raise ValueError("env_disk must be a boolean")
+    return GuestConfig(lanes=lanes, lane_uid=uid, time=float(now), mounts=tuple(mounts),
+                       workspaces_tag=workspaces, env_disk=env_disk)
 
 
 # ---------------------------------------------------------------------------------------
@@ -425,7 +528,8 @@ def prepare_guest(cfg: GuestConfig) -> str | None:
     os.makedirs(OLD_ROOT, mode=0o700, exist_ok=True)
     for path in (ENV_ROOT, ENV_UPPER, SHARES_DIR):
         os.makedirs(path, mode=0o700, exist_ok=True)
-    _mount("envstore", ENV_UPPER, "tmpfs", MS_NOSUID | MS_NODEV, "mode=0700")
+    if not (cfg.env_disk and _mount_env_disk()):
+        _mount("envstore", ENV_UPPER, "tmpfs", MS_NOSUID | MS_NODEV, "mode=0700")
     for sub in ("upper", "work"):
         os.makedirs(f"{ENV_UPPER}/{sub}", mode=0o755, exist_ok=True)
         os.chmod(f"{ENV_UPPER}/{sub}", 0o755)  # the overlay root takes the upper root's mode
@@ -437,6 +541,10 @@ def prepare_guest(cfg: GuestConfig) -> str | None:
         flags = MS_NOSUID | MS_NODEV | (MS_RDONLY if mount.read_only else 0)
         _mount(mount.tag, source, "virtiofs", flags)
         _makedirs_traversable(ENV_ROOT, mount.path)
+    if cfg.workspaces_tag is not None:
+        source = f"{SHARES_DIR}/{cfg.workspaces_tag}"
+        os.makedirs(source, mode=0o700, exist_ok=True)
+        _mount(cfg.workspaces_tag, source, "virtiofs", MS_NOSUID | MS_NODEV)
     _write(LANES_PATH, f"{cfg.lanes}\n")
     try:
         root = "/sys/fs/cgroup"
@@ -451,6 +559,29 @@ def prepare_guest(cfg: GuestConfig) -> str | None:
     except OSError as exc:
         print(f"agentd: cgroups unavailable ({exc}); runs have no limits", file=sys.stderr)
         return None
+
+
+def _mount_env_disk() -> bool:
+    """The persistent environment: ext4 on /dev/vda (formatted on first boot), holding the
+    overlay's upper layer, so what the agent installs survives restarts. False when there
+    is no disk (the caller falls back to a tmpfs)."""
+    import subprocess
+
+    if not os.path.exists(ENV_DISK):
+        return False
+    flags = MS_NOSUID | MS_NODEV
+    try:
+        _mount(ENV_DISK, ENV_UPPER, "ext4", flags)
+    except OSError:
+        # A blank disk: make the filesystem once. (A damaged one the host rolls back.)
+        made = subprocess.run(["mkfs.ext4", "-q", "-F", "-L", "agentenv", "-m", "0", ENV_DISK],
+                              capture_output=True, check=False)
+        if made.returncode != 0:
+            print(f"agentd: mkfs failed: {made.stderr[-300:]!r}", file=sys.stderr)
+            return False
+        _mount(ENV_DISK, ENV_UPPER, "ext4", flags)
+    os.chmod(ENV_UPPER, 0o700)
+    return True
 
 
 def _makedirs_traversable(root: str, path: str) -> None:
@@ -509,7 +640,31 @@ def _read_only_bind(path: str) -> None:
     _mount(None, path, None, MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV)
 
 
-def _setup_lane_namespace(lane: int, mounts: tuple[Mount, ...]) -> None:
+def resolve_binds(binds: tuple[proto.Bind, ...], mounts: tuple[Mount, ...],
+                  workspaces: str | None) -> dict[str, str]:
+    """{mount path: workspace clone folder} for an edit run. A bind may only stand in for a
+    configured granted folder, and its source must resolve inside the workspaces share."""
+    if not binds:
+        return {}
+    if workspaces is None:
+        raise PermissionError("this VM has no workspaces share")
+    paths = {m.path for m in mounts}
+    base = os.path.realpath(workspaces)
+    out: dict[str, str] = {}
+    for bind in binds:
+        if bind.path not in paths:
+            raise PermissionError(f"{bind.path} is not a granted folder")
+        source = os.path.realpath(os.path.join(base, bind.source))
+        if not source.startswith(base + "/") or not os.path.isdir(source) \
+                or os.path.islink(os.path.join(base, bind.source)):
+            raise PermissionError("a bind source must be a workspace folder")
+        out[bind.path] = source
+    return out
+
+
+def _setup_lane_namespace(lane: int, mounts: tuple[Mount, ...],
+                          binds: Mapping[str, str] | None = None,
+                          mac_socket: str | None = None) -> None:
     """Inside the run's fresh mount namespace (as its PID 1): build the lane's root on the
     environment overlay, then pivot into it and detach agentd's root for good."""
     import stat
@@ -539,11 +694,18 @@ def _setup_lane_namespace(lane: int, mounts: tuple[Mount, ...]) -> None:
                          ("stdin", "/proc/self/fd/0"), ("stdout", "/proc/self/fd/1"),
                          ("stderr", "/proc/self/fd/2")):
         os.symlink(target, f"{dev}/{link}")
-    for mount in mounts:  # the owner's folders, at their own paths
+    for mount in mounts:  # the owner's folders, at their own paths (an edit run: its clone)
         target = root + mount.path
-        _mount(f"{SHARES_DIR}/{mount.tag}", target, None, MS_BIND | MS_REC)
-        if mount.read_only:
+        clone = (binds or {}).get(mount.path)
+        _mount(clone or f"{SHARES_DIR}/{mount.tag}", target, None, MS_BIND | MS_REC)
+        if mount.read_only and clone is None:
             _mount(None, target, None, MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV)
+    # A private /run per run; a ticketed run finds its own `mac` socket there.
+    _mount("lanerun", root + "/run", "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, "mode=0755,size=1m")
+    if mac_socket is not None:
+        with open(root + "/run/mac.sock", "w", encoding="ascii"):
+            pass
+        _mount(mac_socket, root + "/run/mac.sock", None, MS_BIND)
     libc = _libc()
     _check(libc.syscall(SYS_PIVOT_ROOT, root.encode(), (root + OLD_ROOT).encode()),
            "pivot_root")
@@ -586,12 +748,13 @@ def _child_command(run: proto.RunRequest, env: dict[str, str], uid: int, out_w: 
 
 
 def _child_init(run: proto.RunRequest, lane: int, env: dict[str, str], uid: int,
-                mounts: tuple[Mount, ...], out_w: int, err_w: int, status_w: int) -> NoReturn:
+                mounts: tuple[Mount, ...], binds: Mapping[str, str], out_w: int, err_w: int,
+                status_w: int, mac_socket: str | None = None) -> NoReturn:
     """PID 1 of the run's namespaces: sets them up, starts the command, forwards INT/TERM
     to its process group and reports its status. Its exit ends the whole namespace."""
     line = b"x 126\n"
     try:
-        _setup_lane_namespace(lane, mounts)
+        _setup_lane_namespace(lane, mounts, binds, mac_socket)
         child = os.fork()
         if child == 0:
             os.close(status_w)
@@ -620,17 +783,22 @@ def _child_init(run: proto.RunRequest, lane: int, env: dict[str, str], uid: int,
 
 
 def _child_holder(run: proto.RunRequest, lane: int, env: dict[str, str], uid: int,
-                  mounts: tuple[Mount, ...], cgroup: str | None, out_w: int, err_w: int,
-                  status_w: int, pid_w: int) -> NoReturn:
-    """Forked from agentd: joins the run's cgroup, unshares the namespaces and forks their
-    PID 1, whose pid it reports to agentd before waiting for it."""
+                  mounts: tuple[Mount, ...], binds: Mapping[str, str], cgroup: str | None,
+                  out_w: int, err_w: int, status_w: int, pid_w: int,
+                  mac_socket: str | None = None, netns: int | None = None) -> NoReturn:
+    """Forked from agentd: joins the run's cgroup and its own network namespace, unshares
+    the other namespaces and forks their PID 1, whose pid it reports to agentd before
+    waiting for it."""
     code = 127
     try:
         signal.set_wakeup_fd(-1)
         for sig in (signal.SIGCHLD, signal.SIGINT, signal.SIGTERM):
             signal.signal(sig, signal.SIG_DFL)
         os.setsid()
-        _close_except({out_w, err_w, status_w, pid_w})
+        _close_except({out_w, err_w, status_w, pid_w} | ({netns} if netns is not None else set()))
+        if netns is not None:  # before anything else: the run never sees agentd's loopback
+            os.setns(netns, os.CLONE_NEWNET)
+            os.close(netns)
         if cgroup is not None:
             with contextlib.suppress(OSError):
                 _write(cgroup + "/cgroup.procs", str(os.getpid()))
@@ -638,7 +806,7 @@ def _child_holder(run: proto.RunRequest, lane: int, env: dict[str, str], uid: in
         init = os.fork()
         if init == 0:
             os.close(pid_w)
-            _child_init(run, lane, env, uid, mounts, out_w, err_w, status_w)
+            _child_init(run, lane, env, uid, mounts, binds, out_w, err_w, status_w, mac_socket)
         os.write(pid_w, struct.pack(">i", init))
         for fd in (pid_w, out_w, err_w, status_w):
             os.close(fd)
@@ -737,9 +905,10 @@ async def _remove_cgroup(path: str) -> None:
 
 class LinuxSpawner:
     def __init__(self, *, lane_uid: int, reaper: ChildReaper, cgroup_root: str | None,
-                 mounts: tuple[Mount, ...]) -> None:
+                 mounts: tuple[Mount, ...], workspaces: str | None = None) -> None:
         self.lane_uid, self.reaper, self.cgroup_root = lane_uid, reaper, cgroup_root
         self.mounts = mounts
+        self.workspaces = workspaces
         self._serial = 0
 
     def _cgroup_for(self, lane: int, run: proto.RunRequest) -> str | None:
@@ -759,9 +928,10 @@ class LinuxSpawner:
             return None
         return path
 
-    async def start(self, run: proto.RunRequest, lane: int,
-                    env: dict[str, str]) -> LinuxProcess:
+    async def start(self, run: proto.RunRequest, lane: int, env: dict[str, str], *,
+                    mac_socket: str | None = None, netns: int | None = None) -> LinuxProcess:
         loop = asyncio.get_running_loop()
+        binds = resolve_binds(run.binds, self.mounts, self.workspaces)  # refuses before forking
         cgroup = self._cgroup_for(lane, run)
         out_r, out_w = os.pipe()
         err_r, err_w = os.pipe()
@@ -771,8 +941,8 @@ class LinuxSpawner:
         if holder == 0:
             for fd in (out_r, err_r, status_r, pid_r):
                 os.close(fd)
-            _child_holder(run, lane, env, self.lane_uid, self.mounts, cgroup, out_w, err_w,
-                          status_w, pid_w)
+            _child_holder(run, lane, env, self.lane_uid, self.mounts, binds, cgroup, out_w, err_w,
+                          status_w, pid_w, mac_socket, netns)
         holder_status = self.reaper.register(holder)
         for fd in (out_w, err_w, status_w, pid_w):
             os.close(fd)
@@ -804,6 +974,301 @@ async def _read_pid(loop: asyncio.AbstractEventLoop, fd: int) -> int | None:
     return struct.unpack(">i", data)[0] if len(data) == 4 else None
 
 
+async def _open_bridge_host() -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    sock = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+    sock.setblocking(False)
+    await asyncio.get_running_loop().sock_connect(
+        sock, (socket.VMADDR_CID_HOST, proto.BRIDGE_VSOCK_PORT))
+    return await asyncio.open_connection(sock=sock)
+
+
+MAX_BRIDGE_STDIN = 1 << 20
+
+
+async def _open_service_host() -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    sock = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+    sock.setblocking(False)
+    await asyncio.get_running_loop().sock_connect(
+        sock, (socket.VMADDR_CID_HOST, proto.SERVICE_VSOCK_PORT))
+    return await asyncio.open_connection(sock=sock)
+
+
+#: At most this many Mac ports per run.
+MAX_MAC_PORTS = 8
+
+SIOCGIFFLAGS = 0x8913
+SIOCSIFFLAGS = 0x8914
+IFF_UP = 0x1
+_IFREQ = "16sH14x"
+
+
+def _loopback_up() -> None:
+    import fcntl  # Linux only (the guest)
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        current = fcntl.ioctl(sock, SIOCGIFFLAGS, struct.pack(_IFREQ, b"lo", 0))
+        flags = struct.unpack(_IFREQ, current)[1]
+        fcntl.ioctl(sock, SIOCSIFFLAGS, struct.pack(_IFREQ, b"lo", flags | IFF_UP))
+
+
+def _new_netns() -> int:
+    """A fresh network namespace holding only `lo`, brought up; returns a descriptor for it.
+    Runs on a thread of its own that ends right after, so agentd's other threads never
+    change namespace."""
+    os.unshare(os.CLONE_NEWNET)
+    _loopback_up()
+    return os.open("/proc/thread-self/ns/net", os.O_RDONLY | os.O_CLOEXEC)
+
+
+def _listen_in(netns: int | None, port: int) -> socket.socket:
+    """A listening socket on 127.0.0.1:`port` inside `netns` (a socket keeps the namespace
+    it was made in). Also on a thread of its own."""
+    if netns is not None:
+        os.setns(netns, os.CLONE_NEWNET)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", port))
+        sock.listen(64)
+        sock.setblocking(False)
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
+async def _on_fresh_thread(fn: Callable[..., Any], *args: Any,
+                           discard: Callable[[Any], None]) -> Any:
+    """`fn(*args)` on a new thread that exits afterwards (namespace changes die with it).
+    A result nobody waits for any more (cancelled) is discarded, never leaked."""
+    loop = asyncio.get_running_loop()
+    done: asyncio.Future[Any] = loop.create_future()
+
+    def settle(result: Any, error: BaseException | None) -> None:
+        if done.cancelled():
+            if error is None:
+                discard(result)
+        elif error is not None:
+            done.set_exception(error)
+        else:
+            done.set_result(result)
+
+    def body() -> None:
+        try:
+            result = fn(*args)
+        except BaseException as exc:  # noqa: BLE001 - handed to the waiting coroutine
+            loop.call_soon_threadsafe(settle, None, exc)
+        else:
+            loop.call_soon_threadsafe(settle, result, None)
+
+    threading.Thread(target=body, name="agentd-netns", daemon=True).start()
+    return await done
+
+
+class RunNetwork:
+    """A run's own network namespace: only loopback, up. The run's proxy port and its Mac
+    ports listen inside it, so no other run can reach them; the namespace goes away when
+    the run's processes, these listeners and this descriptor are gone."""
+
+    def __init__(self, fd: int | None) -> None:
+        self.fd = fd
+
+    @classmethod
+    async def create(cls) -> RunNetwork:
+        return cls(await _on_fresh_thread(_new_netns, discard=os.close))
+
+    async def listen(self, port: int) -> socket.socket:
+        return await _on_fresh_thread(_listen_in, self.fd, port, discard=lambda s: s.close())
+
+    async def serve(self, port: int, handler: Callable[..., Any]) -> asyncio.base_events.Server:
+        return await asyncio.start_server(handler, sock=await self.listen(port))
+
+    def close(self) -> None:
+        if self.fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(self.fd)
+            self.fd = None
+
+
+class SharedNetwork(RunNetwork):
+    """The current namespace (tests and hosts without namespaces)."""
+
+    @classmethod
+    async def create(cls) -> RunNetwork:
+        return cls(None)
+
+    async def listen(self, port: int) -> socket.socket:
+        return _listen_in(None, port)
+
+
+class MacPorts:
+    """The Mac ports one run opened (`mac port N`, allowed by the host): a listener on the
+    run's own 127.0.0.1:N (in its network namespace, so only this run reaches it) whose
+    connections are tunnelled to the host (vsock 9200) with agentd's stamp; the host
+    connects them to the Mac's 127.0.0.1:N only while the run lasts."""
+
+    def __init__(self, run_id: str, secret: bytes, open_service: Callable[[], Any],
+                 network: RunNetwork | None = None) -> None:
+        self.run_id = run_id
+        self._secret = secret
+        self._network = network or SharedNetwork(None)
+        self._open_service = open_service
+        self._servers: dict[int, asyncio.base_events.Server] = {}
+        self._closed = False
+
+    @property
+    def ports(self) -> list[int]:
+        return sorted(self._servers)
+
+    async def open(self, port: int) -> str | None:
+        """Listens on the guest's 127.0.0.1:`port`; the error text if it can't."""
+        if self._closed:  # the host answered after the run ended: nothing opens
+            return "mac: the command this call belongs to has ended"
+        if port in self._servers:
+            return None
+        if len(self._servers) >= MAX_MAC_PORTS:
+            return f"mac: a command can open at most {MAX_MAC_PORTS} Mac ports"
+
+        async def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            await service_tunnel(self.run_id, port, reader, writer, self._open_service,
+                                 self._secret)
+
+        try:
+            server = await self._network.serve(port, accept)
+        except OSError:
+            return f"mac: port {port} is already in use in the agent's environment"
+        if self._closed:  # the run ended while the listener was being made
+            server.close()
+            return "mac: the command this call belongs to has ended"
+        self._servers[port] = server
+        return None
+
+    def close(self) -> None:
+        self._closed = True
+        for server in self._servers.values():
+            server.close()
+        self._servers.clear()
+
+
+async def service_tunnel(run_id: str, port: int, client_reader: asyncio.StreamReader,
+                         client_writer: asyncio.StreamWriter, open_service: Any,
+                         secret: bytes) -> None:
+    """One connection to an opened Mac port: a vsock stream to the host whose first frame
+    names the run and the port, signed with the boot secret (a lane dialing the port itself
+    can't sign), then bytes both ways until either side ends."""
+    try:
+        host_reader, host_writer = await open_service()
+        host_writer.write(proto.encode({"type": "svc", "run_id": run_id, "port": port,
+                                        "mac": proto.service_stamp(secret, run_id, port)}))
+        await host_writer.drain()
+    except OSError:
+        client_writer.close()
+        return
+    await asyncio.gather(_pipe(client_reader, host_writer), _pipe(host_reader, client_writer))
+
+
+async def bridge_call(run_id: str, secret: bytes, reader: asyncio.StreamReader,
+                      writer: asyncio.StreamWriter, open_host: Any,
+                      forward: Callable[[int], Awaitable[str | None]] | None = None) -> None:
+    """One `mac` call: read the request, stamp it with the run (signed), forward it to the
+    host and pipe the host's answer back. A malformed request gets a refusal frame."""
+    frames = proto.FrameReader(max_frame=MAX_BRIDGE_STDIN * 2)
+    try:
+        request: dict[str, Any] | None = None
+        while request is None:
+            data = await asyncio.wait_for(reader.read(65536), 10)
+            if not data:
+                return
+            got = frames.feed(data)
+            request = got[0] if got else None
+        argv, ticket = request.get("argv"), request.get("ticket")
+        stdin = request.get("stdin", "")
+        if not isinstance(argv, list) or not argv or len(argv) > 256 \
+                or not all(isinstance(w, str) and len(w) <= 4096 for w in argv) \
+                or not isinstance(ticket, dict) or not isinstance(stdin, str):
+            writer.write(proto.encode({"type": "exit", "code": 126,
+                                       "error": "mac: malformed request"}))
+            await writer.drain()
+            return
+        digest = proto.argv_digest(argv)
+        cwd = request.get("cwd")
+        stamped = {"type": "mac", "run_id": run_id, "argv": argv, "ticket": ticket,
+                   "stdin": stdin,
+                   **({"cwd": cwd} if isinstance(cwd, str) and cwd.startswith("/")
+                      and len(cwd) <= 4096 else {}),
+                   "mac": proto.bridge_stamp(secret, run_id, digest, str(ticket.get("ticket_id", "")))}
+        host_reader, host_writer = await open_host()
+        host_writer.write(proto.encode(stamped))
+        await host_writer.drain()
+        await _relay_reply(host_reader, writer, forward)
+        host_writer.close()
+    except (OSError, TimeoutError, proto.ProtocolError):
+        with contextlib.suppress(Exception):
+            writer.write(proto.encode({"type": "exit", "code": 127,
+                                       "error": "mac: the bridge to the Mac is unavailable"}))
+            await writer.drain()
+    finally:
+        with contextlib.suppress(Exception):
+            writer.close()
+
+
+async def _relay_reply(host_reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
+                       forward: Callable[[int], Awaitable[str | None]] | None) -> None:
+    """The host's answer, frame by frame, to the `mac` command. A `forward` frame is for
+    agentd (only the host sends one, on the connection agentd opened): it opens the run's
+    guest port before the host's exit code reaches the caller, or ends the call with why."""
+    frames = proto.FrameReader()
+    while data := await host_reader.read(65536):
+        for message in frames.feed(data):
+            if message["type"] == "forward":
+                port = message.get("port")
+                if forward is None or not proto.is_int(port) or not 1 <= port <= 65535:
+                    error: str | None = "mac: this command can't open Mac ports"
+                else:
+                    error = await forward(port)
+                if error is not None:
+                    writer.write(proto.encode({"type": "exit", "code": 1, "error": error}))
+                    await writer.drain()
+                    return
+                continue
+            writer.write(proto.encode(message))
+            await writer.drain()
+
+
+async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    try:
+        while data := await reader.read(65536):
+            writer.write(data)
+            await writer.drain()
+    except (ConnectionError, OSError):
+        pass
+    finally:
+        with contextlib.suppress(Exception):
+            writer.close()
+
+
+async def tunnel(lane: int, client_reader: asyncio.StreamReader,
+                 client_writer: asyncio.StreamWriter, *, open_host: Any = None) -> None:
+    """One lane proxy connection: a vsock stream to the host (port 9000) whose first frame
+    names the lane (routing only; the host's proxy authenticates the run by its token),
+    then bytes both ways until either side ends."""
+    try:
+        if open_host is None:
+            sock = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+            sock.setblocking(False)
+            await asyncio.get_running_loop().sock_connect(
+                sock, (socket.VMADDR_CID_HOST, proto.EGRESS_VSOCK_PORT))
+            host_reader, host_writer = await asyncio.open_connection(sock=sock)
+        else:
+            host_reader, host_writer = await open_host()
+        host_writer.write(proto.encode({"type": "tunnel", "lane": lane}))
+        await host_writer.drain()
+    except OSError:
+        client_writer.close()
+        return
+    await asyncio.gather(_pipe(client_reader, host_writer), _pipe(host_reader, client_writer))
+
+
 async def serve_vsock(server: AgentServer, lanes: int) -> None:
     servers = []
     for lane in range(lanes):
@@ -820,6 +1285,7 @@ async def serve_vsock(server: AgentServer, lanes: int) -> None:
             await server.serve(reader, writer, lane)
 
         servers.append(await asyncio.start_server(accept, sock=sock))
+    # Each run's proxy port is made inside its own network namespace (see RunNetwork).
     print(f"agentd: ready on {lanes} lanes", file=sys.stderr, flush=True)
     await asyncio.gather(*(s.serve_forever() for s in servers))
 
@@ -836,8 +1302,9 @@ def main() -> None:
     with open(SECRET_PATH, encoding="ascii") as handle:
         secret = bytes.fromhex(handle.read().strip())
     reaper = ChildReaper()
+    workspaces = f"{SHARES_DIR}/{cfg.workspaces_tag}" if cfg.workspaces_tag else None
     spawner = LinuxSpawner(lane_uid=cfg.lane_uid, reaper=reaper, cgroup_root=cgroup_root,
-                           mounts=cfg.mounts)
+                           mounts=cfg.mounts, workspaces=workspaces)
     server = AgentServer(secret, spawner)
 
     async def run() -> None:

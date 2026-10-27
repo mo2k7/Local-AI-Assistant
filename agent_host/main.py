@@ -678,6 +678,8 @@ async def run_server(
         ipc_bridge=ipc_bridge, audit_logger=audit_logger, gemini_client=gemini_client,
         clock=approval_clock, owner_auth=build_owner_auth_verifier(),
         run_manager=session3_run_manager,
+        # Lead + workers: the chat agent's delegate/collect tools.
+        orchestrator=orchestrator, permission_classifier=permission_classifier,
     )
     mission_services.register(server)
 
@@ -872,7 +874,8 @@ async def run_server(
     orchestrator.set_computer_use_launcher(infra.run_computer_session)
     register_shell(server, config, memory_manager, audit_logger, event_bus, _async_plugins,
                    permission_classifier, plan_mode_allowed_tools, handle_client_disconnect,
-                   computer_shell=infra.set_computer_shell, blocked=blocked_paths)
+                   computer_shell=infra.set_computer_shell,
+                   computer_access=infra.set_computer_access, blocked=blocked_paths)
     server.register_handler("device.register", infra.handle_device_register)
     server.register_handler("tool.execute_response", infra.handle_tool_execute_response)
     server.register_handler("ping", infra.handle_ping)

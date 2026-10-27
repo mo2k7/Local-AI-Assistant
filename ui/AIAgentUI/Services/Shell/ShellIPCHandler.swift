@@ -39,6 +39,8 @@ protocol ShellIPCSending: AnyObject {
     func sendShellDone(_ params: [String: Any]) async throws
     func sendShellStop(runId: String) async throws
     func sendShellJobs(sessionId: String, jobs: [BackgroundJobs.Job]) async throws
+    /// Phase F: `bridge.redeem` (the backend's decision for one `mac` call, as JSON).
+    func sendBridgeRedeem(_ params: [String: Any]) async throws -> String
 }
 
 /// The app side of the `shell` tool (Task S4b; docs/shell-protocol.md).
@@ -139,6 +141,7 @@ final class ShellIPCHandler {
     init(ipc: ShellIPCSending, state: ShellState = .shared,
          makeSession: @escaping SessionFactory = ShellIPCHandler.productionSession,
          jobsPollInterval: TimeInterval = 1) {
+        ShellBridgeLink.ipc = ipc
         self.ipc = ipc
         self.state = state
         self.makeSession = makeSession
@@ -146,6 +149,7 @@ final class ShellIPCHandler {
         Self.registry = Self.registry.filter { $0.value.value != nil }
         Self.registry[ObjectIdentifier(state)] = WeakHandler(self)
         state.stop = { [weak self] runId in self?.ownerStop(runId: runId) }
+        ShellBridgeLink.rootsForRun = { [weak self] runId in self?.allowedRoots(forRun: runId) }
     }
 
     // MARK: Registry (AppState.routeShellEvent finds the handler for a ShellState)
@@ -227,6 +231,10 @@ final class ShellIPCHandler {
         case "end":
             guard let sessionId = event.payload["session_id"] as? String, !sessionId.isEmpty else { return }
             endSession(sessionId)
+        case "governor":
+            // I3: the backend's concurrency limit shapes the agent's VM (lanes and memory).
+            guard let limit = (event.payload["limit"] as? NSNumber)?.doubleValue else { return }
+            Task { await AgentVMRunner.shared.applyGovernor(limit: limit) }
         default:
             break
         }
@@ -242,6 +250,13 @@ final class ShellIPCHandler {
     }
 
     /// The chat a live run or background job belongs to.
+    /// The granted folders of the chat whose run or job `runId` is (the `mac` bridge
+    /// re-checks a path against them at use).
+    func allowedRoots(forRun runId: String) -> [String]? {
+        guard let sessionId = owner(of: runId) else { return nil }
+        return sessions[sessionId]?.config.allowedRoots
+    }
+
     private func owner(of runId: String) -> String? {
         if let run = runs[runId] { return run.sessionId }
         return sessions.first { $0.value.engine.backgroundJobs.job(runId: runId) != nil }?.key
@@ -694,7 +709,33 @@ struct ShellRunPayload {
         run.networkProxyPort = proxyPort
         run.gitArgv = gitArgv
         run.sharedTextRule = true      // Ruling 82a: the backend carded it under the same rule
-        run.vm = payload["vm"] as? Bool == true
+        switch payload["vm"] {
+        case nil: break
+        case let flag as Bool: run.vm = flag
+        case let mode as String where mode == "edit":
+            guard let edit = ShellWire.vmWorkspace(payload["vm_workspace"]) else {
+                return refuse("invalid vm_workspace")
+            }
+            run.vm = true
+            run.vmEdit = edit
+        default: return refuse("invalid vm")
+        }
+        if let rawTickets = payload["mac_tickets"] {
+            guard run.vm, let list = rawTickets as? [[String: Any]], list.count <= 64,
+                  let tickets = try? list.map({ try JSONSerialization.data(withJSONObject: $0) }) else {
+                return refuse("invalid mac_tickets")
+            }
+            run.macTickets = tickets
+        }
+        switch payload["vm_install"] {
+        case nil: break
+        case let install as Bool where run.vm && run.vmEdit == nil: run.vmInstall = install
+        default: return refuse("invalid vm_install")
+        }
+        if let rawProxy = payload["vm_proxy"] {
+            guard run.vm, let proxy = ShellWire.vmProxy(rawProxy) else { return refuse("invalid vm_proxy") }
+            run.vmProxy = proxy
+        }
         return .success(ShellRunPayload(sessionId: sessionId, allowedRoots: roots, home: home, basePath: basePath,
                                         hardDeniedWrites: hardDenied,
                                         cwd: payload["cwd"] as? String, run: run))

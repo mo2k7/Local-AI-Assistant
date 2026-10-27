@@ -171,6 +171,7 @@ def register_shell(
     developer_bin: Callable[[], str | None] | None = None,
     owner_path: str | None = None,
     computer_shell: Callable[[Any], None] | None = None,
+    computer_access: Callable[[Any], None] | None = None,
     blocked: BlockedSet | None = None,
 ) -> Any:
     """Wire the ``shell`` tool (S4a, docs/shell-protocol.md) and return its IPC handlers.
@@ -228,16 +229,59 @@ def register_shell(
     plugin.configure(client=client, allow_store=allow_store, allowed_roots=roots, home=home,
                      blocked=blocked,
                      audit=audit)
+    # Agent environment (Phase E): the owner's access mode per workspace, set only from the
+    # app (access.*), read by the shell through the AccessModes port.
+    purpose_key = getattr(getattr(memory_manager, "store", None), "purpose_key", None)
+    if callable(purpose_key):
+        from agent_host.adapters.access.ipc import AccessIPCHandlers
+        from agent_host.adapters.access.store import AccessStateStore
+
+        access_store = AccessStateStore(config.memory_root.parent / "access" / "modes.bin",
+                                        purpose_key("access"), shared_roots=roots)
+        access = AccessIPCHandlers(access_store, build_owner_auth_verifier(), audit=audit,
+                                   broadcast=getattr(server, "broadcast", None),
+                                   granted_roots=lambda: roots)
+        server.register_handler("access.get", access.handle_get)
+        server.register_handler("access.list", access.handle_list)
+        server.register_handler("access.set", access.handle_set)
+        plugin.configure(access=access_store)
+        files_plugin = async_plugins.get("files")
+        if files_plugin is not None:
+            files_plugin.access = access_store  # Read Only refuses every files change
+        if computer_access is not None:
+            computer_access(access_store)  # computer use follows the chat workspace's mode
     permission_classifier.register("shell", plugin.permission_class)
     plan_mode_allowed_tools.add("shell")
 
     handlers = ShellIPCHandlers(client, allow_store)
     server.register_handler("shell.output", handlers.handle_output)
     server.register_handler("shell.done", handlers.handle_done)
-    server.register_handler("shell.stop", handlers.handle_app_stop)
+    async def handle_app_stop(request: Any, client: Any) -> None:
+        plugin.revoke_bridge()  # Phase F: owner Stop ends every outstanding `mac` ticket
+        await handlers.handle_app_stop(request, client)
+
+    server.register_handler("shell.stop", handle_app_stop)
     server.register_handler("shell.jobs", handlers.handle_jobs)
     server.register_handler("shell.allow_list", handlers.handle_allow_list)
     server.register_handler("shell.allow_remove", handlers.handle_allow_remove)
+    from agent_host.adapters.tools.shell.landing_ipc import LandingIPCHandlers
+
+    landing = LandingIPCHandlers(plugin)  # VM edits: the owner's Undo and conflict answers
+    server.register_handler("shell.landing_undo", landing.handle_undo)
+    server.register_handler("shell.conflict_resolve", landing.handle_resolve)
+
+    async def handle_bridge_redeem(request: Any, client: Any) -> None:
+        import json
+
+        from agent_host.contracts.types.ipc_messages import ResultMessage
+
+        params = request.params if isinstance(getattr(request, "params", None), dict) else {}
+        reply = await plugin.bridge.redeem(params)
+        await client.send(ResultMessage.create(request.id, json.dumps(reply)).to_bytes())
+
+    server.register_handler("bridge.redeem", handle_bridge_redeem)  # Phase F, app → backend
+    plugin.bridge.protected_ports = lambda: tuple(  # `mac port` never reaches our own IPC
+        port for port in (getattr(server, "port", None),) if isinstance(port, int))
     event_bus.subscribe("session.deleted", handlers.on_session_deleted)
     server.set_disconnect_handler(handlers.wrap_disconnect(disconnect_handler))
     if computer_shell is not None:
@@ -369,10 +413,11 @@ class MissionServices:
 
     def __init__(self, *, spend: Any, handlers: dict[str, Any], runs: Any = None,
                  layout_store: Any = None, layouts: Any = None, mission: Any = None,
-                 facts: Any = None, best_of: Any = None) -> None:
+                 facts: Any = None, best_of: Any = None, delegation: Any = None) -> None:
         self.spend, self.handlers, self._runs = spend, handlers, runs
         self._layout_store = layout_store
         self.layouts, self.mission, self.facts, self.best_of = layouts, mission, facts, best_of
+        self.delegation = delegation
         self._pump: Any = None
 
     def register(self, server: Any) -> None:
@@ -426,7 +471,8 @@ class MissionServices:
 
 def build_mission_control(*, spend: Any, state_dir: Path, server: Any, ipc_bridge: Any,
                           audit_logger: Any, gemini_client: Any, clock: Any, owner_auth: Any,
-                          run_manager: Any = None) -> MissionServices:
+                          run_manager: Any = None, orchestrator: Any = None,
+                          permission_classifier: Any = None) -> MissionServices:
     """Wire Session 3. Without a run manager only ``spend.*`` is registered; the cap still
     refuses prompts and stops model calls."""
     from agent_host.contracts.types.ipc_messages import SystemMessage
@@ -446,8 +492,13 @@ def build_mission_control(*, spend: Any, state_dir: Path, server: Any, ipc_bridg
 
     async def publish_layout(layout: Any) -> None:
         # Envelope id = run id, like the run manager's own run.* notifications.
-        server.enqueue_broadcast(SystemMessage.lifecycle_event(
-            layout.run_id, domain="run", action="layout", payload=layout.to_wire()).to_bytes())
+        message = SystemMessage.lifecycle_event(
+            layout.run_id, domain="run", action="layout", payload=layout.to_wire())
+        enqueue = getattr(server, "enqueue_broadcast", None)
+        if callable(enqueue):
+            enqueue(message.to_bytes())
+        else:
+            await ipc_bridge.broadcast_system_message(message)
 
     layout_store = JsonLayoutStore(state_dir / "layouts.json")
     hint = GeminiLayoutHint(gemini_client) if gemini_client is not None else None
@@ -457,12 +508,37 @@ def build_mission_control(*, spend: Any, state_dir: Path, server: Any, ipc_bridg
     mission = MissionControl(run_manager, spend, clock, broadcast=ipc_bridge.broadcast_lifecycle,
                              layouts=layouts, groups=best_of)
     spend.on_change(mission.on_spend)
+    delegation = _wire_delegation(run_manager, spend=spend, clock=clock,
+                                  audit_logger=audit_logger, orchestrator=orchestrator,
+                                  permission_classifier=permission_classifier)
     uc = MissionUseCases(spend=spend, owner_auth=owner_auth, audit=audit_logger, clock=clock,
                          runs=run_manager, layouts=layouts, mission=mission, facts=facts,
                          best_of=best_of)
     return MissionServices(spend=spend, handlers=uc.handlers(), runs=run_manager,
                            layout_store=layout_store, layouts=layouts, mission=mission,
-                           facts=facts, best_of=best_of)
+                           facts=facts, best_of=best_of, delegation=delegation)
+
+
+def _wire_delegation(run_manager: Any, *, spend: Any, clock: Any, audit_logger: Any,
+                     orchestrator: Any, permission_classifier: Any) -> Any:
+    """Lead + workers: the chat agent's ``delegate``/``collect`` tools (Session 3)."""
+    from agent_host.contracts.types.approval import PermissionClass
+    from agent_host.contracts.types.runs import run_id_of
+    from agent_host.core.orchestration.delegation import DelegationService
+
+    def audit(event: str, data: dict[str, Any]) -> None:
+        audit_logger.log_event(event, data)
+
+    delegation = DelegationService(run_manager, run_id_of=run_id_of, spend=spend, clock=clock,
+                                   audit=audit)
+    if orchestrator is not None:
+        orchestrator.set_delegation(delegation)
+    if permission_classifier is not None:
+        # Starting an agent changes nothing itself; each agent asks before its own changes.
+        permission_classifier.register("delegate", lambda _request: PermissionClass(
+            required=False, note="Starting an agent needs no permission: each agent asks "
+                                 "before its own changes. Call delegate now."))
+    return delegation
 
 
 def build_agent_runs(*, config: Config, infra: Any, orchestrator: Any, memory_manager: Any,

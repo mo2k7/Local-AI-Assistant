@@ -45,7 +45,43 @@ enum ShellWire {
         "run_id", "session_id", "command", "timeout_s", "background", "extra_write_paths", "allow_network",
         "allow_open", "privileged", "privileged_argv", "env_overrides", "base_path", "allowed_roots", "home",
         "cwd", "git_argv", "hard_denied_writes", "log_read_job_id", "network_proxy_port", "vm",
+        "vm_workspace", "vm_proxy", "vm_install", "mac_tickets",
     ]
+
+    /// `vm_proxy {port, user, password}`: the run's egress proxy on the host; nil if malformed.
+    static func vmProxy(_ raw: Any?) -> VMProxySpec? {
+        guard let object = raw as? [String: Any], let port = (object["port"] as? NSNumber)?.intValue,
+              (1...65_535).contains(port), let user = object["user"] as? String,
+              let password = object["password"] as? String,
+              (1...16).contains(user.count), user.allSatisfy({ $0.isASCII && $0.isLowercase }),
+              (16...128).contains(password.count),
+              password.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else { return nil }
+        return VMProxySpec(port: UInt16(port), user: user, password: password)
+    }
+
+    /// `vm_workspace {id, refresh: [{root, paths}]}` for a `vm: "edit"` run; nil if malformed.
+    static func vmWorkspace(_ raw: Any?) -> VMEditRequest? {
+        guard let object = raw as? [String: Any], let id = object["id"] as? String,
+              ClonedWorkspace.isValidID(id) else { return nil }
+        var refresh: [String: [String]] = [:]
+        var total = 0
+        for entry in (object["refresh"] as? [Any]) ?? [] {
+            guard let item = entry as? [String: Any], let root = item["root"] as? String, root.hasPrefix("/"),
+                  !root.contains("\0"), let paths = item["paths"] as? [String],
+                  paths.allSatisfy(ClonedWorkspace.isPlainRelative) else { return nil }
+            total += paths.count
+            guard total <= 10_000 else { return nil }
+            refresh[root, default: []] += paths
+        }
+        var roots: [String]? = nil
+        if let raw = object["roots"] {
+            guard let list = raw as? [String], !list.isEmpty, list.count <= 64,
+                  list.allSatisfy({ $0.hasPrefix("/") && !$0.contains("\0") }) else { return nil }
+            roots = list
+        }
+        let required = object["required"] as? Bool ?? false
+        return VMEditRequest(workspaceId: id, refresh: refresh, roots: roots, required: required)
+    }
 
     /// Host-owned A-17 policy. A missing policy must never enable an older sandbox.
     static func hardDeniedWrites(_ raw: Any?) -> [String]? {
@@ -95,6 +131,16 @@ enum ShellWire {
         let hint = [result.hint, result.notice].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
         if !hint.isEmpty { params["hint"] = hint }
         if result.gitQuarantined > 0 { params["git_quarantined"] = result.gitQuarantined }   // Ruling 77e
+        // Clone-and-land: present only when the edit ran in the VM (absent: the host engine
+        // ran it and wrote the folders itself, so there is nothing to land).
+        if result.vmEditRan {
+            params["vm_changes"] = result.vmChanges.compactMap { change -> [String: Any]? in
+                guard result.vmClones.indices.contains(change.root) else { return nil }
+                return change.wire(rootPath: result.vmClones[change.root].real)
+            }
+            params["vm_clones"] = result.vmClones.map { ["root": $0.real, "clone": $0.clone] }
+            if result.vmChangesOverflow { params["vm_changes_overflow"] = true }
+        }
         if background {
             if let pid = result.backgroundPid { params["background_pid"] = Int(pid) }
             if result.backgroundExited { params["background_exited"] = true }

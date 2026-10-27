@@ -134,5 +134,44 @@
       "mac": "3416f208653674b0531f56e389ee59531c3cdc2f0f6f54691ed2a6e7fbedfe38",
       "proof": "bf42d87e142664ff2b6bb3587b2fc1730073f40c9aa220169a5998bd9ec8befe"
     }
+  ],
+  "bridge": [
+    {
+      "secret": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "run_id": "run-1",
+      "argv": [
+        "open",
+        "report.pdf"
+      ],
+      "ticket_id": "t1",
+      "digest": "f8ba8b451164e037b2c2791b5e03cc2089411c801436d5c2fa52be02464edc73",
+      "stamp": "5328b77369eafa95714751f61583303d60db6e64f655075eadcb7e92b970239f"
+    },
+    {
+      "secret": "abababababababababababababababababababababababababababababababab",
+      "run_id": "r",
+      "argv": [
+        "notify",
+        "é",
+        ""
+      ],
+      "ticket_id": "",
+      "digest": "f8dfd24db67111257b5c5e8ebd81f9abafa4c8232e8fdac25798b81f84a155b6",
+      "stamp": "088bfb72c45cd7a3c61e7b18c54e6187cc746578b74b033c0b3f62e63f3c1ca5"
+    }
+  ],
+  "service": [
+    {
+      "secret": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "run_id": "run-1",
+      "port": 5432,
+      "stamp": "936dfb181b3633dc727f8369ff4972296ff1b2d2c8d777ef1f57816e25a4618c"
+    },
+    {
+      "secret": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "run_id": "3f1c-é",
+      "port": 1,
+      "stamp": "2b6148f31464920c34387641de310d3affc63adee68dd7a2b158de0662db7611"
+    }
   ]
 }

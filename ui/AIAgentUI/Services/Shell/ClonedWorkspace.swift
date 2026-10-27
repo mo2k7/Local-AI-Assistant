@@ -34,6 +34,13 @@ final class ClonedWorkspace: @unchecked Sendable {
         clonefile(source, destination, UInt32(CLONE_NOFOLLOW | CLONE_NOOWNERCOPY))
     }
 
+    /// Creates the workspaces folder (0700, a real folder owned by this user) if needed.
+    @discardableResult
+    static func preparedBase(_ base: URL = ClonedWorkspace.defaultBase) throws -> URL {
+        try ensurePrivateFolder(base)
+        return base
+    }
+
     static func isValidID(_ id: String) -> Bool {
         !id.isEmpty && id.count <= 128 && id != "." && id != ".."
             && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0)) }

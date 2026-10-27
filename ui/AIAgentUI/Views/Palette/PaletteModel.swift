@@ -24,6 +24,8 @@ import Observation
 enum PaletteCopy {
     // Group labels (`static GL`).
     static let groupRun = "Current Task"
+    static let groupAgents = "Agents"
+    static let groupSkills = "Skills"
     static let groupScreen = "For What's on Screen"
     static let groupPinned = "Pinned"
     static let groupTasks = "Recent Tasks"
@@ -88,6 +90,8 @@ enum PaletteCopy {
 /// A result group (`static GL` keys). Order is decided by `PaletteSearch`.
 enum PaletteGroupKind: String, CaseIterable, Sendable {
     case run, screen, pinned, tasks, files, actions, tools, settings, notes, ask, menu
+    /// Session 4: live agent runs (⌘1–9) and skills.
+    case agents, skills
 
     var label: String {
         switch self {
@@ -102,6 +106,8 @@ enum PaletteGroupKind: String, CaseIterable, Sendable {
         case .notes: return PaletteCopy.groupNotes
         case .ask: return PaletteCopy.groupAsk
         case .menu: return ""
+        case .agents: return PaletteCopy.groupAgents
+        case .skills: return PaletteCopy.groupSkills
         }
     }
 }
@@ -273,12 +279,12 @@ struct PaletteGroup: Identifiable {
 enum PaletteSearch {
     /// Default order before typing (`order` in `groups`).
     static func defaultOrder(busy: Bool) -> [PaletteGroupKind] {
-        busy ? [.run, .screen, .pinned, .tasks, .files] : [.screen, .pinned, .tasks, .files]
+        [.agents] + (busy ? [.run, .screen, .pinned, .tasks, .files] : [.screen, .pinned, .tasks, .files])
     }
 
     /// Order of matches while searching (best group first, this order breaks ties).
-    static let searchOrder: [PaletteGroupKind] = [.run, .actions, .pinned, .screen, .settings, .tools, .tasks,
-                                                  .notes, .files]
+    static let searchOrder: [PaletteGroupKind] = [.run, .agents, .actions, .pinned, .screen, .settings, .tools,
+                                                  .skills, .tasks, .notes, .files]
 
     /// Words a sentence search ignores.
     static let stopWords: Set<String> = ["the", "and", "for", "from", "with", "my", "last", "this", "that",

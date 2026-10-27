@@ -1,0 +1,100 @@
+#!/usr/bin/python3 -I
+"""mac: the agent's one door from its VM to the Mac (agent environment, Phase F).
+
+Works only for the agent's own literal `mac ...` calls: the backend saw each one in the
+command and minted a one-time ticket bound to these exact words and this run
+(AGENT_MAC_TICKETS). A script or a package hook calling `mac` on its own has no matching
+ticket and is refused here; the host refuses it too. The call goes to this run's own
+socket; agentd stamps the run and the Mac side decides by the owner's mode.
+"""
+
+import base64
+import hashlib
+import json
+import os
+import socket
+import struct
+import sys
+
+
+def argv_digest(argv):
+    h = hashlib.sha256()
+    for token in argv:
+        data = token.encode("utf-8", "surrogatepass")
+        h.update(len(data).to_bytes(4, "big"))
+        h.update(data)
+    return h.hexdigest()
+
+
+def frame(message):
+    body = json.dumps(message, separators=(",", ":")).encode("utf-8")
+    return struct.pack(">I", len(body)) + body
+
+
+def request_frame(argv, ticket, stdin, cwd=None):
+    """The call as agentd reads it (every frame names its type)."""
+    message = {"type": "mac", "argv": argv, "ticket": ticket, "stdin": stdin}
+    if cwd:
+        message["cwd"] = cwd
+    return frame(message)
+
+
+def read_frames(sock):
+    buffer = b""
+    while True:
+        chunk = sock.recv(65536)
+        if not chunk:
+            return
+        buffer += chunk
+        while len(buffer) >= 4:
+            (length,) = struct.unpack(">I", buffer[:4])
+            if length > (4 << 20) or len(buffer) < 4 + length:
+                break
+            yield json.loads(buffer[4:4 + length])
+            buffer = buffer[4 + length:]
+
+
+def main(argv):
+    if not argv:
+        print("usage: mac <command> [args...]  (open, clipboard, notify, screen, port, or any Mac command)",
+              file=sys.stderr)
+        return 2
+    try:
+        tickets = json.loads(os.environ.get("AGENT_MAC_TICKETS", "[]"))
+    except ValueError:
+        tickets = []
+    digest = argv_digest(argv)
+    ticket = next((t for t in tickets if isinstance(t, dict) and t.get("argv_digest") == digest), None)
+    if ticket is None:
+        print("mac: this call was not in the agent's command", file=sys.stderr)
+        return 126
+    stdin = ""
+    if argv == ["clipboard"] and not sys.stdin.isatty():
+        stdin = base64.b64encode(sys.stdin.buffer.read(1 << 20)).decode("ascii")
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.connect("/run/mac.sock")
+    except OSError:
+        print("mac: the bridge to the Mac is unavailable in this run", file=sys.stderr)
+        return 127
+    try:
+        cwd = os.getcwd()
+    except OSError:
+        cwd = None
+    sock.sendall(request_frame(argv, ticket, stdin, cwd))
+    code = 127
+    for message in read_frames(sock):
+        if message.get("type") == "out":
+            data = base64.b64decode(message.get("data", ""))
+            (sys.stderr if message.get("stream") == "e" else sys.stdout).buffer.write(data)
+        elif message.get("type") == "exit":
+            if message.get("error"):
+                print(message["error"], file=sys.stderr)
+            code = int(message.get("code", 127))
+            break
+    sys.stdout.flush()
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
