@@ -56,6 +56,11 @@ private final class RecordingSkillsInbox: SkillsInboxTransport {
         return action == "run_again" ? "run-again-1" : nil
     }
     func setRunBackground(id: String, on: Bool) async throws { calls.append("run.background \(id) \(on)") }
+    // Session 2's Running group (cap and stop); recorded like the rest.
+    func capBackgroundRun(id: String, budget: RunBudget) async throws {
+        calls.append("run.budget \(id) \(budget.maxCostUSD.map { "\($0)" } ?? "nil")")
+    }
+    func stopBackgroundRun(id: String) async throws { calls.append("run.stop \(id)") }
 }
 
 @MainActor

@@ -275,6 +275,34 @@ def test_attached_skill_body_injected(env: Env) -> None:
     assert "`beta`" in block and "`alpha`" not in block.split("## ATTACHED SKILLS")[0]
 
 
+def test_attached_skills_are_counted_with_one_state_write_per_prompt(
+        env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("alpha", "beta", "gamma"):
+        write_skill(env.global_dir, name)
+    env.trust()
+    store = env.service._store
+    writes: list[int] = []
+    real_save = store.save
+
+    def counting_save(states: dict) -> None:
+        writes.append(len(states))
+        real_save(states)
+
+    monkeypatch.setattr(store, "save", counting_save)
+    env.clock.now = 7_000
+    env.service.prompt_block(ASSISTANT, attached=("alpha", "beta", "gamma"))
+    assert writes == [3]                       # one write for the whole prompt, not one per skill
+    assert [(env.entry(n).uses, env.entry(n).last_used_ms)
+            for n in ("alpha", "beta", "gamma")] == [(1, 7_000)] * 3
+    assert [event for event, _ in env.audit] == ["skill.loaded"] * 3
+    env.service.prompt_block(ASSISTANT)         # nothing attached: nothing written
+    env.service.prompt_block(ASSISTANT, attached=("missing",))
+    assert writes == [3]
+    fresh = env.make_service()                 # and the counts are on disk
+    assert sorted((e.meta.name, e.uses) for e in fresh.entries()) == [
+        ("alpha", 1), ("beta", 1), ("gamma", 1)]
+
+
 def test_prompt_block_sanitizes_descriptions_and_caps_size(env: Env, tmp_path: Path) -> None:
     for index in range(200):
         write_skill(env.global_dir, f"skill-{index:03d}", description="x" * 1000)

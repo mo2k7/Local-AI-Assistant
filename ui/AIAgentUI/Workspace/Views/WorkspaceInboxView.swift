@@ -48,6 +48,17 @@ struct WorkspaceInboxView: View {
     /// The live `tool.confirm` path; nil in previews (the card is drawn read-only).
     let responder: (any ApprovalResponding)?
     let actions: InboxActions
+    /// Session 2: the background tasks still going (spend, Cap, Stop) and the cap new ones
+    /// start with. nil hides them (previews, no engine).
+    var running: InboxModel? = nil
+    var caps: BackgroundCapStore? = nil
+
+    static let runningTitle = "Running"
+
+    /// "Nothing needs you." only when nothing is waiting *and* nothing runs.
+    static func showsEmptyState(groupsEmpty: Bool, hasRunning: Bool) -> Bool {
+        groupsEmpty && !hasRunning
+    }
 
     @Environment(\.staticSnapshotRendering) private var staticRendering
     @Environment(\.workspaceNowMs) private var fixedNowMs
@@ -67,43 +78,62 @@ struct WorkspaceInboxView: View {
 
     private var nowMs: Int { fixedNowMs ?? Int(Date().timeIntervalSince1970 * 1_000) }
 
-    @ViewBuilder private var list: some View {
-        if model.groups.isEmpty {
-            VStack(spacing: 8) {
-                Image(systemName: "tray").font(.system(size: 20, weight: .medium)).foregroundStyle(Theme.fg3)
-                Text(InboxCopy.empty).font(Theme.Fonts.secondaryBody).foregroundStyle(Theme.fg2)
+    private var list: some View {
+        VStack(spacing: 0) {
+            BackgroundRunningReader(model: running) { hasRunning in
+                if Self.showsEmptyState(groupsEmpty: model.groups.isEmpty, hasRunning: hasRunning) {
+                    VStack(spacing: 8) {
+                        Image(systemName: "tray").font(.system(size: 20, weight: .medium)).foregroundStyle(Theme.fg3)
+                        Text(InboxCopy.empty).font(Theme.Fonts.secondaryBody).foregroundStyle(Theme.fg2)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if staticRendering {
+                    rows
+                } else {
+                    ScrollView { rows }
+                        .focusable()
+                        .onKeyPress(.downArrow) { move(1); return .handled }
+                        .onKeyPress(.upArrow) { move(-1); return .handled }
+                }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if staticRendering {
-            rows
-        } else {
-            ScrollView { rows }
-                .focusable()
-                .onKeyPress(.downArrow) { move(1); return .handled }
-                .onKeyPress(.upArrow) { move(-1); return .handled }
+            if let caps {
+                BackgroundNewTaskCapRow(caps: caps).padding(8)
+            }
         }
     }
 
     private var rows: some View {
         LazyVStack(alignment: .leading, spacing: 2) {
-            ForEach(model.groups) { group in
-                HStack {
-                    Text(group.kind.groupTitle.uppercased())
-                    Spacer()
-                    Text(verbatim: "\(group.rows.count)")
-                }
-                .font(Theme.Fonts.capsLabel)
-                .tracking(Theme.Fonts.capsTracking)
-                .foregroundStyle(Theme.fg3)
-                .padding(.horizontal, 8)
-                .padding(.top, 10)
-                .padding(.bottom, 4)
-                ForEach(group.rows) { row in
-                    rowView(row)
+            ForEach(model.groups.filter { $0.kind != .result }) { group in groupRows(group) }
+            if let running {
+                BackgroundRunningSection(model: running) { count in
+                    groupHeader(Self.runningTitle, count: count)
                 }
             }
+            ForEach(model.groups.filter { $0.kind == .result }) { group in groupRows(group) }
         }
         .padding(8)
+    }
+
+    @ViewBuilder private func groupRows(_ group: InboxGroup) -> some View {
+        groupHeader(group.kind.groupTitle, count: group.rows.count)
+        ForEach(group.rows) { row in
+            rowView(row)
+        }
+    }
+
+    private func groupHeader(_ title: String, count: Int) -> some View {
+        HStack {
+            Text(title.uppercased())
+            Spacer()
+            Text(verbatim: "\(count)")
+        }
+        .font(Theme.Fonts.capsLabel)
+        .tracking(Theme.Fonts.capsTracking)
+        .foregroundStyle(Theme.fg3)
+        .padding(.horizontal, 8)
+        .padding(.top, 10)
+        .padding(.bottom, 4)
     }
 
     private func rowView(_ row: InboxRow) -> some View {

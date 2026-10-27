@@ -39,7 +39,7 @@ public struct LaneBind: Sendable, Equatable {
 /// arrive on that thread and writes go out on a serial queue.
 final class VsockLane: @unchecked Sendable {
     let index: Int
-    private let connection: VZVirtioSocketConnection  // retained: it owns the fd
+    private let owner: AnyObject?  // retained: it owns the fd (a VZ connection)
     private let fd: Int32
     private let writes: DispatchQueue
     private let lock = NSLock()
@@ -47,7 +47,10 @@ final class VsockLane: @unchecked Sendable {
     private var pending: [[String: Any]] = []
     private var active: ActiveRun?
     private var closed = false
+    /// A request answered by one frame when the lane is idle (`sync` → `synced`, `sweep` → `swept`).
     private var syncWaiter: CheckedContinuation<Void, Error>?
+    private var syncReply = "synced"
+    private var syncGeneration = 0  // a timer ends only the request it was set for
 
     final class ActiveRun: @unchecked Sendable {
         let runId: String
@@ -65,15 +68,25 @@ final class VsockLane: @unchecked Sendable {
         }
     }
 
-    init(index: Int, connection: VZVirtioSocketConnection) {
+    convenience init(index: Int, connection: VZVirtioSocketConnection) {
+        self.init(index: index, fd: connection.fileDescriptor, owner: connection)
+    }
+
+    /// Any stream to an agent: a VZ vsock connection (which `owner` keeps open), or a plain
+    /// socket this lane owns (`owner` nil; the hidden Mac's agent in tests).
+    init(index: Int, fd: Int32, owner: AnyObject?) {
         self.index = index
-        self.connection = connection
-        fd = connection.fileDescriptor
+        self.owner = owner
+        self.fd = fd
         writes = DispatchQueue(label: "agentvm.lane\(index).write")
         let flags = fcntl(fd, F_GETFL)
         if flags >= 0 { _ = fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) }
         var on: Int32 = 1
         _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+    }
+
+    deinit {
+        if owner == nil { Darwin.close(fd) }  // a VZ connection closes its own
     }
 
     // MARK: Handshake (blocking)
@@ -154,8 +167,9 @@ final class VsockLane: @unchecked Sendable {
     }
 
     private func handle(_ frame: [String: Any]) {
-        if frame["type"] as? String == "synced" {
+        if let type = frame["type"] as? String, type == "synced" || type == "swept" {
             lock.lock()
+            guard type == syncReply else { lock.unlock(); return }
             let waiter = syncWaiter
             syncWaiter = nil
             lock.unlock()
@@ -272,7 +286,17 @@ final class VsockLane: @unchecked Sendable {
 
     /// Asks agentd to flush every write (an idle lane only), waiting for its answer.
     func sync(timeout: Double) async throws {
-        let frame = try AgentdProtocol.encode(["type": "sync"])
+        try await idleRequest("sync", reply: "synced", timeout: timeout)
+    }
+
+    /// Asks the hidden Mac's agent to end every process of its guest user (between runs;
+    /// only when no lane runs a command, and only a root agent can).
+    func sweep(timeout: Double) async throws {
+        try await idleRequest("sweep", reply: "swept", timeout: timeout)
+    }
+
+    private func idleRequest(_ type: String, reply: String, timeout: Double) async throws {
+        let frame = try AgentdProtocol.encode(["type": type])
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             lock.lock()
             if closed || syncWaiter != nil {
@@ -281,15 +305,19 @@ final class VsockLane: @unchecked Sendable {
                 return
             }
             syncWaiter = continuation
+            syncReply = reply
+            syncGeneration += 1
+            let generation = syncGeneration
             lock.unlock()
             send(frame)
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self] in
                 guard let self else { return }
                 self.lock.lock()
+                guard self.syncGeneration == generation else { self.lock.unlock(); return }
                 let waiter = self.syncWaiter
                 self.syncWaiter = nil
                 self.lock.unlock()
-                waiter?.resume(throwing: AgentVMError.timedOut(lane: self.index, seconds: timeout, tail: "sync"))
+                waiter?.resume(throwing: AgentVMError.timedOut(lane: self.index, seconds: timeout, tail: type))
             }
         }
     }

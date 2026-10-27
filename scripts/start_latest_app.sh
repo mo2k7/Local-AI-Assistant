@@ -566,11 +566,23 @@ _helper_binary() {
   printf '%s' "${scratch}/release/AIAgentHelper"
 }
 
+# The hidden Mac's guest agent (agent environment, Phase H): never run on this Mac; the app
+# copies it into the hidden Mac's one-time setup. Bundled at Contents/Helpers/agentd-mac.
+_guest_agent_binary() {
+  local scratch="${AI_AGENT_SWIFT_BUILD_DIR}/agentvm"
+  ( cd "${PROJECT_ROOT}" \
+    && swift build --package-path runtime/AgentVM -c release --product agentd-mac \
+         --scratch-path "${scratch}" >>"${BUILD_LOG:-/dev/null}" 2>&1 ) \
+    || _die frontend "the hidden Mac's guest agent didn't build (see ${BUILD_LOG:-the build log})"
+  [[ -x "${scratch}/release/agentd-mac" ]] || _die frontend "the hidden Mac's guest agent binary is missing"
+  printf '%s' "${scratch}/release/agentd-mac"
+}
+
 # ──────────────────────────────────────────────────────────────
 # App bundle: assemble, sign, verify (a real .app via LaunchServices so TCC applies)
 # ──────────────────────────────────────────────────────────────
 _assemble_bundle() {
-  local products binary src_plist app_plist min_macos res nb bn key helper
+  local products binary src_plist app_plist min_macos res nb bn key helper guest_agent
   products="$(_products_dir)"
   binary="${products}/AIAgentApp"
   [[ -x "${binary}" ]] || _die frontend "built binary not found at ${binary}"
@@ -585,6 +597,10 @@ _assemble_bundle() {
      "${APP_BUNDLE}/Contents/Library/LaunchDaemons/com.aiagent.helper.plist"
   plutil -lint "${APP_BUNDLE}/Contents/Library/LaunchDaemons/com.aiagent.helper.plist" >/dev/null \
     || _die frontend "the helper's LaunchDaemon plist is malformed"
+  # The hidden Mac's guest agent (copied into the hidden Mac at setup, never run here).
+  guest_agent="$(_guest_agent_binary)" || exit 1
+  mkdir -p "${APP_BUNDLE}/Contents/Helpers"
+  cp "${guest_agent}" "${APP_BUNDLE}/Contents/Helpers/agentd-mac"
   # SwiftPM resource bundles go in Contents/Resources: the generated Bundle.module has no
   # build-dir fallback, so anywhere else traps the app on first use.
   for res in "${products}"/*.bundle; do
@@ -654,6 +670,10 @@ _sign_and_verify_bundle() {
     codesign --force --identifier com.aiagent.helper --options runtime --sign "${identity}" \
       "${APP_BUNDLE}/Contents/MacOS/AIAgentHelper" >>"${LOG_FILE}" 2>&1 || sign_ok=0
   fi
+  if [[ -e "${APP_BUNDLE}/Contents/Helpers/agentd-mac" ]]; then
+    codesign --force --identifier com.aiagent.agentd-mac --options runtime --sign "${identity}" \
+      "${APP_BUNDLE}/Contents/Helpers/agentd-mac" >>"${LOG_FILE}" 2>&1 || sign_ok=0
+  fi
   if codesign --force --identifier "${SIGN_BUNDLE_ID}" --sign "${identity}" \
       --entitlements "${entitlements}" "${APP_BUNDLE}" >>"${LOG_FILE}" 2>&1 && [[ "${sign_ok}" -eq 1 ]]; then
     echo "[frontend] Signed app bundle with '${identity}' (id=${SIGN_BUNDLE_ID})"
@@ -674,6 +694,12 @@ _sign_and_verify_bundle() {
   fi
   if [[ -z "$(find "${res_bundle}" -name secrets.json -type f 2>/dev/null | head -1)" ]]; then
     echo "[frontend] FATAL: secrets.json is missing from ${res_bundle} — the shell's redactor can't load its patterns." >&2
+    exit 1
+  fi
+  # Chat math (SwiftMath) loads its fonts from its own resource bundle on the first formula.
+  math_bundle="${APP_BUNDLE}/Contents/Resources/SwiftMath_SwiftMath.bundle"
+  if [[ -z "$(find "${math_bundle}" -name latinmodern-math.otf -type f 2>/dev/null | head -1)" ]]; then
+    echo "[frontend] FATAL: ${math_bundle} has no latinmodern-math.otf — chat math would trap on its first formula." >&2
     exit 1
   fi
   if ! codesign --verify --deep --strict "${APP_BUNDLE}" >>"${LOG_FILE}" 2>&1; then

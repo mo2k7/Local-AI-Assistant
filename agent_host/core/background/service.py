@@ -45,6 +45,8 @@ QUIT_STOPPED = "The app quit before it finished."
 BUDGET_USED = " Not retried: its budget is used up."
 NO_APP = " Not retried: the app wasn't connected."
 RETRY_HEAD = "\n\n[Previous attempt failed]\n"
+WATCH_RETRY_S = 0.5        # the run stream broke: watch again after this, doubling
+WATCH_RETRY_MAX_S = 30.0
 
 
 class InboxItemGone(LookupError):
@@ -105,6 +107,9 @@ class BackgroundService:
         self._tracked: dict[str, TrackedRun] = {}
         self._clients: dict[str, object] = {}
         self._denied: set[str] = set()
+        # Runs whose ending catch-up already handled: the stream may still deliver that same
+        # FINISHED event, which then only enriches the result (never a second retry).
+        self._caught_up: set[str] = set()
         self._last_client: object | None = None
         self._watcher: asyncio.Task[None] | None = None
         self._save_lock = asyncio.Lock()
@@ -152,13 +157,63 @@ class BackgroundService:
     # ---- run events -------------------------------------------------------------------
 
     async def _watch(self) -> None:
-        async for event in self._runs.watch_all():
+        """Every run's events, for as long as the backend runs. If the stream ever breaks, watch
+        again (backing off), then catch up on runs that ended meanwhile."""
+        delay, resumed = WATCH_RETRY_S, False
+        while True:
+            events = aiter(self._runs.watch_all())
+            pending = asyncio.ensure_future(anext(events))
             try:
-                await self._on_event(event)
-            except Exception as exc:  # one bad event never stops the Inbox
-                logger.warning("Inbox event failed (%s)", type(exc).__name__)
+                await asyncio.sleep(0)  # the stream is listening: nothing from here is missed
+                if resumed:
+                    try:
+                        await self._catch_up()
+                    except Exception as exc:  # catching up never costs the live stream
+                        logger.warning("Inbox catch-up failed (%s)", type(exc).__name__)
+                while True:
+                    try:
+                        event = await pending
+                    except StopAsyncIteration:
+                        return  # the run engine shut down
+                    delay = WATCH_RETRY_S
+                    await self._handle(event)
+                    pending = asyncio.ensure_future(anext(events))
+            except asyncio.CancelledError:
+                pending.cancel()
+                raise
+            except Exception as exc:
+                logger.warning("Inbox lost the run stream (%s); watching again",
+                               type(exc).__name__)
+            resumed = True
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, WATCH_RETRY_MAX_S)
 
-    async def _on_event(self, event: RunEvent) -> None:
+    async def _handle(self, event: RunEvent, *, caught_up: bool = False) -> None:
+        try:
+            await self._on_event(event, caught_up=caught_up)
+        except Exception as exc:  # one bad event never stops the Inbox
+            logger.warning("Inbox event failed (%s)", type(exc).__name__)
+
+    async def _catch_up(self) -> None:
+        """A background run that ended while the stream was down still gets its result (and
+        its retry), from its snapshot."""
+        for run_id, tracked in list(self._tracked.items()):
+            if not tracked.running:
+                continue
+            try:
+                snapshot = self._runs.get(RunId(run_id))
+            except RunNotFoundError:
+                continue
+            if snapshot.state.is_terminal:
+                outcome = {RunState.DONE: "done", RunState.FAILED: "failed"}.get(
+                    snapshot.state, "stopped")
+                # The receipt id is only in the missed event; Run Again and the error still work.
+                await self._handle(RunEvent(id=snapshot.id, seq=1, kind=RunEventKind.FINISHED,
+                                            payload={"outcome": outcome, "task_id": None,
+                                                     "error": snapshot.error}),
+                                   caught_up=True)
+
+    async def _on_event(self, event: RunEvent, *, caught_up: bool = False) -> None:
         try:
             snapshot: RunSnapshot | None = self._runs.get(event.id)
         except RunNotFoundError:
@@ -166,14 +221,36 @@ class BackgroundService:
         if event.kind is RunEventKind.APPROVAL_RESOLVED and \
                 event.payload.get("decision") in ("denied", "expired"):
             self._denied.add(event.id)
+        tracked = self._tracked.get(event.id)
+        repeat = (event.kind is RunEventKind.FINISHED and not caught_up
+                  and event.id in self._caught_up)
+        earlier = self._inbox.get(f"inbox-result-{event.id}") if repeat else None
         changes = self._inbox.apply(event, snapshot)
+        resumed = False
         if event.kind is RunEventKind.FINISHED:
-            tracked = self._tracked.get(event.id)
             if tracked is not None:
                 self._tracked[event.id] = replace(tracked, running=False)
-            changes += await self._maybe_retry(event, snapshot)
+            if repeat:
+                # The ending catch-up already handled: the real event adds its receipt and
+                # sentence but keeps that retry (and any "Not retried" note); never a second one.
+                self._caught_up.discard(event.id)
+                before = (earlier.result if earlier is not None else None) or {}
+                if before.get("error"):
+                    changes += self._inbox.update_result(event.id, error=str(before["error"]))
+                if before.get("retried_by"):
+                    changes += self._inbox.set_retried_by(event.id, str(before["retried_by"]))
+            else:
+                if caught_up:
+                    self._caught_up.add(event.id)
+                changes += await self._maybe_retry(event, snapshot)
             self._denied.discard(event.id)
-        if changes or event.kind is RunEventKind.FINISHED:
+        else:
+            self._caught_up.discard(event.id)
+            if (tracked is not None and not tracked.running and snapshot is not None
+                    and not snapshot.state.is_terminal):
+                self._tracked[event.id] = replace(tracked, running=True)  # run.resume
+                resumed = True
+        if changes or resumed or event.kind is RunEventKind.FINISHED:
             self._forget_untracked_specs()
             await self._save()
             await self._emit(changes)
@@ -234,17 +311,22 @@ class BackgroundService:
         await self.set_background(run_id, True, client, persist=persist)
         return run_id
 
-    def running_background(self) -> int:
-        count = 0
+    def running_tasks(self) -> list[RunSnapshot]:
+        """The background runs still going, newest first (the Inbox's Running group)."""
+        running: list[RunSnapshot] = []
         for run_id, tracked in self._tracked.items():
             if not tracked.running:
                 continue
             try:
-                if not self._runs.get(RunId(run_id)).state.is_terminal:
-                    count += 1
+                snapshot = self._runs.get(RunId(run_id))
             except RunNotFoundError:
                 continue
-        return count
+            if not snapshot.state.is_terminal:
+                running.append(snapshot)
+        return sorted(running, key=lambda snapshot: snapshot.started_ms, reverse=True)
+
+    def running_background(self) -> int:
+        return len(self.running_tasks())
 
     def approval_window_ms(self, request_id: str) -> int | None:
         """24 h for a background run's cards (owner decision); ``None``: the default.
@@ -330,8 +412,10 @@ class BackgroundService:
         await self._emit(changes)
 
     async def _save(self) -> None:
-        snapshot = InboxSnapshot(items=tuple(self._inbox.items()),
-                                 tracked=tuple(self._tracked.values()))
+        # Only results: open cards and questions die with the process (``start`` closes them),
+        # so their text (a command, a question) is never written to disk.
+        results = tuple(item for item in self._inbox.items() if item.kind is InboxKind.RESULT)
+        snapshot = InboxSnapshot(items=results, tracked=tuple(self._tracked.values()))
         async with self._save_lock:
             try:
                 await asyncio.to_thread(self._store.save, snapshot)

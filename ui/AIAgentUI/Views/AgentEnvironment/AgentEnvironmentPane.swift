@@ -39,17 +39,53 @@ final class AgentEnvironmentModel {
     private(set) var helper: HelperState = .off
     private(set) var report: AgentVMRunner.EnvironmentReport?
     private(set) var message: String?
+    let hiddenMac: HiddenMac
+    let installer: HiddenMacInstaller
     private let helperService: FullAccessHelper
     private let runner: AgentVMRunner
 
-    init(helper: FullAccessHelper = .shared, runner: AgentVMRunner = .shared) {
+    init(helper: FullAccessHelper = .shared, runner: AgentVMRunner = .shared, hiddenMac: HiddenMac = .shared,
+         installer: HiddenMacInstaller = HiddenMacInstaller()) {
         helperService = helper
         self.runner = runner
+        self.hiddenMac = hiddenMac
+        self.installer = installer
     }
 
     func refresh() async {
         helper = Self.state(helperService.status)
         report = await runner.environmentReport()
+        hiddenMac.refresh()
+    }
+
+    // MARK: Hidden Mac
+
+    func installHiddenMac() async {
+        await installer.install()
+        hiddenMac.refresh()
+    }
+
+    func setUpHiddenMac() {
+        HiddenMacSetupWindow.show { [weak self] in self?.hiddenMac.refresh() }
+    }
+
+    func stopHiddenMac() async {
+        await hiddenMac.shutDown()
+    }
+
+    /// The not-installed row's words for each install phase.
+    static func installText(_ phase: HiddenMacInstaller.Phase) -> String {
+        switch phase {
+        case .idle, .done:
+            return "Install downloads macOS (about 15 GB) and takes about 30 minutes. Its disk grows only as needed, "
+                + "up to 80 GB."
+        case .downloading(let fraction):
+            return "Downloading macOS… \(Int((fraction * 100).rounded(.down)))%"
+        case .installing(let fraction):
+            return "Installing macOS… \(Int((fraction * 100).rounded(.down)))%"
+        case .failed(let why):
+            return why
+        }
     }
 
     static func state(_ registration: FullAccessHelper.Registration) -> HelperState {
@@ -108,6 +144,40 @@ struct AgentEnvironmentPane: View {
     @State private var model = AgentEnvironmentModel()
     @State private var confirmRollBack: AgentVMRunner.EnvironmentReport.Snapshot?
 
+    @ViewBuilder private var hiddenMacRow: some View {
+        switch model.hiddenMac.state {
+        case .notInstalled:
+            SettingsFormRow(icon: .screen, label: "Not installed",
+                            sub: AgentEnvironmentModel.installText(model.installer.phase)) {
+                if !model.installer.isWorking {
+                    Button("Install…") { Task { await model.installHiddenMac() } }
+                        .buttonStyle(SettingsRowButtonStyle())
+                }
+            }
+        case .needsSetup:
+            SettingsFormRow(icon: .screen, label: "Needs a one-time setup",
+                            sub: "Sign in to it once and run one command; it takes a few minutes.") {
+                Button("Set Up…") { model.setUpHiddenMac() }
+                    .buttonStyle(SettingsRowButtonStyle())
+            }
+        case .settingUp:
+            SettingsFormRow(icon: .screen, label: "Setting up",
+                            sub: "Finish the steps in the Hidden Mac Setup window.") {
+                Button("Show Window") { model.setUpHiddenMac() }
+                    .buttonStyle(SettingsRowButtonStyle())
+            }
+        case .ready:
+            SettingsFormRow(icon: .screen, label: "Ready",
+                            sub: "Starts when the agent runs a Mac command below Full Access, and stops after "
+                                + "5 minutes with nothing to do.")
+        case .running:
+            SettingsFormRow(icon: .screen, label: "Running", sub: "Stops after 5 minutes with nothing to do.") {
+                Button("Stop") { Task { await model.stopHiddenMac() } }
+                    .buttonStyle(SettingsRowButtonStyle())
+            }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             SettingsGroup(title: "Full Access Helper",
@@ -154,6 +224,13 @@ struct AgentEnvironmentPane: View {
                 } else {
                     SettingsFormRow(label: "Checking…")
                 }
+            }
+
+            SettingsGroup(title: "Hidden Mac",
+                          note: "Mac-only tools (Xcode, macOS command-line tools) for the agent below Full Access, "
+                              + "in a Mac of its own. It sees your folders read-only.",
+                          icon: .screen, tile: .graphite) {
+                hiddenMacRow
             }
 
             if let report = model.report, !report.snapshots.isEmpty {

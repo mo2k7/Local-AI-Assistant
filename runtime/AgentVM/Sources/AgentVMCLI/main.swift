@@ -3,6 +3,7 @@
 //   agentvm build-image <kernel Image> <boot initramfs> <minirootfs> <modloop> <guest dir> <out dir>
 //   agentvm mac-install <restore.ipsw> <folder>   install macOS into a hidden Mac VM (Phase H)
 //   agentvm mac-boot <folder> [seconds]           boot it headless and look for its guest agent
+//   agentvm mac-selftest [folder]                 prove the set-up hidden Mac: user, folders, limits
 //   agentvm <Image> <initramfs> [lanes]   boot and run a short demo
 // The binary must be signed with com.apple.security.virtualization (agentvm.entitlements).
 import AgentVM
@@ -60,6 +61,12 @@ if args.count >= 3, args[1] == "mac-boot" {
             print("FAILED:", error)
             return 1
         }
+    }
+}
+if args.count >= 2, args[1] == "mac-selftest" {
+    runAsync {
+        let folder = args.count > 2 ? MacMachine.Folder(URL(fileURLWithPath: args[2])) : MacMachine.Folder.standard
+        return await MacSelfTest.run(folder: folder)
     }
 }
 if args.count == 8, args[1] == "build-image" {

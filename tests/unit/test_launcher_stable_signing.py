@@ -17,13 +17,23 @@ def _function(name: str) -> str:
     return match.group()
 
 
-def _sign_frontend(tmp_path, *, identity=True, fail_sign=False, revoked=False, fail_verify=False):
-    resolver = _function("_resolve_sign_identity")
-    block = _function("_sign_and_verify_bundle") + "\n_sign_and_verify_bundle\n"
-    bundle = tmp_path / "fixture.app"
+def _app_resources(bundle: Path, *, math_fonts: bool = True) -> None:
+    """The resources the verify step checks: the app's own bundle and SwiftMath's fonts."""
     resources = bundle / "Contents/Resources/AIAgentUI_AIAgentApp.bundle"
     resources.mkdir(parents=True)
     (resources / "secrets.json").write_text("[]")
+    if math_fonts:
+        fonts = bundle / "Contents/Resources/SwiftMath_SwiftMath.bundle/Contents/Resources/mathFonts.bundle"
+        fonts.mkdir(parents=True)
+        (fonts / "latinmodern-math.otf").write_bytes(b"OTTO")
+
+
+def _sign_frontend(tmp_path, *, identity=True, fail_sign=False, revoked=False, fail_verify=False,
+                   math_fonts=True):
+    resolver = _function("_resolve_sign_identity")
+    block = _function("_sign_and_verify_bundle") + "\n_sign_and_verify_bundle\n"
+    bundle = tmp_path / "fixture.app"
+    _app_resources(bundle, math_fonts=math_fonts)
     env = {key: value for key, value in os.environ.items()
            if not key.startswith("AI_AGENT_") and key not in {"BASH_ENV", "ENV"}}
     env.update(APP_BUNDLE=str(bundle), LOG_FILE=str(tmp_path / "sign.log"),
@@ -47,6 +57,13 @@ def test_frontend_refuses_launch_if_stable_signature_is_unavailable(tmp_path, fa
                             revoked=failure == "revoked", fail_verify=failure == "verify")
     assert result.returncode != 0, "Invalid signing must not reach app launch"
     assert "ADHOC_SELECTED" not in result.stdout + result.stderr
+
+
+def test_frontend_refuses_an_app_without_swiftmath_fonts(tmp_path):
+    result = _sign_frontend(tmp_path, math_fonts=False)
+    assert result.returncode == 1
+    assert "SwiftMath_SwiftMath.bundle has no latinmodern-math.otf" in result.stderr
+    assert "chat math would trap on its first formula" in result.stderr
 
 
 def test_frontend_accepts_verified_stable_identity(tmp_path):
@@ -93,9 +110,7 @@ def test_the_helper_is_signed_before_the_app_that_seals_it(tmp_path):
     resolver = _function("_resolve_sign_identity")
     block = _function("_sign_and_verify_bundle") + "\n_sign_and_verify_bundle\n"
     bundle = tmp_path / "fixture.app"
-    resources = bundle / "Contents/Resources/AIAgentUI_AIAgentApp.bundle"
-    resources.mkdir(parents=True)
-    (resources / "secrets.json").write_text("[]")
+    _app_resources(bundle)
     (bundle / "Contents/MacOS").mkdir(parents=True)
     (bundle / "Contents/MacOS/AIAgentHelper").write_text("")
     calls = tmp_path / "calls.log"
@@ -132,3 +147,39 @@ def test_the_bundle_carries_the_helper_and_its_daemon_plist():
     assert plist["BundleProgram"] == "Contents/MacOS/AIAgentHelper"
     assert plist["MachServices"] == {"com.aiagent.helper.xpc": True}
     assert plist["AssociatedBundleIdentifiers"] == ["com.aiagent.AIAgentApp"]
+
+
+def test_the_hidden_macs_guest_agent_is_signed_before_the_app(tmp_path):
+    """Phase H: agentd-mac (nested code the app copies into the hidden Mac's setup) gets the
+    same stable identity, its own identifier and the hardened runtime, before the app."""
+    resolver = _function("_resolve_sign_identity")
+    block = _function("_sign_and_verify_bundle") + "\n_sign_and_verify_bundle\n"
+    bundle = tmp_path / "fixture.app"
+    _app_resources(bundle)
+    (bundle / "Contents/Helpers").mkdir(parents=True)
+    (bundle / "Contents/Helpers/agentd-mac").write_text("")
+    calls = tmp_path / "calls.log"
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("AI_AGENT_") and key not in {"BASH_ENV", "ENV"}}
+    env.update(APP_BUNDLE=str(bundle), LOG_FILE=str(tmp_path / "sign.log"),
+               SIGN_BUNDLE_ID="com.aiagent.AIAgentApp", PRODUCTS_DIR=str(tmp_path), CALLS=str(calls))
+    script = '''set -euo pipefail
+security() { printf '1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "Fixture Dev"\\n'; }
+codesign() { printf '%s\\n' "$*" >> "$CALLS"; return 0; }
+spctl() { return 0; }
+'''
+    result = subprocess.run(["/bin/bash", "-c", script + resolver + "\n" + block],
+                            env=env, text=True, capture_output=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    lines = calls.read_text().splitlines()
+    agent = next(i for i, line in enumerate(lines) if line.endswith("Contents/Helpers/agentd-mac"))
+    app = next(i for i, line in enumerate(lines) if "--identifier com.aiagent.AIAgentApp" in line)
+    assert agent < app
+    assert "--identifier com.aiagent.agentd-mac --options runtime --sign Fixture Dev" in lines[agent]
+
+
+def test_the_bundle_carries_the_hidden_macs_guest_agent():
+    source = (ROOT / "scripts/start_latest_app.sh").read_text()
+    assemble = _function("_assemble_bundle")
+    assert 'Contents/Helpers/agentd-mac' in assemble
+    assert "--package-path runtime/AgentVM -c release --product agentd-mac" in source

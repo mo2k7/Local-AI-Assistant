@@ -659,8 +659,8 @@ later calls. Its log remains readable while its bounded metadata is retained.
 
 ### 3.6 The `mac` bridge: `bridge.redeem` (agent environment, Phase F)
 
-`bridge.redeem {run_id, argv, ticket}` → the JSON text of `{"ok": false, "reason"}` or
-`{"ok": true, "route", "open"}`. The app sends it for each `mac` call that arrives from the
+`bridge.redeem {run_id, argv, ticket, cwd?}` → the JSON text of `{"ok": false, "reason"}` or
+`{"ok": true, "route", "open", "cwd"}` (plus `share_roots` for `hidden_mac`). The app sends it for each `mac` call that arrives from the
 VM (vsock 9100) after checking agentd's stamp (HMAC over `run_id|argv digest|ticket id`
 with the boot secret). The backend redeems the one-time ticket (this run, these exact
 words, unexpired, unused), refuses calls for a run that has ended, decides the route by the
@@ -684,8 +684,31 @@ and audits `shell.bridge` (the words' digest, never the words) before answering.
   root; `sudo` itself never runs) go to the Full Access helper (Phase G). They start in the
   folder the call ran from only when the backend finds it inside a granted folder (the
   answer's `cwd`, shown on any card), else in the owner's home. Without the helper turned on and
-  approved they exit 127 saying how to turn it on; the hidden Mac exits 127 (not set up yet);
-  `screen` points to computer use.
+  approved they exit 127 saying how to turn it on; `screen` points to computer use.
+- `hidden_mac` (below Full Access, Phase H): the app runs the words in the hidden Mac, a
+  macOS VM of its own. Its guest agent `agentd-mac` speaks agentd's protocol (mutual HMAC
+  with the hidden Mac's own secret, vsock 10100 + lane, two lanes) and runs `/bin/sh -c`
+  with every word quoted (stdin up to 128 KB piped in) as the hidden standard user
+  `aiagent`, never root, in its own process group, for at most 120 s; nothing the command
+  started outlives it. It sees only the folders in the answer's `share_roots` that are also
+  the run's (the backend leaves out any granted folder that is, or holds, an always-blocked
+  location, since guest paths are beyond the shell's checks; no list, no folders), under
+  `/Volumes/My Shared Files/<folder>-<hash>`: read-only, or, for a call from a VM edit run,
+  that run's workspace clones, writable, whose changes land with the run's other edits
+  (lander, undo). The machine shows exactly one call's folders at a time: calls overlap only
+  when their folders are the same and read-only or the same run's; any other call waits.
+  Before it shows other folders (or one run's clones to another run), every process an
+  earlier call left behind is ended: `agentd-mac` answers `{"type": "sweep"}` with `swept`
+  once it has killed every process of the guest user (as root, between runs only), and if
+  it can't, the machine boots fresh. A writable clone is unmounted, after a sweep, as soon
+  as its last call ends. The call starts in the mapped folder, else the guest user's home.
+  When the VM command ends, its hidden Mac commands are killed and its waiting calls are
+  refused; no call runs for a VM command that has ended. The machine boots on the
+  first call and stops after 5 idle minutes. Until macOS is installed and its one-time setup
+  is done (Settings › Agent Environment › Hidden Mac), the call exits 127 saying so. Setup
+  shares only a kit (the agent, its LaunchDaemon, the secret, `install.sh`) with the guest;
+  the app marks it ready only once the agent proves it holds the secret, then removes the
+  kit.
 - The helper (`runtime/AIAgentHelper`, a LaunchDaemon registered with `SMAppService.daemon`)
   serves only the app signed by the same team and the app talks only to it (code-signing
   requirements both ways). A command runs only while this app process holds Full Access: a

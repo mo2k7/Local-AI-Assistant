@@ -29,6 +29,13 @@ def run_title(snapshot: RunSnapshot | None) -> str:
     return first if len(first) <= MAX_TITLE_CHARS else first[: MAX_TITLE_CHARS - 1] + "…"
 
 
+def running_entry(snapshot: RunSnapshot) -> dict[str, Any]:
+    """A running background task in ``inbox.list`` (its spend and caps; protocol §2.3)."""
+    return {"run_id": snapshot.id, "title": run_title(snapshot), "state": snapshot.state.value,
+            "started_ms": snapshot.started_ms, "cost_usd": snapshot.cost_usd,
+            "budget": snapshot.spec.budget.to_wire()}
+
+
 class Inbox:
     def __init__(self, *, clock: Clock, max_items: int = MAX_INBOX_ITEMS,
                  keep_results_ms: int = KEEP_RESULTS_MS) -> None:

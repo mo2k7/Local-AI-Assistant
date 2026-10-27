@@ -284,7 +284,8 @@ class ShellPlugin:
         self.bridge = BridgeService(
             tickets=self._tickets, roots=lambda: list(self._roots), access=lambda: self._access,
             is_read_only=self._bridge_read_only,
-            audit=lambda event, data: self._audit(event, data) if self._audit else None)
+            audit=lambda event, data: self._audit(event, data) if self._audit else None,
+            blocked=lambda: self._blocked)
 
     # ------------------------------------------------------------------ plugin protocol
 
