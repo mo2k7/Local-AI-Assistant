@@ -82,23 +82,33 @@ struct ProjectPageView: View {
         }
     }
 
-    /// The project's folder and access mode (granted and enforced where they always were).
+    /// The project's folders (today one; Session 5's multi-folder binding adds rows) and its
+    /// access mode, granted and enforced where they always were.
     private var folder: some View {
-        let path = env.workspaces.workspace(projectID)?.folderPath
+        let folders = [env.workspaces.workspace(projectID)?.folderPath].compactMap { $0 }
         let mode = env.accessMode(projectID)
-        return HStack(spacing: 8) {
-            Label {
-                Text(verbatim: path.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? "No folder: chats here can't change files")
-                    .lineLimit(1).truncationMode(.middle)
-            } icon: {
-                Image(systemName: "folder").foregroundStyle(Theme.fg2)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Folders").font(Theme.Fonts.rowTitle).foregroundStyle(Theme.fg1)
+                Spacer()
+                WorkspaceChip(mode.title, color: AccessModePill.color(mode), symbol: mode.symbol)
+                    .help(env.accessEnforced(projectID) ? "Enforced for every chat and run in this project"
+                                                        : "Not enforced by the backend yet")
             }
-            .font(Theme.Fonts.secondaryBody)
-            .foregroundStyle(Theme.fg2)
-            Spacer(minLength: 8)
-            WorkspaceChip(mode.title, color: AccessModePill.color(mode), symbol: mode.symbol)
-                .help(env.accessEnforced(projectID) ? "Enforced for every chat and run in this project"
-                                                    : "Not enforced by the backend yet")
+            if folders.isEmpty {
+                Text("No folder: chats here can't change files.")
+                    .font(Theme.Fonts.secondaryBody).foregroundStyle(Theme.fg2)
+            }
+            ForEach(folders, id: \.self) { path in
+                Label {
+                    Text(verbatim: (path as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle)
+                } icon: {
+                    Image(systemName: "folder").foregroundStyle(Theme.fg2)
+                }
+                .font(Theme.Fonts.secondaryBody)
+                .foregroundStyle(Theme.fg1)
+                .padding(.vertical, 2)
+            }
         }
         .padding(10)
         .modifier(WorkspaceCardSurface())

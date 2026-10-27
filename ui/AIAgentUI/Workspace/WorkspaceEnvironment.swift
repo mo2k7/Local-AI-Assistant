@@ -96,6 +96,7 @@ final class WorkspaceEnvironment {
     @ObservationIgnored var undoDelay: Duration = .seconds(8)
     @ObservationIgnored private var pendingUndo: PendingUndo?
     @ObservationIgnored private var pendingTask: Task<Void, Never>?
+    @ObservationIgnored let pendingDeletes: PendingDeletePersisting?
 
     private(set) var spendStatus: SpendStatus?
     private(set) var bestOfGroups: [BestOfGroup] = []
@@ -109,7 +110,8 @@ final class WorkspaceEnvironment {
          skillsInbox: SkillsInboxTransport? = nil, inboxFeed: InboxModel? = nil,
          skillsLibrary: SkillsLibraryModel? = nil,
          access: AccessModesModel? = nil,
-         projects: ProjectsModel? = nil) {
+         projects: ProjectsModel? = nil,
+         pendingDeletes: PendingDeletePersisting? = nil) {
         self.store = store
         self.client = client
         self.workspaces = workspaces
@@ -120,6 +122,7 @@ final class WorkspaceEnvironment {
         self.skillsLibrary = skillsLibrary
         self.access = access
         self.projects = projects
+        self.pendingDeletes = pendingDeletes
         self.index = BoardIndex(store: store)
         // The store resumes, rewinds and subscribes through the same client (Session 1).
         if store.client == nil { store.client = client }
@@ -187,6 +190,22 @@ final class WorkspaceEnvironment {
         guard let projects else { return }
         await projects.load()
         await projects.migrate(workspaces: workspaces.workspaces)
+        // Deletes the owner made before a quit or crash (mid-Undo) are finished now.
+        for id in pendingDeletes?.load() ?? [] where pendingUndo == nil || !hiddenChats.contains(id) {
+            if await projects.deleteChat(id) { forgetPendingDelete(id) }
+        }
+    }
+
+    private func rememberPendingDelete(_ id: String) {
+        guard let pendingDeletes else { return }
+        var ids = pendingDeletes.load()
+        if !ids.contains(id) { ids.append(id) }
+        pendingDeletes.save(ids)
+    }
+
+    private func forgetPendingDelete(_ id: String) {
+        guard let pendingDeletes else { return }
+        pendingDeletes.save(pendingDeletes.load().filter { $0 != id })
     }
 
     /// The sidebar: projects with their chats, and Recents (normal chats).
@@ -247,11 +266,20 @@ final class WorkspaceEnvironment {
     func deleteChat(_ sessionID: String, title: String) {
         guard let projects else { return }
         hiddenChats.insert(sessionID)
+        rememberPendingDelete(sessionID)
         if case .chat(sessionID) = navigation.destination { navigation.destination = .board(Workspace.generalID) }
         offerUndo("Deleted \u{201C}\(title)\u{201D}.",
-                  restore: { [weak self] in self?.hiddenChats.remove(sessionID) },
+                  restore: { [weak self] in
+                      self?.hiddenChats.remove(sessionID)
+                      self?.forgetPendingDelete(sessionID)
+                  },
                   commit: { [weak self] in
-                      if await projects.deleteChat(sessionID) { self?.hiddenChats.remove(sessionID) }
+                      let deleted = await projects.deleteChat(sessionID)
+                      guard let self else { return }
+                      self.forgetPendingDelete(sessionID)
+                      self.hiddenChats.remove(sessionID)
+                      // It never silently vanishes: a failed delete brings the chat back.
+                      if !deleted { self.toast = "Couldn\u{2019}t delete \u{201C}\(title)\u{201D}. It\u{2019}s back in the list." }
                   })
     }
 
@@ -278,6 +306,15 @@ final class WorkspaceEnvironment {
     /// Tests and quit: finish whatever the Undo window is waiting on.
     func settlePendingUndo() async {
         await pendingTask?.value
+    }
+
+    /// The window closes: whatever waits behind Undo goes through now.
+    func flushPendingUndo() async {
+        guard let pending = pendingUndo else { return }
+        pendingTask?.cancel()
+        pendingUndo = nil
+        undo = nil
+        await pending.commit?()
     }
 
     private func offerUndo(_ message: String, restore: (@MainActor () -> Void)? = nil,

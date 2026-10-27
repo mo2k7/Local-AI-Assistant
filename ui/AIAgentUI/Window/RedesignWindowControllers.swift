@@ -141,6 +141,11 @@ final class AgentWindowController: NSObject, NSWindowDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         !DesktopTaskPresentation.hasPendingApproval
     }
+
+    /// Projects (Session 4): a chat delete waiting behind Undo goes through when the window closes.
+    func windowWillClose(_ notification: Notification) {
+        Task { await workspace.flushPendingUndo() }
+    }
 }
 
 /// Projects (Session 4): a chat opened from the sidebar, in the same task surface the window

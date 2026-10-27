@@ -61,7 +61,8 @@ extension WorkspaceEnvironment {
                 guard await auth.authorize(reason: WorkspaceStore.authReason) else { throw WorkspaceAccessDeclined() }
             }),
             // Projects (Session 4): projects, chats in them, instructions (docs/projects-protocol.md).
-            projects: ProjectsModel(client: appState.ipcClientForSkillsInbox))
+            projects: ProjectsModel(client: appState.ipcClientForSkillsInbox),
+            pendingDeletes: UserDefaultsPendingDeletes())
         MissionEvents.sink = { [weak env] note in env?.receiveMission(note) }
         WorkspaceAccessEvents.sink = { [weak env] payload in env?.receiveAccess(payload) }
         ProjectEvents.sink = { [weak env] in Task { await env?.projects?.load() } }

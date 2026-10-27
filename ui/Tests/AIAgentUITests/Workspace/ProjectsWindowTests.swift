@@ -115,3 +115,95 @@ struct ProjectsWindowTests {
     }
 }
 #endif
+
+// Integrator rulings: a delete the owner made always sticks (closing the window or quitting
+// mid-Undo), and a failed delete brings the chat back with a plain-words error.
+@MainActor
+final class MemoryPendingDeletes: PendingDeletePersisting {
+    var saved: [String] = []
+    func load() -> [String] { saved }
+    func save(_ ids: [String]) { saved = ids }
+}
+
+@Suite("Chat deletes always stick")
+@MainActor
+struct ChatDeleteTests {
+    private func env(_ client: FakeProjectsClient, pending: MemoryPendingDeletes, delay: Duration = .seconds(60)) -> WorkspaceEnvironment {
+        let workspaces = WorkspaceStore(persistence: InMemoryWorkspacePersistence(), auth: DeleteAllowAuth())
+        let env = WorkspaceEnvironment(store: RunStore(), client: PreviewRunsClient(), workspaces: workspaces,
+                                       grantFolder: { _ in }, projects: ProjectsModel(client: client), pendingDeletes: pending)
+        env.legacySessions = [SessionListItem(sessionId: "s2", title: "Groceries", memoryMode: .on, updatedAt: 9, status: "active")]
+        env.undoDelay = delay
+        return env
+    }
+
+    @Test func closingTheWindowSendsAPendingDeleteAtOnce() async {
+        let client = FakeProjectsClient()
+        let window = env(client, pending: MemoryPendingDeletes())
+        await window.connect()
+        window.deleteChat("s2", title: "Groceries")
+        #expect(!client.calls.contains("session.delete s2"))
+        await window.flushPendingUndo()
+        #expect(client.calls.contains("session.delete s2"))
+        #expect(window.undo == nil)
+    }
+
+    @Test func aDeleteMadeBeforeAQuitIsSentOnTheNextLaunch() async {
+        let client = FakeProjectsClient()
+        let pending = MemoryPendingDeletes()
+        let before = env(client, pending: pending)
+        await before.connect()
+        before.deleteChat("s2", title: "Groceries")
+        #expect(pending.saved == ["s2"])            // saved the moment it was made
+        // The app quits before the Undo window passes; the next launch finishes it.
+        let after = env(client, pending: pending)
+        await after.connect()
+        #expect(client.calls.contains("session.delete s2"))
+        #expect(pending.saved.isEmpty)
+    }
+
+    @Test func undoForgetsTheSavedDelete() async {
+        let client = FakeProjectsClient()
+        let pending = MemoryPendingDeletes()
+        let window = env(client, pending: pending)
+        await window.connect()
+        window.deleteChat("s2", title: "Groceries")
+        window.undoLast()
+        #expect(pending.saved.isEmpty)
+        await env(client, pending: pending).connect()
+        #expect(!client.calls.contains("session.delete s2"))
+    }
+
+    @Test func aFailedDeleteBringsTheChatBackAndSaysSo() async {
+        let client = FakeProjectsClient()
+        let window = env(client, pending: MemoryPendingDeletes(), delay: .zero)
+        await window.connect()
+        client.failNext = true
+        window.deleteChat("s2", title: "Groceries")
+        await window.settlePendingUndo()
+        #expect(window.sidebarSections.recents.map(\.id) == ["s2"])
+        #expect(window.toast == "Couldn\u{2019}t delete \u{201C}Groceries\u{201D}. It\u{2019}s back in the list.")
+    }
+
+    @Test func everyWorkspaceAndChatIsStillThereAfterTheMigration() async {
+        let client = FakeProjectsClient()
+        let workspaces = WorkspaceStore(persistence: InMemoryWorkspacePersistence(), auth: DeleteAllowAuth())
+        ["/Users/me/ledger-app", "/Users/me/Thesis", "/Users/me/Recipes", "/Users/me/Taxes 2026"].forEach { _ = workspaces.addFolder($0) }
+        let window = WorkspaceEnvironment(store: RunStore(), client: PreviewRunsClient(), workspaces: workspaces,
+                                          grantFolder: { _ in }, projects: ProjectsModel(client: client))
+        let chats = (1...30).map { SessionListItem(sessionId: "s\($0)", title: "Chat \($0)", memoryMode: .on, updatedAt: Double($0), status: "active") }
+        window.legacySessions = chats
+        let workspacesBefore = workspaces.workspaces.count
+        await window.connect()
+        #expect(workspaces.workspaces.count == workspacesBefore)                       // nothing removed
+        #expect(window.projects?.live.count == workspacesBefore - 1)                     // every one but General
+        #expect(Set(window.projects?.live.map(\.projectID) ?? []) == Set(workspaces.workspaces.map(\.id)).subtracting(["general"]))
+        let sections = window.sidebarSections
+        #expect(sections.recentsTotal + sections.projects.reduce(0) { $0 + $1.totalChats } == chats.count)
+    }
+}
+
+@MainActor
+private final class DeleteAllowAuth: OwnerAuthorizing {
+    func authorize(reason: String) async -> Bool { true }
+}

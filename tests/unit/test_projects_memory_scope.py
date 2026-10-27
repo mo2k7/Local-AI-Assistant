@@ -234,3 +234,35 @@ def test_an_older_store_migrates_with_every_session_kept(tmp_path, monkeypatch) 
     assert "prefers quarterly report deadline summaries" in _recalled(reopened, ids[1])
     moved = reopened.set_session_project(ids[2], project_id="ledger-app")
     assert moved.project_id == "ledger-app" and reopened.get_session(ids[2]).project_id == "ledger-app"
+
+
+def test_a_realistic_older_store_keeps_every_count(tmp_path, monkeypatch) -> None:
+    """Several workspaces' worth of chats, each with messages and memories, from before Projects:
+    every count (chats, messages, memories) is the same after the migration."""
+    monkeypatch.setenv("AI_AGENT_MEMORY_MASTER_KEY_B64", base64.b64encode(b"c" * 32).decode("ascii"))
+    root = tmp_path / "memory"
+    old = MemoryManager(root)
+    old.set_embedding_service(_Embeddings())
+    for workspace in ("ledger", "thesis", "recipes", "taxes"):
+        for chat in range(6):
+            session = old.create_session(title=f"{workspace} chat {chat}")
+            for turn in range(4):
+                old.store.append_message(session.session_id, role="user" if turn % 2 == 0 else "assistant",
+                                         content=f"{workspace} {chat} turn {turn}", message_key=f"k{turn}")
+            _remember(old, session.session_id, MemoryKind.TASK_STATE, f"{workspace}-{chat}",
+                      f"{workspace} quarterly report deadline {chat}")
+
+    def counts(manager: MemoryManager) -> tuple[int, int, int]:
+        sessions = manager.list_sessions(limit=0)
+        messages = sum(len(manager.store.list_messages(s.session_id)) for s in sessions)
+        memories = sum(len(manager.store.list_session_memories(s.session_id)) for s in sessions)
+        return len(sessions), messages, memories
+
+    before = counts(old)
+    with sqlite3.connect(old.store.db_path) as conn:
+        conn.execute("ALTER TABLE sessions DROP COLUMN project_id")
+    after_manager = MemoryManager(root)
+    after_manager.set_embedding_service(_Embeddings())
+    assert before == (24, 96, 24)
+    assert counts(after_manager) == before
+    assert all(s.project_id is None for s in after_manager.list_sessions(limit=0))

@@ -82,3 +82,22 @@ struct PendingUndo {
     var undoWork: (@MainActor () async -> Void)?
     var commit: (@MainActor () async -> Void)?
 }
+
+/// Chat deletes the owner made that haven't been sent yet (they wait behind Undo). Saved the
+/// moment they're made, so a quit or crash mid-Undo still deletes them on the next launch.
+@MainActor
+protocol PendingDeletePersisting: AnyObject {
+    func load() -> [String]
+    func save(_ ids: [String])
+}
+
+@MainActor
+final class UserDefaultsPendingDeletes: PendingDeletePersisting {
+    static let key = "workspace.pendingChatDeletes"
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    func load() -> [String] { defaults.stringArray(forKey: Self.key) ?? [] }
+    func save(_ ids: [String]) { defaults.set(ids, forKey: Self.key) }
+}
