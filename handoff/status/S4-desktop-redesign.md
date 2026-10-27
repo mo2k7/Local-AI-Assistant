@@ -24,12 +24,27 @@ no shortcuts that weaken the picked designs.
 - Inspector: task-aware panels (Session 3 layouts, Pin / Unpin / Undo), timeline with You nodes, Rewind on
   checkpoints, questions with equal answer buttons, streaming answer; More → Compare With…, Export Report
   (Markdown / PDF); Focus mode ⌘⇧F.
-- Inbox (list + detail; approval card 1b via `tool.confirm`), Mission Control (totals, every agent, Best-of-N
+- Approvals answer on their own path everywhere (Inbox detail and the run's inspector): approval-port cards
+  on `ApprovalCardHost` (owner auth), `request_permission` notes with equal Deny / Allow (`confirmRunApproval`),
+  anything else (a computer-use task) on its own panel.
+- Runs started elsewhere (routines, background, another window) appear: `run.list` sync every 5 s, each live
+  run subscribed once; the `run.*` probe follows the backend connection (⌥Space works without the window).
+- Inbox (list + detail), Mission Control (totals, every agent, Best-of-N
   groups with Compare / Keep / Cancel), Skills library (enable per workspace; unreviewed skills can't be
   enabled), History (+ Earlier Chats → Continue), New Run sheet (skills, per-mode skill set, budget, mode,
   Best of N, background, Deep Think), quick capture panel, ⌘K Agents and Skills groups.
-- Performance gate: 8 runs × 20 tok/s, open run streaming, 120 Hz: main-thread CPU best-of-3 p95 ≈ 3 ms,
-  worst ≈ 6–7 ms (budget 8.33 ms); one run's update re-renders only its card (mutation-verified).
+- Performance gate (`AI_AGENT_PERF_GATE=1 swift test --package-path ui --filter BoardPerformanceTests`, run
+  alone): 8 runs × 20 tok/s, open run streaming, 120 Hz: main-thread CPU best-of-3 p95 ≈ 3.2 ms, worst ≈ 6.5–7 ms
+  (budget 8.33 ms); one run's update re-renders only its card (always on; mutation-verified).
+
+## Verification (offline; the app was not launched)
+
+`swift build --package-path ui` ✓ · `scripts/start_latest_app.sh frontend --assemble-only` ✓ (signed, verified) ·
+ruff ✓ · mypy ✓ (276 files) · workspace/runs/mission/QA suites 349/349 ✓ · full `swift test`: the only failures
+are 13 pre-existing environment tests (AX window without Accessibility permission, `auth.hello` timeouts, a
+15 s probe) that fail identically on pristine `main` (baseline run in a separate worktree).
+Final review: self-review (the owner asked for no subagents) — it found and fixed approval routing by kind,
+the availability probe tied to the window, and approvals hidden from the inspector.
 
 ## Waiting on other sessions (bind when on `main`)
 
