@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, cast
 from .keychain import KeychainError, get_or_create_master_key
 from .retriever import Candidate, rank_candidates
 from .store import MemoryStore, MemoryStoreError
+from agent_host.contracts.types.projects import GENERAL_SCOPE, MemoryScope
 if TYPE_CHECKING:
     from .embeddings import EmbeddingService
 from .types import MemoryCandidate, MemoryContextBundle, MemoryHit, MemoryKind, MemoryMode, SessionRecord
@@ -105,9 +106,22 @@ class MemoryManager:
     # ------------------------------------------------------------------
     # session lifecycle
     # ------------------------------------------------------------------
-    def create_session(self, *, title: str | None = None, memory_mode: MemoryMode = MemoryMode.ON) -> SessionRecord:
+    def create_session(self, *, title: str | None = None, memory_mode: MemoryMode = MemoryMode.ON,
+                       project_id: str | None = None) -> SessionRecord:
         session_title = title.strip() if title and title.strip() else self._default_session_title()
-        return self.store.create_session(title=session_title, memory_mode=memory_mode)
+        return self.store.create_session(title=session_title, memory_mode=memory_mode, project_id=project_id)
+
+    def set_session_project(self, session_id: str, *, project_id: str | None) -> SessionRecord:
+        """Move a chat into a project, or out to the normal chats (None). Its memory goes with it."""
+        try:
+            return self.store.set_session_project(session_id, project_id)
+        except MemoryStoreError as exc:
+            raise ValueError(str(exc)) from exc
+
+    def scope_of_session(self, session_id: str) -> MemoryScope:
+        """The memory scope a chat reads and writes (general for unknown or normal chats)."""
+        session = self.get_session(session_id)
+        return MemoryScope(session.project_id) if session is not None and session.project_id else GENERAL_SCOPE
 
     def get_session(self, session_id: str) -> SessionRecord | None:
         return self.store.get_session(session_id)
@@ -746,8 +760,12 @@ class MemoryManager:
 
     def _retrieve_semantic_hits(self, *, session_id: str, query: str) -> list[MemoryHit]:
         self._backfill_conversation_memories()
+        # Projects (Session 4): only the caller's scope is ever a candidate, filtered before
+        # ranking: a project reads itself plus the owner's general preferences / profile facts,
+        # a normal chat reads general only, nothing reads another project.
+        scope = self.scope_of_session(session_id)
         rows = self.store.semantic_index_candidates(
-            limit=600, query_tokens=tuple(sorted(self._query_tokens(query))),
+            limit=600, query_tokens=tuple(sorted(self._query_tokens(query))), scope=scope,
         )
         if not rows:
             return []
@@ -756,6 +774,7 @@ class MemoryManager:
         records_by_id = {record.memory_id: record for record in self.store.load_records_by_ids(memory_ids)}
         candidates: list[Candidate] = []
         source_modes: dict[str, MemoryMode | None] = {}
+        source_scopes: dict[str, MemoryScope | None] = {}
 
         for row in rows:
             memory_id = row["memory_id"]
@@ -763,6 +782,18 @@ class MemoryManager:
             if record is None:
                 continue
             if record.session_id != session_id:
+                # The SQL prefilter trusts the raw column; the signed session row decides.
+                if record.session_id not in source_scopes:
+                    try:
+                        source = self.store.get_session(record.session_id)
+                    except MemoryStoreError:
+                        source = None
+                    source_scopes[record.session_id] = (
+                        None if source is None
+                        else MemoryScope(source.project_id) if source.project_id else GENERAL_SCOPE
+                    )
+                if not self._scope_may_read(scope, source_scopes[record.session_id], record.kind):
+                    continue
                 if record.session_id not in source_modes:
                     source_session = self.store.get_session(record.session_id)
                     source_modes[record.session_id] = (
@@ -813,6 +844,15 @@ class MemoryManager:
                 continue
             filtered.append(hit)
         return filtered
+
+    @staticmethod
+    def _scope_may_read(reader: MemoryScope, source: MemoryScope | None, kind: MemoryKind) -> bool:
+        if source is None or source not in reader.readable():
+            return False
+        if source == reader:
+            return True
+        # A project reads general memory only for the owner's own preferences and profile facts.
+        return kind in (MemoryKind.PREFERENCE, MemoryKind.PROFILE_FACT)
 
     def _backfill_conversation_memories(self) -> None:
         """Advance a bounded, durable recovery queue over all eligible history."""
