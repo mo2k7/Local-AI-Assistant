@@ -839,7 +839,8 @@ class MemoryManager:
             if record is None:
                 continue
             if record.session_id != session_id:
-                # The SQL prefilter trusts the raw column; the signed session row decides.
+                # One signed read per source chat: the SQL prefilter trusts the raw column, the
+                # signed session row decides both its scope and its memory mode.
                 if record.session_id not in source_scopes:
                     try:
                         source = self.store.get_session(record.session_id)
@@ -849,13 +850,9 @@ class MemoryManager:
                         None if source is None
                         else MemoryScope(source.project_id) if source.project_id else GENERAL_SCOPE
                     )
+                    source_modes[record.session_id] = source.memory_mode if source is not None else None
                 if not self.scope_may_read(scope, source_scopes[record.session_id], record.kind):
                     continue
-                if record.session_id not in source_modes:
-                    source_session = self.store.get_session(record.session_id)
-                    source_modes[record.session_id] = (
-                        source_session.memory_mode if source_session is not None else None
-                    )
                 if source_modes[record.session_id] != MemoryMode.ON:
                     continue
             if "secret_like" in assess_text_for_policy_flags(record.content).flags:

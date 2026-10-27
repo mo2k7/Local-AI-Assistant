@@ -1811,3 +1811,12 @@ extension IPCClient {
         try await sendRPC(method: method, params: params)
     }
 }
+
+// MARK: - Projects (Session 4, docs/projects-protocol.md)
+
+extension IPCClient {
+    /// `project.*` and the session project requests for `ProjectsClient`; the reply's `result.content`.
+    func sendProjectsRPC(method: String, params: [String: AnyCodable]) async throws -> String {
+        try await sendRPC(method: method, params: params)
+    }
+}
