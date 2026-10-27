@@ -3,7 +3,8 @@
 //  AIAgentUI
 //
 //  Session 4. ⌘N or Options…: start a run with its skills, budget caps, mode, Best-of-N,
-//  background and Deep Think. Cancel and Start Run are equal; Esc cancels, ⌘⏎ starts.
+//  background and Deep Think. Cancel and Start Run are equal; Esc cancels. No Return
+//  shortcut on a button (shared rule: Return never presses a button).
 //
 
 import SwiftUI
@@ -73,7 +74,6 @@ struct NewRunSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button("Start Run") { onStart(draft) }
                     .buttonStyle(WorkspaceButtonStyle(kind: .accent, small: false))
-                    .keyboardShortcut(.return, modifiers: .command)
                     .disabled(problem != nil)
             }
             .padding(.top, 16)
