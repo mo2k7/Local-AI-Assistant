@@ -118,9 +118,12 @@ class LayoutService:
         return layout
 
     async def settle(self) -> None:
-        """Wait for background hints and memory writes (tests and shutdown)."""
-        while self._background:
-            await asyncio.gather(*tuple(self._background), return_exceptions=True)
+        """Wait for background hints and memory writes (tests and shutdown).
+
+        Only unfinished work is awaited: gather of all-done tasks never suspends, so waiting
+        on a finished task whose ``discard`` callback hadn't run yet looped forever."""
+        while pending := [task for task in self._background if not task.done()]:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     # -- internals --------------------------------------------------------------------------
 
