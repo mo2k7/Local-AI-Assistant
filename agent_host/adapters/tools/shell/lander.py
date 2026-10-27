@@ -27,9 +27,11 @@ Every landed change gets an undo token (`LandingUndo`); a build output folder
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import os
 import stat
 import threading
+import unicodedata
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -38,7 +40,7 @@ from pathlib import Path
 from typing import Literal
 
 from agent_host.adapters.tools.files.protected import (
-    PROTECTED_REASON, live_git_hook, protected_destination,
+    PROTECTED_REASON, fold, live_git_hook, protected_destination,
 )
 from agent_host.adapters.tools.shell.classifier import HEAD_NAME_REASON, head_write_denied
 
@@ -106,6 +108,11 @@ class LandingReport:
                 f"(see below); {len(self.conflicts)} conflict{'' if len(self.conflicts) == 1 else 's'}")
 
 
+def _is_root_trash(name: str) -> bool:
+    """APFS compares names case-insensitively and normalization-insensitively."""
+    return fold(unicodedata.normalize("NFC", name)) == ROOT_TRASH_NAME
+
+
 def fingerprint_of(status: os.stat_result) -> Fingerprint:
     return (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_mode)
 
@@ -118,8 +125,7 @@ def snapshot(root: Path, *, max_entries: int = SNAPSHOT_MAX_ENTRIES) -> dict[str
     try:
         for current, directories, files, directory in os.fwalk(".", dir_fd=top):
             if current == ".":
-                with contextlib.suppress(ValueError):
-                    directories.remove(ROOT_TRASH_NAME)
+                directories[:] = [d for d in directories if not _is_root_trash(d)]
             for name in files:
                 if len(out) >= max_entries:
                     raise ValueError(f"the folder has more than {max_entries} items")
@@ -317,7 +323,7 @@ class Lander:
                     refused.append(Refused(change.relative, f"not a path inside the folder ({exc})",
                                            False))
                     continue
-                if parts[0] == ROOT_TRASH_NAME:
+                if _is_root_trash(parts[0]):
                     refused.append(Refused(change.relative, "the agent's Trash can't be changed", False))
                     continue
                 real_path = Path(real, *parts)
@@ -424,12 +430,16 @@ class Lander:
             return Conflict(change.relative)
         if (fingerprint_of(current) if current is not None else None) != expected:
             return Conflict(change.relative)
-        src = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=source_parent)
+        # Non-blocking: the guest could swap the file for a FIFO after the lstat above, and
+        # a blocking open would hang the landing. Decide from fstat on the open fd only.
+        src = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+                      dir_fd=source_parent)
         temp = f".{name}.ai-agent-{uuid.uuid4().hex[:8]}"
         try:
             src_status = os.fstat(src)
             if not stat.S_ISREG(src_status.st_mode):
                 return Refused(change.relative, "only files and folders land", False)
+            fcntl.fcntl(src, fcntl.F_SETFL, fcntl.fcntl(src, fcntl.F_GETFL) & ~os.O_NONBLOCK)
             new_mode = stat.S_IMODE(src_status.st_mode) & 0o666 & ~0o002
             stripped = bool(src_status.st_mode & 0o111)
             if current is not None:

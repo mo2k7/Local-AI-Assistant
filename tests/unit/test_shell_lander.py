@@ -287,3 +287,17 @@ def test_empty_folder_delete_lands_and_occupied_one_conflicts(world) -> None:
     assert [item.relative for item in report.landed] == ["empty"]
     assert [c.relative for c in report.conflicts] == ["busy"]
     assert not (world["real"] / "empty").exists() and (world["real"] / "busy" / "owner.txt").exists()
+
+
+@pytest.mark.parametrize("name", [".AI-Agent-Trash", ".ai-agent-TRASH"])
+def test_trash_folder_check_ignores_case(world, name) -> None:
+    (world["clone"] / name).mkdir()
+    (world["clone"] / name / "x").write_text("x\n")
+    report = _land(world, [Change(0, f"{name}/x", "upsert")])
+    assert report.landed == () and report.refused
+
+
+def test_a_fifo_in_the_clone_never_blocks_the_landing(world) -> None:
+    os.mkfifo(world["clone"] / "pipe")
+    report = _land(world, [Change(0, "pipe", "upsert")])  # must return, not hang
+    assert report.landed == () and report.refused[0].reason == "only files and folders land"
