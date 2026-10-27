@@ -1,0 +1,922 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Power Features Picker</title>
+<meta name="description" content="Pick the multi-agent, steering, rich chat, skills, background and adaptive-workspace features for the AI Agent desktop app; get session prompts with your picks.">
+<style>
+:root{
+  --fg-1:rgba(0,0,0,.85);--fg-2:rgba(0,0,0,.6);--fg-3:rgba(0,0,0,.32);
+  --card:rgba(255,255,255,.78);--input:#fff;--page:#F5F5F7;--stroke:rgba(60,60,67,.14);--stroke-2:rgba(60,60,67,.22);
+  --blue:#007AFF;--green:#34C759;--orange:#FF9500;--red:#FF3B30;--purple:#AF52DE;--idle:#8E8E93;
+  --shadow:0 2px 8px rgba(0,0,0,.07);--shadow-up:0 10px 26px rgba(0,0,0,.12);
+  --neutral:color-mix(in srgb,var(--fg-1) 7%,transparent);
+  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",system-ui,sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --fg-1:rgba(255,255,255,.92);--fg-2:rgba(235,235,245,.66);--fg-3:rgba(235,235,245,.32);
+  --card:rgba(58,58,62,.62);--input:#2C2C2F;--page:#1C1C1E;--stroke:rgba(255,255,255,.1);--stroke-2:rgba(255,255,255,.16);
+  --blue:#0A84FF;--green:#30D158;--orange:#FF9F0A;--red:#FF453A;--purple:#BF5AF2;--idle:#98989D;
+  --shadow:0 3px 10px rgba(0,0,0,.3);--shadow-up:0 12px 28px rgba(0,0,0,.5);
+}}
+:root[data-theme="dark"]{
+  --fg-1:rgba(255,255,255,.92);--fg-2:rgba(235,235,245,.66);--fg-3:rgba(235,235,245,.32);
+  --card:rgba(58,58,62,.62);--input:#2C2C2F;--page:#1C1C1E;--stroke:rgba(255,255,255,.1);--stroke-2:rgba(255,255,255,.16);
+  --blue:#0A84FF;--green:#30D158;--orange:#FF9F0A;--red:#FF453A;--purple:#BF5AF2;--idle:#98989D;
+  --shadow:0 3px 10px rgba(0,0,0,.3);--shadow-up:0 12px 28px rgba(0,0,0,.5);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--page);color:var(--fg-1);font:500 14px/1.5 var(--sans);-webkit-font-smoothing:antialiased}
+a{color:var(--blue);text-decoration:none}
+code{font:500 12px var(--mono);background:var(--neutral);padding:1px 5px;border-radius:5px}
+.wrap{max-width:1040px;margin:0 auto;padding:28px 20px 140px}
+header h1{font:700 28px/1.15 var(--sans);letter-spacing:-.4px;margin:6px 0 8px}
+header p{color:var(--fg-2);margin:0;max-width:720px}
+.caps{font:700 10.5px/1 var(--sans);letter-spacing:.5px;text-transform:uppercase}
+.tag{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px;border-radius:11px;font:600 11px/1 var(--sans);background:var(--neutral);color:var(--fg-2);white-space:nowrap}
+.tag.blue{background:color-mix(in srgb,var(--blue) 14%,transparent);color:color-mix(in srgb,var(--blue) 72%,var(--fg-1))}
+.tag.purple{background:color-mix(in srgb,var(--purple) 14%,transparent);color:color-mix(in srgb,var(--purple) 72%,var(--fg-1))}
+.btn{appearance:none;border:0;height:30px;padding:0 14px;border-radius:8px;font:600 12.5px/1 var(--sans);background:var(--neutral);color:var(--fg-1);cursor:pointer;display:inline-flex;align-items:center;gap:6px;transition:transform .12s ease,background .2s ease;white-space:nowrap}
+.btn:hover{background:color-mix(in srgb,var(--fg-1) 11%,transparent)}
+.btn:active{transform:scale(.97)}
+.btn.primary{background:var(--blue);color:#fff}
+.btn.primary:hover{background:color-mix(in srgb,var(--blue) 88%,#000)}
+.bar{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--page) 82%,transparent);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border-bottom:.5px solid var(--stroke);margin:16px -20px 18px;padding:10px 20px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.bar .count{font:600 13px/1 var(--sans)}
+.bar .sp{flex:1}
+.feature{background:var(--card);border:.5px solid var(--stroke);border-radius:14px;padding:18px;margin:14px 0;box-shadow:var(--shadow);transition:opacity .25s ease}
+/* Entrance motion is opt-in, so a card can never be left invisible. */
+.feature.enter{animation:rise .45s cubic-bezier(.2,.8,.2,1) both}
+@keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.feature.skipped{opacity:.55}
+.fhead{display:flex;align-items:flex-start;gap:12px}
+.num{width:30px;height:30px;border-radius:15px;display:grid;place-items:center;font:700 13px/1 var(--sans);flex:none;background:color-mix(in srgb,var(--blue) 14%,transparent);color:color-mix(in srgb,var(--blue) 75%,var(--fg-1))}
+.fhead h2{font:700 17px/1.25 var(--sans);margin:2px 0 3px}
+.fhead p{margin:0;color:var(--fg-2);font-size:13.5px}
+.fhead .meta{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.opts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:16px}
+.opt{position:relative;border-radius:11px;border:1px solid var(--stroke-2);background:var(--input);padding:12px;cursor:pointer;transition:border-color .2s ease,box-shadow .25s ease,transform .15s ease;outline:none;text-align:left;font:inherit;color:inherit;width:100%}
+.opt:hover{transform:translateY(-1px);box-shadow:var(--shadow-up)}
+.opt:focus-visible{box-shadow:0 0 0 3px color-mix(in srgb,var(--blue) 35%,transparent)}
+.opt.on{border-color:var(--blue);box-shadow:0 0 0 1px var(--blue),var(--shadow-up)}
+.opt .lbl{font:700 13.5px/1.25 var(--sans);display:flex;gap:6px;align-items:center;margin-bottom:5px}
+.opt .desc{display:block;font:500 12.5px/1.45 var(--sans);color:var(--fg-2)}
+.opt .rec{position:absolute;top:-10px;right:10px}
+.opt.skip .lbl{color:var(--fg-2)}
+.sub{margin-top:18px;color:var(--fg-3)}
+.opts.also{grid-template-columns:repeat(3,minmax(0,1fr));margin-top:12px}
+.radio{width:15px;height:15px;border-radius:50%;border:1.5px solid var(--fg-3);flex:none;display:grid;place-items:center;transition:border-color .2s ease}
+.radio::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--blue);transform:scale(0);transition:transform .25s cubic-bezier(.3,1.6,.5,1)}
+.opt.on .radio{border-color:var(--blue)}
+.opt.on .radio::after{transform:scale(1)}
+.extras{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;align-items:center}
+.x{display:inline-flex;align-items:center;gap:7px;padding:7px 11px;border-radius:9px;border:1px solid var(--stroke-2);background:var(--input);cursor:pointer;font:600 12.5px/1.2 var(--sans);color:inherit;transition:border-color .2s ease,background .2s ease;user-select:none;text-align:left}
+.x small{font-weight:500;color:var(--fg-2)}
+.x.on{border-color:var(--green);background:color-mix(in srgb,var(--green) 10%,var(--input))}
+.x:focus-visible{outline:none;box-shadow:0 0 0 3px color-mix(in srgb,var(--green) 35%,transparent)}
+.check{width:14px;height:14px;border-radius:4px;border:1.5px solid var(--fg-3);display:grid;place-items:center;flex:none;font-size:10px;line-height:1;color:#fff;transition:background .2s ease,border-color .2s ease}
+.x.on .check{background:var(--green);border-color:var(--green)}
+.builds{margin-top:10px;font:500 12px/1.4 var(--sans);color:var(--fg-3)}
+section.block{margin-top:40px}
+section.block h2{font:700 21px/1.2 var(--sans);letter-spacing:-.3px;margin:0 0 6px}
+section.block>p{color:var(--fg-2);margin:0 0 12px}
+.sessions{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.sess{background:var(--card);border:.5px solid var(--stroke);border-radius:14px;padding:14px;box-shadow:var(--shadow)}
+.sess h3{margin:6px 0 8px;font:700 15px/1.25 var(--sans)}
+.sess ul{margin:0;padding-left:16px;color:var(--fg-2);font-size:12.5px}
+.sess li{margin:4px 0;transition:opacity .3s ease}
+.sess li.off{opacity:.4;text-decoration:line-through}
+.sess .foot{margin-top:10px;display:flex;gap:6px;flex-wrap:wrap}
+.prompt{margin-top:12px;background:var(--card);border:.5px solid var(--stroke);border-radius:12px;overflow:hidden}
+.prompt .phead{padding:10px 14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.prompt .phead .ttl{font:600 13.5px/1.2 var(--sans);flex:1;min-width:160px}
+.prompt pre{margin:0;padding:14px;border-top:.5px solid var(--stroke);font:500 11.5px/1.55 var(--mono);white-space:pre-wrap;word-break:break-word;max-height:420px;overflow:auto;background:color-mix(in srgb,var(--fg-1) 3%,transparent)}
+.prompt pre[hidden]{display:none}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(20px);opacity:0;background:var(--fg-1);color:var(--page);padding:10px 16px;border-radius:10px;font:600 13px/1 var(--sans);transition:opacity .3s ease,transform .3s cubic-bezier(.2,.8,.2,1);pointer-events:none;z-index:20}
+.toast.show{opacity:1;transform:translateX(-50%)}
+.src{font-size:12.5px;color:var(--fg-2)}
+.src li{margin:3px 0}
+/* Live Run board preview (Agent Teams). Fixed height, so the page never shifts while it plays. */
+.demo{margin:16px 0 0;border:.5px solid var(--stroke);border-radius:12px;background:color-mix(in srgb,var(--fg-1) 3%,transparent);overflow:hidden}
+.demo-head{display:flex;align-items:center;gap:10px;padding:9px 12px;border-bottom:.5px solid var(--stroke)}
+.demo-head b{font:700 13px/1 var(--sans);flex:none}
+.demo-head .live{display:inline-flex;align-items:center;gap:5px;font:700 10.5px/1 var(--sans);letter-spacing:.4px;text-transform:uppercase;color:var(--red);flex:none}
+.demo-head .live i{width:7px;height:7px;border-radius:50%;background:var(--red);animation:pulse 1.4s ease-in-out infinite}
+.demo-sum{flex:1;min-width:0;font:500 12px/1 var(--sans);color:var(--fg-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lanes{display:inline-flex;align-items:center;gap:3px;font:600 11px/1 var(--sans);color:var(--fg-3);flex:none}
+.lanes i{width:14px;height:6px;border-radius:3px;background:var(--neutral);transition:background .3s ease}
+.lanes i:first-of-type{margin-left:3px}
+.lanes i.on{background:var(--blue)}
+.board-scroll{overflow-x:auto}
+.board{display:grid;grid-template-columns:repeat(4,minmax(150px,1fr));gap:10px;padding:12px;min-width:640px;transition:opacity .35s ease}
+.col{background:var(--neutral);border-radius:10px;padding:8px;height:322px;overflow:hidden;display:flex;flex-direction:column;gap:7px}
+.col h4{margin:2px 2px 1px;font:700 10.5px/1 var(--sans);letter-spacing:.5px;text-transform:uppercase;color:var(--fg-2);display:flex;align-items:center;gap:6px}
+.col h4 i{width:7px;height:7px;border-radius:50%}
+.col h4 .n{margin-left:auto;color:var(--fg-3)}
+.ag{background:var(--input);border:.5px solid var(--stroke-2);border-radius:9px;padding:8px 9px;box-shadow:var(--shadow);transition:border-color .25s ease,box-shadow .25s ease;flex:none}
+.ag:not([data-state=done]){cursor:pointer}
+.ag:not([data-state=done]):hover{border-color:color-mix(in srgb,var(--blue) 45%,var(--stroke-2))}
+.ag:focus-visible{outline:none;box-shadow:0 0 0 3px color-mix(in srgb,var(--blue) 35%,transparent)}
+.ag-top{display:flex;gap:6px;align-items:center;font:700 12px/1.25 var(--sans)}
+.ag-top span:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ag .dot{width:7px;height:7px;border-radius:50%;background:var(--idle);flex:none}
+.ag[data-state=working] .dot{background:var(--blue);animation:pulse 1.1s ease-in-out infinite}
+.ag[data-state=ask] .dot{background:var(--orange)}
+.ag[data-state=done] .dot{background:var(--green)}
+.ag-step{margin-top:4px;font:500 11.5px/1.35 var(--sans);color:var(--fg-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ag.tick .ag-step{animation:stepIn .35s ease both}
+.ag[data-state=done] .ag-step{color:color-mix(in srgb,var(--green) 70%,var(--fg-1));font-weight:600}
+.ag-bar{height:3px;border-radius:2px;background:var(--neutral);margin-top:6px;overflow:hidden}
+.ag-bar i{display:block;height:100%;width:0;background:var(--blue);transition:width .6s ease}
+.ag[data-state=ask] .ag-bar i{background:var(--orange)}
+.ag-meta{display:flex;gap:8px;margin-top:5px;font:500 10.5px/1.1 var(--mono);color:var(--fg-3);white-space:nowrap}
+.ag-meta .l{margin-left:auto}
+.ag[data-state=queued] .ag-bar,.ag[data-state=done] .ag-bar,.ag[data-state=done] .ag-meta{display:none}
+.ag.target{border-color:var(--blue);box-shadow:0 0 0 1px var(--blue),var(--shadow)}
+.ag-ask,.ag-you{margin-top:7px;padding:6px 7px;border-radius:7px;font:600 11px/1.3 var(--sans);animation:popIn .3s ease both}
+.ag-ask{background:color-mix(in srgb,var(--orange) 13%,transparent)}
+.ag-ask .btns{display:flex;gap:6px;margin-top:6px}
+.ag-ask .btns span{flex:1;text-align:center;padding:4px 0;border-radius:6px;background:var(--input);border:.5px solid var(--stroke-2);font:600 11px/1 var(--sans);transition:background .2s ease,color .2s ease}
+.ag-ask .btns span.press{background:var(--blue);color:#fff;animation:press .55s ease}
+.ag-you{display:flex;gap:4px;background:color-mix(in srgb,var(--blue) 12%,transparent);color:color-mix(in srgb,var(--blue) 75%,var(--fg-1));white-space:nowrap}
+.ag-you .msg{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:500}
+.ag-you em{flex:none;font-style:normal;font-weight:700;opacity:.75}
+.ag-you.k-queue{background:var(--neutral);color:var(--fg-2)}
+.ag-you.k-interrupt{background:color-mix(in srgb,var(--red) 12%,transparent);color:color-mix(in srgb,var(--red) 75%,var(--fg-1))}
+.demo-steer{display:flex;align-items:center;gap:8px;margin:0 12px 10px;padding:8px 10px;border-radius:9px;border:1px solid var(--stroke-2);background:var(--input);font:500 12px/1.2 var(--sans);color:var(--fg-3);white-space:nowrap;overflow:hidden;transition:border-color .2s ease,box-shadow .2s ease}
+.demo-steer .to{font-weight:700;color:var(--fg-2);flex:0 1 auto;min-width:0;max-width:45%;overflow:hidden;text-overflow:ellipsis}
+.demo-steer input{flex:1;min-width:0;border:0;padding:0;background:transparent;font:inherit;color:var(--fg-1);outline:none;text-overflow:ellipsis}
+.demo-steer input::placeholder{color:var(--fg-3)}
+.demo-steer input[readonly]{cursor:default}
+.demo-steer .acts{display:flex;gap:6px;flex:none}
+.demo-steer .acts button{appearance:none;border:0;height:24px;padding:0 9px;border-radius:6px;font:600 11.5px/1 var(--sans);background:var(--neutral);color:var(--fg-1);cursor:pointer}
+.demo-steer .acts button:first-child{background:var(--blue);color:#fff}
+.demo-steer kbd{font:600 10px/1 var(--sans);opacity:.8}
+.demo-steer.typing,.demo-steer.active{border-color:var(--blue);box-shadow:0 0 0 3px color-mix(in srgb,var(--blue) 22%,transparent);color:var(--fg-1)}
+.legend{display:flex;flex-wrap:wrap;gap:6px;padding:0 12px 10px}
+.legend span{font:600 11.5px/1.2 var(--sans);padding:6px 9px;border-radius:8px;background:var(--neutral);color:var(--fg-2);transition:background .3s ease,color .3s ease}
+.legend span.on{background:var(--blue);color:#fff}
+.demo figcaption{padding:0 12px 11px;font:500 11.5px/1.4 var(--sans);color:var(--fg-3)}
+.demo.paused *{animation-play-state:paused!important}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+@keyframes blink{50%{opacity:0}}
+@keyframes stepIn{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
+@keyframes popIn{from{opacity:0;transform:scale(.96)}to{opacity:1;transform:none}}
+@keyframes press{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--blue) 55%,transparent)}30%{transform:scale(.94)}100%{box-shadow:0 0 0 10px transparent;transform:none}}
+@media (max-width:900px){.opts{grid-template-columns:repeat(2,minmax(0,1fr))}.sessions{grid-template-columns:1fr 1fr}}
+@media (max-width:560px){.opts,.opts.also,.sessions{grid-template-columns:1fr}.fhead .meta{display:none}.opt .rec{top:-9px}
+  .demo-head{flex-wrap:wrap;row-gap:6px}.demo-head .live{font-size:0;gap:0}.demo-head .lanes{margin-left:auto}.demo-sum{order:9;flex:1 1 100%}
+  .demo-steer{flex-wrap:wrap;row-gap:6px}.demo-steer .to{max-width:100%;flex-basis:100%}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <span class="tag purple caps">Pick your features · 26 Oct 2026</span>
+  <h1>Power features for heavy multi-agent use</h1>
+  <p>Seven features. For each, pick <strong>one option</strong> (or Skip) and any extras. Recommended picks are preselected. The build plan and the prompts at the bottom update as you pick. Copy a prompt into a fresh Claude session to build it.</p>
+</header>
+
+<div class="bar">
+  <span class="count" id="count"></span>
+  <span class="sp"></span>
+  <button class="btn" type="button" id="reset">Reset to recommended</button>
+  <button class="btn" type="button" id="theme">Dark Mode</button>
+  <button class="btn primary" type="button" id="copyPicks">Copy my picks</button>
+</div>
+
+<main id="features"></main>
+
+<section class="block" id="plan">
+  <h2>Build plan: 3 feature sessions + 1 UI redesign session</h2>
+  <p>One Claude agent per session. Each session ships working, tested features and merges to <code>main</code>. Session 4 redesigns the desktop app around them. Struck-through items are ones you skipped.</p>
+  <div class="sessions" id="sessions"></div>
+</section>
+
+<section class="block" id="prompts">
+  <h2>Session prompts (with your picks)</h2>
+  <p>Open a new Claude Code session in the project and paste one of these. The full briefs live in <code>docs/superpowers/plans/2026-10-26-power-features-sessions.md</code>.</p>
+  <div id="promptList"></div>
+</section>
+
+<section class="block">
+  <h2>What the research says</h2>
+  <ul class="src">
+    <li>Parallel agents converge on <strong>one isolated workspace per agent</strong>, a board view, and <strong>best-of-N</strong> ("run it several ways, keep the best"): <a href="https://docs.kanaries.net/topics/AICoding/parallel-code-agents">Kanaries guide</a>, <a href="https://www.morphllm.com/parallel-coding-agents">Morph comparison</a>, <a href="https://pasqualepillitteri.it/en/news/24114/desktop-app-parallel-ai-coding-agents">desktop apps roundup</a>.</li>
+    <li>Live steering: <strong>steer</strong> (inject at the next tool boundary) versus <strong>queue</strong> (after the turn), and an explicit interrupt: <a href="https://kiro.dev/docs/cli/chat/queue-steering/">Kiro</a>, <a href="https://agentpatterns.ai/patterns/agent-design/steering-running-agents/">agentpatterns.ai</a>, <a href="https://trigger.dev/docs/ai-chat/pending-messages">Trigger.dev</a>.</li>
+    <li>Skills: folders with a <code>SKILL.md</code> whose metadata loads first and full instructions only when relevant: <a href="https://www.anthropic.com/engineering/equipping-agents-for-the-real-world-with-agent-skills">Anthropic engineering</a>, <a href="https://www.newsletter.swirlai.com/p/agent-skills-progressive-disclosure">progressive disclosure</a>.</li>
+    <li>Native streaming Markdown and LaTeX for Swift: <a href="https://cdn.jsdelivr.net/gh/microsoft/swiftstreamingmarkdown@main/README.md">SwiftStreamingMarkdown</a>, <a href="https://www.mintlify.com/HumanInterfaceDesign/MarkdownView">MarkdownView</a>, <a href="https://swiftpackageregistry.com/nodes-app/swift-markdown-engine">MarkdownEngine (SwiftMath)</a>.</li>
+    <li>Adaptive / generative UI: agents choose from a <strong>safe component set</strong>; keep the user in control: <a href="https://copilotkit.ai/blog/the-developer-s-guide-to-generative-ui-in-2026">CopilotKit</a>, <a href="https://ag2.ai/blog/a2ui">A2UI</a>.</li>
+  </ul>
+</section>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite">Copied</div>
+
+<script>
+(function(){
+  var FEATURES = [
+    {id:'teams', title:'Agent Teams', session:1,
+     what:'Run several agents at once. Each works on its own task in its own isolated workspace (VM lane + its own copy of your folder), so they never step on each other.',
+     builds:'Builds on: parallel tool lanes, VM lanes, task journal & receipts.',
+     options:[
+      {id:'board', rec:true, label:'Run board', desc:'A Kanban board of agents: Queued, Working, Needs you, Done. Each card shows its live step, time, cost, and Stop / Steer.'},
+      {id:'panes', label:'Side-by-side panes', desc:'2–4 agents visible at once in split panes, each with its live log and its own composer.'},
+      {id:'lead', label:'Lead + workers', desc:'You talk to one lead agent. It splits the job, starts worker agents, and hands you one merged result.'}],
+     extras:[
+      {id:'bestofn', label:'Best-of-N', desc:'run one task 2–4 ways, compare, keep the best'},
+      {id:'blackboard', label:'Shared blackboard', desc:'agents post findings to one shared notes page'},
+      {id:'budgets', label:'Budget caps', desc:'per-agent token / time limits'}]},
+    {id:'steer', title:'Live steering', session:1,
+     what:'Change an agent’s direction while it works, without starting over: pick the agent, say what to change, and see it land (Sent → Applied).',
+     builds:'Builds on: corrections in the timeline, computer-use steering priority, Stop.',
+     also:{id:'steerTarget', title:'How you pick the agent to steer', options:[
+      {id:'click', rec:true, label:'Click the agent', desc:'Click any agent (its card, pane, timeline row or on-screen cursor) and the composer becomes its steer box, named so you always know who hears you. ⌘1–9 picks by number; Esc lets go.'},
+      {id:'mention', label:'@mention in one composer', desc:'One composer for everything. Type @ and pick an agent from the list of running ones to send it a correction.'},
+      {id:'inline', label:'A steer box on every agent', desc:'Each card and pane has its own small steer field. Type straight into the one you mean.'}]},
+     options:[
+      {id:'next', rec:true, label:'Steer at next step + Interrupt', desc:'What you type is injected at the agent’s next step (it adjusts course). ⌘. interrupts the current step immediately.'},
+      {id:'queue', label:'Queue only', desc:'What you type waits until the agent finishes its current turn, then runs as the next instruction.'},
+      {id:'plan', label:'Edit the live plan', desc:'The plan is an editable checklist while it runs: reorder, delete or insert steps and the agent follows the new list.'}],
+     extras:[
+      {id:'rewind', label:'Rewind', desc:'jump back to a checkpoint and redo from there'},
+      {id:'pins', label:'Pinned rules', desc:'add a constraint mid-run (“don’t touch tests”) that holds for the rest of the task'},
+      {id:'voice', label:'Steer by voice', desc:'hold fn and speak a correction'},
+      {id:'all', label:'Steer all', desc:'one note to every running agent'}]},
+    {id:'chat', title:'Rich chat: Markdown + LaTeX', session:1,
+     what:'Answers render as formatted Markdown (headings, tables, code, lists) with real math typesetting, smooth while streaming, so studying in chat gets proper maths.',
+     builds:'Builds on: the chat bubble’s basic Markdown and the notes renderer.',
+     options:[
+      {id:'native', rec:true, label:'Native renderer, live math', desc:'A native SwiftUI renderer (no web view) that typesets inline $x^2$ and display $$\\int$$ math as it streams; text stays selectable.'},
+      {id:'images', label:'Native text, math as images', desc:'Markdown is native; each formula becomes a crisp image. Simpler and robust, but you can’t select inside formulas.'},
+      {id:'web', label:'Web renderer (KaTeX)', desc:'Renders the chat in an embedded web view with KaTeX. Highest LaTeX coverage, but heavier and breaks the app’s “no web views” rule.'}],
+     extras:[
+      {id:'code', label:'Code blocks+', desc:'syntax highlight, Copy, Run in a VM lane'},
+      {id:'mermaid', label:'Diagrams', desc:'render Mermaid flowcharts natively'},
+      {id:'copyas', label:'Copy as…', desc:'Markdown, LaTeX or plain text'}]},
+    {id:'skills', title:'Skills', session:2,
+     what:'Teach the agent reusable know-how (“how I write lab reports”, “our deploy steps”). A skill loads only when the task needs it.',
+     builds:'Builds on: the system prompt’s tool routing and Notes; uses the open SKILL.md format.',
+     options:[
+      {id:'folders', rec:true, label:'Skill folders (SKILL.md)', desc:'Each skill is a folder with a SKILL.md (name, when to use, instructions) plus optional files and scripts. Global in ~/.aiagent/skills or per project. Import and export.'},
+      {id:'builder', label:'In-app skill builder', desc:'A form in the app: describe when to use it, write the steps, attach files. Saved as a skill for you.'},
+      {id:'learned', label:'Learn from what I do', desc:'After you repeat a workflow, the agent drafts a skill from it and asks you to approve it.'}],
+     extras:[
+      {id:'import', label:'Import from a link', desc:'add a skill from a GitHub URL'},
+      {id:'scripts', label:'Skill scripts', desc:'a skill can ship scripts that run inside the VM'},
+      {id:'permode', label:'Per-mode skills', desc:'different skill sets for Code, Research and Assistant'}]},
+    {id:'background', title:'Background agents & assistant', session:2,
+     what:'Hand off work and keep going. Agents run in the background and on schedules, and one inbox collects everything they need from you.',
+     builds:'Builds on: receipts, notifications, the scheduler.',
+     options:[
+      {id:'tasks', rec:true, label:'Background tasks + inbox', desc:'Send any task to the background with one click. A single Inbox lists every question, approval and finished result from all agents.'},
+      {id:'routines', label:'Scheduled routines', desc:'Recurring agents: a morning brief, a weekly report, “every day at 6pm summarise what changed”.'},
+      {id:'triggers', label:'Triggers', desc:'Start an agent on an event: a new file in a folder, a calendar event, a matching email.'}],
+     extras:[
+      {id:'quiet', label:'Quiet hours', desc:'hold non-urgent notifications'},
+      {id:'retry', label:'Auto-retry', desc:'retry a failed run once with the error as context'},
+      {id:'rbudget', label:'Routine budgets', desc:'a cost cap per routine'}]},
+    {id:'adaptive', title:'Adaptive workspace', session:3,
+     what:'The window changes shape for the task: a coding task brings a diff and terminal, research brings sources, a document brings the PDF and notes, with smooth animated transitions.',
+     builds:'Builds on: Timeline, Terminal tab, Document viewer, Notes drawer, lanes.',
+     options:[
+      {id:'aware', rec:true, label:'Task-aware layouts', desc:'The app picks a layout per task type (code, research, documents, data, computer use) and animates into it. You can pin or undo the change.'},
+      {id:'suggest', label:'Suggested layouts', desc:'The app suggests a layout with one-click Apply; nothing moves unless you accept.'},
+      {id:'genui', label:'Agent-built panels', desc:'The agent composes panels (tables, charts, checklists, forms) from a fixed, safe set of native components.'}],
+     extras:[
+      {id:'remember', label:'Remember per project', desc:'reopen the layout you used last'},
+      {id:'motion', label:'Signature motion', desc:'matched-geometry transitions, respecting Reduce Motion'},
+      {id:'focus', label:'Focus mode', desc:'one key hides everything but the current agent'}]},
+    {id:'mission', title:'Mission control', session:3,
+     what:'One place to see and control everything: every agent’s step, cost, files touched, approvals waiting, and full replay.',
+     builds:'Builds on: task journal, receipts, usage metering, audit log.',
+     options:[
+      {id:'overview', rec:true, label:'Live overview', desc:'One screen with every agent: current step, tokens and cost, files changed, approvals waiting, plus Stop and Steer.'},
+      {id:'replay', label:'Replay & checkpoints', desc:'Scrub through any run step by step, see what it saw and did, and restore files to any step.'},
+      {id:'memory', label:'Memory inspector', desc:'See and edit what the agent remembers about you and each project.'}],
+     extras:[
+      {id:'spend', label:'Daily spend limit', desc:''},
+      {id:'export', label:'Export run report', desc:'Markdown or PDF'},
+      {id:'compare', label:'Compare two runs', desc:'side-by-side diff of results'}]}
+  ];
+  var SKIP = {id:'skip', label:'Skip', desc:'Don’t build this now.'};
+
+  // ── State ──────────────────────────────────────────────────────────────────
+  var picks = {}, extras = {};
+  function defaults(){
+    picks = {}; extras = {};
+    FEATURES.forEach(function(f){
+      picks[f.id] = f.options.filter(function(o){ return o.rec; })[0].id; extras[f.id] = [];
+      if(f.also) picks[f.also.id] = f.also.options.filter(function(o){ return o.rec; })[0].id;
+    });
+  }
+  function save(){ try{ localStorage.setItem('pf-picks', JSON.stringify({picks:picks, extras:extras})); }catch(e){} }
+  function load(){
+    defaults();
+    try{
+      var d = JSON.parse(localStorage.getItem('pf-picks') || 'null');
+      if(!d) return;
+      FEATURES.forEach(function(f){
+        var p = d.picks && d.picks[f.id];
+        if(p === 'skip' || f.options.some(function(o){ return o.id === p; })) picks[f.id] = p;
+        if(f.also){
+          var q = d.picks && d.picks[f.also.id];
+          if(f.also.options.some(function(o){ return o.id === q; })) picks[f.also.id] = q;
+        }
+        if(d.extras && Array.isArray(d.extras[f.id])){
+          extras[f.id] = d.extras[f.id].filter(function(x){ return f.extras.some(function(e){ return e.id === x; }); });
+        }
+      });
+    }catch(e){}
+  }
+
+  function esc(s){ return String(s).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+
+  // ── Feature cards: built once, then updated in place ─────────────────────
+  function buildFeatures(){
+    var root = document.getElementById('features');
+    var animate = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    FEATURES.forEach(function(f, i){
+      var card = document.createElement('article');
+      card.className = 'feature' + (animate ? ' enter' : '');
+      card.id = 'feature-' + f.id;
+      if(animate){
+        card.style.animationDelay = (i * 45) + 'ms';
+        card.addEventListener('animationend', function(){ card.classList.remove('enter'); card.style.animationDelay = ''; }, {once:true});
+      }
+      card.innerHTML = '<div class="fhead"><div class="num">' + (i + 1) + '</div><div><h2>' + esc(f.title) + '</h2><p>' + esc(f.what) +
+        '</p></div><div class="meta"><span class="tag">Session ' + f.session + '</span></div></div>';
+
+      var opts = document.createElement('div');
+      opts.className = 'opts';
+      opts.setAttribute('role', 'radiogroup');
+      opts.setAttribute('aria-label', f.title);
+      f.options.concat([SKIP]).forEach(function(o){
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'opt' + (o.id === 'skip' ? ' skip' : '');
+        b.setAttribute('role', 'radio');
+        b.dataset.feature = f.id;
+        b.dataset.option = o.id;
+        b.innerHTML = (o.rec ? '<span class="tag blue rec">Recommended</span>' : '') +
+          '<span class="lbl"><span class="radio"></span>' + esc(o.label) + '</span><span class="desc">' + esc(o.desc) + '</span>';
+        b.addEventListener('click', function(){ picks[f.id] = o.id; save(); update(); });
+        opts.appendChild(b);
+      });
+      card.appendChild(opts);
+
+      if(f.also){
+        var head = document.createElement('div');
+        head.className = 'sub caps';
+        head.textContent = f.also.title;
+        card.appendChild(head);
+        var al = document.createElement('div');
+        al.className = 'opts also';
+        al.setAttribute('role', 'radiogroup');
+        al.setAttribute('aria-label', f.also.title);
+        f.also.options.forEach(function(o){
+          var b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'opt';
+          b.setAttribute('role', 'radio');
+          b.dataset.feature = f.id;
+          b.dataset.group = f.also.id;
+          b.dataset.option = o.id;
+          b.innerHTML = (o.rec ? '<span class="tag blue rec">Recommended</span>' : '') +
+            '<span class="lbl"><span class="radio"></span>' + esc(o.label) + '</span><span class="desc">' + esc(o.desc) + '</span>';
+          b.addEventListener('click', function(){ picks[f.also.id] = o.id; save(); update(); });
+          al.appendChild(b);
+        });
+        card.appendChild(al);
+      }
+
+      var ex = document.createElement('div');
+      ex.className = 'extras';
+      ex.innerHTML = '<span class="caps" style="color:var(--fg-3);margin-right:2px">Extras</span>';
+      f.extras.forEach(function(x){
+        var chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'x';
+        chip.setAttribute('role', 'checkbox');
+        chip.dataset.feature = f.id;
+        chip.dataset.extra = x.id;
+        chip.innerHTML = '<span class="check"></span>' + esc(x.label) + (x.desc ? ' <small>' + esc(x.desc) + '</small>' : '');
+        chip.addEventListener('click', function(){
+          var list = extras[f.id], k = list.indexOf(x.id);
+          if(k >= 0) list.splice(k, 1); else list.push(x.id);
+          save(); update();
+        });
+        ex.appendChild(chip);
+      });
+      card.appendChild(ex);
+
+      var b2 = document.createElement('div');
+      b2.className = 'builds';
+      b2.textContent = f.builds;
+      card.appendChild(b2);
+      root.appendChild(card);
+    });
+  }
+
+  function updateFeatures(){
+    FEATURES.forEach(function(f){
+      var card = document.getElementById('feature-' + f.id);
+      card.classList.toggle('skipped', picks[f.id] === 'skip');
+      card.querySelectorAll('.opt').forEach(function(b){
+        var on = b.dataset.option === picks[b.dataset.group || f.id];
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-checked', on ? 'true' : 'false');
+      });
+      card.querySelectorAll('.x').forEach(function(c){
+        var on = extras[f.id].indexOf(c.dataset.extra) >= 0;
+        c.classList.toggle('on', on);
+        c.setAttribute('aria-checked', on ? 'true' : 'false');
+        c.querySelector('.check').textContent = on ? '✓' : '';
+      });
+    });
+  }
+
+  // ── Text for picks and prompts ──────────────────────────────────────────────
+  function chosen(f){ return f.options.filter(function(o){ return o.id === picks[f.id]; })[0]; }
+  function extraLabels(f){
+    return f.extras.filter(function(x){ return extras[f.id].indexOf(x.id) >= 0; })
+      .map(function(x){ return x.label + (x.desc ? ' (' + x.desc + ')' : ''); });
+  }
+  function pickLine(f){
+    var o = chosen(f);
+    if(!o) return f.title + ': SKIPPED';
+    var ex = extraLabels(f);
+    var al = f.also ? f.also.options.filter(function(x){ return x.id === picks[f.also.id]; })[0] : null;
+    return f.title + ': ' + o.label + ' — ' + o.desc + (al ? ' ' + f.also.title + ': ' + al.label + ' — ' + al.desc : '') +
+      (ex.length ? ' Extras: ' + ex.join('; ') + '.' : '');
+  }
+  function picksText(session){
+    return FEATURES.filter(function(f){ return !session || f.session === session; })
+      .map(function(f){ return '- ' + pickLine(f); }).join('\n');
+  }
+
+  // Steering copy for the plan and the prompts, built from the Live steering picks.
+  var TARGET = {
+    click:['clicking the agent', 'Click any agent (its board card, pane, timeline row, or its on-screen cursor in computer use) to make it the steer target; ⌘1…⌘9 also select by number and Esc lets go. The target gets a blue ring and the composer turns into its steer box, labelled "Steer <agent name>", so it is always obvious who receives the message.'],
+    mention:['@mention', 'One composer for everything: typing @ opens a picker of running agents (name, state, current step). The chosen agent shows as a token in the composer and gets a blue ring while you type.'],
+    inline:['a steer box on each agent', 'Every board card and pane has its own one-line steer field that expands on focus; typing in it steers exactly that agent, and its card gets a blue ring while you type.']
+  };
+  function steerHow(){
+    return picks.steer === 'queue' ? 'queue after the turn' : picks.steer === 'plan' ? 'an editable live plan' : 'steer at next step, interrupt and queue';
+  }
+  function steerScope(){
+    return 'Steering protocol aimed at one agent (by ' + TARGET[picks.steerTarget][0] + '): ' + steerHow() +
+      ', a visible Sent → Applied status, pinned rules, checkpoints';
+  }
+  function steerUI(){
+    if(picks.steer === 'skip') return '3. Live steering was skipped: keep Stop and the existing corrections only.';
+    var keys = picks.steer === 'queue' ? 'Return queues the note to run after the current turn.' :
+      picks.steer === 'plan' ? 'Return steers at the next step; when the run has a plan, it is an editable checklist (reorder, delete, insert) the agent follows.' :
+      'Return steers at the next step, ⌥Return queues it for after the turn, ⌘. interrupts the current step.';
+    var more = [];
+    if(extras.steer.indexOf('pins') >= 0) more.push('pinned rules show as chips on the agent');
+    if(extras.steer.indexOf('voice') >= 0) more.push('hold fn to speak a correction to the selected agent');
+    if(extras.steer.indexOf('rewind') >= 0) more.push('Rewind to any checkpoint from the run’s timeline');
+    if(extras.steer.indexOf('all') >= 0) more.push('Steer All sends one note to every running agent');
+    return '3. Live steering, made obvious. ' + TARGET[picks.steerTarget][1] + ' ' + keys +
+      ' Each action also has a visible button, not only a shortcut. Every steer shows its delivery on the agent (Sent → Applied at step N, Queued, Interrupted) and lands in that run’s timeline as a blue "You" node.' +
+      (more.length ? ' Also: ' + more.join('; ') + '.' : '');
+  }
+
+  var SESSIONS = [
+    {n:1, title:'Multi-agent core, live steering, rich chat', est:'~1 full session', items:function(){
+      return [
+        {f:'teams', text:'Agent runs as first-class objects: many concurrent runs, each with its own workspace, scheduler and lanes'},
+        {f:'teams', text:'Run APIs: list, stream, stop, budget (feeds the board/panes)'},
+        {f:'steer', text:steerScope()},
+        {f:'chat', text:'Streaming Markdown + LaTeX renderer in chat, notes and documents'}]; }},
+    {n:2, title:'Skills and background agents', est:'~0.5–1 session', items:function(){
+      return [
+        {f:'skills', text:'Skill format, loader with load-on-demand, routing entry, import and export'},
+        {f:'background', text:'Background runs, routines and triggers scheduler, unified Inbox, notifications'}]; }},
+    {n:3, title:'Adaptive workspace, mission control, orchestration', est:'~0.5–1 session', items:function(){
+      var t = [
+        {f:'adaptive', text:'Task classifier → workspace layout intents; safe panel spec (fixed native components)'},
+        {f:'mission', text:'Mission control data: per-run cost, files, approvals; replay from the task journal'}];
+      if(picks.teams === 'lead') t.push({f:'teams', text:'Lead + workers orchestration (split, delegate, merge)'});
+      if(picks.teams !== 'skip' && extras.teams.indexOf('bestofn') >= 0) t.push({f:'teams', text:'Best-of-N runs with side-by-side comparison'});
+      return t; }},
+    {n:4, title:'Desktop UI redesign for multi-agent use', est:'UI session (prompt below)', items:function(){
+      return [
+        {f:null, text:'Rebuild sessions as Workspaces → Runs; board / panes / lead view'},
+        {f:null, text:(picks.steer === 'skip' ? '' : 'Steering by ' + TARGET[picks.steerTarget][0] + ', ') + 'Inbox, Mission control, Skills library'},
+        {f:null, text:'Adaptive layouts with signature motion; light/dark; Reduce Motion'}]; }}
+  ];
+
+  function updateSessions(){
+    var root = document.getElementById('sessions');
+    root.innerHTML = SESSIONS.map(function(s){
+      var lis = s.items().map(function(it){
+        var off = it.f && picks[it.f] === 'skip';
+        return '<li' + (off ? ' class="off"' : '') + '>' + esc(it.text) + '</li>';
+      }).join('');
+      return '<div class="sess"><span class="tag ' + (s.n === 4 ? 'purple' : 'blue') + ' caps">Session ' + s.n + '</span><h3>' + esc(s.title) +
+        '</h3><ul>' + lis + '</ul><div class="foot"><span class="tag">' + esc(s.est) + '</span></div></div>';
+    }).join('');
+  }
+
+  var COMMON_RULES = [
+    'Work alone (no subagents). Parallelize tool calls aggressively: reads, builds, tests and downloads in one message; long builds and the full suites in background shells while you keep coding.',
+    'Work in a git worktree (git worktree add ../ai-agent-<topic> -b feat/<topic> main). Never switch the main checkout’s branch. Before merging to main, merge the latest codex/desktop-reliability (all codex/desktop-* branches are its ancestors). Skip duplicates (git cherry); where both sides solved the same thing, keep the better design.',
+    'TDD for every task: failing test, minimal code, passing test, commit (conventional prefix + "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>").',
+    'Verify before claiming done, and show real output: poetry run pytest tests --ignore=tests/integration -q -p no:cacheprovider --no-cov (in the MAIN checkout, ~10 min, 0 failures), poetry run ruff check ., poetry run mypy agent_host, swift build --package-path ui, swift test --package-path ui (real failures say "recorded an issue"), scripts/start_latest_app.sh frontend --assemble-only.',
+    'Never launch the app without asking. Respect CLAUDE.md (security invariants, hexagonal rings, Theme-only UI, SF Symbols, light primary + dark, Reduce Motion). New agent tools need a routing entry in agent_host/system_prompt.py.',
+    'Ask the owner only real decisions, with AskUserQuestion. Finish by merging to main with the full suites green, and update CLAUDE.md, docs/shell-protocol.md (if the wire changes) and the session doc’s status.'
+  ];
+
+  function sessionPrompt(n){
+    var s = SESSIONS[n - 1];
+    var items = s.items().filter(function(it){ return !it.f || picks[it.f] !== 'skip'; })
+      .map(function(it){ return '  - ' + it.text; }).join('\n');
+    return 'You are implementing Session ' + n + ' of the AI Agent power-features roadmap, alone, fast and to a very high quality bar.\n' +
+      'Project: /Users/muhammadabdullah/Developer/Personal AI Agent (macOS SwiftUI app in ui/, Python backend in agent_host/).\n\n' +
+      'Read first: CLAUDE.md; docs/superpowers/plans/2026-10-26-power-features-sessions.md (the Session ' + n + ' brief: scope, interfaces, tests, acceptance); ' +
+      'docs/superpowers/specs/2026-10-26-agent-environment-design.md (the VM, lanes and modes this builds on).\n\n' +
+      'Session ' + n + ': ' + s.title + '\nScope:\n' + (items || '  (everything in this session was skipped)') + '\n\n' +
+      'Owner’s picks for this session (binding):\n' + picksText(n) + '\n\n' +
+      'Rules:\n' + COMMON_RULES.map(function(r){ return '- ' + r; }).join('\n') + '\n\n' +
+      'Start by invoking superpowers:writing-plans to turn the brief + picks into a task-by-task plan in docs/superpowers/plans/, then execute it with superpowers:executing-plans.';
+  }
+
+  function uiPrompt(){
+    return [
+'You are redesigning the AI Agent macOS desktop app (SwiftUI/AppKit, ui/AIAgentUI) for extremely heavy multi-agent use, parallel work and everyday assistant work — alone, fast, and to a very high quality bar.',
+'Project: /Users/muhammadabdullah/Developer/Personal AI Agent. Sessions 1–3 have shipped the engines (agent runs, steering, rich chat, skills, background agents, adaptive layouts, mission control); this session rebuilds the UI around them. If an engine you need is missing, build a thin stub behind the same API and note it.',
+'',
+'Read first: CLAUDE.md (especially Redesign ground rules: native SwiftUI/AppKit only — never web views; Theme tokens only; SF Symbols only; light primary, dark must work; every Preview in both themes plus Reduce Motion; state split AppState / ChatState / ConnectionState / UIThemeState), foundations/tokens.md, foundations/shared-rules.md, foundations/icons.md, docs/design/agent-environment/index.html (modes, lanes, VM), docs/design/power-features/index.html, and docs/superpowers/plans/2026-10-26-power-features-sessions.md.',
+'',
+'What to build (the new information architecture):',
+'1. Workspaces → Runs instead of a flat chat list. Sidebar: Inbox (everything that needs me), Workspaces (projects), each holding many agent Runs and their history; Skills; Settings. A Run is an agent working on one task, with its own timeline, terminal, files, receipt and cost.',
+'2. The multi-agent view chosen by the owner (see picks) as the primary canvas for a workspace, with ⌘1…⌘9 to jump between runs, a "new run" sheet (task, skills, budget, mode), and smooth live updates for 8+ concurrent streaming runs at 60 fps (no full-list re-renders; per-run observable state).',
+steerUI(),
+'4. Chat renders streaming Markdown + LaTeX natively (inline and display math, tables, code blocks with highlight/Copy/Run, diagrams if picked), selectable text, no flicker while streaming.',
+'5. Adaptive workspace: the run’s layout morphs by task type (code: diff + terminal; research: sources; documents: PDF + notes; data: table/chart panels; computer use: live screen) with matched-geometry transitions, Pin and Undo layout, and Reduce Motion fallbacks (cross-fade).',
+'6. Mission control: every run’s step, tokens/cost, files touched, approvals waiting; replay scrubber; spend limits. Inbox merges questions, approvals and finished results across runs.',
+'7. Skills library: browse, enable per workspace, create/import, see when a skill was used.',
+'8. Access mode pill (Read Only / Edit Approved Files / Full Access) and lane status always visible; Full Access shown in red.',
+'',
+'Motion and feel: Apple-quality springs (response 0.35–0.45, damping 0.8–0.9) for layout, 0.18 s ease-out for state chips, staggered list inserts, no motion longer than 0.5 s, everything interruptible. Keyboard-first: ⌘K palette over runs, skills, files and commands.',
+'',
+'Process:',
+'1. Audit the current UI (ui/AIAgentUI/Views, Window, State, Navigation) and the Session 1–3 APIs. List what you will reuse, replace and delete.',
+'2. Make a small local prototype site (docs/design/desktop-redesign/index.html, served on localhost) with 2–3 clearly different layout options for: the workspace canvas, the run card/pane, the steering composer and the Inbox. Ask the owner to choose with AskUserQuestion (options must say plainly what each is).',
+'3. Write the plan with superpowers:writing-plans, then build natively with TDD: model/view-model tests for every state machine (run lifecycle, steering, layout intents, inbox), snapshot/preview coverage in light, dark and Reduce Motion.',
+'4. Performance gate: a test fixture streaming 8 runs at 20 tokens/s each must keep the main thread under budget (measure with signposts in a test).',
+'',
+'Rules:',
+COMMON_RULES.map(function(r){ return '- ' + r; }).join('\n'),
+'- Build/test the UI with swift build --package-path ui and swift test --package-path ui; never xcodebuild test.',
+'',
+'Owner’s feature picks (binding for what the UI must expose):',
+picksText(0)
+    ].join('\n');
+  }
+
+  function promptFor(n){ return n === 4 ? uiPrompt() : sessionPrompt(n); }
+
+  // Prompt boxes: built once (open/closed state survives every pick), text updated in place.
+  function buildPrompts(){
+    var root = document.getElementById('promptList');
+    [1, 2, 3, 4].forEach(function(n){
+      var box = document.createElement('div');
+      box.className = 'prompt';
+      box.innerHTML = '<div class="phead"><span class="tag ' + (n === 4 ? 'purple' : 'blue') + ' caps">Session ' + n + '</span>' +
+        '<span class="ttl">' + esc(SESSIONS[n - 1].title) + '</span></div><pre id="prompt-' + n + '"' + (n === 4 ? '' : ' hidden') + '></pre>';
+      var head = box.querySelector('.phead');
+      var pre = box.querySelector('pre');
+      var toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'btn';
+      var syncLabel = function(){ toggle.textContent = pre.hidden ? 'Show' : 'Hide'; toggle.setAttribute('aria-expanded', pre.hidden ? 'false' : 'true'); };
+      toggle.addEventListener('click', function(){ pre.hidden = !pre.hidden; syncLabel(); });
+      syncLabel();
+      var copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'btn' + (n === 4 ? ' primary' : '');
+      copyBtn.textContent = 'Copy prompt';
+      copyBtn.addEventListener('click', function(){ copy(promptFor(n), 'Session ' + n + ' prompt copied'); });
+      head.appendChild(toggle);
+      head.appendChild(copyBtn);
+      root.appendChild(box);
+    });
+  }
+  function updatePrompts(){
+    [1, 2, 3, 4].forEach(function(n){ document.getElementById('prompt-' + n).textContent = promptFor(n); });
+  }
+
+  function updateCount(){
+    var on = FEATURES.filter(function(f){ return picks[f.id] !== 'skip'; }).length;
+    var ex = FEATURES.reduce(function(a, f){ return a + extras[f.id].length; }, 0);
+    document.getElementById('count').textContent = on + ' of ' + FEATURES.length + ' features · ' + ex + ' extra' + (ex === 1 ? '' : 's');
+  }
+
+  function update(){ updateFeatures(); updateSessions(); updatePrompts(); updateCount(); }
+
+  // ── Copy + toast ───────────────────────────────────────────────────────────
+  var toastTimer;
+  function toast(msg){
+    var t = document.getElementById('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function(){ t.classList.remove('show'); }, 1600);
+  }
+  function fallbackCopy(text){
+    var ta = document.createElement('textarea');
+    ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.top = '-1000px';
+    document.body.appendChild(ta); ta.select();
+    var ok = false;
+    try{ ok = document.execCommand('copy'); }catch(e){}
+    document.body.removeChild(ta);
+    return ok;
+  }
+  function copy(text, msg){
+    if(navigator.clipboard && window.isSecureContext){
+      navigator.clipboard.writeText(text).then(function(){ toast(msg); },
+        function(){ toast(fallbackCopy(text) ? msg : 'Copy failed — select the text and press ⌘C'); });
+    } else {
+      toast(fallbackCopy(text) ? msg : 'Copy failed — select the text and press ⌘C');
+    }
+  }
+
+  document.getElementById('copyPicks').addEventListener('click', function(){
+    copy('# Power features — my picks\n' + picksText(0), 'Your picks are copied — paste them to Claude');
+  });
+  document.getElementById('reset').addEventListener('click', function(){ defaults(); save(); update(); toast('Reset to recommended'); });
+
+  // ── Theme ──────────────────────────────────────────────────────────────────
+  var rootEl = document.documentElement, themeBtn = document.getElementById('theme');
+  function sys(){ return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'; }
+  function cur(){ return rootEl.getAttribute('data-theme') || sys(); }
+  function label(){ themeBtn.textContent = cur() === 'dark' ? 'Light Mode' : 'Dark Mode'; }
+  try{ var st = localStorage.getItem('pf-theme'); if(st === 'dark' || st === 'light') rootEl.setAttribute('data-theme', st); }catch(e){}
+  themeBtn.addEventListener('click', function(){
+    var n = cur() === 'dark' ? 'light' : 'dark';
+    rootEl.setAttribute('data-theme', n);
+    try{ localStorage.setItem('pf-theme', n); }catch(e){}
+    label();
+  });
+  label();
+
+  // ── Live Run board preview (Agent Teams) ───────────────────────────────────
+  // A scripted loop on its own clock: it only advances while playing and on screen.
+  function buildBoardDemo(){
+    var host = document.getElementById('feature-teams');
+    if(!host) return;
+    var reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var COLS = [['queued', 'Queued', 'var(--idle)'], ['working', 'Working', 'var(--blue)'], ['ask', 'Needs you', 'var(--orange)'], ['done', 'Done', 'var(--green)']];
+    var LEGEND = ['Tasks wait in Queued until a lane is free', 'Each agent works live in its own workspace',
+      'Questions and approvals jump to Needs you', 'Click any agent, then type to steer it', 'Done keeps a receipt with Undo'];
+    var fig = document.createElement('figure');
+    fig.className = 'demo';
+    fig.setAttribute('aria-label', 'Animated preview of the Run board');
+    fig.innerHTML =
+      '<div class="demo-head"><span class="live"><i></i>Live preview</span><b>Run board</b><span class="demo-sum"></span>' +
+      '<span class="lanes" title="Lanes in use">Lanes<i></i><i></i><i></i></span><button class="btn" type="button" id="demoPlay"></button></div>' +
+      '<div class="board-scroll"><div class="board">' + COLS.map(function(c){
+        return '<div class="col" data-col="' + c[0] + '"><h4><i style="background:' + c[2] + '"></i>' + c[1] + '<span class="n">0</span></h4></div>';
+      }).join('') + '</div></div>' +
+      '<div class="demo-steer"><span class="to">Steer</span><input class="txt" type="text" aria-label="Steer message" readonly><span class="acts"></span></div>' +
+      '<div class="legend">' + LEGEND.map(function(t, i){ return '<span>' + (i + 1) + '. ' + t + '</span>'; }).join('') + '</div>' +
+      '<figcaption>Simulated example of option 1, Run board: four agents share three lanes. <strong>Try it:</strong> click a working agent and tell it what to change.</figcaption>';
+    host.querySelector('.fhead').after(fig);
+
+    var board = fig.querySelector('.board'), sum = fig.querySelector('.demo-sum'), laneEls = fig.querySelectorAll('.lanes i');
+    var steerBox = fig.querySelector('.demo-steer'), steerTo = steerBox.querySelector('.to'), steerTxt = steerBox.querySelector('.txt');
+    var legendEls = fig.querySelectorAll('.legend span'), playBtn = fig.querySelector('#demoPlay');
+    var STEER_HINT = 'Click an agent above to steer it';
+    var col = {};
+    COLS.forEach(function(c){ col[c[0]] = board.querySelector('[data-col="' + c[0] + '"]'); });
+
+    var AGENTS = [
+      {title:'Fix the failing login test', steps:['Reading tests/test_login.py', 'Running pytest — 1 failed', 'Editing auth/session.py', 'Running pytest — all passed'], done:'Fixed 1 file · tests pass'},
+      {title:'Rename 240 trip photos by date', steps:['Reading photo dates in Trip/', 'Planning 240 renames'], ask:'Rename 240 files in Trip/?', done:'240 renamed · Undo ready'},
+      {title:'Compare M4 laptop prices', steps:['Searching 6 stores, 3 at once', 'Reading apple.com/shop'], done:'Table ready · 4 stores'},
+      {title:'Draft this week’s report', steps:['Reading 12 task receipts', 'Writing report.md'], done:'report.md written'}
+    ];
+    AGENTS.forEach(function(a){
+      var el = document.createElement('div');
+      el.className = 'ag';
+      el.innerHTML = '<div class="ag-top"><span class="dot"></span><span>' + esc(a.title) + '</span></div><div class="ag-step"></div>' +
+        '<div class="ag-bar"><i></i></div><div class="ag-meta"><span class="t"></span><span class="c"></span><span class="l"></span></div><div class="ag-extra"></div>';
+      a.el = el; a.stepEl = el.querySelector('.ag-step'); a.barEl = el.querySelector('.ag-bar i'); a.extra = el.querySelector('.ag-extra');
+      a.tEl = el.querySelector('.t'); a.cEl = el.querySelector('.c'); a.lEl = el.querySelector('.l');
+    });
+    var T = AGENTS[0], P = AGENTS[1], M = AGENTS[2], R = AGENTS[3];
+
+    // Click an agent to steer it: the bar becomes that agent's steer box and the board holds still while you type.
+    var target = null, steering = false, scriptSteering = false, acts = steerBox.querySelector('.acts'), hintTimer;
+    var HOWS = {next_step:['Steer', 'Got your note · applies at the next step', 'Sent'], queue:['Queue', '', 'Queued'],
+      interrupt:['Interrupt', 'Stopped the current step · following your note', 'Interrupted']};
+    function howsForPick(){ return picks.steer === 'queue' ? ['queue'] : picks.steer === 'next' ? ['next_step', 'interrupt'] : ['next_step']; }
+    function hint(text){
+      steerTxt.placeholder = text;
+      clearTimeout(hintTimer);
+      hintTimer = setTimeout(function(){ if(!target) steerTxt.placeholder = STEER_HINT; }, 2500);
+    }
+    function pickTarget(a){
+      if(scriptSteering) return;
+      if(picks.steer === 'skip') return hint('Live steering is skipped in your picks');
+      if(a.state === 'done') return hint('That agent is done — start a follow-up run instead');
+      if(target) target.el.classList.remove('target');
+      target = a; steering = true;
+      a.el.classList.add('target');
+      steerBox.classList.add('active');
+      steerTo.textContent = 'Steer “' + a.title + '”';
+      steerTxt.readOnly = false;
+      steerTxt.placeholder = 'Tell this agent what to change';
+      acts.innerHTML = howsForPick().map(function(h, i){
+        return '<button type="button" data-how="' + h + '">' + HOWS[h][0] + (i === 0 ? ' <kbd>↩</kbd>' : '') + '</button>';
+      }).join('');
+      sum.textContent += ' · holding still while you steer';
+      steerTxt.focus();
+    }
+    function clearTarget(){
+      if(target) target.el.classList.remove('target');
+      target = null; steering = false;
+      steerBox.classList.remove('active');
+      steerTo.textContent = 'Steer'; steerTxt.value = ''; steerTxt.readOnly = true; steerTxt.placeholder = STEER_HINT; acts.innerHTML = '';
+    }
+    function send(how){
+      var a = target, text = steerTxt.value.trim();
+      if(!a) return;
+      if(!text){ steerTxt.focus(); return; }
+      flip(function(){ a.extra.innerHTML = noteHTML(text, how, HOWS[how][2]); });
+      if(HOWS[how][1]) step(a, HOWS[how][1], a.pct || 0);
+      clearTarget();
+      if(how === 'queue') return;
+      var note = a.extra.firstChild;
+      setTimeout(function(){
+        if(!note.isConnected) return;
+        note.querySelector('em').textContent = 'Applied';
+        if(how === 'next_step') step(a, 'Following your note', a.pct || 0);
+      }, 1300);
+    }
+    AGENTS.forEach(function(a){
+      a.el.tabIndex = 0;
+      a.el.setAttribute('role', 'button');
+      a.el.setAttribute('aria-label', 'Steer ' + a.title);
+      a.el.addEventListener('click', function(e){ e.stopPropagation(); pickTarget(a); });
+      a.el.addEventListener('keydown', function(e){ if(e.key === 'Enter' || e.key === ' '){ e.preventDefault(); pickTarget(a); } });
+    });
+    acts.addEventListener('click', function(e){ var b = e.target.closest('button'); if(b) send(b.dataset.how); });
+    steerTxt.addEventListener('keydown', function(e){
+      if(e.key === 'Enter' && target){ e.preventDefault(); send(howsForPick()[0]); }
+      else if(e.key === 'Escape'){ e.preventDefault(); clearTarget(); counts(); }
+    });
+    steerBox.addEventListener('click', function(e){ e.stopPropagation(); });
+    document.addEventListener('click', function(){ if(target){ clearTarget(); counts(); } });
+
+    function renderMeta(a){
+      var s = Math.floor(a.secs);
+      a.tEl.textContent = Math.floor(s / 60) + ':' + ('0' + s % 60).slice(-2);
+      a.cEl.textContent = '$' + a.cost.toFixed(2);
+      a.lEl.textContent = a.state === 'ask' ? 'waiting for you' : 'lane ' + a.lane;
+    }
+    function render(a){ a.el.dataset.state = a.state; if(a.state === 'queued') a.tEl.textContent = a.cEl.textContent = a.lEl.textContent = ''; else renderMeta(a); }
+    function counts(){
+      COLS.forEach(function(c){ col[c[0]].querySelector('.n').textContent = col[c[0]].querySelectorAll('.ag').length; });
+      var n = function(s){ return AGENTS.filter(function(a){ return a.state === s; }).length; };
+      var w = n('working'), q = n('ask'), d = n('done');
+      sum.textContent = w + ' working · ' + q + ' need' + (q === 1 ? 's' : '') + ' you · ' + d + ' done';
+      laneEls.forEach(function(l, i){ l.classList.toggle('on', i < w + q); });
+    }
+    // FLIP: measure, change the DOM, then slide every card from where it was.
+    function flip(mutate){
+      var first = AGENTS.map(function(a){ return a.el.getBoundingClientRect(); });
+      mutate();
+      counts();
+      if(reduce) return;
+      AGENTS.forEach(function(a, i){
+        var b = a.el.getBoundingClientRect(), dx = first[i].left - b.left, dy = first[i].top - b.top;
+        if(Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+        a.el.style.transition = 'none';
+        a.el.style.transform = 'translate(' + dx + 'px,' + dy + 'px)';
+        a.el.getBoundingClientRect();
+        a.el.style.transition = 'transform .55s cubic-bezier(.2,.8,.2,1),border-color .25s ease,box-shadow .25s ease';
+        a.el.style.transform = '';
+      });
+    }
+    function moveTo(a, state){ flip(function(){ a.state = state; col[state].appendChild(a.el); render(a); }); }
+    function step(a, text, pct){
+      a.stepEl.textContent = text;
+      a.pct = pct;
+      a.barEl.style.width = pct + '%';
+      a.el.classList.remove('tick'); void a.el.offsetWidth; a.el.classList.add('tick');
+    }
+    function askHTML(a){ return '<div class="ag-ask">' + esc(a.ask) + '<div class="btns"><span class="ok">Approve</span><span>Deny</span></div></div>'; }
+    function noteHTML(text, how, status){
+      return '<div class="ag-you k-' + how + '"><span>You:</span><span class="msg">' + esc(text) + '</span><em>' + status + '</em></div>';
+    }
+    function youHTML(text){ return noteHTML(text, 'next_step', 'Applied'); }
+    function legend(i){ legendEls.forEach(function(s, k){ s.classList.toggle('on', k === i); }); }
+    function done(a){ flip(function(){ a.state = 'done'; a.extra.innerHTML = ''; col.done.appendChild(a.el); a.stepEl.textContent = '✓ ' + a.done; render(a); }); }
+    function reset(){
+      AGENTS.forEach(function(a, i){
+        a.state = 'queued'; a.secs = 0; a.cost = 0; a.lane = i < 3 ? i + 1 : 1;
+        a.extra.innerHTML = ''; a.stepEl.textContent = 'Waiting for a free lane'; a.barEl.style.width = '0%';
+        a.el.style.transition = ''; a.el.style.transform = ''; a.el.classList.remove('target', 'tick');
+        col.queued.appendChild(a.el); render(a);
+      });
+      clearTarget(); steerBox.classList.remove('typing');
+      legend(-1); counts();
+    }
+    // Reduce Motion: a still frame that shows every state at once.
+    function snapshot(){
+      reset();
+      [T, M, P].forEach(function(a){ a.state = 'working'; col.working.appendChild(a.el); });
+      T.secs = 48; T.cost = .19; M.secs = 41; M.cost = .26; P.secs = 33; P.cost = .08;
+      step(T, T.steps[2], 62); step(M, 'Re-checking 4 UAE stores', 55); M.extra.innerHTML = youHTML('only UAE stores, prices in AED');
+      P.state = 'ask'; col.ask.appendChild(P.el); step(P, P.steps[1], 45); P.extra.innerHTML = askHTML(P);
+      AGENTS.forEach(render); counts();
+    }
+
+    // Clock + waits that only advance while playing.
+    var userPlay = !reduce, visible = true, clock = 0, last = 0, acc = 0, waiters = [];
+    function playing(){ return userPlay && !steering && visible && !document.hidden; }
+    function wait(ms){ return new Promise(function(r){ waiters.push({t: clock + ms, r: r}); }); }
+    function frame(now){
+      var dt = last ? Math.min(now - last, 100) : 0;
+      last = now;
+      if(playing()){
+        clock += dt; acc += dt;
+        AGENTS.forEach(function(a){ if(a.state === 'working'){ a.secs += dt * .006; a.cost += dt * .000005; } });
+        if(acc > 200){ acc = 0; AGENTS.forEach(function(a){ if(a.state === 'working') renderMeta(a); }); }
+        var due = waiters.filter(function(w){ return clock >= w.t; });
+        waiters = waiters.filter(function(w){ return clock < w.t; });
+        due.forEach(function(w){ w.r(); });
+      }
+      requestAnimationFrame(frame);
+    }
+    function syncPlay(){
+      playBtn.textContent = userPlay ? 'Pause' : 'Play';
+      playBtn.setAttribute('aria-label', userPlay ? 'Pause the preview' : 'Play the preview');
+      fig.classList.toggle('paused', !userPlay);
+    }
+    playBtn.addEventListener('click', function(){ userPlay = !userPlay; syncPlay(); });
+    if('IntersectionObserver' in window){
+      new IntersectionObserver(function(es){ visible = es[0].isIntersecting; }).observe(fig);
+    }
+
+    async function steer(a, text){
+      scriptSteering = true;
+      a.el.classList.add('target');
+      steerBox.classList.add('typing'); steerTo.textContent = 'Steer “' + a.title + '”'; steerTxt.value = '';
+      for(var i = 1; i <= text.length; i++){ steerTxt.value = text.slice(0, i); await wait(38); }
+      await wait(380);
+      steerBox.classList.remove('typing'); steerTo.textContent = 'Steer'; steerTxt.value = '';
+      flip(function(){ a.extra.innerHTML = youHTML(text); });
+      a.el.classList.remove('target');
+      scriptSteering = false;
+    }
+    var needsReset = reduce;
+    async function scene(){
+      await wait(0);
+      if(needsReset){ board.style.opacity = '0'; await wait(380); reset(); board.style.opacity = '1'; }
+      needsReset = true;
+      legend(0); await wait(1100);
+      for(var i = 0; i < 3; i++){ moveTo(AGENTS[i], 'working'); step(AGENTS[i], AGENTS[i].steps[0], 12); await wait(200); }
+      legend(1); await wait(1300);
+      step(T, T.steps[1], 30); await wait(350); step(P, P.steps[1], 45); await wait(350); step(M, M.steps[1], 35);
+      await wait(1100);
+      flip(function(){ P.state = 'ask'; P.extra.innerHTML = askHTML(P); col.ask.appendChild(P.el); render(P); });
+      legend(2); await wait(1800);
+      P.extra.querySelector('.ok').classList.add('press'); await wait(550);
+      flip(function(){ P.extra.innerHTML = ''; P.state = 'working'; col.working.appendChild(P.el); render(P); });
+      step(P, 'Renaming 240 files', 70); await wait(400); step(T, T.steps[2], 62);
+      await wait(600); legend(3); await steer(M, 'only UAE stores, prices in AED'); step(M, 'Re-checking 4 UAE stores', 55);
+      await wait(1100); step(T, T.steps[3], 92); await wait(900);
+      done(T); legend(4); await wait(700);
+      moveTo(R, 'working'); step(R, R.steps[0], 20); await wait(1000);
+      done(P); step(M, 'Building the comparison table', 85); await wait(1200);
+      step(R, R.steps[1], 60); await wait(600);
+      done(M); await wait(1300);
+      step(R, R.steps[1], 92); await wait(700);
+      done(R); await wait(2600);
+    }
+    async function loop(){ for(;;) await scene(); }
+
+    if(reduce) snapshot(); else reset();
+    syncPlay();
+    requestAnimationFrame(frame);
+    loop();
+  }
+
+  // ── Start ──────────────────────────────────────────────────────────────────
+  load();
+  buildFeatures();
+  buildBoardDemo();
+  buildPrompts();
+  update();
+})();
+</script>
+</body>
+</html>

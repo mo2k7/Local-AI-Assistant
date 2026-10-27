@@ -1,0 +1,53 @@
+# Parallel Sessions: Coordination Rules (2026-10-26)
+
+Five Claude sessions are running at the same time. **Codex is off.** All of its work is already on `main`, including its handoff notes `docs/desktop-reliability/HANDOFF.md`, so there is nothing of Codex's left to merge.
+
+| Stream | Branch | What it owns |
+|---|---|---|
+| Session 1: multi-agent core, steering, rich chat | `feat/<topic>` (own worktree) | `agent_host/contracts/types/runs.py`, `agent_host/core/runs/`, `run.*` IPC, `docs/runs-protocol.md`, steering, `RichMarkdownView` |
+| Session 2: skills, background agents | `feat/<topic>` | `agent_host/adapters/skills/`, `schemas/skill.json`, `skill.*`, `inbox.*`, `routine.*`, triggers |
+| Session 3: adaptive workspace, mission control, orchestration | `feat/<topic>` | layout intents, `panel.show` + `schemas/panels/`, `mission.*`, `delegate`/`collect` |
+| Session 4: desktop UI redesign | `feat/<topic>` | `ui/AIAgentUI` views, navigation and state for the new UI |
+| Session 5: the VM | `feat/agent-env-a` | `runtime/AgentVM/`, `ui/AIAgentUI/Services/Shell/`, `agent_host/adapters/tools/shell/`, access modes, the helper, removing `sandbox-exec` |
+
+These rules override the merge steps in your session prompt wherever they differ. In particular, **skip the prompt's "merge the latest `codex/desktop-reliability`" step**: that branch is frozen and fully merged.
+
+## 1. Stay in your lane
+
+- Edit only what your row owns. If you need a change in another stream's area, put a thin stub on your side behind the exact name from the brief, and list it in your status as a request. Don't edit their files.
+- **Shared hot files** belong to everyone: `agent_host/main.py`, `agent_host/system_prompt.py`, the IPC method registry, `ui/Package.swift`, `ui/AIAgentUI/State/AppState.swift` and `CLAUDE.md`. Keep your edits small and additive: append your own block, and never reorder or reformat someone else's lines. That keeps merges trivial.
+
+## 2. Dependencies
+
+- **Session 1 lands the run contracts first:** `agent_host/contracts/types/runs.py` (names exactly as brief 1A) and `docs/runs-protocol.md`. Make this a small early merge, within the first hour, before the rest of Session 1.
+- **Sessions 2, 3 and 4** code against those exact names. Until they land, use a stub with the same names. Once they're on `main`, merge `main` and delete the stub. Never define your own run types.
+- **Session 4 builds on the desktop app already on `main` and does not redo it.** That app is Codex's finished work: the native workspace window, inline Settings and the reliability fixes. Read `docs/desktop-reliability/HANDOFF.md` first.
+- **Session 1 and Session 5:** a run gets its own `ShellSession` instance, and Session 1 does not change the shell engine itself (Session 5 owns it).
+
+## 3. Merging to `main`: one at a time
+
+`main` lives in the main checkout (`~/Developer/Personal AI Agent`), which every session shares. Never resolve conflicts there. Land only by fast-forward, holding the merge lock:
+
+1. **In your own worktree:** `git merge main`. Fix any conflicts there, then run your tests.
+2. **Take the lock.** It is atomic across worktrees:
+   ```bash
+   LOCK="$(git rev-parse --git-common-dir)/merge.lock"
+   mkdir "$LOCK" && echo "<session name> $(date)" > "$LOCK/owner"
+   ```
+   If `mkdir` fails, someone else is merging. Wait for the lock to disappear (Monitor with an until-loop) and retry. Don't delete another session's lock.
+3. **In the main checkout:** `git -C "/Users/muhammadabdullah/Developer/Personal AI Agent" merge --ff-only <your-branch>`. If that fails because `main` moved, release the lock and go back to step 1.
+4. **Still holding the lock, verify `main` in the main checkout:**
+   - the full Python suite (it has the native helpers that worktrees lack);
+   - `swift build --package-path ui`;
+   - `swift test --package-path ui`.
+
+   If anything goes red, fix forward right away: fix in your worktree, then fast-forward again. Never release the lock with `main` red.
+5. **Release the lock:** `rm -rf "$LOCK"`.
+
+The main checkout has uncommitted files that aren't yours (for example `docs/backend-plan/*`). Never commit, stash or revert them. A fast-forward that would touch them fails safely; ask the owner if that happens.
+
+## 4. Don't step on each other at run time
+
+- **Never launch the app**, and never run `start_latest_app.sh` without arguments or `start_latest_app.sh stop`. `stop` kills every process in the checkout, including other sessions' runs.
+- **Long suites go in background shells.** Every worktree has its own `ui/.build`, so builds don't block each other.
+- **Status lines:** when you finish, update your row in the Status table of your brief.
