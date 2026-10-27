@@ -53,6 +53,7 @@ logger = logging.getLogger(__name__)
 Audit = Callable[[str, dict[str, Any]], Awaitable[None]]
 
 PUBLISH_INTERVAL_MS: Final = 500
+MAX_REQUEUE_DELAY_S: Final = 10.0
 MAX_SUBSCRIBER_BACKLOG: Final = 20_000
 BUDGET_REASON: Final = "Budget reached"
 APPROVAL_REASON: Final = "Waiting for your approval"
@@ -103,6 +104,7 @@ class _Run:
     subscribers: set[asyncio.Queue[RunEvent | None]] = field(default_factory=set)
     driver: asyncio.Task[None] | None = None
     held: bool = False
+    requeues: int = 0
     stop_reason: str = ""
     question: _Question | None = None
     meter_seen: tuple[int, int, int] = (0, 0, 0)
@@ -400,7 +402,9 @@ class RunManager:
         if outcome.requeue and not run.stop_reason:
             run.held, run.step = True, "Queued"
             self._set_state(run, RunState.QUEUED, "Waiting for a free slot")
-            asyncio.get_running_loop().call_later(self._requeue_delay_s, self._release, run.id)
+            delay = min(MAX_REQUEUE_DELAY_S, self._requeue_delay_s * 2 ** run.requeues)
+            run.requeues += 1
+            asyncio.get_running_loop().call_later(delay, self._release, run.id)
         else:
             self._finish(run, outcome)
         self._pump()

@@ -107,3 +107,16 @@ func receiveRoutesStateAndEventNotifications() throws {
     #expect(store.receive(IPCSystemEvent(domain: "shell", action: "run", payload: [:], seq: nil)) == false)
     #expect(store.receive(system("event", ["garbage": true])) == true)  // ours, but malformed: dropped
 }
+
+@MainActor
+@Test
+func systemEventRouterHandsRunEventsToTheStoreSynchronously() {
+    var others: [String] = []
+    let store = RunStore()
+    let router = SystemEventRouter(computer: { _ in }, other: { others.append($0.domain) }, runs: store)
+    let wire = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(
+        snapshot("run-r", state: .working, lastSeq: 1)))) as? [String: Any] ?? [:]
+    router.receive(IPCSystemEvent(domain: "run", action: "state", payload: ["seq": 1, "run": wire], seq: nil))
+    #expect(store.entry("run-r")?.snapshot.state == .working)  // applied before any await
+    #expect(others.isEmpty)
+}

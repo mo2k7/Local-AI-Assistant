@@ -25,7 +25,7 @@ class _WallClock:
         return time.monotonic_ns() // 1_000_000
 
 
-def _wire(h: RunHarness, *, limit: float = 6, requeue_delay_ms: int = 20) -> RunManager:
+def _wire(h: RunHarness, *, limit: float = 6, requeue_delay_ms: int = 50) -> RunManager:
     orchestrator = h.orchestrator
     executor = PromptRunExecutor(
         handle_prompt=h.server.handlers["prompt"], handle_cancel=h.server.handlers["cancel"],
@@ -168,10 +168,12 @@ async def test_busy_reply_requeues_the_run(monkeypatch, tmp_path):
         await h.prompt("chat-1", "Summarize the chat into a note")
         await h.wait_for(lambda: notes.active == 1)
         run_id = await manager.start(RunSpec(task="Summarize later"), client=h.client)
-        await asyncio.sleep(0.2)
-        assert manager.get(run_id).state is RunState.QUEUED  # busy → back in the queue
+        await asyncio.sleep(0.3)
         hold.set()
         await _until(manager, run_id, RunState.DONE)
+        requeued = [e for e in await _events(manager, run_id) if e.kind is RunEventKind.STATE
+                    and e.payload == {"state": "queued", "reason": "Waiting for a free slot"}]
+        assert requeued  # busy → back in the queue, never failed
 
 
 @pytest.mark.asyncio
@@ -282,3 +284,24 @@ async def _first(stream: Any, kind: RunEventKind) -> Any:
         yield event
         if event.kind is kind:
             return
+
+
+@pytest.mark.asyncio
+async def test_worker_capacity_errors_requeue_instead_of_failing(monkeypatch, tmp_path):
+    from agent_host.core.services.blocking_workers import WorkerCapacityError
+
+    async with RunHarness(monkeypatch, tmp_path, lambda c: text("ok")) as h:
+        manager = _wire(h)
+        real_prompt = h.server.handlers["prompt"]
+        calls: list[int] = []
+
+        async def flaky(request: Any, client: Any) -> None:
+            calls.append(1)
+            if len(calls) == 1:
+                raise WorkerCapacityError("db workers are busy")
+            await real_prompt(request, client)
+
+        manager._executor._handle_prompt = flaky
+        run_id = await manager.start(RunSpec(task="Summarize later"), client=h.client)
+        await _until(manager, run_id, RunState.DONE)
+        assert len(calls) == 2

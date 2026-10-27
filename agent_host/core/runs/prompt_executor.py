@@ -18,6 +18,7 @@ from agent_host.contracts.types.ipc_messages import IncomingRequest
 from agent_host.contracts.types.runs import RunState
 from agent_host.core.runs.executor import RunOutcome
 from agent_host.core.runs.run_client import RunClient
+from agent_host.core.services.blocking_workers import WorkerCapacityError
 
 if TYPE_CHECKING:
     from agent_host.core.runs.run_manager import RunHandle
@@ -46,6 +47,8 @@ class PromptRunExecutor:
             session_id = await self._session(run)
         except LookupError:
             return RunOutcome(RunState.FAILED, error="That conversation no longer exists.")
+        except WorkerCapacityError:
+            return RunOutcome(RunState.QUEUED, requeue=True)
         client = RunClient(run)
         run.begin_invocation()
         spec = run.spec
@@ -56,8 +59,11 @@ class PromptRunExecutor:
         }
         if spec.model:
             params["model"] = spec.model
-        await self._handle_prompt(IncomingRequest(id=run.run_id, method="prompt", params=params),
-                                  client)
+        try:
+            await self._handle_prompt(
+                IncomingRequest(id=run.run_id, method="prompt", params=params), client)
+        except WorkerCapacityError:  # the backend's workers are busy: try again shortly
+            return RunOutcome(RunState.QUEUED, requeue=True)
         task = self._active_tasks.get(run.run_id)
         if task is not None:
             # The prompt's own Stop, timeout and error paths end it; never cancel it from here.
