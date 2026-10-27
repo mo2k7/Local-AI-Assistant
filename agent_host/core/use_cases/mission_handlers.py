@@ -23,13 +23,14 @@ from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.errors import AdapterError, SpendLimitReachedError
 from agent_host.contracts.types.ipc_errors import RequestRefused, reason_error, refusal_error
 from agent_host.contracts.types.ipc_messages import ResultMessage
-from agent_host.contracts.types.mission import Approach
+from agent_host.contracts.types.mission import Approach, HelperCaps
 from agent_host.contracts.types.runs import (
     DEFAULT_WORKSPACE_ID, RunBudget, RunId, RunSpec, is_run_id,
 )
 from agent_host.contracts.types.workspace_layout import LayoutIntent
 from agent_host.core.mission.compare import compare_runs
 from agent_host.core.mission.facts import RunFactsBook
+from agent_host.core.mission.helper_caps import HelperCapsSettings
 from agent_host.core.mission.report import render_report
 from agent_host.core.mission.service import MissionControl
 from agent_host.core.mission.spend import SpendLedger, spend_limit_error_data
@@ -71,14 +72,19 @@ class MissionUseCases:
                  clock: Clock, runs: RunManagerPort | None = None,
                  layouts: LayoutService | None = None, mission: MissionControl | None = None,
                  facts: RunFactsBook | None = None, best_of: BestOfN | None = None,
-                 receipt_paths: ReceiptPaths | None = None) -> None:
+                 receipt_paths: ReceiptPaths | None = None,
+                 helper_caps: HelperCapsSettings | None = None) -> None:
         self._spend, self._owner_auth, self._audit, self._clock = spend, owner_auth, audit, clock
+        self._helper_caps = helper_caps
         self._runs, self._layouts, self._mission = runs, layouts, mission
         self._facts, self._best_of, self._receipt_paths = facts, best_of, receipt_paths
 
     def handlers(self) -> dict[str, Handler]:
         table: dict[str, Callable[[Mapping[str, Any], Any], Awaitable[Any]]] = {
             "spend.status": self._spend_status, "spend.set_limit": self._spend_set_limit}
+        if self._helper_caps is not None:
+            table.update({"spend.helper_caps": self._helper_caps_get,
+                          "spend.set_helper_caps": self._helper_caps_set})
         if self._runs is not None and self._mission is not None:
             table["mission.snapshot"] = self._mission_snapshot
         if self._layouts is not None:
@@ -170,6 +176,38 @@ class MissionUseCases:
         except AdapterError:
             raise RequestRefused("store_unavailable", "The limit couldn't be saved.") from None
         body = status.to_wire()
+        if not audited:
+            body["audit"] = "store_unavailable"
+        return body
+
+    async def _helper_caps_get(self, params: Mapping[str, Any], client: Any) -> Any:
+        assert self._helper_caps is not None
+        return self._helper_caps.get().to_wire()
+
+    async def _helper_caps_set(self, params: Mapping[str, Any], client: Any) -> Any:
+        assert self._helper_caps is not None
+        if "per_helper_usd" not in params or "per_request_usd" not in params:
+            raise _invalid("per_helper_usd and per_request_usd are required (a number, or null "
+                           "for no cap)")
+        wanted = HelperCaps(params["per_helper_usd"], params["per_request_usd"])
+        loosening = self._helper_caps.is_loosening(wanted)  # validates → invalid_params
+        auth_fields: dict[str, Any] = {"owner_authenticated": False}
+        if loosening:
+            result = self._verify("spend.set_helper_caps", params, client)
+            reason = owner_auth_error_reason(result)
+            if reason is not None:
+                raise RequestRefused(reason, "Raising an agent budget needs Touch ID.")
+            auth_fields = result.audit_fields()
+        new = self._helper_caps.validate(wanted)
+        audited = self._audit_event("mission.helper_caps", {
+            "from": self._helper_caps.get().to_wire(), "to": new.to_wire(),
+            "loosening": loosening, **auth_fields})
+        if loosening and not audited:
+            raise RequestRefused("store_unavailable", "The audit log couldn't record this.")
+        try:
+            body = self._helper_caps.set(new).to_wire()
+        except AdapterError:
+            raise RequestRefused("store_unavailable", "The caps couldn't be saved.") from None
         if not audited:
             body["audit"] = "store_unavailable"
         return body

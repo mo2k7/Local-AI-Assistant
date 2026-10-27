@@ -274,3 +274,22 @@ __all__ = [
     "DiffOp", "LandKind", "LandResult", "MissionRow", "MissionSnapshot", "MissionTotals",
     "RunComparison", "SpendCheck", "SpendStatus", "USD_PLACES", "usd",
 ]
+
+
+# ---------------------------------------------------------------------------
+# Caps for the agents a chat starts (lead + workers)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class HelperCaps:
+    """Each agent a chat starts may spend at most ``per_helper_usd``, and all the agents of one
+    chat request together at most ``per_request_usd``. ``None`` turns a cap off."""
+
+    per_helper_usd: float | None
+    per_request_usd: float | None
+
+    def to_wire(self) -> dict[str, Any]:
+        return {"per_helper_usd": None if self.per_helper_usd is None else usd(self.per_helper_usd),
+                "per_request_usd": None if self.per_request_usd is None
+                else usd(self.per_request_usd)}

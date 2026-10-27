@@ -413,9 +413,10 @@ class MissionServices:
 
     def __init__(self, *, spend: Any, handlers: dict[str, Any], runs: Any = None,
                  layout_store: Any = None, layouts: Any = None, mission: Any = None,
-                 facts: Any = None, best_of: Any = None, delegation: Any = None) -> None:
+                 facts: Any = None, best_of: Any = None, delegation: Any = None,
+                 helper_caps: Any = None) -> None:
         self.spend, self.handlers, self._runs = spend, handlers, runs
-        self._layout_store = layout_store
+        self._layout_store, self.helper_caps = layout_store, helper_caps
         self.layouts, self.mission, self.facts, self.best_of = layouts, mission, facts, best_of
         self.delegation = delegation
         self._pump: Any = None
@@ -434,6 +435,8 @@ class MissionServices:
         await self.spend.start()
         add_usage_observer(self.spend.record)
         install_model_call_guard(self.spend.guard)
+        if self.helper_caps is not None:
+            await asyncio.to_thread(self.helper_caps.load)
         if self._layout_store is not None:
             await asyncio.to_thread(self._layout_store.load)
         if self._runs is not None:
@@ -460,6 +463,8 @@ class MissionServices:
             self._pump.cancel()
             await asyncio.gather(self._pump, return_exceptions=True)
             self._pump = None
+        if self.delegation is not None:
+            await self.delegation.close()
         if self.layouts is not None:
             await self.layouts.settle()
         if self.mission is not None:
@@ -475,12 +480,16 @@ def build_mission_control(*, spend: Any, state_dir: Path, server: Any, ipc_bridg
                           permission_classifier: Any = None) -> MissionServices:
     """Wire Session 3. Without a run manager only ``spend.*`` is registered; the cap still
     refuses prompts and stops model calls."""
+    from agent_host.adapters.storage.helper_caps_store import JsonHelperCapsStore
     from agent_host.contracts.types.ipc_messages import SystemMessage
+    from agent_host.core.mission.helper_caps import HelperCapsSettings
     from agent_host.core.use_cases.mission_handlers import MissionUseCases
 
+    helper_caps = HelperCapsSettings(JsonHelperCapsStore(state_dir / "helper_caps.json"))
     if run_manager is None:
-        uc = MissionUseCases(spend=spend, owner_auth=owner_auth, audit=audit_logger, clock=clock)
-        return MissionServices(spend=spend, handlers=uc.handlers())
+        uc = MissionUseCases(spend=spend, owner_auth=owner_auth, audit=audit_logger, clock=clock,
+                             helper_caps=helper_caps)
+        return MissionServices(spend=spend, handlers=uc.handlers(), helper_caps=helper_caps)
 
     from agent_host.adapters.llm.layout_hint import GeminiLayoutHint
     from agent_host.adapters.storage.layout_store import JsonLayoutStore
@@ -510,17 +519,19 @@ def build_mission_control(*, spend: Any, state_dir: Path, server: Any, ipc_bridg
     spend.on_change(mission.on_spend)
     delegation = _wire_delegation(run_manager, spend=spend, clock=clock,
                                   audit_logger=audit_logger, orchestrator=orchestrator,
-                                  permission_classifier=permission_classifier)
+                                  permission_classifier=permission_classifier,
+                                  helper_caps=helper_caps)
     uc = MissionUseCases(spend=spend, owner_auth=owner_auth, audit=audit_logger, clock=clock,
                          runs=run_manager, layouts=layouts, mission=mission, facts=facts,
-                         best_of=best_of)
+                         best_of=best_of, helper_caps=helper_caps)
     return MissionServices(spend=spend, handlers=uc.handlers(), runs=run_manager,
                            layout_store=layout_store, layouts=layouts, mission=mission,
-                           facts=facts, best_of=best_of, delegation=delegation)
+                           facts=facts, best_of=best_of, delegation=delegation,
+                           helper_caps=helper_caps)
 
 
 def _wire_delegation(run_manager: Any, *, spend: Any, clock: Any, audit_logger: Any,
-                     orchestrator: Any, permission_classifier: Any) -> Any:
+                     orchestrator: Any, permission_classifier: Any, helper_caps: Any) -> Any:
     """Lead + workers: the chat agent's ``delegate``/``collect`` tools (Session 3)."""
     from agent_host.contracts.types.approval import PermissionClass
     from agent_host.contracts.types.runs import run_id_of
@@ -530,7 +541,7 @@ def _wire_delegation(run_manager: Any, *, spend: Any, clock: Any, audit_logger: 
         audit_logger.log_event(event, data)
 
     delegation = DelegationService(run_manager, run_id_of=run_id_of, spend=spend, clock=clock,
-                                   audit=audit)
+                                   audit=audit, caps=helper_caps.get)
     if orchestrator is not None:
         orchestrator.set_delegation(delegation)
     if permission_classifier is not None:

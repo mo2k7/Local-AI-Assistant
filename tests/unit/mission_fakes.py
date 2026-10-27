@@ -48,6 +48,8 @@ class FakeRuns:
         self.log: list[tuple[str, str]] = []
         self.fail_start_after: int | None = None
         self.clients: list[object | None] = []
+        self.answers: list[tuple[RunId, str, str]] = []
+        self.answered_elsewhere: set[str] = set()
         self._queue: asyncio.Queue[RunEvent] = asyncio.Queue()
         self._seq: dict[RunId, int] = {}
         self._log: dict[RunId, list[RunEvent]] = {}
@@ -119,8 +121,16 @@ class FakeRuns:
     async def set_background(self, *args: Any, **kwargs: Any) -> Any:
         raise NotImplementedError
 
-    async def answer(self, *args: Any, **kwargs: Any) -> None:
-        raise NotImplementedError
+    async def answer(self, run_id: RunId, question_id: str, choice: str) -> None:
+        """Like the run manager: Stop ends a run waiting on its question, as stopped; a
+        question someone already answered is unknown."""
+        if question_id in self.answered_elsewhere:
+            from agent_host.contracts.ports.runs import UnknownQuestionError
+            raise UnknownQuestionError(question_id)
+        self.answers.append((run_id, question_id, choice))
+        if choice == "Stop":
+            self.set_state(run_id, RunState.STOPPED, reason="Stopped at the budget", ended_ms=7_000)
+            self.emit(run_id, RunEventKind.FINISHED, outcome="stopped", task_id="task-1")
 
     # -- scripting -------------------------------------------------------------------------
 
