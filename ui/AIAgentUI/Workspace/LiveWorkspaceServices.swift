@@ -59,9 +59,12 @@ extension WorkspaceEnvironment {
             // Session 5: access modes, enforced by the backend for every run in a workspace.
             access: AccessModesModel(transport: appState.accessTransport, ownerAuth: {
                 guard await auth.authorize(reason: WorkspaceStore.authReason) else { throw WorkspaceAccessDeclined() }
-            }))
+            }),
+            // Projects (Session 4): projects, chats in them, instructions (docs/projects-protocol.md).
+            projects: ProjectsModel(client: appState.ipcClientForSkillsInbox))
         MissionEvents.sink = { [weak env] note in env?.receiveMission(note) }
         WorkspaceAccessEvents.sink = { [weak env] payload in env?.receiveAccess(payload) }
+        ProjectEvents.sink = { [weak env] in Task { await env?.projects?.load() } }
         // Session 3's delegated agents in the chat: live rows and Open in Run Board.
         DelegatedAgentLinks.follow = { [weak env] id in Task { await env?.follow(id) } }
         DelegatedAgentLinks.open = { id in Task { _ = await AgentWindowController.shared.revealRun(id) } }

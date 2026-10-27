@@ -2,8 +2,10 @@
 //  WorkspaceSidebar.swift
 //  AIAgentUI
 //
-//  Session 4. Inbox (count of what needs you), Mission Control (live agents), Workspaces —
-//  each with its Run Board and History — New Workspace…, Skills and Settings.
+//  Session 4. Inbox (what needs you) and Mission Control (live agents); Projects (Claude.ai-
+//  style: each project opens its page and lists its Run Board, its newest chats, View all and
+//  New Chat); Recents (normal chats, View all, New Chat, General's Run Board); Skills and Settings.
+//  A chat's menu moves it into or out of a project, renames it or deletes it (with Undo).
 //
 
 import SwiftUI
@@ -15,15 +17,28 @@ struct WorkspaceSidebar: View {
     @Bindable var env: WorkspaceEnvironment
 
     @Environment(\.staticSnapshotRendering) private var staticRendering
+    @State private var collapsed: Set<String> = []
+    @State private var naming = false
+    @State private var newName = ""
 
     var body: some View {
-        if staticRendering {
-            VStack(alignment: .leading, spacing: 2) { rows }
-                .padding(8)
-                .frame(maxHeight: .infinity, alignment: .top)
-        } else {
-            List(selection: selection) { rows }
-                .listStyle(.sidebar)
+        Group {
+            if staticRendering {
+                VStack(alignment: .leading, spacing: 2) { rows }
+                    .padding(8)
+                    .frame(maxHeight: .infinity, alignment: .top)
+            } else {
+                List(selection: selection) { rows }
+                    .listStyle(.sidebar)
+            }
+        }
+        .alert("New Project", isPresented: $naming) {
+            TextField("Name", text: $newName)
+            Button("Cancel", role: .cancel) {}
+            Button("Create") { Task { await createProject(named: newName, folder: nil) } }
+            Button("Choose Folder…") { chooseFolder(named: newName) }
+        } message: {
+            Text("A project has its own chats, instructions and memory. Add a folder for its files now or later.")
         }
     }
 
@@ -32,29 +47,85 @@ struct WorkspaceSidebar: View {
     }
 
     @ViewBuilder private var rows: some View {
+        let sections = env.sidebarSections
         row("Inbox", symbol: "tray", destination: .inbox, count: env.inbox.badgeCount, alert: env.inbox.badgeCount > 0)
         row("Mission Control", symbol: "square.grid.2x2", destination: .mission, count: env.index.liveIDs.count)
         Section {
-            ForEach(env.workspaces.workspaces) { workspace in
-                row(workspace.name, symbol: workspace.folderPath == nil ? "tray.full" : "folder",
-                    destination: .board(workspace.id), count: liveCount(workspace.id))
-                row("History", symbol: "clock.arrow.circlepath", destination: .history(workspace.id), indent: true)
-            }
-            Button {
-                chooseFolder()
-            } label: {
-                Label("New Workspace…", systemImage: "folder.badge.plus")
+            ForEach(sections.projects) { project in projectRows(project) }
+            Button { newName = ""; naming = true } label: {
+                Label("New Project…", systemImage: "folder.badge.plus")
             }
             .buttonStyle(.plain)
             .foregroundStyle(Theme.fg2)
-            .help("Pick a project folder. It becomes a workspace after you approve access to it.")
+            .help("A project has its own chats, instructions and private memory.")
         } header: {
-            Text("Workspaces")
+            Text("Projects")
+        }
+        Section {
+            ForEach(sections.recents) { chat in chatRow(chat) }
+            if sections.showsAllRecents {
+                row("View All", symbol: "ellipsis", destination: .allChats(nil), indent: true)
+            }
+            newChatButton(nil)
+            row("Run Board", symbol: "rectangle.split.3x1", destination: .board(Workspace.generalID),
+                count: liveCount(Workspace.generalID))
+            row("History", symbol: "clock.arrow.circlepath", destination: .history(Workspace.generalID))
+        } header: {
+            Text("Recents")
         }
         Section {
             row("Skills", symbol: "sparkles", destination: .skills)
             row("Settings", symbol: "gearshape", destination: .settings)
         }
+    }
+
+    @ViewBuilder private func projectRows(_ project: SidebarProject) -> some View {
+        let open = !collapsed.contains(project.id)
+        HStack(spacing: 4) {
+            Button { toggle(project.id) } label: {
+                Image(systemName: open ? "chevron.down" : "chevron.right")
+                    .font(Theme.Fonts.caption)
+                    .foregroundStyle(Theme.fg3)
+                    .frame(width: 12)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(verbatim: open ? "Collapse \(project.name)" : "Expand \(project.name)"))
+            row(project.name, symbol: "folder", destination: .project(project.id), count: liveCount(project.id))
+        }
+        .tag(WorkspaceDestination.project(project.id))
+        .contextMenu {
+            Button("New Chat") { Task { await env.newChat(in: project.id) } }
+            Divider()
+            Button("Move to Trash", role: .destructive) { Task { await env.trashProject(project.id) } }
+        }
+        if open {
+            row("Run Board", symbol: "rectangle.split.3x1", destination: .board(project.id), indent: true)
+            ForEach(project.chats) { chat in chatRow(chat, indent: true) }
+            if project.showsViewAll {
+                row("View All", symbol: "ellipsis", destination: .allChats(project.id), indent: true)
+            }
+            newChatButton(project.id, indent: true)
+        }
+    }
+
+    private func chatRow(_ chat: SidebarChat, indent: Bool = false) -> some View {
+        SidebarChatRow(chat: chat, env: env, indent: indent)
+            .tag(WorkspaceDestination.chat(chat.id))
+    }
+
+    private func newChatButton(_ projectID: String?, indent: Bool = false) -> some View {
+        Button { Task { await env.newChat(in: projectID) } } label: {
+            Label("New Chat", systemImage: "square.and.pencil")
+        }
+        .buttonStyle(.plain)
+        .font(indent ? Theme.Fonts.secondaryBody : Theme.Fonts.body)
+        .foregroundStyle(Theme.fg2)
+        .padding(.leading, indent ? 18 : 0)
+        .disabled(env.projects?.isAvailable != true)
+    }
+
+    private func toggle(_ id: String) {
+        if collapsed.contains(id) { collapsed.remove(id) } else { collapsed.insert(id) }
     }
 
     private func liveCount(_ workspaceID: String) -> Int {
@@ -91,16 +162,52 @@ struct WorkspaceSidebar: View {
         .accessibilityLabel(Text(verbatim: count > 0 ? "\(title), \(count)" : title))
     }
 
-    private func chooseFolder() {
+    private func createProject(named name: String, folder: String?) async {
+        let cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let folder {
+            _ = await env.addWorkspace(folder: folder, name: cleaned.isEmpty ? nil : cleaned)
+        } else if !cleaned.isEmpty, let project = await env.projects?.create(name: cleaned) {
+            env.navigation.destination = .project(project.projectID)
+        }
+    }
+
+    private func chooseFolder(named name: String) {
         #if os(macOS)
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        panel.prompt = "Add Workspace"
-        panel.message = "Pick the project folder for this workspace."
+        panel.prompt = "Add Project"
+        panel.message = "Pick the project's folder. The agent can use it after you approve access to it."
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task { _ = await env.addWorkspace(folder: url.standardizedFileURL.path) }
+        Task { await createProject(named: name, folder: url.standardizedFileURL.path) }
         #endif
+    }
+}
+
+/// A chat in the sidebar: opens it; right-click moves, renames or deletes it.
+struct SidebarChatRow: View {
+    let chat: SidebarChat
+    @Bindable var env: WorkspaceEnvironment
+    var indent = false
+
+    @State private var renaming = false
+    @State private var newTitle = ""
+
+    var body: some View {
+        Label {
+            Text(verbatim: chat.title).lineLimit(1)
+        } icon: {
+            Image(systemName: "bubble.left").foregroundStyle(Theme.fg2)
+        }
+        .font(indent ? Theme.Fonts.secondaryBody : Theme.Fonts.body)
+        .padding(.leading, indent ? 18 : 0)
+        .contextMenu { ChatActionsMenu(chat: chat, env: env, renaming: $renaming, newTitle: $newTitle) }
+        .alert("Rename Chat", isPresented: $renaming) {
+            TextField("Title", text: $newTitle)
+            Button("Cancel", role: .cancel) {}
+            Button("Rename") { Task { await env.renameChat(chat.id, to: newTitle) } }
+        }
+        .accessibilityLabel(Text(verbatim: "Chat \(chat.title)"))
     }
 }

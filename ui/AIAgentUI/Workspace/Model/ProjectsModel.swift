@@ -107,6 +107,28 @@ final class ProjectsModel {
         }
     }
 
+    func renameChat(_ sessionID: String, to title: String) async -> Bool {
+        do {
+            try await client.renameChat(sessionID: sessionID, title: title)
+            lastError = nil
+            return true
+        } catch {
+            lastError = "Couldn't rename that chat."
+            return false
+        }
+    }
+
+    func deleteChat(_ sessionID: String) async -> Bool {
+        do {
+            try await client.deleteChat(sessionID: sessionID)
+            lastError = nil
+            return true
+        } catch {
+            lastError = "Couldn't delete that chat."
+            return false
+        }
+    }
+
     @discardableResult
     func move(chat sessionID: String, to projectID: String?) async -> Bool {
         do {

@@ -10,6 +10,18 @@
 
 import Foundation
 
+/// `project.changed` (ids only): the window reloads its project list.
+@MainActor
+enum ProjectEvents {
+    static var sink: (@MainActor () -> Void)?
+
+    /// Called for every system event; never consumes it.
+    static func observe(_ event: IPCSystemEvent) {
+        guard event.domain == "project", event.action == "changed" else { return }
+        sink?()
+    }
+}
+
 @MainActor
 final class ChatProjects {
     static let shared = ChatProjects()

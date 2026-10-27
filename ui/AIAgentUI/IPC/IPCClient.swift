@@ -268,6 +268,7 @@ final class SystemEventRouter {
         if MissionEvents.receive(event) { return }
         // Session 4: access.changed also reaches the workspace pill (not consumed).
         WorkspaceAccessEvents.observe(event)
+        ProjectEvents.observe(event)  // Session 4: project.changed reloads the window's projects
         if runs.receive(event) { return }
         if corrections.receive(event, recorder: recorder) { return }
         pending.append(event)

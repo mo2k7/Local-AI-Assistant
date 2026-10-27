@@ -67,6 +67,13 @@ final class FakeProjectsClient: ProjectsClient {
         try check("session.set_project \(sessionID) \(projectID ?? "-")")
         chats[sessionID] = projectID
     }
+    func renameChat(sessionID: String, title: String) async throws {
+        try check("session.rename \(sessionID) \(title)")
+    }
+    func deleteChat(sessionID: String) async throws {
+        try check("session.delete \(sessionID)")
+        chats.removeValue(forKey: sessionID)
+    }
 }
 
 @MainActor

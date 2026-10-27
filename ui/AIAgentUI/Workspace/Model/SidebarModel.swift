@@ -68,3 +68,17 @@ enum SidebarModel {
         chats.sorted { ($0.lastActivity, $1.id) > ($1.lastActivity, $0.id) }
     }
 }
+
+/// What the Undo button reverses (shown in the window's toast).
+struct WorkspaceUndo: Equatable, Identifiable {
+    let id = UUID()
+    let message: String
+
+    static func == (lhs: WorkspaceUndo, rhs: WorkspaceUndo) -> Bool { lhs.id == rhs.id }
+}
+
+struct PendingUndo {
+    var restore: (@MainActor () -> Void)?
+    var undoWork: (@MainActor () async -> Void)?
+    var commit: (@MainActor () async -> Void)?
+}

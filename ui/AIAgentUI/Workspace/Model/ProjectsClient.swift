@@ -52,6 +52,8 @@ protocol ProjectsClient: AnyObject {
     func createChat(title: String?, projectID: String?) async throws -> String
     /// Move a chat into a project, or out to the normal chats (nil).
     func setChatProject(sessionID: String, projectID: String?) async throws
+    func renameChat(sessionID: String, title: String) async throws
+    func deleteChat(sessionID: String) async throws
 }
 
 private struct ProjectsReply: Decodable { let projects: [ProjectWire] }
@@ -112,5 +114,15 @@ extension IPCClient: ProjectsClient {
         _ = try await sendProjectsRPC(method: "session.set_project", params: [
             "session_id": AnyCodable(sessionID), "project_id": AnyCodable(projectID as Any? ?? NSNull()),
         ])
+    }
+
+    func renameChat(sessionID: String, title: String) async throws {
+        _ = try await sendProjectsRPC(method: "session.rename", params: [
+            "session_id": AnyCodable(sessionID), "title": AnyCodable(title),
+        ])
+    }
+
+    func deleteChat(sessionID: String) async throws {
+        _ = try await sendProjectsRPC(method: "session.delete", params: ["session_id": AnyCodable(sessionID)])
     }
 }
