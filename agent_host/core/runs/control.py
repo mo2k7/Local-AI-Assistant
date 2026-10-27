@@ -180,6 +180,10 @@ class RunControl:
         else:
             self._rewind_len = history_len
 
+    def interrupt_step(self) -> bool:
+        """Cancel the step that is running (a rewind replaces it)."""
+        return self._scope.interrupt() if self._scope is not None else False
+
     def drop_pending(self) -> int:
         """The run ended: every note that hasn't landed is dropped."""
         dropped, self._pending = self._pending, []

@@ -663,12 +663,22 @@ async def run_server(
         # Owner text never reaches the audit log: run events carry hashes only.
         await record_approval_audit(event, {**data, "request_id": str(data["run_id"])})
 
+    async def undo_run_file(token: str) -> bool:
+        # Rewind: the files tool's own undo (owner-initiated, like a receipt's Undo).
+        result = await runtime.run_blocking_with_timeout(
+            label="tool.execute", timeout_seconds=tool_timeout_seconds,
+            func=tool_executor.execute,
+            args=("files", {"action": "undo", "undo_token": token}),
+            request_id="run.rewind", method="run.rewind",
+        )
+        return isinstance(result, dict) and result.get("ok") is True
+
     run_manager = RunManager(
         executor=PromptRunExecutor(
             handle_prompt=infra.handle_prompt, handle_cancel=infra.handle_cancel,
             memory=memory_manager, active_tasks=active_prompt_tasks),
         governor=ConcurrencyGovernor(), clock=approval_clock, audit=record_run_audit,
-        computer_steer=infra.steer_live_computer,
+        computer_steer=infra.steer_live_computer, undo_file=undo_run_file,
     )
     orchestrator.set_run_hooks(run_manager.hooks_for)
 

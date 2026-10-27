@@ -98,8 +98,10 @@ Reply: `{"steer_id": "steer-…"}`. Delivery is reported by `run.steer.status` (
 Undoes every file change the run made after the checkpoint (through the task journal's
 undo, so files go to the Trash, never a hard delete), cuts the conversation back to that
 point and resumes the run from there. Reply: `{"run": RunSnapshot, "undone": <int>}`.
-A change that can't be undone any more (the file moved since) is reported in `undone`
-by omission and as an `error` event.
+A change that can't be undone any more (the file changed or moved since) is left as it
+is and reported: it is missing from `undone` and named in an `error` event, as are shell
+commands and approved plans after the checkpoint (a rewind can't undo those). Rewinding an
+ended run starts it again (`queued`, same id): subscribe again to follow it.
 
 ### 2.8 `run.budget`
 

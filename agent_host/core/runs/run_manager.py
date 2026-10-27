@@ -47,11 +47,13 @@ from agent_host.core.reliability import exempt_from_prompt_timeout
 from agent_host.core.runs.control import RunControl
 from agent_host.core.runs.executor import RunExecutor, RunOutcome
 from agent_host.core.runs.pricing import estimate_cost_usd
+from agent_host.core.runs.rewind import changes_not_undoable, undo_tokens_after
 from agent_host.core.tool_scheduler import ConcurrencyGovernor
 
 logger = logging.getLogger(__name__)
 
 Audit = Callable[[str, dict[str, Any]], Awaitable[None]]
+UndoFile = Callable[[str], Awaitable[bool]]
 
 PUBLISH_INTERVAL_MS: Final = 500
 MAX_REQUEUE_DELAY_S: Final = 10.0
@@ -102,6 +104,7 @@ class _Run:
     task_id: str | None = None
     session_id: str | None = None
     seq: int = 0
+    finished_seq: int = 0              # the latest `finished` event (a rewound run reopens)
     events: deque[RunEvent] = field(default_factory=deque)
     subscribers: set[asyncio.Queue[RunEvent | None]] = field(default_factory=set)
     driver: asyncio.Task[None] | None = None
@@ -110,6 +113,7 @@ class _Run:
     stop_reason: str = ""
     question: _Question | None = None
     current_tool: str | None = None
+    rewinding: asyncio.Lock = field(default_factory=asyncio.Lock)
     meter_seen: tuple[int, int, int] = (0, 0, 0)
     last_publish: int | None = None
     publish_pending: bool = False
@@ -228,13 +232,16 @@ class RunManager:
                  audit: Audit | None = None, max_events: int = 5000, max_ended: int = 50,
                  max_live: int = 50, requeue_delay_ms: int = 1000,
                  spend_gate: Any | None = None,
-                 computer_steer: Callable[[str], bool] | None = None) -> None:
+                 computer_steer: Callable[[str], bool] | None = None,
+                 undo_file: UndoFile | None = None) -> None:
         self._executor, self._governor, self._clock, self._audit = (
             executor, governor, clock, audit)
         # Session 3's daily spend cap: any object whose .check() has .allowed.
         self._spend_gate = spend_gate
         # Delivers a note to the live computer-use session (computer.steer{kind:"type"}).
         self._computer_steer = computer_steer
+        # Undoes one files change by its undo_token (files{action:"undo"}); True if undone.
+        self._undo_file = undo_file
         self._max_events, self._max_ended, self._max_live = max_events, max_ended, max_live
         self._requeue_delay_s = requeue_delay_ms / 1000
         self._runs: dict[RunId, _Run] = {}
@@ -283,7 +290,8 @@ class RunManager:
                 if event.seq > last:
                     last = event.seq
                     yield event
-                    if event.kind is RunEventKind.FINISHED:
+                    if (event.kind is RunEventKind.FINISHED and run.state.is_terminal
+                            and event.seq >= run.finished_seq):
                         return
             if run.state.is_terminal and run.ended_ms is not None and not queue.qsize():
                 return
@@ -338,10 +346,61 @@ class RunManager:
         return (await self.rewind_with_count(run_id, checkpoint))[0]
 
     async def rewind_with_count(self, run_id: RunId, checkpoint: str) -> tuple[RunSnapshot, int]:
+        """Undo the files the run changed after ``checkpoint``, cut its conversation back to
+        that point and let it go on from there (an ended run starts again)."""
         run = self._get(run_id)
-        if run.control.checkpoint_history_len(checkpoint) is None:
+        history_len = run.control.checkpoint_history_len(checkpoint)
+        history = run.control.history
+        if history_len is None or history is None:
             raise UnknownCheckpointError(checkpoint)
-        raise NotImplementedError("rewind lands with Task 8")
+        async with run.rewinding:  # the run's next model call waits for the undo
+            ended = run.state.is_terminal
+            run.control.request_rewind(
+                checkpoint, resumed_history=list(history[:history_len]) if ended else None)
+            if not ended:
+                run.control.interrupt_step()
+            tokens = undo_tokens_after(history, history_len)
+            skipped = changes_not_undoable(history, history_len)
+            undone = 0
+            for token in tokens:
+                if await self._undo(token):
+                    undone += 1
+            await self._audit_event("run.rewind", {"run_id": run.id, "checkpoint": checkpoint,
+                                                   "undone": undone, "kept": skipped})
+            failed = len(tokens) - undone
+            if failed or skipped:
+                problems = []
+                if failed:
+                    problems.append(f"{failed} file change{'s' if failed > 1 else ''} couldn't "
+                                    "be undone (changed since)")
+                if skipped:
+                    problems.append(f"{skipped} command{'s' if skipped > 1 else ''} or approved "
+                                    "plan can't be undone by a rewind")
+                self._emit(run, RunEventKind.ERROR, {"message": "; ".join(problems) + "."})
+            label = next((ref.label for ref in run.control.checkpoints
+                          if ref.checkpoint == checkpoint), checkpoint)
+            self._emit(run, RunEventKind.STATUS, {"text": f"Rewound to {label}"})
+            if ended:
+                self._reopen(run)
+            else:
+                self._publish(run, force=True)
+        return self._snapshot(run), undone
+
+    async def _undo(self, token: str) -> bool:
+        if self._undo_file is None:
+            return False
+        try:
+            return await self._undo_file(token)
+        except Exception as exc:  # the engine refuses changed or expired items: reported, kept
+            logger.info("rewind: an undo was refused (%s)", type(exc).__name__)
+            return False
+
+    def _reopen(self, run: _Run) -> None:
+        """An ended run goes on from a rewind: back in the queue with the same id."""
+        run.ended_ms, run.error, run.stop_reason, run.reason = None, None, "", ""
+        run.step, run.held, run.requeues = "Queued", False, 0
+        self._set_state(run, RunState.QUEUED, "Rewound")
+        self._pump()
 
     async def set_budget(self, run_id: RunId, budget: RunBudget) -> RunSnapshot:
         run = self._live(run_id)
@@ -476,6 +535,7 @@ class RunManager:
         if run.error:
             finished["error"] = run.error
         self._emit(run, RunEventKind.FINISHED, finished)
+        run.finished_seq = run.seq
         self._evict()
 
     def _evict(self) -> None:
@@ -519,6 +579,8 @@ class RunManager:
 
     async def _gate(self, run: _Run) -> None:
         """Before every model call: fold in usage, then wait on the owner if over budget."""
+        async with run.rewinding:  # a rewind in progress finishes its file undo first
+            pass
         handle = RunHandle(self, run)
         if (usage := current_usage_snapshot()) is not None:
             handle.record_usage(usage)
