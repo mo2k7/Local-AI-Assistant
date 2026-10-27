@@ -9,6 +9,43 @@ import Testing
 
 private let docURL = URL(fileURLWithPath: "/tmp/T09/Syllabus-PHYS210.pdf")
 
+/// The app's document overlay (MainContentAreaView, macOS branch) around a stand-in for the
+/// main content, so the layout test sees the same geometry and transition.
+@MainActor private final class OverlayProbeModel: ObservableObject {
+    @Published var url: URL?
+}
+
+private struct OverlayProbe: View {
+    @ObservedObject var model: OverlayProbeModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text("Main content").frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .overlay(
+            Group {
+                if let url = model.url {
+                    GeometryReader { geo in
+                        ZStack {
+                            Theme.scrim.edgesIgnoringSafeArea(.all)
+                            DocumentViewerModal(url: url) { model.url = nil }
+                                .frame(width: min(geo.size.width * 0.85, 1200),
+                                       height: min(geo.size.height * 0.85, 900))
+                                .clipShape(RoundedRectangle(cornerRadius: DocViewerMetrics.windowRadius,
+                                                            style: .continuous))
+                                .themeShadow(.base)
+                        }
+                        .frame(width: geo.size.width, height: geo.size.height)
+                    }
+                    .edgesIgnoringSafeArea(.all)
+                    .transition(.opacity.combined(with: .scale(scale: 0.95)))
+                    .zIndex(100)
+                }
+            }
+        )
+    }
+}
+
 private func payload(path: String = docURL.path, pages: [Int] = [4, 5],
                      citations: [[String: Any]], answerFound: Bool = true) -> Data {
     let object: [String: Any] = ["path": path, "pages_read": pages, "citations": citations,
@@ -96,6 +133,114 @@ private func cite(_ n: Int, _ page: Int, _ hex: String = "3f9a1c0b7d2e", _ quote
         let page5 = try #require(controller.page(5))
         #expect(DocPDFController.find("Late assignments lose 10% of their mark", on: page5) != nil)
         #expect(controller.passageRects.count == RedesignFixtures.phys210Syllabus.pages.flatMap { $0 }.count)
+    }
+
+    /// PDFView posts selection/page/scroll notifications from inside its own layout (fit-width
+    /// rescaling scrolls its clip view). Publishing there re-rendered SwiftUI mid layout pass
+    /// and crashed the app ("more Update Constraints in Window passes than there are views").
+    /// A notification now only schedules one sync on the next main-loop turn.
+    @Test func pdfViewNotificationsNeverPublishDuringThePost() async throws {
+        let controller = DocViewerFixtures.phys210()
+        let view = PDFView()
+        view.document = controller.document
+        controller.attach(view)
+        let page5 = try #require(controller.page(5))
+        let found = try #require(DocPDFController.find("Late assignments lose 10% of their mark", on: page5))
+        var published = 0
+        let token = controller.objectWillChange.sink { published += 1 }
+        defer { token.cancel() }
+
+        view.setCurrentSelection(found, animate: false)            // posts PDFViewSelectionChanged
+        NotificationCenter.default.post(name: .PDFViewSelectionChanged, object: view)
+        NotificationCenter.default.post(name: .PDFViewPageChanged, object: view)
+        #expect(published == 0)
+        #expect(controller.selection == nil)
+
+        try await Task.sleep(for: .milliseconds(50))               // the next main-loop turn
+        #expect(published == 1)                                     // three posts, one sync
+        #expect(controller.selection?.text == "Late assignments lose 10% of their mark")
+    }
+
+    /// The live viewer (real PDFView) in a real window must settle: AppKit aborts the app when a
+    /// window needs more layout passes than it has views. Resizes mimic the 85% overlay.
+    @Test func theLiveViewerSettlesInAWindowThroughResizes() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("T09-layout-\(UUID().uuidString).pdf")
+        #expect(DocViewerFixtures.phys210().document.write(to: url))
+        defer { try? FileManager.default.removeItem(at: url) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 800),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: DocumentViewerModal(url: url) {})
+        window.orderFront(nil)
+        defer { window.close() }
+        for _ in 0..<40 {
+            try await Task.sleep(for: .milliseconds(25))
+            window.layoutIfNeeded()
+            window.displayIfNeeded()
+        }
+        for width in stride(from: 760, through: 1320, by: 40) {
+            window.setContentSize(NSSize(width: width, height: 640 + (width % 120)))
+            window.layoutIfNeeded()
+            window.displayIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(window.contentView != nil)
+    }
+
+    /// The viewer the way the app shows it: the 85% overlay over the main content, inserted
+    /// with the spring + scale transition, then paged, selected and swept through widths in
+    /// 4 pt steps. A layout loop makes AppKit abort the test process.
+    @Test func theOverlayViewerSettlesWhilePagingSelectingAndResizing() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("T09-overlay-\(UUID().uuidString).pdf")
+        #expect(DocViewerFixtures.phys210().document.write(to: url))
+        defer { try? FileManager.default.removeItem(at: url) }
+        let model = OverlayProbeModel()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: OverlayProbe(model: model))
+        window.orderFront(nil)
+        defer { window.close() }
+        func pump(_ turns: Int = 6) async throws {
+            for _ in 0..<turns {
+                try await Task.sleep(for: .milliseconds(16))
+                window.layoutIfNeeded()
+                window.displayIfNeeded()
+            }
+        }
+        try await pump()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { model.url = url }
+        try await pump(30)
+        let pdfView = try #require(Self.firstPDFView(in: window.contentView))
+        if let doc = pdfView.document {
+            for index in [2, 4, 5, 1] {
+                if let page = doc.page(at: index) { pdfView.go(to: page) }
+                try await pump(3)
+            }
+            if let page5 = doc.page(at: 4),
+               let found = DocPDFController.find("Late assignments lose 10% of their mark", on: page5) {
+                pdfView.go(to: found)
+                pdfView.setCurrentSelection(found, animate: false)
+                try await pump(6)
+            }
+        }
+        for width in stride(from: 640, through: 1440, by: 4) {
+            window.setContentSize(NSSize(width: width, height: 560 + (width % 300)))
+            window.layoutIfNeeded()
+            window.displayIfNeeded()
+            if width % 40 == 0 { try await pump(1) }
+        }
+        try await pump(10)
+        #expect(window.contentView != nil)
+    }
+
+    private static func firstPDFView(in view: NSView?) -> PDFView? {
+        guard let view else { return nil }
+        if let pdf = view as? PDFView { return pdf }
+        for sub in view.subviews { if let found = firstPDFView(in: sub) { return found } }
+        return nil
     }
 
     @Test func aCitationIsFoundOnlyOnItsOwnPage() throws {

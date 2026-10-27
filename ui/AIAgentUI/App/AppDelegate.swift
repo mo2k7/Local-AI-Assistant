@@ -62,6 +62,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Lifecycle
     
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // A crash from a layout loop otherwise reports only "abort() called".
+        CrashReasonRecorder.install()
         // Session 2: notify for background tasks' questions, approvals and results.
         InboxModel.shared.onItemsChanged = { await InboxNotifier.shared.observe($0) }
         if relaunchViaLatestBuildBootstrapIfNeeded() {
