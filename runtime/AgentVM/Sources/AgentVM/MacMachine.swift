@@ -270,9 +270,7 @@ public final class MacMachine: @unchecked Sendable {
 
     /// Replaces the shared folders while the machine runs (and for its next start).
     public func setShares(_ shares: [Share]) async {
-        lock.lock()
-        currentShares = shares
-        lock.unlock()
+        lock.withLock { currentShares = shares }
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             queue.async { [self] in
                 if let device = vm?.directorySharingDevices.first as? VZVirtioFileSystemDevice {
@@ -304,14 +302,10 @@ public final class MacMachine: @unchecked Sendable {
     public func connectLanes(secret: Data, timeout: Double) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         for index in 0..<Self.lanes {
-            lock.lock()
-            let existing = openLanes[index]
-            lock.unlock()
+            let existing = lock.withLock { openLanes[index] }
             if let existing, !existing.isClosed { continue }
             let lane = try await openLane(index, secret: secret, deadline: deadline)
-            lock.lock()
-            openLanes[index] = lane
-            lock.unlock()
+            lock.withLock { openLanes[index] = lane }
         }
     }
 
@@ -340,9 +334,7 @@ public final class MacMachine: @unchecked Sendable {
     public func run(_ command: String, lane: Int, cwd: String, env: [String: String] = [:], timeout: Double,
                     runId: String = UUID().uuidString.lowercased(),
                     onOutput: (@Sendable (LaneStream, Data) -> Void)? = nil) async throws -> CommandResult {
-        lock.lock()
-        let target = openLanes[lane]
-        lock.unlock()
+        let target = lock.withLock { openLanes[lane] }
         guard let target, !target.isClosed else { throw AgentVMError.laneClosed(lane: lane) }
         return try await target.run(command, cwd: cwd, env: env, user: .lane, timeout: timeout, tickets: [],
                                     runId: runId, onOutput: onOutput)
@@ -351,9 +343,7 @@ public final class MacMachine: @unchecked Sendable {
     /// Ends every process of the guest user (no lane may be running a command): before the
     /// machine shows other folders, nothing an earlier call left behind can reach them.
     public func sweep() async throws {
-        lock.lock()
-        let lane = openLanes.values.filter { !$0.isClosed }.min { $0.index < $1.index }
-        lock.unlock()
+        let lane = lock.withLock { openLanes.values.filter { !$0.isClosed }.min { $0.index < $1.index } }
         guard let lane else { throw AgentVMError.laneClosed(lane: 0) }
         try await lane.sweep(timeout: 30)
     }
@@ -387,10 +377,10 @@ public final class MacMachine: @unchecked Sendable {
     }
 
     public func stop() async {
-        lock.lock()
-        let lanes = Array(openLanes.values)
-        openLanes.removeAll()
-        lock.unlock()
+        let lanes = lock.withLock {
+            defer { openLanes.removeAll() }
+            return Array(openLanes.values)
+        }
         for lane in lanes { lane.close() }
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             queue.async { [self] in
