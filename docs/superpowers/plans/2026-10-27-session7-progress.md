@@ -145,7 +145,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | 9.5 | Exact delivery retry allowed | planned | existing delivery replay; test |
 | 9.6 | Fresh interpretation per new task, folded into first semantic call (no router call) | planned | test: no extra model call |
 | 9.7 | Fresh synthesis when interpretation is needed; receipts/exports need no extra model call | planned | M4 |
-| 9.8 | Discourse state (explained, depth/format, corrections, referent) | planned | M3 `core/context/discourse.py` |
+| 9.8 | Discourse state (explained, depth/format, corrections, referent) | completed | `core/context/discourse.py`, composer block after the stable prefix, flag `discourse_state`; `test_discourse_state` (9) |
 | 9.9 | No randomness/synonyms/temperature to fake novelty | planned | test |
 | 9.10 | Reconsider / alternatives / verify / Best-of-N bypass reuse | tested | `independent_reconsideration_bypasses_reuse` |
 
@@ -265,7 +265,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | ID | Requirement | Status | Evidence |
 |---|---|---|---|
 | 21.1 | Memory inspector (scope/provenance, current vs superseded, correct/forget, dependencies, owner vs inferred) | tested | Settings › Privacy › "Everything it remembers": `MemoryInspectorView` (Current / Preferences / Replaced or Forgotten, search, forget with undo, correct, make a preference, add one); MemoryInspectorTests (7); light, dark, Reduce Motion previews |
-| 21.2 | Run inspector (revision, usage actual/est, reused vs new, recovery/compaction when relevant, evidence links) | in progress | compaction and recovery status lines on the run card; per-run possibly-charged count from the journal not yet shown |
+| 21.2 | Run inspector (revision, usage actual/est, reused vs new, recovery/compaction when relevant, evidence links) | completed (usage); reused-vs-new waits on semantic reuse (off pending evidence) | `arch.run_usage` + `RunUsageSection`: measured/estimated, unpriced, possibly charged, per model; compaction and recovery lines on the run card |
 | 21.3 | Receipt: deterministic journal, complete usage, no narration model call | blocked | the backend has no task receipts yet (BACKEND.md R5/R12, a Settings stub); usage per call is in the journal for when it does |
 | 21.4 | No implementation vocabulary in chat; plain consequences only | tested | test_plain_words (26 owner-facing backend strings); MemoryInspectorCopy / ContextCompactionCopy pinned by Swift tests |
 | 21.5 | Coalesced events; DB/token/retrieval work off main thread; streaming perf target kept | planned | Swift perf gates |
@@ -430,3 +430,6 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
   13-page sheet, exact totals, the tool-call count asserted as 2 (fails with the continuation off). Verified:
   544 memory-arch/prompt/executor + 982 files/golden/regression passed; ruff, mypy clean. Lands with the
   follow-up.
+- 2026-10-27: §21.2 run usage in the inspector (`arch.run_usage`, `RunUsageSection`) and §9.8 discourse state
+  (flag on), folded into the follow-up landing. Verified: 459 memory-arch/golden/wiring passed; Swift 18
+  (RunUsage 5, inspector 10, flags 3); ruff and mypy clean.

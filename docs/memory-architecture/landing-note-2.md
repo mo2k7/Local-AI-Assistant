@@ -16,6 +16,8 @@ Progress and the full checklist: `docs/superpowers/plans/2026-10-27-session7-pro
 | §8 stages 2 and 4, §9.1 | **What the owner states reaches the model.** Owner preferences are mandatory in memory-on prompts (`[OWNER_PREFERENCES]`, near the stable start, labelled as guidance that never grants anything). Owner facts and decisions are chosen by relevance (`[OWNER_FACTS]`). Memory is private per project: the chat's signed binding decides. | n/a | `test_owner_knowledge_prompt` (5, incl. project A never in B) |
 | §25 (M10 rollout) | **Speed and Cost** in Settings › Model: each optimization with its reason and a switch. Unbuilt or launch-disabled ones can't be switched; a stopped one says so in plain words. | per flag | `OptimizationFlagsTests` (3) |
 | Integrator (owner) | **Totals from a big CSV or sheet in two tool calls** (was 26+). A truncated table read reads on through the files tool itself (executor validation and the tool's own checks on every part, within part, size, row and time limits; a failed part keeps what was read, says so and keeps `next`). Sheets' pipe tables parse into cells; `aggregate` returns `table_markdown`; routing names the two-call path and find's `query`. | `artifact_capture` (on) | `test_table_fast_path` (7, the real files plugin and reader; tool-call count asserted) |
+| §21.2 (M10) | **A run's usage in its inspector.** `arch.run_usage` (UI-only, protocol §5) reads the per-call journal (flushed first): measured and estimated apart, unpriced calls counted and never $0, calls that may have been charged said so, per model when more than one. Shown under the header's cost chip; asked again only when the run's state or cost changes. | n/a | `test_run_usage_rpc` (4), `RunUsageTests` (5) |
+| §9.8 | **Discourse state.** Worked out from the chat's recent turns in code, no model call: what was already explained, the depth and format the owner last asked for, the owner's corrections, the question the last answer asked, whether a short follow-up points back. One bounded block after the stable prefix (caching unaffected), guidance only, markers escaped. | `discourse_state` (on) | `test_discourse_state` (9) |
 | §21.4 | No implementation vocabulary in owner-facing strings. | n/a | `test_plain_words` (26) |
 | §24 (M11) | **Ready for the owner's supervised run** ($15 authorized, never run here): `python -m tests.benchmarks.m11` (plan, PriceCatalog estimate, typed RUN); HardBudget plus BudgetedClient; full isolation; report; dry run through the real backend. Runbook §7. | n/a | `test_m11_budget` (10), `test_m11_budget_client` (7), `test_m11_runner_report` (5), `test_m11_dry_run` (3) |
 
@@ -56,7 +58,8 @@ Progress and the full checklist: `docs/superpowers/plans/2026-10-27-session7-pro
 - `gemini_client.py`: call identity, attempt reports and holds on the three call paths.
 - Session 4: `memory/manager.py`: additive hooks (`set_recall_governor`, `set_memory_saved_listener`,
   `set_knowledge_source`, `memory_text`); `PrivacySettingsPane.swift` (an entry row) and
-  `ModelSettingsPane.swift` (the group).
+  `ModelSettingsPane.swift` (the group); `Workspace/Views/RunInspectorView.swift` (one
+  `RunUsageSection` line) and `Workspace/LiveWorkspaceServices.swift` (its client).
 - Session 2: `tests/unit/wiring_golden.py` lists the seven `knowledge.*` methods right after
   `context.compact`.
 - My own: `test_knowledge.py` follows ADR-0012 (task_state is history), and `test_procedures.py`
@@ -67,8 +70,8 @@ Progress and the full checklist: `docs/superpowers/plans/2026-10-27-session7-pro
 - Embedding generations (spec 2.3, 8.10; ADR-0006). Not urgent: the retired `text-embedding-004`
   rows are re-embedded before comparison, and `gemini-embedding-001` (in use) shuts down no
   earlier than 2028-05-14.
-- Discourse state (9.8).
-- Per-run usage in the run inspector (21.2, partial: compaction and recovery lines only).
+- A lead run's inspector shows its own calls; each delegated agent's usage is in its own
+  inspector (not summed into the lead's yet).
 - Task receipts (21.3, blocked: the backend has no receipts yet).
 - Prefix-scheduling wiring (as above).
 - The M11 live run itself (owner-supervised).
@@ -82,6 +85,9 @@ Progress and the full checklist: `docs/superpowers/plans/2026-10-27-session7-pro
 - Swift via `swift-slot.sh`: inspector, flags, compaction, settings and QA source-rule suites
   (38 passed on the last run).
 - Check scope (integrator speed rule): **everything**, because the slice changes `ui/`, Python and protocol docs.
+- Order: ruff, mypy, `pytest -n 3`, swift build, swift test, one after another under
+  `LANDING=1 swift-slot.sh`, in the worktree on the exact commit; main is fast-forwarded only
+  after all pass (stricter than verifying after the fast-forward: main is never red).
 - Under the lock: merge main, then the `LANDING=1` full Swift suite and the full Python suite. The
   assemble-only check is skipped this time: the owner is running the app from the main checkout, and
   until the integrator says otherwise no session runs `start_latest_app.sh` or touches its cache.
