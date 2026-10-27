@@ -171,10 +171,14 @@ async def _prompt(server, client, session_id: str, request_id: str, **params: ob
 async def test_prompt_carries_skill_block_for_chat_mode(harness) -> None:
     run_task, server, client, session_id = await _start(harness)
     try:
+        # Deadlines, not paces: the second prompt to this chat first waits for the first one
+        # to finish saving its turn (Session 6's handoff), all of it slow on a busy Mac.
         await _prompt(server, client, session_id, "req-code", skill_mode="code")
-        await _wait_until(lambda: _status_complete(client, "req-code"), what="code prompt")
+        await _wait_until(lambda: _status_complete(client, "req-code"), timeout=30,
+                          what="code prompt")
         await _prompt(server, client, session_id, "req-asst")
-        await _wait_until(lambda: _status_complete(client, "req-asst"), what="assistant prompt")
+        await _wait_until(lambda: _status_complete(client, "req-asst"), timeout=30,
+                          what="assistant prompt")
         code, assistant = _RecordingClient.instructions[-2:]
         assert "## SKILLS" in code and "`deploy` (global): Use for deploy work." in code
         assert "(Code mode)" in code
@@ -219,11 +223,35 @@ async def test_skill_ipc_is_registered_on_the_real_server(harness) -> None:
 
 
 @pytest.mark.anyio
-async def test_a_background_run_reports_in_the_inbox(harness) -> None:
+@pytest.mark.parametrize("startup", ["plain", "slow_restore", "late_inbox"])
+async def test_a_background_run_reports_in_the_inbox(harness, monkeypatch, startup: str) -> None:
     """Session 2 acceptance on the real server: run.start → run.background → the result
-    reaches inbox.list."""
+    reaches inbox.list. slow_restore: the Inbox's startup load is still running (a busy Mac;
+    seen at load 195), so the run is moved, and ends, before the Inbox watches. late_inbox:
+    the backend is still starting the services before the Inbox (seen at load 143). Both once
+    came back "stopped" (read back as "the app quit") although the run was done."""
     import json as _json
+    import time as _time
 
+    from agent_host.adapters.background.inbox_store import JsonInboxStore
+    from agent_host.core.background.service import BackgroundService
+
+    if startup == "late_inbox":
+        start = BackgroundService.start
+
+        async def late_start(self):  # type: ignore[no-untyped-def]
+            await asyncio.sleep(1.0)  # the mission and usage stores start first
+            await start(self)
+
+        monkeypatch.setattr(BackgroundService, "start", late_start)
+    if startup == "slow_restore":
+        load = JsonInboxStore.load
+
+        def slow_load(self):  # type: ignore[no-untyped-def]
+            _time.sleep(1.0)  # in its worker thread, as the real load runs
+            return load(self)
+
+        monkeypatch.setattr(JsonInboxStore, "load", slow_load)
     run_task, server, client, _ = await _start(harness)
     client.is_local_owner = True
 

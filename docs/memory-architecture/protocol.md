@@ -1,0 +1,88 @@
+# Memory architecture protocol (backend ↔ Mac app)
+
+Session 7. JSON-RPC 2.0 over the existing WebSocket. Every method here is UI-only
+([redesign-protocol.md](../redesign-protocol.md) §6): no schema, no model tool, no device route.
+Replies are `result` messages whose `result.content` is a JSON string. Errors carry
+`data.reason` (`invalid_params`, `not_found`, `store_unavailable`).
+
+## 1. `context.manifest`
+
+What one prompt's context held for the model, and why (spec §8). Counts, labels and digests
+only: the context text itself is never stored in the manifest.
+
+| Param | Type | Meaning |
+|---|---|---|
+| `request_id` | string | The prompt's request id (1–160 characters). |
+
+Reply:
+
+```json
+{"request_id": "…", "manifest": {
+  "policy_version": "ctx-1", "token_estimate": 18234, "token_uncertainty": 4558,
+  "coverage": "complete", "items": 31, "verbatim_items": 4,
+  "by_reason": {"mandatory_instruction": 2, "active_dependency": 1, "optional": 28},
+  "omitted": [{"label": "session_summary", "why": "duplicate_of_recent_turns"}],
+  "evidence_gaps": [], "cache_prefix_id": "sha256:…", "scope": "general"}}
+```
+
+- `coverage` is `partial` when direct evidence didn't fit or a source was unavailable
+  (`evidence_gaps` says which), never because optional context was left out.
+- The newest 500 manifests are kept, in the always-blocked memory root (`arch.db`, encrypted).
+
+## 2. `arch.flags` and `arch.flags_set`
+
+The independent optimization switches (spec §25). Reply to both: `{"flags": [{"name", "label",
+"why", "enabled", "default", "set", "available", "forced_off", "stopped_reason"}]}`.
+`available: false` means the optimization isn't built yet: it is off, `why` says so, and
+`arch.flags_set` refuses to turn it on (`invalid_params`).
+
+`arch.flags_set {name, enabled}` stores the choice (encrypted, in `arch.db`). Turning an
+optimization on or off never changes a permission, so it needs no owner authentication.
+`forced_off` means the launch environment turned it off (`AI_AGENT_ARCH_DISABLE`);
+`stopped_reason` means it failed in this session and fell back to plain work with the same model
+and effort. Names: `structured_context`, `provider_caching`, `adaptive_compaction`,
+`semantic_reuse`, `procedures`, `incremental_recompute`, `prefix_scheduling`,
+`artifact_capture`, `durable_runs`.
+
+## 3. `context.compact` (Compact Now) and the `context.compacted` event
+
+Owner's ruling: compaction is automatic, and the owner can force it. Nothing is deleted either way.
+
+| Param | Type | Meaning |
+|---|---|---|
+| `request_id` / `run_id` | string | A running task: at its next step it stores its finished tool results (`RECOVERY` trigger, so the economics gate is skipped) and keeps going. A `run_id` is resolved to the run's current prompt request id, so the press belongs to that prompt only (a later `run.resume` never inherits it). |
+| `session_id` | string | An idle chat: from its next message the window starts fresh (`window-floor:<session>` in `arch.db`). Earlier messages stay in the chat and are still recalled when they matter. |
+
+Reply: `{"scheduled": true, "where": "running" | "chat", "note": "<plain words for a toast>"}`.
+Refusals (all from the stable D-24 set): `store_unavailable` (no archive store), `not_found`
+("That chat has nothing to compact yet."), `not_in_flight` ("That task isn't running right now."),
+`capability_missing` ("Compaction is turned off right now.": the `adaptive_compaction` flag is off
+or forced off), `invalid_params` (neither target given).
+
+When the owner asked and nothing was stored, the backend sends `action: "compact_skipped"` with a
+reason code only: `{"reason": "nothing_finished" | "kept_original" | "temporary_chat" |
+"turned_off", "forced": true}`. A race or a pending tool call re-arms the request for the next step
+instead (no event). An automatic compaction that keeps everything stays quiet.
+
+When a prompt or run compacts (automatically or because the owner asked), the backend sends a
+request-scoped lifecycle event, `domain: "context"`, `action: "compacted"`, with counts and ids only:
+
+```json
+{"archived": 3, "ids": ["ev-…", "ev-…", "ev-…"], "tokens_before": 41250, "tokens_after": 12880,
+ "forced": false, "readable": true}
+```
+
+`ids` holds at most 20. The model reads any of them back with `artifact action=read_archived`
+(scope-checked, from the encrypted evidence store). A run also gets a plain status line on its
+board card: "Stored N finished result(s) to keep this task light; the agent can read them back."
+
+The Mac app (`ui/AIAgentUI/Memory/ContextCompaction.swift`):
+- `SystemEventRouter` hands `context` events to `ContextEvents` synchronously. The live chat run
+  gets a timeline event node ("Stored 3 finished results to keep this task light. The agent can
+  read them back."; "Compacted as you asked: …" when forced). Nothing archived means no marker.
+  `compact_skipped` shows the app's own words for the reason code (an unknown code shows nothing),
+  e.g. "Nothing to compact yet: this task has no finished results to store." A run's card gets
+  the same words as a status line.
+- Compact Now is `/compact` in the composer and a pinned **Compact Now** row in the palette. Both
+  appear only when the backend lists `context.compact`. A running prompt is compacted by its
+  request id, an idle chat by its session id. The toast shows the backend's note or refusal.

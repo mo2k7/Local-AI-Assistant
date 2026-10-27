@@ -74,7 +74,8 @@ struct RunPresentationTests {
         #expect(RunPresentation.stepLabel(snap(.needsYou)) == "Waiting for you")
         #expect(RunPresentation.stepLabel(snap(.done)) == "Finished")
         #expect(RunPresentation.stepLabel(snap(.failed)) == "Failed")
-        #expect(RunPresentation.stepLabel(snap(.stopped)) == "Stopped by you")
+        #expect(RunPresentation.stepLabel(snap(.stopped)) == "Stopped")  // the backend's reason says who
+        #expect(RunPresentation.stepLabel(snap(.stopped, reason: "Stopped by you")) == "Stopped by you")
     }
 
     @Test func steerChipFromLatestSteer() {

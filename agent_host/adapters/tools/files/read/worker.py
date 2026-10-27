@@ -8,7 +8,23 @@ import sys
 from agent_host.adapters.tools.files.read.common import IMAGE_TYPES, unavailable
 
 
+#: The one-time OCR model compile costs about 9 s of CPU, close to a read's 10 s limit.
+WARM_UP_CPU_SECONDS = 120
+
+
 def main() -> None:
+    if sys.argv[1:] == ["--warm"]:
+        # The OCR warm-up: no owner input, a blank image of its own. Its own CPU budget; the
+        # same temporary-file budget as an image read (the compile writes its cache).
+        resource.setrlimit(resource.RLIMIT_CPU, (WARM_UP_CPU_SECONDS, WARM_UP_CPU_SECONDS + 2))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (16 * 1024**2, 16 * 1024**2))
+        try:
+            from agent_host.adapters.tools.files.read.image_ocr import warm_up
+            result = warm_up()
+        except Exception:
+            result = {"warmed": False}
+        print(json.dumps(result))
+        return
     # Applied before importing document libraries. No parser failure reaches the host.
     resource.setrlimit(resource.RLIMIT_CPU, (10, 12))
     kind = sys.argv[2]

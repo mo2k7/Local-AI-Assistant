@@ -8,6 +8,7 @@ Uses the new `google.genai` Client API which allows per-request model selection.
 """
 
 import asyncio
+import importlib.util
 import logging
 import math
 import os
@@ -57,6 +58,26 @@ def _warn_invalid_cu_thinking_level(value: str) -> None:
         "AI_AGENT_CU_THINKING_LEVEL=%r is not one of %s; using 'low'",
         shown, ", ".join(sorted(_THINKING_LEVEL_NAMES)),
     )
+
+
+def http2_available() -> bool:
+    """The optional ``h2`` package is installed (httpx needs it to speak HTTP/2)."""
+    try:
+        return importlib.util.find_spec("h2") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def http_client_args(keepalive_seconds: float) -> Dict[str, Any]:
+    """httpx arguments for the provider connection (Session 6, time to first token): a pool
+    whose idle connections live ``keepalive_seconds``, and HTTP/2 when ``h2`` is installed, so
+    every concurrent model call shares one connection (negotiated by ALPN; a server that only
+    speaks HTTP/1.1 still gets HTTP/1.1). Without ``h2`` the same pool speaks HTTP/1.1: a
+    missing optional package never breaks a model call."""
+    return {
+        "limits": httpx.Limits(max_keepalive_connections=32, keepalive_expiry=keepalive_seconds),
+        "http2": http2_available(),
+    }
 
 
 class GeminiClient:
@@ -181,8 +202,7 @@ class GeminiClient:
             timeout=(math.ceil(self.http_timeout_seconds * 1000)
                      if self.http_timeout_seconds is not None else None),
             base_url=base_url,
-            client_args={"limits": httpx.Limits(max_keepalive_connections=32,
-                                                keepalive_expiry=self.KEEPALIVE_SECONDS)},
+            client_args=http_client_args(self.KEEPALIVE_SECONDS),
         )
 
         if self.use_vertexai:

@@ -11,9 +11,11 @@ import Charts
 import SwiftUI
 
 enum MermaidDiagram: Equatable, Sendable {
+    /// Flowcharts, state, class and entity-relationship diagrams: one native graph.
     case flowchart(MermaidGraph)
     case sequence(MermaidSequence)
     case pie(MermaidPie)
+    case gantt(MermaidGantt)
 
     /// Diagram source is model text: past these limits it shows as code, so a huge diagram can't
     /// stall the main thread (the flowchart layout is about nodes² × edges) or stretch the canvas.
@@ -27,7 +29,8 @@ enum MermaidDiagram: Equatable, Sendable {
 
     static func parse(_ source: String) -> MermaidDiagram? {
         guard source.count <= maxSourceCharacters else { return nil }
-        if let graph = MermaidFlowchart.parse(source) ?? MermaidStateDiagram.parse(source) {
+        if let graph = MermaidFlowchart.parse(source) ?? MermaidStateDiagram.parse(source)
+            ?? MermaidClassDiagram.parse(source) ?? MermaidERDiagram.parse(source) {
             guard graph.nodes.count <= maxNodes, graph.edges.count <= maxEdges else { return nil }
             return .flowchart(graph)
         }
@@ -36,6 +39,7 @@ enum MermaidDiagram: Equatable, Sendable {
             return .sequence(sequence)
         }
         if let pie = MermaidPie.parse(source) { return .pie(pie) }
+        if let gantt = MermaidGantt.parse(source) { return .gantt(gantt) }
         return nil
     }
 
@@ -264,25 +268,35 @@ enum MermaidSequenceLayout {
 
 struct MermaidSequenceView: View {
     let diagram: MermaidSequence
+    /// False for Copy as Image: ImageRenderer can't draw an AppKit scroll view.
+    var scrolls = true
 
     var body: some View {
         let layout = MermaidSequenceLayout.columns(diagram)
-        ScrollView(.horizontal, showsIndicators: false) {
-            ZStack(alignment: .topLeading) {
-                Canvas { context, _ in draw(in: &context, centers: layout.centers, size: layout.size) }
-                ForEach(Array(diagram.participants.enumerated()), id: \.offset) { index, participant in
-                    head(participant, at: layout.centers[index], y: MermaidSequenceLayout.padding)
-                    head(participant, at: layout.centers[index],
-                         y: layout.size.height - MermaidSequenceLayout.padding - MermaidSequenceLayout.headHeight)
-                }
-                ForEach(Array(diagram.rows.enumerated()), id: \.offset) { index, row in
-                    label(row, index: index, centers: layout.centers, width: layout.size.width)
-                }
+        Group {
+            if scrolls {
+                ScrollView(.horizontal, showsIndicators: false) { drawing(layout) }
+            } else {
+                drawing(layout)
             }
-            .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: diagram.summary))
+    }
+
+    private func drawing(_ layout: (centers: [CGFloat], size: CGSize)) -> some View {
+        ZStack(alignment: .topLeading) {
+            Canvas { context, _ in draw(in: &context, centers: layout.centers, size: layout.size) }
+            ForEach(Array(diagram.participants.enumerated()), id: \.offset) { index, participant in
+                head(participant, at: layout.centers[index], y: MermaidSequenceLayout.padding)
+                head(participant, at: layout.centers[index],
+                     y: layout.size.height - MermaidSequenceLayout.padding - MermaidSequenceLayout.headHeight)
+            }
+            ForEach(Array(diagram.rows.enumerated()), id: \.offset) { index, row in
+                label(row, index: index, centers: layout.centers, width: layout.size.width)
+            }
+        }
+        .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
     }
 
     private func rowY(_ index: Int) -> CGFloat {

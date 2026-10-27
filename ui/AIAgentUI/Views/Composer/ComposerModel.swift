@@ -15,6 +15,7 @@ import Foundation
 enum ComposerCopy {
     /// Session 1: pause after this step (`prompt.pause` / `prompt.continue`).
     static let continueTip = "Continue: go on from the next step"
+    static let dontPauseTip = "Don't Pause: it goes on after this step"
     static let placeholderDirect = "Ask me anything…"
     static let placeholderPlan = "Describe the outcome. You approve a plan first…"
     static let placeholderTeacher = "Ask, and each step gets explained…"
@@ -203,6 +204,8 @@ enum ComposerAction: Equatable, Sendable {
     case repeatLastTask
     case openTerminal
     case noteFromReply
+    /// Session 7: store finished results (a running task) or start a fresh context (a chat).
+    case compactNow
     /// No app path exists yet; listed so the menu matches the design, never runs.
     case unavailable
 }
@@ -231,6 +234,8 @@ struct ComposerContext: Equatable, Sendable {
     /// First line of the clipboard text, if any.
     var clipboardPreview: String?
     var hasReplyToSave = false
+    /// Session 7: the backend takes `context.compact`.
+    var canCompact = false
 }
 
 enum ComposerMenus {
@@ -333,6 +338,13 @@ enum ComposerMenus {
             ComposerMenuItem(icon: .note, title: "/note", sub: ComposerCopy.newNoteFromReply, kbd: "⌘⇧N",
                              tone: nil, isMonospaced: true,
                              action: c.hasReplyToSave ? .noteFromReply : .unavailable),
+            ComposerMenuItem(icon: .summary, title: "/compact",
+                             sub: c.canCompact
+                                ? (c.agentState.isBusy ? ContextCompactionCopy.runningSub
+                                                       : ContextCompactionCopy.chatSub)
+                                : ContextCompactionCopy.slashSub,
+                             kbd: "", tone: nil, isMonospaced: true,
+                             action: c.canCompact ? .compactNow : .unavailable),
         ]
     }
 
@@ -403,7 +415,17 @@ enum ComposerSteering {
 
 enum ComposerText {
     /// The hint while the running task waits after a step.
-    static func pausedHint(_ label: String) -> String { label + " · Continue to go on" }
+    /// While it waits: how to go on; while it's about to pause: how to take that back.
+    static func pausedHint(_ label: String) -> String {
+        label + (label == ChatPause.Copy.pausing ? " · \(RunCardActions.pauseShortcut) keeps it going"
+                                                 : " · \(RunCardActions.pauseShortcut) to go on")
+    }
+
+    /// The composer's play button: Don't Pause while it's about to, Continue once it waits.
+    static func pauseButtonTip(_ label: String) -> String {
+        (label == ChatPause.Copy.pausing ? ComposerCopy.dontPauseTip : ComposerCopy.continueTip)
+            + " (\(RunCardActions.pauseShortcut))"
+    }
 
     static func placeholder(state: ComposerAgentState, mode: ExecutionMode, canSteer: Bool = false) -> String {
         switch state {

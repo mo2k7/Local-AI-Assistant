@@ -50,7 +50,7 @@ def test_snapshot_wire_round_numbers_and_shapes():
     assert set(row) == {"run_id", "task", "state", "step", "step_index", "started_ms",
                         "ended_ms", "tokens", "cost_usd", "files_touched",
                         "approvals_waiting", "workspace_id", "background", "intent",
-                        "group_id", "variant"}
+                        "group_id", "variant", "parent", "lead_session"}
 
 
 def test_spend_status_blocked_requires_limit():

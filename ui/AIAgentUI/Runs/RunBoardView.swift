@@ -300,17 +300,14 @@ private struct RunCardView: View {
                 }
                 if let control = RunCardActions.pauseControl(state: run.state, reason: run.reason) {
                     Button {
-                        if control == .pause {
-                            perform("Couldn't pause") { try await store.pause(run.id) }
-                        } else {
-                            perform("Couldn't continue") { try await store.continueRun(run.id) }
+                        perform(control == .pause ? "Couldn't pause" : "Couldn't continue") {
+                            try await store.togglePause(run.id)
                         }
                     } label: {
-                        Label(control == .pause ? RunCardActions.pauseTitle : RunCardActions.continueTitle,
-                              systemImage: (control == .pause ? IconKey.pause : IconKey.play).systemName)
+                        Label(RunCardActions.title(control), systemImage: RunCardActions.icon(control).systemName)
                     }
                     .buttonStyle(SmallNeutralButtonStyle())
-                    .help(control == .pause ? RunCardActions.pauseHelp : RunCardActions.continueHelp)
+                    .help(RunCardActions.help(control))
                 }
                 if let background, let title = RunBackgroundToggle.title(state: run.state,
                                                                          background: run.background) {
@@ -424,6 +421,10 @@ private struct RunSteerComposer: View {
                     .keyboardShortcut(KeyEquivalent(Character("\(number)")), modifiers: .command)
                     .frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
             }
+            Button("") { togglePause() }  // ⌘⌥P: the steered agent's Pause / Don't Pause / Continue
+                .keyboardShortcut("p", modifiers: [.command, .option])
+                .frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
+                .disabled(target.target == nil)
         }
         .disabled(client == nil)
         .padding(Theme.Spacing.m)
@@ -432,6 +433,13 @@ private struct RunSteerComposer: View {
             voice.startFnMonitor { target.target != nil }
         }
         .onDisappear { voice.stopFnMonitor() }
+    }
+
+    private func togglePause() {
+        guard let id = target.target else { return }
+        Task { @MainActor in
+            do { try await store.togglePause(id); problem = nil } catch { problem = "That didn't reach the agent host." }
+        }
     }
 
     private var mic: some View {

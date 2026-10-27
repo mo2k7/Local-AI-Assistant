@@ -326,6 +326,8 @@ struct TimelineRunRecord: Equatable, Sendable {
     var corrections: [TimelineCorrection] = []
     /// When it paused after a step and went on again (`prompt.pause`), oldest first.
     var pauseNotes: [TimelinePauseNote] = []
+    /// When it stored finished results to keep its context light (`context.compacted`).
+    var contextNotes: [TimelineContextNote] = []
 
     var hasCompletedTool: Bool { tools.contains { $0.call.status.isComplete } }
 }
@@ -335,6 +337,14 @@ struct TimelinePauseNote: Equatable, Sendable {
     let text: String
     let at: Date
     let paused: Bool
+}
+
+/// The run stored finished tool results to keep its context light; it can read them back.
+struct TimelineContextNote: Equatable, Sendable {
+    let text: String
+    let at: Date
+    /// False when the owner asked and nothing was stored (the note says why).
+    var stored = true
 }
 
 /// What the recorder looks at, once per change of the live state.
@@ -375,6 +385,14 @@ struct TimelineRunLedger: Equatable, Sendable {
         let target = liveRowID ?? records.max { $0.value.startedAt < $1.value.startedAt }?.key
         guard let target, var record = records[target] else { return }
         record.pauseNotes = Array((record.pauseNotes + [note]).suffix(20))
+        records[target] = record
+    }
+
+    /// A compaction of the live run (else of the newest run this session saw).
+    mutating func noteContext(_ note: TimelineContextNote) {
+        let target = liveRowID ?? records.max { $0.value.startedAt < $1.value.startedAt }?.key
+        guard let target, var record = records[target] else { return }
+        record.contextNotes = Array((record.contextNotes + [note]).suffix(20))
         records[target] = record
     }
 
@@ -483,6 +501,12 @@ struct TimelineRunLedger: Equatable, Sendable {
     }
 
     /// A pause or continue of one run (a chat answering off screen keeps its own notes).
+    mutating func noteContext(_ note: TimelineContextNote, rowID: UUID) {
+        guard var record = records[rowID] else { return }
+        record.contextNotes = Array((record.contextNotes + [note]).suffix(20))
+        records[rowID] = record
+    }
+
     mutating func notePause(_ note: TimelinePauseNote, rowID: UUID) {
         guard var record = records[rowID] else { return }
         record.pauseNotes = Array((record.pauseNotes + [note]).suffix(20))
@@ -535,6 +559,15 @@ final class TimelineRunRecorder: ObservableObject {
 
     func notePause(_ note: TimelinePauseNote) {
         ledger.notePause(note)
+    }
+
+    func noteContext(_ note: TimelineContextNote) {
+        ledger.noteContext(note)
+    }
+
+    /// A context note for one run: a chat answering off screen (Session 6, parallel chats).
+    func noteContext(_ note: TimelineContextNote, rowID: UUID) {
+        ledger.noteContext(note, rowID: rowID)
     }
 
     /// A pause note for one run: a chat answering off screen (Session 6, parallel chats).
@@ -781,6 +814,12 @@ enum TimelineBuilder {
             timed.append((note.at, TimelineItem(
                 id: runID + "-pause-\(index)",
                 kind: .event(text: note.text, icon: note.paused ? .pause : .play, tone: .idle))))
+        }
+
+        for (index, note) in (record?.contextNotes ?? []).enumerated() {
+            timed.append((note.at, TimelineItem(
+                id: runID + "-context-\(index)",
+                kind: .event(text: note.text, icon: note.stored ? .summary : .info, tone: .idle))))
         }
 
         for correction in record?.corrections ?? [] {

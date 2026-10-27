@@ -62,9 +62,10 @@ struct RunTimelineRow: View, Equatable {
         lhs.item == rhs.item && lhs.runIsLive == rhs.runIsLive && lhs.usage === rhs.usage
     }
 
-    /// `run.rewind` refuses ended runs, so only a live run's checkpoints offer Rewind.
+    /// Every checkpoint offers Rewind: a live run goes back and on from there, an ended one
+    /// starts again from it (runs protocol §2.7, Session 1).
     static func canRewind(_ item: RunTimelineItem, runIsLive: Bool) -> Bool {
-        if case .checkpoint = item { return runIsLive }
+        if case .checkpoint = item { return true }
         return false
     }
 

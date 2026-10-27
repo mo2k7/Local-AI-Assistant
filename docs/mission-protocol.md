@@ -26,9 +26,10 @@ are write-free.
 | Task-aware layouts | `layout.get`, `layout.pin`, `layout.unpin`, `layout.undo`, `layout.set` | `run.layout` |
 | Live overview | `mission.snapshot` | `mission.changed` (+ runs-protocol `run.state`) |
 | Daily spend limit | `spend.status`, `spend.set_limit` | `mission.changed` |
+| Agent budgets (lead + workers, §10) | `spend.helper_caps`, `spend.set_helper_caps` | — |
 | Run report | `run.report` | — |
 | Compare two runs | `run.compare` | — |
-| Best-of-N | `bestof.start`, `bestof.get`, `bestof.list`, `bestof.choose`, `bestof.cancel`, `bestof.compare` | (variants are ordinary runs) |
+| Best-of-N | `bestof.start`, `bestof.get`, `bestof.list`, `bestof.choose`, `bestof.cancel`, `bestof.compare`, `bestof.report` | (variants are ordinary runs) |
 
 Replies are `result` messages whose `result.content` is a JSON **string** holding the object
 shown. Errors are `error` messages with `error.data.reason` (§9). Times are Unix epoch
@@ -75,6 +76,32 @@ change is audited first; a loosening whose audit write fails is refused with
 {"limit_usd": 10.0, "owner_authenticated": true}
 ```
 
+### `spend.helper_caps`
+
+No params. Result: `HelperCaps` (§4.7), the budgets for the agents a chat starts (§10).
+
+<!-- example: spend.helper_caps.result -->
+```json
+{
+  "per_helper_usd": 0.5,
+  "per_request_usd": 2.0
+}
+```
+
+### `spend.set_helper_caps`
+
+| Param | Type | Meaning |
+|---|---|---|
+| `per_helper_usd` | number or null | Each agent's budget, 0.01 to 10,000 US dollars; `null` = no per-agent budget. Required. |
+| `per_request_usd` | number or null | All the agents of one chat request together, same range; `null` = no total. Required. |
+| `owner_authenticated` | `true` | Required when either value loosens (raised, or turned off). |
+
+The same rules as `spend.set_limit`: lowering applies at once, raising or turning a budget off
+needs owner authentication (`owner_auth_required`), every change is audited first
+(`mission.helper_caps`), a loosening whose audit write fails is refused with
+`store_unavailable`, and a tightening still applies with `"audit": "store_unavailable"`.
+Result: the new `HelperCaps`. Changes apply to agents started afterwards.
+
 ### `mission.snapshot`
 
 | Param | Type | Meaning |
@@ -109,7 +136,9 @@ are never dropped: `ended_total` counts all of them and `ended_cursor` pages thr
       "background": false,
       "intent": "research",
       "group_id": null,
-      "variant": null
+      "variant": null,
+      "parent": null,
+      "lead_session": "chat-session-7"
     }
   ],
   "ended": [
@@ -129,7 +158,9 @@ are never dropped: `ended_total` counts all of them and `ended_cursor` pages thr
       "background": false,
       "intent": "code",
       "group_id": "bestof-00112233445566778899aabbccddeeff",
-      "variant": "B · Thorough"
+      "variant": "B · Thorough",
+      "parent": null,
+      "lead_session": null
     }
   ],
   "ended_total": 1,
@@ -243,7 +274,21 @@ workspace remembers it.
 
 `{"run_id", "format": "markdown"}` → `{"title", "filename", "markdown"}`. The app saves the
 Markdown as is, or renders the same text to PDF (`RunReportPDF`). Untrusted run text (task,
-steps, paths) is escaped; the answer keeps its Markdown with raw HTML neutralised.
+steps, paths) is escaped; the answer keeps its Markdown with raw HTML neutralised. A run that
+started agents (lead + workers, §10: runs whose `spec.parent` is this run) gets an **Agents**
+section before the result: a table of each agent's task, state ("Stopped, cut short by its
+budget" for one stopped at its budget) and cost, oldest first, then each agent's answer as quoted,
+escaped text (at most 2,000 characters; a longer one says so).
+
+**After a restart.** Reports and comparisons don't need the run in memory. When a run ends, its
+ids and numbers go to the run index (`mission/runs.json`: run and session ids, state, times,
+tokens, cost, files changed, approval counts, model, workspace, lead and task ids; at most
+2,000 runs, newest kept; **no text**). For a run the run manager no longer holds, `run.report`
+and `run.compare` rebuild it from the index, and its task, answer and steps (the tools it ran, in
+order) from its own prompts in the encrypted conversation store (the session's last 200
+messages and 200 progress events, its own request ids only; the answer at most 64,000
+characters). The same read fills in a run whose facts were pushed out of the 64-run facts
+window. A run in neither is `not_found`; one whose conversation isn't kept reports its numbers.
 
 <!-- example: run.report.result -->
 ```json
@@ -328,6 +373,14 @@ once (§6). Choosing the same winner again returns the same group.
 
 `{"group_id"}` → `{"group_id", "comparisons": [RunComparison]}`: variant A against each other
 variant.
+
+### `bestof.report`
+
+`{"group_id"}` → `{"title", "filename", "markdown"}`: the whole group as one report (the app's
+Export Group Report). A summary (variants, which one was chosen, total cost), a table of every
+variant's state, tokens, cost and duration, then each variant's answer under its label, the
+chosen one marked "(chosen)". A variant whose run is no longer kept says so. The filename is
+`Best-of-N report - <task>.md`; escaping is as in `run.report`.
 
 ## 3. Notifications
 
@@ -442,7 +495,8 @@ of `timeline`, `terminal`, `diff`, `sources`, `document`, `notes`, `table`, `cha
 `run_id`, `task`, `state` (runs-protocol states), `step`, `step_index`, `started_ms`,
 `ended_ms`, `tokens`, `cost_usd`, `files_touched`, `approvals_waiting`, `workspace_id`,
 `background`, `intent` (or null), `group_id` and `variant` (`"B · Thorough"`) for best-of-N
-variants (else null).
+variants (else null), and for agents (lead + workers, §10) `parent`, the run that started it, or
+`lead_session`, the chat session that did (else null). The app groups agents under their lead.
 
 ### 4.3 `MissionSnapshot` and `MissionTotals`
 
@@ -476,6 +530,16 @@ continues in, when it finished; §6), `created_ms`. A variant is `run_id`, `lett
 `removed` (only in a) or `added` (only in b)), `answer_diff_truncated` (each answer is cut to
 2,000 lines and the diff to 600), and the changed files (`files_only_a`, `files_only_b`,
 `files_both`) when `files_known` (both runs' paths came from their task journal).
+
+### 4.7 `HelperCaps`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `per_helper_usd` | number or null | The most each agent a chat starts may spend (default 0.50). |
+| `per_request_usd` | number or null | The most all the agents of one chat request may spend together (default 2.00). |
+
+Stored in `mission/helper_caps.json` (always blocked for the `files` tool); an unreadable
+file is moved aside and the defaults apply.
 
 ## 5. Spend and the cap
 
@@ -532,8 +596,11 @@ ends, its final layout is remembered for its workspace (at most 500 workspaces).
 - Notifications carry ids, enums and numbers only: `run.layout` holds ids and enums,
   `mission.changed` numbers only. Task text, steps, answers and paths travel only in RPC
   results.
+- The run index (`mission/runs.json`) holds ids, enums and numbers only; a run's text stays in
+  the encrypted conversation store.
 - Audit records hold ids, enums, amounts and `sha256:` digests, never task or answer text:
   `mission.spend_limit {from, to, loosening, owner_authenticated, …}`,
+  `mission.helper_caps {from, to, loosening, owner_authenticated, …}`,
   `mission.bestof_start {group_id, n, task_digest}`, `mission.bestof_choose {group_id, run_id}`.
 - The layout hint sends at most the first 2,000 characters of the task to the cheapest model;
   its reply can only name one of the six intents.
@@ -544,8 +611,8 @@ ends, its final layout is remembered for its workspace (at most 500 workspaces).
 |---|---|
 | `invalid_params` | A param is missing, has the wrong type or breaks a limit above. |
 | `not_found` | No such run or group, or nothing to undo. |
-| `owner_auth_required` / `owner_auth_invalid` | Loosening the cap without valid owner authentication. |
-| `store_unavailable` | The spend store or the audit log couldn't be written (see `spend.set_limit`). |
+| `owner_auth_required` / `owner_auth_invalid` | Loosening the cap or an agent budget without valid owner authentication. |
+| `store_unavailable` | The spend or agent-budget store, or the audit log, couldn't be written (see `spend.set_limit`). |
 | `busy` | `bestof.choose` on a variant that is still working. |
 | `superseded` | `bestof.choose` on a failed or stopped variant, after another winner, or after cancel. |
 | `spend_limit_reached` | Today's cap is reached. |
@@ -563,8 +630,8 @@ merged results. These are **model tools**, not UI methods: `schemas/delegate.jso
 
 | Tool | Arguments | Returns to the model |
 |---|---|---|
-| `delegate` | `task` (1–20,000 chars), `budget` (optional caps) | `{ok, run_id, task, state: "queued", note}` at once, or `{ok: false, error}` |
-| `collect` | `ids` (1–24 run ids from `delegate`), `timeout_s` (1–1,800, default 600) | `{ok, results: [{run_id, task, state, answer, answer_truncated, reason, error}], pending, note?}` |
+| `delegate` | `task` (1–20,000 chars), `budget` (optional caps) | `{ok, run_id, task, state: "queued", cap_usd, note}` at once, or `{ok: false, error}` |
+| `collect` | `ids` (1–24 run ids from `delegate`), `timeout_s` (1–1,800, default 600) | `{ok, results: [{run_id, task, state, answer, answer_truncated, reason, error, cut_short?}], pending, note?}` |
 
 - **Children are ordinary runs** on the Run Board. A chat lead's children carry
   `spec.lead_session` (that chat's session id); a run lead's children carry `spec.parent`
@@ -579,6 +646,16 @@ merged results. These are **model tools**, not UI methods: `schemas/delegate.jso
   - Neither tool exists in Plan mode (so Best-of-N variants can't delegate).
   - The daily spend cap refuses `delegate`.
   - A child's caps never exceed what a run lead has left. A requested `budget` can only tighten them, and a used-up lead can't delegate.
+  - **Agent budgets** (a chat lead's agents; `spend.helper_caps`, on by default): each agent's cost cap is the
+    smallest of its requested `budget.max_cost_usd`, `per_helper_usd` ($0.50) and what is left of
+    `per_request_usd` ($2.00) for that chat request, counted by what earlier agents of the request were
+    granted. When nothing is left, `delegate` is refused ("…already have its whole $2.00 budget…").
+    `cap_usd` is the cap given (`null` when both budgets are off; the daily cap still applies).
+  - **At its budget** (any agent): the run manager asks "Budget reached" (runs-protocol); the
+    delegation service answers Stop at once, so the agent ends `stopped` with reason "Stopped at
+    the budget". `collect` returns its partial answer with `cut_short: "budget"` and a `note`
+    telling the lead to say the answer is partial. If the owner answered that question first, the
+    answer stands and the agent isn't marked. The daily-limit question is always the owner's.
   - `collect` reads only the caller's own children.
   - `delegate` needs no permission card: starting an agent changes nothing, and each agent asks before its own changes. Every start is audited as `mission.delegate {lead, lead_run_id, run_id, task_digest}`.
 - **`collect`** waits (exempt from the prompt timeout; the owner's Stop or ⌘. ends it) until
@@ -587,5 +664,5 @@ merged results. These are **model tools**, not UI methods: `schemas/delegate.jso
   A child's answer is agent-written text: the lead treats it like any tool output.
 - **In the chat:**
   - Each call is a tool step (`tool_call` messages, name `delegate`/`collect`).
-  - `delegate`'s success card reads "Started agent: <task>", and its arguments also carry the child's `run_id`, which the app uses for the child's live state and to link to the Run Board.
-  - `collect`'s card reads "Collected N agents" (plus how many are still working or waiting).
+  - `delegate`'s success card reads "Started agent: <task>", and its arguments also carry the child's `run_id`, which the app uses for the child's live state and to link to the Run Board, and `cap_usd`, the agent's budget, which the step shows.
+  - `collect`'s card reads "Collected N agents" (plus "1 cut short by its budget" / "N cut short by their budgets", and how many are still working or waiting); its arguments also carry `cut_short`, the ids of the agents stopped at their budget, which the step labels "Cut short by its budget".

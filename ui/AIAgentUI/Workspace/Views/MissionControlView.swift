@@ -4,7 +4,9 @@
 //
 //  Session 4 (Mission control: live overview). Every agent in every workspace on one
 //  screen: its step, tokens and cost, files changed and approvals waiting, with Steer and
-//  Stop. Totals refresh about once a second; each row observes only its own run.
+//  Stop. Totals refresh about once a second; each row observes only its own run. Session 3:
+//  the agents a lead started sit under it (`MissionNesting`, from `BoardIndex.missionLeads`),
+//  and a best-of-N group exports as one report.
 //
 
 import SwiftUI
@@ -12,6 +14,8 @@ import SwiftUI
 struct BestOfActions {
     var onReview: @MainActor (BestOfGroup) -> Void = { _ in }
     var onCancel: @MainActor (String) -> Void = { _ in }
+    /// Session 3: save the whole group as one report (`bestof.report`); true = PDF.
+    var onExport: @MainActor (BestOfGroup, Bool) -> Void = { _, _ in }
 }
 
 struct MissionControlView: View {
@@ -98,6 +102,15 @@ struct MissionControlView: View {
                         Button { bestOfActions.onReview(group) } label: { Label("Compare", systemImage: "arrow.left.arrow.right") }
                             .buttonStyle(WorkspaceButtonStyle(fill: false))
                     }
+                    Menu {
+                        Button("Export Report as Markdown…") { bestOfActions.onExport(group, false) }
+                        Button("Export Report as PDF…") { bestOfActions.onExport(group, true) }
+                    } label: {
+                        Label("Export Report", systemImage: "square.and.arrow.up")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Save every version's answer, and which one you kept, as one report")
                     if group.state == .running || group.state == .comparing {
                         Button("Cancel") { bestOfActions.onCancel(group.groupID) }
                             .buttonStyle(WorkspaceButtonStyle(kind: .danger, fill: false))
@@ -122,16 +135,29 @@ struct MissionControlView: View {
 
     private var rows: some View {
         LazyVStack(spacing: 6) {
-            ForEach(index.missionOrder, id: \.self) { id in
-                if let entry = store.entry(id) {
-                    MissionRowView(entry: entry, workspace: workspaceName(entry.snapshot.spec.workspaceID),
-                                   number: navigation.numbering.number(for: id),
-                                   isTarget: navigation.steering.target?.id == id,
-                                   onSelect: {
-                                       navigation.selectRun(id, workspaceID: entry.snapshot.spec.workspaceID,
-                                                            info: RunPresentation.targetInfo(entry.snapshot))
-                                   },
-                                   onStop: { onStop(id) })
+            ForEach(MissionNesting.rows(order: index.missionOrder, leads: index.missionLeads), id: \.self) { row in
+                switch row {
+                case .run(let id, let nested):
+                    if let entry = store.entry(id) {
+                        MissionRowView(entry: entry, workspace: workspaceName(entry.snapshot.spec.workspaceID),
+                                       number: navigation.numbering.number(for: id),
+                                       isTarget: navigation.steering.target?.id == id,
+                                       onSelect: {
+                                           navigation.selectRun(id, workspaceID: entry.snapshot.spec.workspaceID,
+                                                                info: RunPresentation.targetInfo(entry.snapshot))
+                                       },
+                                       onStop: { onStop(id) })
+                            .padding(.leading, nested ? 24 : 0)
+                            .accessibilityHint(nested ? Text("An agent its lead started") : Text(verbatim: ""))
+                    }
+                case .chatAgents(_, let count):
+                    Text(verbatim: count == 1 ? "1 AGENT FROM A CHAT" : "\(count) AGENTS FROM A CHAT")
+                        .font(Theme.Fonts.capsLabel)
+                        .tracking(Theme.Fonts.capsTracking)
+                        .foregroundStyle(Theme.fg3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 4)
+                        .accessibilityAddTraits(.isHeader)
                 }
             }
         }

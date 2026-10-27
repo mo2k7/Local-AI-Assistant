@@ -144,7 +144,8 @@ struct WorkspaceRootView: View {
                                        bestOfGroups: env.bestOfGroups,
                                        bestOfActions: BestOfActions(
                                            onReview: { group in Task { await env.reviewBestOf(group) } },
-                                           onCancel: { group in Task { await env.cancelBestOf(group) } }))
+                                           onCancel: { group in Task { await env.cancelBestOf(group) } },
+                                           onExport: { group, pdf in Task { await exportGroupReport(group.groupID, pdf: pdf) } }))
                         .task {
                             while !Task.isCancelled {
                                 await env.refreshBestOf()
@@ -218,6 +219,7 @@ struct WorkspaceRootView: View {
             onFocus: { env.navigation.focusMode.toggle() },
             onStop: { Task { await env.stop(id) } },
             onResume: { Task { await env.resume(id) } },
+            onTogglePause: { Task { await env.togglePause(id) } },
             compareCandidates: env.mission == nil ? [] : env.index.allIDs.compactMap { other in
                 guard other != id, let run = env.store.entry(other), run.snapshot.state.isTerminal else { return nil }
                 return (id: other, title: run.snapshot.spec.task)
@@ -235,6 +237,16 @@ struct WorkspaceRootView: View {
     /// Saves the run's report (journal-built Markdown, or Session 3's PDF of it).
     private func exportReport(_ id: RunID, pdf: Bool) async {
         guard let document = await env.report(id) else { return }
+        save(document, pdf: pdf)
+    }
+
+    /// Session 3: a best-of-N group as one report.
+    private func exportGroupReport(_ group: String, pdf: Bool) async {
+        guard let document = await env.groupReport(group) else { return }
+        save(document, pdf: pdf)
+    }
+
+    private func save(_ document: RunReportDocument, pdf: Bool) {
         #if os(macOS)
         let panel = NSSavePanel()
         let base = (document.filename as NSString).deletingPathExtension
@@ -273,6 +285,9 @@ struct WorkspaceRootView: View {
                 .keyboardShortcut("f", modifiers: [.command, .shift])
             Button("Interrupt") { Task { await env.steering.handle(.period, modifiers: .command) } }
                 .keyboardShortcut(".", modifiers: .command)
+                .disabled(env.steering.target?.isLive != true)
+            Button("Pause or Continue") { Task { await env.togglePauseOfTarget() } }  // Session 1
+                .keyboardShortcut("p", modifiers: [.command, .option])
                 .disabled(env.steering.target?.isLive != true)
             Button("Let Go") { _ = env.navigation.escape() }
                 .keyboardShortcut(.escape, modifiers: [])
