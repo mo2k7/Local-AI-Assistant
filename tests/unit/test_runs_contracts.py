@@ -23,7 +23,7 @@ _RUN = RunId("run-" + "a" * 32)
 
 def test_spec_defaults_and_wire_shape():
     spec = RunSpec(task="Tidy Downloads")
-    assert spec.workspace_id == "default" and spec.mode is ExecutionMode.DIRECT
+    assert spec.workspace_id == "general" and spec.mode is ExecutionMode.DIRECT
     assert spec.skills == () and spec.budget == RunBudget() and spec.parent is None
     assert RunSpec.from_wire({"task": "Tidy Downloads"}) == spec
 
@@ -113,3 +113,19 @@ def test_skill_mode_defaults_to_assistant_and_is_validated():
     assert RunSpec(task="t", skill_mode="research").to_wire()["skill_mode"] == "research"
     with pytest.raises(ValueError):
         RunSpec.from_wire({"task": "t", "skill_mode": "study"})
+
+
+def test_default_workspace_is_general():
+    assert RunSpec(task="t").workspace_id == "general"
+
+
+def test_continues_a_finished_run_or_an_old_chat_but_not_both():
+    run = "run-" + "d" * 32
+    assert RunSpec.from_wire({"task": "t", "continues": run}).continues == run
+    session = RunSpec.from_wire({"task": "t", "continues_session": "5f0c1d2e-aaaa"})
+    assert session.continues_session == "5f0c1d2e-aaaa" and session.continues is None
+    for bad in ({"continues": "chat-1"}, {"continues_session": ""},
+                {"continues_session": "x" * 101}, {"continues_session": 7},
+                {"continues": run, "continues_session": "s"}):
+        with pytest.raises(ValueError):
+            RunSpec.from_wire({"task": "t", **bad})

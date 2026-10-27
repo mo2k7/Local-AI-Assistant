@@ -1,6 +1,6 @@
 {
   "task": "Compare M4 laptop prices and write a table",
-  "workspace_id": "default",
+  "workspace_id": "general",
   "mode": "direct",
   "skills": [],
   "skill_mode": "assistant",
@@ -8,5 +8,7 @@
   "parent": null,
   "model": null,
   "deep_think": false,
-  "retry_of": null
+  "retry_of": null,
+  "continues": null,
+  "continues_session": null
 }
