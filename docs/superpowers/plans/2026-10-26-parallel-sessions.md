@@ -56,6 +56,13 @@ These rules override the merge steps in your session prompt wherever they differ
    If anything goes red, fix forward right away: fix in your worktree, then fast-forward again. Never release the lock with `main` red.
 5. **Release the lock:** `rm -rf "$LOCK"`.
 
+**The owner is away for long stretches.** Never wait for the owner's input, and never hold the lock while waiting on anyone. Send questions to the integrator session (`personal-ai-agent-da`). If a decision can't wait, make the sensible call, write it in your status doc, and carry on.
+
+**Lock time limit: 45 minutes.**
+- In the lock's `owner` file, include your check's log path, for example `Session N (branch) log=<path> <date>`, so its progress can be checked.
+- If the lock is held past 45 minutes, the integrator (with the owner's standing authorization) messages the holder. If there's no progress (no new output for 10 minutes, or the check process is gone) and no release within 10 more minutes, it stops that check's processes and removes the lock, then tells everyone.
+- `main` is never changed by this. The holder simply verifies again later.
+
 **Never hold the lock on a hung check.** Run every verification under the lock with a hard time limit: `timeout 1800 poetry run pytest …` (a full suite takes about 11 minutes), and `timeout 1200` for the Swift steps. If a check times out, release the lock, investigate on your branch, and come back. On 2026-10-27 a check of main hung for 6 hours in a busy-wait (`WorkspaceService.settle()`) while every session waited behind it, until the owner had the lock cleared.
 
 The main checkout has uncommitted files that aren't yours (for example `docs/backend-plan/*`). Never commit, stash or revert them. A fast-forward that would touch them fails safely; ask the owner if that happens.
