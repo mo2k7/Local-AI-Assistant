@@ -70,6 +70,25 @@ def test_a_landing_changed_since_or_already_undone_stays_and_says_why(world) -> 
     assert (world["real"] / "b.txt").read_text() == "the owner's edit\n"
 
 
+def test_a_landing_reached_through_a_link_is_never_touched(world) -> None:  # noqa: F811
+    """Security (needs Session 5's checked reverse, slice B): after a landing, the folder on
+    the way is swapped for a link to a place outside the granted folder, with the landed
+    file moved there (same file, same fingerprint). A rewind must refuse, not move that
+    outside file to the Trash or put anything back through the link."""
+    undo = LandingUndo()
+    (world["real"] / "dir").mkdir()
+    (world["clone"] / "dir").mkdir()
+    _land_new(world, "dir/a.txt", "landed\n", undo, "run-1")
+    outside = world["home"] / "outside"
+    outside.mkdir()
+    (world["real"] / "dir").rename(world["real"] / "dir.old")
+    (world["real"] / "dir.old" / "a.txt").rename(outside / "a.txt")
+    (world["real"] / "dir").symlink_to(outside, target_is_directory=True)
+    [step] = landing_undos(undo, request_ids={"run-1"}, since_ms=0)
+    assert step.undo() == ("cant_undo", "changed")
+    assert (outside / "a.txt").read_text() == "landed\n"  # never moved out from under the link
+
+
 def test_landings_and_file_changes_go_back_together_newest_first(files, home: Path) -> None:  # noqa: F811
     (home / "inbox/report.txt").write_text("Q3", encoding="utf-8")
     plan = _apply(files, [{"op": "move", "from": str(home / "inbox/report.txt"),
