@@ -109,6 +109,9 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   Lead + workers: the model tools `delegate`/`collect` start child runs (depth 1, ≤6 live and ≤24 per lead, not in
   Plan mode, spend cap applies, a child's caps never exceed what a run lead has left) with the lead's mode, model and
   workspace and no broader access; `collect` reads only the caller's own children (mission-protocol §10).
+  `status`/`cancel` read or stop only the caller's own children too; a stop's run reason is fixed host text
+  (who stopped it), the lead's reason is audited by digest only (`mission.helper_stop`), and the owner's
+  `mission.helpers_continue` ends a waiting `collect` early. Every `tool_call` message carries `call_id`.
   A chat's agents have budgets by default ($0.50 each, $2.00 per chat request; `spend.set_helper_caps`,
   raising or clearing needs owner auth); an agent at its budget is stopped, never continued unasked,
   and collected as `cut_short`. Reports and compare survive restarts through `mission/runs.json`

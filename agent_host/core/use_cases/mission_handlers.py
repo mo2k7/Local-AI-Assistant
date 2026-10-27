@@ -36,6 +36,7 @@ from agent_host.core.mission.report import HelperResult, render_group_report, re
 from agent_host.core.mission.service import MissionControl
 from agent_host.core.mission.spend import SpendLedger, spend_limit_error_data
 from agent_host.core.orchestration.best_of_n import BestOfN, GroupNotFoundError, is_group_id
+from agent_host.core.orchestration.delegation import MAX_TOTAL_CHILDREN, DelegationService
 from agent_host.core.workspace.service import LayoutService
 
 Handler = Callable[[Any, Any], Awaitable[None]]
@@ -75,9 +76,10 @@ class MissionUseCases:
                  facts: RunFactsBook | None = None, best_of: BestOfN | None = None,
                  receipt_paths: ReceiptPaths | None = None,
                  helper_caps: HelperCapsSettings | None = None,
-                 history: RunHistory | None = None) -> None:
+                 history: RunHistory | None = None,
+                 delegation: DelegationService | None = None) -> None:
         self._spend, self._owner_auth, self._audit, self._clock = spend, owner_auth, audit, clock
-        self._helper_caps, self._history = helper_caps, history
+        self._helper_caps, self._history, self._delegation = helper_caps, history, delegation
         self._runs, self._layouts, self._mission = runs, layouts, mission
         self._facts, self._best_of, self._receipt_paths = facts, best_of, receipt_paths
 
@@ -89,6 +91,8 @@ class MissionUseCases:
                           "spend.set_helper_caps": self._helper_caps_set})
         if self._runs is not None and self._mission is not None:
             table["mission.snapshot"] = self._mission_snapshot
+        if self._delegation is not None:
+            table["mission.helpers_continue"] = self._helpers_continue
         if self._layouts is not None:
             table.update({"layout.get": self._layout_get, "layout.pin": self._layout_pin,
                           "layout.unpin": self._layout_unpin, "layout.undo": self._layout_undo,
@@ -342,6 +346,18 @@ class MissionUseCases:
             raise RequestRefused(reason, _choose_message(str(exc))) from None  # type: ignore[arg-type]
         self._audit_event("mission.bestof_choose", {"group_id": group_id, "run_id": run_id})
         return group.to_wire()
+
+    async def _helpers_continue(self, params: Mapping[str, Any], client: Any) -> Any:
+        """The owner's "Continue without the rest" on a lead's waiting collect (§10)."""
+        ids = params.get("ids")
+        if not isinstance(ids, list) or not 0 < len(ids) <= MAX_TOTAL_CHILDREN \
+                or not all(is_run_id(i) for i in ids):
+            raise _invalid(f"ids must list 1 to {MAX_TOTAL_CHILDREN} agent run ids")
+        assert self._delegation is not None
+        stopped = await self._delegation.continue_without([str(i) for i in ids])
+        if stopped is None:
+            raise RequestRefused("not_found", "No answer is being waited for from these agents.")
+        return {"stopped": stopped}
 
     async def _bestof_cancel(self, params: Mapping[str, Any], client: Any) -> Any:
         return (await self._best().cancel(_group_id(params))).to_wire()

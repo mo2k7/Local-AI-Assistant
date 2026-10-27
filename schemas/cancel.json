@@ -1,0 +1,29 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "$id": "cancel",
+    "title": "cancel",
+    "description": "Stop one agent you started with delegate: when it is stuck or repeating itself (many steps, no new results), past the effort you meant for it, or no longer needed because the others already answered. Give a short reason. collect still returns what it found so far.",
+    "type": "object",
+    "properties": {
+        "id": {
+            "type": "string",
+            "pattern": "^run-[a-f0-9]{32}$",
+            "description": "The agent's run id, as delegate returned it."
+        },
+        "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300,
+            "description": "Why you are stopping it, in a few words."
+        }
+    },
+    "required": [
+        "id",
+        "reason"
+    ],
+    "additionalProperties": false,
+    "security": {
+        "tier": "T0",
+        "note": "Stops only agents this conversation started; never any other run."
+    }
+}
