@@ -1,0 +1,128 @@
+//
+//  TimelineDelegation.swift
+//  AIAgentUI
+//
+//  Session 4 for Session 3's Lead + workers (docs/mission-protocol.md §10). A `delegate` step
+//  starts a child agent: once it succeeds its arguments carry the host-added `run_id`, and the
+//  step shows that run's live state from Session 1's `RunStore`, with Open in Run Board. A
+//  `collect` step lists each child it waits for. Run ids come from tool arguments, so only
+//  well-formed run ids are used, at most 24 (the protocol's limit per lead).
+//
+
+import SwiftUI
+
+enum TimelineDelegation {
+    static let maxChildren = 24
+
+    /// The child a finished `delegate` step started.
+    static func childRunID(_ call: ToolCall) -> String? {
+        guard call.name == "delegate", call.status == .success, let id = call.stringArgument("run_id"),
+              isRunID(id) else { return nil }
+        return id
+    }
+
+    /// The children a `collect` step waits for, in order, each once.
+    static func collectedRunIDs(_ call: ToolCall) -> [String] {
+        guard call.name == "collect", case .array(let items)? = call.arguments["ids"] else { return [] }
+        var seen = Set<String>()
+        var ids: [String] = []
+        for item in items {
+            guard case .string(let id) = item, isRunID(id), seen.insert(id).inserted else { continue }
+            ids.append(id)
+            if ids.count == maxChildren { break }
+        }
+        return ids
+    }
+
+    /// `run-` + 32 hex digits (a run's own id, never a prompt attempt id).
+    static func isRunID(_ id: String) -> Bool {
+        !id.contains(".") && RunStore.isRunRequest(id)
+    }
+}
+
+/// What a child agent's row says, from its snapshot alone.
+struct DelegatedAgentFacts: Equatable, Sendable {
+    let stateTitle: String
+    let state: RunState?
+    let detail: String
+    let cost: String?
+
+    @MainActor
+    static func make(_ entry: RunEntry?) -> DelegatedAgentFacts {
+        guard let snapshot = entry?.snapshot else {
+            return DelegatedAgentFacts(stateTitle: "Starting", state: nil,
+                                       detail: "Shows here once it's on the Run Board", cost: nil)
+        }
+        return DelegatedAgentFacts(stateTitle: RunCardFacts.stateTitle(snapshot.state), state: snapshot.state,
+                                   detail: RunCardFacts.stepLine(snapshot), cost: String(format: "$%.2f", snapshot.costUSD))
+    }
+}
+
+/// How the chat reaches the workspace window (set by its live composition; nil in previews).
+@MainActor
+enum DelegatedAgentLinks {
+    /// Opens the run on the Run Board.
+    static var open: ((String) -> Void)?
+    /// Subscribes a child the window hasn't synced yet, so its row goes live.
+    static var follow: ((String) -> Void)?
+}
+
+private struct DelegatedAgentStoreKey: EnvironmentKey {
+    static var defaultValue: RunStore? { nil }
+}
+
+extension EnvironmentValues {
+    /// The store child agents are read from (`RunStore.shared` when unset; tests inject one).
+    var delegatedAgentStore: RunStore? {
+        get { self[DelegatedAgentStoreKey.self] }
+        set { self[DelegatedAgentStoreKey.self] = newValue }
+    }
+}
+
+/// One child agent: state, its current step, cost, and Open in Run Board.
+struct DelegatedAgentRow: View {
+    let runID: String
+    @Environment(\.delegatedAgentStore) private var injected
+
+    var body: some View {
+        let store = injected ?? RunStore.shared
+        let facts = DelegatedAgentFacts.make(store.entry(runID))
+        HStack(spacing: 8) {
+            Circle()
+                .fill(facts.state.map(RunStateStyle.color) ?? Theme.statusIdle)
+                .frame(width: 7, height: 7)
+            Text(verbatim: facts.stateTitle)
+                .font(Theme.Fonts.buttonSmall)
+                .foregroundStyle(Theme.fg1)
+                .fixedSize()
+            Text(verbatim: facts.detail)
+                .font(Theme.Fonts.caption)
+                .foregroundStyle(Theme.fg2)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let cost = facts.cost {
+                Text(verbatim: cost)
+                    .font(Theme.Fonts.monoTimer)
+                    .foregroundStyle(Theme.fg3)
+                    .fixedSize()
+            }
+            if let open = DelegatedAgentLinks.open {
+                Button { open(runID) } label: {
+                    Label("Open in Run Board", systemImage: "rectangle.split.3x1")
+                }
+                .buttonStyle(WorkspaceButtonStyle(fill: false))
+                .fixedSize()
+                .help("Show this agent on the Run Board")
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Theme.insetFill, in: RoundedRectangle(cornerRadius: Theme.Radius.field))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text(verbatim: "Agent, \(facts.stateTitle), \(facts.detail)"))
+        .task(id: runID) {
+            if store.entry(runID) == nil { DelegatedAgentLinks.follow?(runID) }
+        }
+    }
+}

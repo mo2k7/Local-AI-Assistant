@@ -17,7 +17,7 @@ func buildStepsExtractModloopAndInstallAgent() {
     #expect(GuestImageRecipe.packages.contains("e2fsprogs"))
     let initStep = GuestImageRecipe.steps().first { $0.name == "init" }!.command
     #expect(initStep.contains("/sbin/agent-init") && initStep.contains("/build/root/init "))
-    #expect(GuestImageRecipe.guestFiles == ["agentd.py", "agentd_protocol.py", "agent-init"])
+    #expect(GuestImageRecipe.guestFiles == ["agentd.py", "agentd_protocol.py", "agent-init", "mac"])
 }
 
 @Test

@@ -98,6 +98,9 @@ def test_parse_run_accepts_a_valid_request() -> None:
     ("timeout_s", True), ("env", {"1BAD": "x"}), ("env", {"OK": "a\x00"}), ("env", ["A"]),
     ("tickets", "x"), ("tickets", [1]), ("cgroup", {"memory_max": -1}),
     ("cgroup", {"cpu_weight": 0}), ("cgroup", {"cpu_weight": 10001}),
+    ("binds", "x"), ("binds", [{"source": "../x", "path": "/w"}]),
+    ("binds", [{"source": "/abs", "path": "/w"}]), ("binds", [{"source": "a", "path": "rel"}]),
+    ("binds", [{"source": "a", "path": "/w"}, {"source": "b", "path": "/w"}]),
 ])
 def test_parse_run_refuses_bad_fields(field: str, value: object) -> None:
     with pytest.raises(proto.ProtocolError):
@@ -115,3 +118,16 @@ def test_frames_match_shared_fixtures() -> None:
                 bytes.fromhex(vector["client_nonce"]), vector["lane"])
         assert proto.auth_mac(*args) == vector["mac"]
         assert proto.server_proof(*args) == vector["proof"]
+    for vector in fixtures["bridge"]:
+        assert proto.argv_digest(vector["argv"]) == vector["digest"]
+        assert proto.bridge_stamp(bytes.fromhex(vector["secret"]), vector["run_id"],
+                                  vector["digest"], vector["ticket_id"]) == vector["stamp"]
+    assert len(fixtures["service"]) == 2
+    for vector in fixtures["service"]:
+        assert proto.service_stamp(bytes.fromhex(vector["secret"]), vector["run_id"],
+                                   vector["port"]) == vector["stamp"]
+
+
+def test_parse_run_accepts_binds() -> None:
+    run = proto.parse_run(_run(binds=[{"source": "task-1/0", "path": "/Users/o/p"}]))
+    assert run.binds == (proto.Bind("task-1/0", "/Users/o/p"),)

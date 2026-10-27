@@ -33,6 +33,8 @@ MAX_OUT_CHUNK = 64 * 1024
 NONCE_BYTES = 16
 SECRET_BYTES = 32
 LANE_PORT_BASE = 10000
+PROXY_PORT_BASE = 3128      # a lane's guest-side proxy: 127.0.0.1:3128 + lane
+EGRESS_VSOCK_PORT = 9000    # agentd tunnels each proxy connection to the host here
 AUTH_DOMAIN = b"agentd-v1|"
 SERVER_DOMAIN = b"agentd-v1-server|"
 
@@ -42,10 +44,13 @@ MAX_TIMEOUT_S = 24 * 3600
 MAX_COMMAND = 256 * 1024
 MAX_ENV = 256
 MAX_TICKETS = 64
+MAX_BINDS = 64
 
 _RUN_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _ENV_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 _HEX = re.compile(r"[0-9a-f]+")
+_PROXY_USER = re.compile(r"[a-z]{1,16}")
+_PROXY_PASSWORD = re.compile(r"[A-Za-z0-9-]{16,128}")
 
 
 class ProtocolError(Exception):
@@ -124,6 +129,37 @@ def server_proof(secret: bytes, server_nonce: bytes, client_nonce: bytes, lane: 
                     hashlib.sha256).hexdigest()
 
 
+BRIDGE_VSOCK_PORT = 9100
+#: Mac ports a run opened with `mac port N`: agentd tunnels each guest connection here.
+SERVICE_VSOCK_PORT = 9200   # agentd forwards each run's `mac` calls to the host here
+BRIDGE_DOMAIN = b"agentd-bridge|"
+
+
+def argv_digest(argv: list[str] | tuple[str, ...]) -> str:
+    """Same as core.mac_bridge.argv_digest: length-prefixed UTF-8 words, SHA-256."""
+    h = hashlib.sha256()
+    for token in argv:
+        data = token.encode("utf-8", "surrogatepass")
+        h.update(len(data).to_bytes(4, "big"))
+        h.update(data)
+    return h.hexdigest()
+
+
+def bridge_stamp(secret: bytes, run_id: str, digest: str, ticket_id: str) -> str:
+    """agentd's signature over the run a `mac` call came from (the host checks it)."""
+    message = BRIDGE_DOMAIN + "|".join([run_id, digest, ticket_id]).encode("utf-8")
+    return hmac.new(secret, message, hashlib.sha256).hexdigest()
+
+
+SERVICE_DOMAIN = b"agentd-service|"
+
+
+def service_stamp(secret: bytes, run_id: str, port: int) -> str:
+    """agentd's signature over a `mac port` tunnel (the run and the Mac port it may reach)."""
+    message = SERVICE_DOMAIN + f"{run_id}|{port}".encode("utf-8")
+    return hmac.new(secret, message, hashlib.sha256).hexdigest()
+
+
 def parse_nonce(value: Any) -> bytes | None:
     if not isinstance(value, str) or len(value) != NONCE_BYTES * 2 or not _HEX.fullmatch(value):
         return None
@@ -132,6 +168,20 @@ def parse_nonce(value: Any) -> bytes | None:
 
 def is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+@dataclass(frozen=True)
+class Bind:
+    """An edit run's view: the workspace clone `source` (relative to the workspaces share)
+    stands in, read-write, for the granted folder mounted at `path`."""
+
+    source: str
+    path: str
+
+
+def is_plain_relative(path: str) -> bool:
+    return bool(path) and not path.startswith("/") and "\x00" not in path and len(path) <= 1024 \
+        and all(part not in ("", ".", "..") for part in path.split("/"))
 
 
 @dataclass(frozen=True)
@@ -145,6 +195,8 @@ class RunRequest:
     tickets: tuple[dict[str, Any], ...] = ()
     memory_max: int | None = None
     cpu_weight: int | None = None
+    binds: tuple[Bind, ...] = ()
+    proxy: tuple[str, str] | None = None  # (user, password) of the run's egress proxy
 
 
 def parse_run(msg: dict[str, Any]) -> RunRequest:
@@ -182,6 +234,30 @@ def parse_run(msg: dict[str, Any]) -> RunRequest:
         raise ProtocolError("cgroup.memory_max must be a positive integer")
     if cpu_weight is not None and (not is_int(cpu_weight) or not 1 <= cpu_weight <= 10000):
         raise ProtocolError("cgroup.cpu_weight must be 1-10000")
+    binds_raw = msg.get("binds", []) or []
+    if not isinstance(binds_raw, list) or len(binds_raw) > MAX_BINDS:
+        raise ProtocolError("binds must be a list")
+    binds: list[Bind] = []
+    for entry in binds_raw:
+        source = entry.get("source") if isinstance(entry, dict) else None
+        path = entry.get("path") if isinstance(entry, dict) else None
+        if not isinstance(source, str) or not is_plain_relative(source):
+            raise ProtocolError("a bind source must be a plain relative path")
+        if not isinstance(path, str) or not path.startswith("/") or "\x00" in path:
+            raise ProtocolError("a bind path must be absolute")
+        binds.append(Bind(source, path))
+    if len({b.path for b in binds}) != len(binds):
+        raise ProtocolError("two binds for one path")
+    proxy_raw = msg.get("proxy")
+    proxy: tuple[str, str] | None = None
+    if proxy_raw is not None:
+        if not isinstance(proxy_raw, dict) or not isinstance(proxy_raw.get("user"), str) \
+                or not isinstance(proxy_raw.get("password"), str) \
+                or not _PROXY_USER.fullmatch(proxy_raw["user"]) \
+                or not _PROXY_PASSWORD.fullmatch(proxy_raw["password"]):
+            raise ProtocolError("proxy must be {user, password}")
+        proxy = (proxy_raw["user"], proxy_raw["password"])
     return RunRequest(run_id=run_id, command=command, cwd=cwd, env=dict(env), user=user,
                       timeout_s=float(timeout), tickets=tuple(tickets),
-                      memory_max=memory_max, cpu_weight=cpu_weight)
+                      memory_max=memory_max, cpu_weight=cpu_weight, binds=tuple(binds),
+                      proxy=proxy)

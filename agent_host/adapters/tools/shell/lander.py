@@ -43,6 +43,7 @@ from agent_host.adapters.tools.files.protected import (
     PROTECTED_REASON, fold, live_git_hook, protected_destination,
 )
 from agent_host.adapters.tools.shell.classifier import HEAD_NAME_REASON, head_write_denied
+from agent_host.contracts.ports.access import inside_any
 
 Fingerprint = tuple[int, int, int, int, int]  # dev, ino, size, mtime_ns, mode
 ChangeKind = Literal["upsert", "delete"]
@@ -56,6 +57,7 @@ SNAPSHOT_MAX_ENTRIES = 200_000
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _COPY_CHUNK = 1 << 20
 SYMLINK_REFUSAL = "symlinks are not created"
+READ_ONLY_REASON = "inside a Read Only workspace's folder"
 
 
 class LandingError(Exception):
@@ -242,8 +244,8 @@ def _default_trash() -> Path:
 def _trash_folder(trash_dir: Path, task_id: str) -> Path:
     """`<Trash>/AI Agent changes/<task>`: real folders owned by this user, never a link."""
     folder = trash_dir
-    for name in ("AI Agent changes", task_id):
-        folder = folder / name
+    for name in ("", "AI Agent changes", task_id):  # "": the Trash itself, made if missing
+        folder = folder / name if name else folder
         try:
             os.mkdir(folder, 0o700)
         except FileExistsError:
@@ -276,7 +278,8 @@ def _move_to_trash(path: Path, trash_dir: Path, task_id: str) -> Path:
 class Lander:
     def __init__(self, *, home: Path, allowed_roots: Sequence[Path] | Callable[[], Sequence[Path]],
                  trash_dir: Path, workspaces_base: Path, undo: LandingUndo,
-                 is_blocked: Callable[[Path], bool] | None = None) -> None:
+                 is_blocked: Callable[[Path], bool] | None = None,
+                 read_only_folders: Callable[[], Sequence[str]] | None = None) -> None:
         self.home = home
         self._roots = allowed_roots
         self.trash_dir = trash_dir
@@ -285,6 +288,16 @@ class Lander:
         if undo.trash_dir is None:
             undo.trash_dir = trash_dir
         self.is_blocked = is_blocked
+        self._read_only = read_only_folders
+
+    def _read_only_folders(self) -> list[str] | None:
+        """Read Only workspaces' folders now; None when they can't be read (nothing lands)."""
+        if self._read_only is None:
+            return []
+        try:
+            return [str(folder) for folder in self._read_only()]
+        except Exception:  # noqa: BLE001 - an unreadable mode store is the strictest
+            return None
 
     def _granted(self) -> list[str]:
         roots = self._roots() if callable(self._roots) else self._roots
@@ -308,6 +321,7 @@ class Lander:
         refused: list[Refused] = []
         conflicts: list[Conflict] = []
         bulk: dict[str, LandingRecord] = {}
+        read_only = self._read_only_folders()
         try:
             # Folders first (shallow to deep), then files, then deletes (deep to shallow):
             # a rename lands its new name before its old one goes.
@@ -327,6 +341,10 @@ class Lander:
                     refused.append(Refused(change.relative, "the agent's Trash can't be changed", False))
                     continue
                 real_path = Path(real, *parts)
+                if read_only is None or (read_only and inside_any(str(real_path), read_only)):
+                    # Phase E: the owner's Read Only choice holds whatever mode the run had.
+                    refused.append(Refused(change.relative, READ_ONLY_REASON, False))
+                    continue
                 if change.kind == "upsert" and head_write_denied(real_path):
                     # Ruling 84a: a planted HEAD makes git read a folder as a repository.
                     refused.append(Refused(change.relative, HEAD_NAME_REASON, False))

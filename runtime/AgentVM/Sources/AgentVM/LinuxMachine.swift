@@ -221,6 +221,12 @@ public final class LinuxMachine: @unchecked Sendable {
         public var mountAtHostPaths: Bool = false
         /// The unprivileged lane user's uid.
         public var laneUID: Int = 1000
+        /// The app's run workspaces (APFS clones), shared read-write as `ws`: an edit run
+        /// binds its clone over a granted folder's path (agentd checks both ends).
+        public var workspacesFolder: URL? = nil
+        /// The persistent environment disk (Phase D, /dev/vda): the overlay's upper layer, so
+        /// what the agent installs survives restarts. nil: a tmpfs (nothing persists).
+        public var environmentDisk: URL? = nil
 
         public init(kernel: URL, initialRamdisk: URL) {
             self.kernel = kernel
@@ -252,6 +258,17 @@ public final class LinuxMachine: @unchecked Sendable {
     }
 
     public let configuration: Configuration
+    public static let workspacesTag = "ws"
+    private var workspaceShare: Share?
+    /// Routes each lane's proxy tunnels (vsock 9000) to its run's egress proxy.
+    public let egress = EgressRelay()
+    /// The Mac side of the `mac` bridge (vsock 9100): set `bridge.setHandler`.
+    public let bridge = BridgeRelay()
+    private var bridgeListener: VZVirtioSocketListener?
+    /// The Mac ports runs opened with `mac port N` (vsock 9200), each closed with its run.
+    public let services = ServiceRelay()
+    private var serviceListener: VZVirtioSocketListener?
+    private var socketListener: VZVirtioSocketListener?
     private var vm: VZVirtualMachine?
     private var consoleLanes: [LaneChannel] = []
     private var lanes: [VsockLane] = []
@@ -309,6 +326,15 @@ public final class LinuxMachine: @unchecked Sendable {
             config.serialPorts = [serialPort(reading: console.toGuest, writing: console.fromGuest)]
             config.socketDevices = [VZVirtioSocketDeviceConfiguration()]
         }
+        if configuration.bootMode == .agent, let disk = configuration.environmentDisk {
+            do {
+                let attachment = try VZDiskImageStorageDeviceAttachment(
+                    url: disk, readOnly: false, cachingMode: .automatic, synchronizationMode: .full)
+                config.storageDevices = [VZVirtioBlockDeviceConfiguration(attachment: attachment)]
+            } catch {
+                throw AgentVMError.invalidConfiguration("environment disk: \(error)")
+            }
+        }
         config.directorySharingDevices = shares.map { share in
             let device = VZVirtioFileSystemDeviceConfiguration(tag: share.tag)
             device.share = VZSingleDirectoryShare(directory: VZSharedDirectory(
@@ -338,9 +364,18 @@ public final class LinuxMachine: @unchecked Sendable {
         case .console: shares = configuration.sharedFolders.sorted { $0.key < $1.key }.map {
             Share(tag: $0.key, hostURL: $0.value, guestPath: "/mac/\($0.key)", readOnly: configuration.readOnlyShares)
         }
-        case .agent: shares = try configuration.resolvedShares()
+        case .agent:
+            shares = try configuration.resolvedShares()
+            if let workspaces = configuration.workspacesFolder {
+                guard !shares.contains(where: { $0.tag == Self.workspacesTag }) else {
+                    throw AgentVMError.invalidConfiguration("share tag \(Self.workspacesTag) is reserved")
+                }
+                // Never a lane mount point: only a bind source inside agentd.
+                workspaceShare = Share(tag: Self.workspacesTag, hostURL: workspaces, guestPath: "/ws",
+                                       readOnly: false)
+            }
         }
-        let config = try makeConfiguration(shares: shares)
+        let config = try makeConfiguration(shares: shares + (workspaceShare.map { [$0] } ?? []))
         let machine: VZVirtualMachine = queue.sync { VZVirtualMachine(configuration: config, queue: queue) }
         vm = machine
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
@@ -371,11 +406,15 @@ public final class LinuxMachine: @unchecked Sendable {
         try await console.waitFor("AGENT-INIT-READY", timeout: timeout)
         readySeconds = Date().timeIntervalSince(started)
         let secret = AgentdProtocol.randomBytes(AgentdProtocol.secretBytes)
-        let guestConfig: [String: Any] = [
+        bridge.setSecret(secret)
+        services.setSecret(secret)
+        var guestConfig: [String: Any] = [
             "lanes": max(1, configuration.laneCount), "lane_uid": max(1, configuration.laneUID),
             "time": Date().timeIntervalSince1970,
             "mounts": shares.map { ["tag": $0.tag, "path": $0.guestPath, "ro": $0.readOnly] as [String: Any] },
         ]
+        if workspaceShare != nil { guestConfig["workspaces_tag"] = Self.workspacesTag }
+        if configuration.environmentDisk != nil { guestConfig["env_disk"] = true }
         let configLine = String(decoding: try AgentdProtocol.canonicalJSON(guestConfig), as: UTF8.self)
         console.write(AgentdProtocol.hex(secret) + "\n" + configLine + "\n")
         let deadline = started.addingTimeInterval(timeout)
@@ -392,6 +431,31 @@ public final class LinuxMachine: @unchecked Sendable {
             return opened.sorted { $0.index < $1.index }
         }
         await pool.reset(count: lanes.count)
+        try await listenForTunnels()
+    }
+
+    private func listenForTunnels() async throws {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            queue.async { [self] in
+                guard let device = vm?.socketDevices.first as? VZVirtioSocketDevice else {
+                    cont.resume(throwing: AgentVMError.notRunning)
+                    return
+                }
+                let listener = VZVirtioSocketListener()
+                listener.delegate = egress
+                device.setSocketListener(listener, forPort: EgressRelay.port)
+                socketListener = listener
+                let bridgeSide = VZVirtioSocketListener()
+                bridgeSide.delegate = bridge
+                device.setSocketListener(bridgeSide, forPort: BridgeRelay.port)
+                bridgeListener = bridgeSide
+                let serviceSide = VZVirtioSocketListener()
+                serviceSide.delegate = services
+                device.setSocketListener(serviceSide, forPort: ServiceRelay.port)
+                serviceListener = serviceSide
+                cont.resume()
+            }
+        }
     }
 
     private func openLane(_ index: Int, secret: Data, deadline: Date) async throws -> VsockLane {
@@ -474,12 +538,58 @@ public final class LinuxMachine: @unchecked Sendable {
     /// as it arrives; a timeout returns the result with `timedOut` set.
     public func run(_ command: String, lane: Int, cwd: String = "/", env: [String: String] = [:],
                     user: LaneUser = .lane, timeout: Double = 60, tickets: [Data] = [],
+                    binds: [LaneBind] = [], proxy: LaneProxy? = nil,
                     runId: String = UUID().uuidString.lowercased(),
                     onOutput: (@Sendable (LaneStream, Data) -> Void)? = nil) async throws -> CommandResult {
         guard vm != nil, configuration.bootMode == .agent else { throw AgentVMError.notRunning }
         guard lanes.indices.contains(lane) else { throw AgentVMError.laneOutOfRange(lane) }
+        // The lane's tunnels reach this run's proxy, and only for the length of the run.
+        egress.setTarget(lane: lane, port: proxy?.hostPort)
+        services.begin(runId: runId)
+        defer {
+            egress.setTarget(lane: lane, port: nil)
+            services.close(runId: runId)  // the Mac ports it opened end with it
+        }
         return try await lanes[lane].run(command, cwd: cwd, env: env, user: user, timeout: timeout,
-                                         tickets: tickets, runId: runId, onOutput: onOutput)
+                                         tickets: tickets, binds: binds, proxy: proxy, runId: runId,
+                                         onOutput: onOutput)
+    }
+
+    /// The governor's share for the VM (agent environment, I3): at most `lanes` commands
+    /// at once, and the balloon gives the rest of the memory back to the Mac.
+    public func applyGovernor(limit: Double) async {
+        guard configuration.bootMode == .agent, !lanes.isEmpty else { return }
+        await pool.setLimit(GovernorMapping.lanes(limit: limit, laneCount: lanes.count))
+        setMemoryTarget(GovernorMapping.memory(limit: limit, laneCount: lanes.count,
+                                               configured: configuration.memoryBytes))
+    }
+
+    /// Asks the guest to give memory back (or take it again) through the balloon.
+    public func setMemoryTarget(_ bytes: UInt64) {
+        let configured = max(configuration.memoryBytes, VZVirtualMachineConfiguration.minimumAllowedMemorySize)
+        let floor = VZVirtualMachineConfiguration.minimumAllowedMemorySize
+        let target = min(configured, max(floor, bytes)) / (1 << 20) * (1 << 20)
+        queue.async { [weak self] in
+            guard let balloon = self?.vm?.memoryBalloonDevices.first as? VZVirtioTraditionalMemoryBalloonDevice
+            else { return }
+            balloon.targetVirtualMachineMemorySize = target
+        }
+    }
+
+    /// The balloon's current target (nil when the VM isn't running).
+    public func memoryTarget() async -> UInt64? {
+        await withCheckedContinuation { cont in
+            queue.async { [weak self] in
+                let balloon = self?.vm?.memoryBalloonDevices.first as? VZVirtioTraditionalMemoryBalloonDevice
+                cont.resume(returning: balloon?.targetVirtualMachineMemorySize)
+            }
+        }
+    }
+
+    /// Flushes the guest's writes (before the host snapshots the environment disk).
+    public func sync(lane: Int = 0, timeout: Double = 30) async throws {
+        guard vm != nil, lanes.indices.contains(lane) else { throw AgentVMError.notRunning }
+        try await lanes[lane].sync(timeout: timeout)
     }
 
     /// INT/TERM to the lane's running command; KILL ends its namespace (agent mode).
@@ -518,8 +628,18 @@ public final class LinuxMachine: @unchecked Sendable {
         }
     }
 
+    /// A routine stop: the guest flushes its writes (the environment disk) first, then the
+    /// VM stops. Use `stop()` for the kill switch (at once, no flush).
+    public func shutdown(syncTimeout: Double = 5) async {
+        if configuration.bootMode == .agent, let lane = lanes.firstIndex(where: { !$0.isBusy && !$0.isClosed }) {
+            try? await sync(lane: lane, timeout: syncTimeout)
+        }
+        await stop()
+    }
+
     /// Stops the VM at once (the kill switch path).
     public func stop() async {
+        services.closeAll()
         for lane in lanes { lane.close() }
         bootConsole?.stopReading()
         guard let machine = vm else { return }

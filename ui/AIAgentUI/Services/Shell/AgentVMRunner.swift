@@ -23,7 +23,14 @@ actor AgentVMRunner {
         var signal: Int32? = nil
         /// Set when the run ended abnormally (the agent's environment stopped mid-run).
         var notice: String? = nil
+        /// An edit run's changes in its workspace clones, as the host saw them.
+        var changes: [WorkspaceChange] = []
+        var changesOverflow: Bool = false
+        var clones: [VMClone] = []
     }
+
+    /// Workspaces kept at once; the least recently used is discarded past this.
+    static let maxWorkspaces = 8
 
     /// The guest image (`Image`, `agent-rootfs.cpio.gz`), built by
     /// runtime/AgentVM/scripts/build-guest-image.sh.
@@ -34,9 +41,14 @@ actor AgentVMRunner {
 
     private var machine: LinuxMachine?
     private var mountedRoots: [String] = []
+    /// The backend governor's latest limit (`shell.governor`), applied to every VM started.
+    private(set) var governorLimit: Double?
     private var lanesByRun: [String: Int] = [:]
     private var stoppedRuns: Set<String> = []
     private var startFailure: String?
+    private var workspaces: [String: (roots: [String], workspace: ClonedWorkspace, used: Date)] = [:]
+    /// The persistent environment (Phase D): what the agent installs survives restarts.
+    private let snapshots = EnvironmentSnapshots(disk: AgentVMRunner.assetDirectory.appendingPathComponent("env.img"))
 
     /// The resolved roots to mount when `cwd` lies inside one of them, else nil.
     nonisolated static func eligibleRoots(cwd: String, allowedRoots: [URL]) -> [String]? {
@@ -48,11 +60,34 @@ actor AgentVMRunner {
     }
 
     /// Each root shared read-only at its own path (tags root0, root1, … in sorted order).
-    nonisolated static func shares(for roots: [String]) -> [LinuxMachine.Share] {
-        roots.enumerated().map {
+    nonisolated static func shares(for roots: [String],
+                                   skills: String? = AgentVMRunner.skillsFolder()) -> [LinuxMachine.Share] {
+        var shares = roots.enumerated().map {
             LinuxMachine.Share(tag: "root\($0.offset)", hostURL: URL(fileURLWithPath: $0.element),
                                guestPath: $0.element, readOnly: true)
         }
+        // Session 2's global skills, read-only at their own path, so `bash '<skill>/scripts/x'`
+        // can run in the VM. Mounting grants nothing: those runs keep the shell's usual rules.
+        if let skills, !roots.contains(where: { skills == $0 || skills.hasPrefix($0 + "/") }) {
+            shares.append(LinuxMachine.Share(tag: "skills", hostURL: URL(fileURLWithPath: skills),
+                                             guestPath: skills, readOnly: true))
+        }
+        return shares
+    }
+
+    /// `~/.aiagent/skills` as a real path, when it is a real folder (never through a link).
+    nonisolated static func skillsFolder(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String? {
+        let path = home.appendingPathComponent(".aiagent/skills").path
+        var info = stat()
+        guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else { return nil }
+        let real = LaneProtocol.realPath(path)
+        guard real == LaneProtocol.realPath(home.path) + "/.aiagent/skills", LaneProtocol.isValidMountPoint(real)
+        else { return nil }
+        return real
+    }
+
+    nonisolated static func laneProxy(_ spec: VMProxySpec?) -> LaneProxy? {
+        spec.map { LaneProxy(hostPort: $0.port, user: $0.user, password: $0.password) }
     }
 
     /// The runner's view of a lane result: a signal death has no exit code; a Stop that
@@ -63,16 +98,31 @@ actor AgentVMRunner {
     }
 
     func run(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
+             proxy: VMProxySpec? = nil, install: Bool = false, tickets: [Data] = [],
              onOutput: @escaping @Sendable (Data) -> Void) async -> Output? {
         guard startFailure == nil,
               let roots = Self.eligibleRoots(cwd: cwd, allowedRoots: allowedRoots),
               let machine = await machine(for: roots) else { return nil }
         let lane = await machine.acquireLane()
         lanesByRun[runId] = lane
+        if install {  // a snapshot to roll back to if the VM dies mid-install
+            do {
+                try await machine.sync(lane: lane)
+                try snapshots.beginInstall(snapshot: try snapshots.snapshot())
+            } catch {
+                lanesByRun[runId] = nil
+                await machine.releaseLane(lane)
+                return Output(exitCode: nil, output: "", timedOut: false, stopped: false,
+                              notice: "The agent's environment couldn't take a snapshot before installing, so nothing was installed.")
+            }
+        }
+        defer { if install { snapshots.finishInstall() } }
         let streamed = StreamFlag()
         let output: Output?
         do {
-            let result = try await machine.run(command, lane: lane, cwd: cwd, timeout: timeout, runId: runId,
+            let result = try await machine.run(command, lane: lane, cwd: cwd,
+                                               user: install ? .privileged : .lane, timeout: timeout,
+                                               tickets: tickets, proxy: Self.laneProxy(proxy), runId: runId,
                                                onOutput: { _, data in
                                                    streamed.set()
                                                    onOutput(data)
@@ -89,7 +139,88 @@ actor AgentVMRunner {
         lanesByRun[runId] = nil
         stoppedRuns.remove(runId)
         await machine.releaseLane(lane)
+        await MacBridgeService.shared.runEnded(runId)  // its Mac commands end with it
         return output
+    }
+
+    /// An edit run (clone-and-land): the granted folders are this workspace's APFS clones,
+    /// read-write at the real paths; the backend lands what changed. Returns nil before
+    /// anything ran when the VM or a clone isn't available (another volume, a clone that
+    /// can't be made): the host engine runs it instead, as before clone-and-land.
+    func runEdit(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
+                 workspace edit: VMEditRequest, proxy: VMProxySpec? = nil, tickets: [Data] = [],
+                 onOutput: @escaping @Sendable (Data) -> Void) async -> Output? {
+        guard startFailure == nil,
+              let roots = Self.eligibleRoots(cwd: cwd, allowedRoots: allowedRoots) else { return nil }
+        // Only the workspace's folders get a writable clone; the rest stay read-only.
+        let writable = edit.roots.map { wanted in roots.filter { wanted.contains($0) } } ?? roots
+        guard !writable.isEmpty,
+              let workspace = prepareWorkspace(edit.workspaceId, roots: writable),
+              let machine = await machine(for: roots) else { return nil }
+        do {
+            for (index, clone) in workspace.clones.enumerated() {
+                if let paths = edit.refresh[clone.real], !paths.isEmpty {
+                    try workspace.refresh(relativePaths: paths, root: index)
+                }
+            }
+        } catch {
+            return nil  // a clone we can't bring up to date must not run the command
+        }
+        let binds = workspace.clones.indices.map {
+            LaneBind(source: "\(edit.workspaceId)/\($0)", path: workspace.clones[$0].real)
+        }
+        let collector = WorkspaceChangeCollector(roots: workspace.clones.enumerated().map {
+            .init(index: $0.offset, clone: $0.element.clone, real: $0.element.real)
+        })
+        collector.start()
+        let lane = await machine.acquireLane()
+        lanesByRun[runId] = lane
+        let streamed = StreamFlag()
+        var output: Output
+        do {
+            let result = try await machine.run(command, lane: lane, cwd: cwd, timeout: timeout,
+                                               tickets: tickets, binds: binds,
+                                               proxy: Self.laneProxy(proxy), runId: runId,
+                                               onOutput: { _, data in
+                                                   streamed.set()
+                                                   onOutput(data)
+                                               })
+            output = Self.output(from: result, stopped: stoppedRuns.contains(runId))
+        } catch {
+            // Never rerun an edit on the host: it may have written its clone already.
+            output = Output(exitCode: nil, output: "", timedOut: false, stopped: stoppedRuns.contains(runId),
+                            notice: "The agent's environment stopped during this command.")
+        }
+        lanesByRun[runId] = nil
+        stoppedRuns.remove(runId)
+        await machine.releaseLane(lane)
+        await MacBridgeService.shared.runEnded(runId)  // its Mac commands end with it
+        let (changes, overflow) = collector.finish()
+        output.changes = changes
+        output.changesOverflow = overflow
+        output.clones = workspace.clones.map { VMClone(real: $0.real, clone: $0.clone) }
+        return output
+    }
+
+    /// The workspace for `id` over exactly these roots (made on first use; recreated when the
+    /// roots changed), or nil when a folder can't be cloned.
+    private func prepareWorkspace(_ id: String, roots: [String]) -> ClonedWorkspace? {
+        if let entry = workspaces[id], entry.roots == roots {
+            workspaces[id]?.used = Date()
+            return entry.workspace
+        }
+        workspaces[id]?.workspace.discard()
+        workspaces[id] = nil
+        guard let workspace = try? ClonedWorkspace(id: id, roots: roots.map { URL(fileURLWithPath: $0) }) else {
+            return nil
+        }
+        workspaces[id] = (roots, workspace, Date())
+        while workspaces.count > Self.maxWorkspaces,
+              let oldest = workspaces.min(by: { $0.value.used < $1.value.used })?.key {
+            workspaces[oldest]?.workspace.discard()
+            workspaces[oldest] = nil
+        }
+        return workspace
     }
 
     /// Owner Stop: INT to the run's process group, then KILL after the grace period.
@@ -111,10 +242,11 @@ actor AgentVMRunner {
     /// The running machine for exactly these roots, booting (or rebooting when idle or
     /// broken) as needed.
     private func machine(for roots: [String]) async -> LinuxMachine? {
-        if let machine, mountedRoots == roots, machine.isHealthy { return machine }
+        let mounts = roots + (Self.skillsFolder().map { ["skills:" + $0] } ?? [])
+        if let machine, mountedRoots == mounts, machine.isHealthy { return machine }
         if let current = machine {
             guard lanesByRun.isEmpty else { return nil }  // busy with other folders: host engine
-            await current.stop()
+            await current.shutdown()
             machine = nil
         }
         let kernel = Self.assetDirectory.appendingPathComponent("Image")
@@ -127,7 +259,17 @@ actor AgentVMRunner {
         config.laneCount = 4
         config.laneUID = Int(getuid())
         config.shares = Self.shares(for: roots)
+        if (try? ClonedWorkspace.preparedBase()) != nil { config.workspacesFolder = ClonedWorkspace.defaultBase }
+        do {  // an install the app or VM died in is rolled back before the VM boots
+            try snapshots.ensureDisk()
+            try snapshots.recoverIfInterrupted()
+            config.environmentDisk = snapshots.disk
+        } catch {
+            config.environmentDisk = nil  // nothing persists this time; the VM still runs
+        }
         let next = LinuxMachine(config)
+        let services = next.services
+        next.bridge.setHandler { request in await MacBridgeService.shared.handle(request, services: services) }
         do {
             try await next.start()
         } catch {
@@ -135,8 +277,80 @@ actor AgentVMRunner {
             return nil
         }
         machine = next
-        mountedRoots = roots
+        mountedRoots = mounts
+        if let governorLimit { await next.applyGovernor(limit: governorLimit) }
         return next
+    }
+
+    /// What Settings › Agent Environment shows (D3).
+    struct EnvironmentReport: Equatable, Sendable {
+        struct Snapshot: Equatable, Sendable, Identifiable {
+            let url: URL
+            let date: Date?
+            let bytes: UInt64
+            var id: String { url.lastPathComponent }
+        }
+
+        var imageInstalled: Bool
+        var running: Bool
+        var diskBytes: UInt64
+        var snapshots: [Snapshot]
+        var governorLimit: Double?
+        var lanes: Int?
+    }
+
+    func environmentReport() -> EnvironmentReport {
+        let fm = FileManager.default
+        let image = fm.isReadableFile(atPath: Self.assetDirectory.appendingPathComponent("Image").path)
+            && fm.isReadableFile(atPath: Self.assetDirectory.appendingPathComponent("agent-rootfs.cpio.gz").path)
+        let snapshots = snapshots.list().map { url in
+            EnvironmentReport.Snapshot(url: url, date: Self.snapshotDate(url.lastPathComponent),
+                                       bytes: Self.allocatedBytes(url))
+        }
+        return EnvironmentReport(imageInstalled: image, running: machine != nil,
+                                 diskBytes: Self.allocatedBytes(snapshotsDisk),
+                                 snapshots: snapshots, governorLimit: governorLimit,
+                                 lanes: machine.map { $0.laneCount })
+    }
+
+    private var snapshotsDisk: URL { Self.assetDirectory.appendingPathComponent("env.img") }
+
+    /// Puts the environment back as it was at `snapshot` (stops the VM first; it starts again
+    /// on the next command). Refused while commands are running in it.
+    func rollback(to snapshot: URL) async throws {
+        guard snapshots.list().contains(snapshot) else { throw AgentVMError.startFailed("no such restore point") }
+        guard lanesByRun.isEmpty else { throw AgentVMError.startFailed("commands are running in the agent's environment") }
+        if let current = machine {
+            await current.shutdown()
+            machine = nil
+        }
+        try snapshots.rollback(to: snapshot)
+    }
+
+    /// Space a file really takes (the disks are sparse).
+    nonisolated static func allocatedBytes(_ url: URL) -> UInt64 {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return 0 }
+        return UInt64(info.st_blocks) * 512
+    }
+
+    /// `env-2026-10-27T01-02-03Z[-n].img` (ISO 8601, ':' as '-') → its date.
+    nonisolated static func snapshotDate(_ name: String) -> Date? {
+        guard name.hasPrefix("env-") else { return nil }
+        let stamp = String(name.dropFirst(4).prefix(20))
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyy-MM-dd'T'HH-mm-ss'Z'"
+        return formatter.date(from: stamp)
+    }
+
+    /// `shell.governor`: the backend's concurrency limit sets how many VM commands run at
+    /// once and how much memory the VM keeps (agent environment, I3).
+    func applyGovernor(limit: Double) async {
+        guard limit.isFinite, limit > 0, limit <= 64 else { return }
+        governorLimit = limit
+        await machine?.applyGovernor(limit: limit)
     }
 }
 

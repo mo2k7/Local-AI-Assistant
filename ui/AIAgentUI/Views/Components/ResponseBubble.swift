@@ -55,6 +55,7 @@ struct ResponseBubble: View {
     @AppStorage("readableProHighContrastEnabled") private var readableProHighContrastEnabled = true
     @AppStorage("streamingAnimationStyle") private var streamingAnimationStyleRaw = StreamingAnimationStyle.waveReveal.rawValue
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openURL) private var openURL
 
     // MARK: - State
 
@@ -100,6 +101,7 @@ struct ResponseBubble: View {
 
     var body: some View {
         presentationLayout
+            .environment(\.openURL, ModelTextLinks.guardAction(openURL))  // model text's links
             .accessibilityElement(children: .combine)
             .accessibilityLabel("\(roleLabel): \(message.content)")
             .accessibilityHint(message.isStreaming ? Text("Message is still loading") : Text(""))
@@ -1406,10 +1408,7 @@ struct ResponseBubble: View {
     @MainActor
     private func inlineMarkdown(_ source: String) -> AttributedString {
         ResponseInlineMarkdownCache.shared.value(for: source) {
-            let options = AttributedString.MarkdownParsingOptions(
-                interpretedSyntax: .inlineOnlyPreservingWhitespace
-            )
-            return (try? AttributedString(markdown: source, options: options)) ?? AttributedString(source)
+            ResponseInlineMarkdownCache.parse(source)
         }
     }
 

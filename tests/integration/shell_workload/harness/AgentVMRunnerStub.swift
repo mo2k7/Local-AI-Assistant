@@ -15,12 +15,24 @@ actor AgentVMRunner {
         let stopped: Bool
         var signal: Int32? = nil
         var notice: String? = nil
+        var changes: [WorkspaceChange] = []
+        var changesOverflow: Bool = false
+        var clones: [VMClone] = []
+    }
+
+    func runEdit(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
+                 workspace: VMEditRequest, proxy: VMProxySpec? = nil, tickets: [Data] = [],
+                 onOutput: @escaping @Sendable (Data) -> Void) async -> Output? {
+        nil
     }
 
     func run(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
+             proxy: VMProxySpec? = nil, install: Bool = false, tickets: [Data] = [],
              onOutput: @escaping @Sendable (Data) -> Void) async -> Output? {
         nil
     }
 
     func stop(runId: String) {}
+
+    func applyGovernor(limit: Double) async {}
 }

@@ -121,6 +121,11 @@ struct MessageListView: View {
                         }
                         .padding(EdgeInsets(top: 16, leading: 16, bottom: 20, trailing: 16))
 
+                        // Agent environment B5: VM edits that landed in the owner's folders
+                        // (Undo) and conflicts (Keep Yours / Take Agent's).
+                        LandingsSection(sessionID: sessionId)
+                            .padding(.horizontal, 16)
+
                         Color.clear
                             .frame(height: 1)
                             .background(

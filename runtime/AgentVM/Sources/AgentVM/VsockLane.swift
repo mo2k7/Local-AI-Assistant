@@ -8,6 +8,32 @@ public enum LaneUser: String, Sendable { case lane, privileged }
 public enum LaneStream: Sendable, Equatable { case stdout, stderr }
 public enum LaneSignal: String, Sendable { case int = "INT", term = "TERM", kill = "KILL" }
 
+/// A run's egress proxy: the host loopback port the lane's tunnels go to and the
+/// credentials agentd puts in the run's proxy variables (the proxy checks them).
+public struct LaneProxy: Sendable, Equatable {
+    public let hostPort: UInt16
+    public let user: String
+    public let password: String
+
+    public init(hostPort: UInt16, user: String, password: String) {
+        self.hostPort = hostPort
+        self.user = user
+        self.password = password
+    }
+}
+
+/// An edit run's view: the workspace clone `source` (relative to the workspaces share)
+/// stands in, read-write, for the granted folder mounted at `path`.
+public struct LaneBind: Sendable, Equatable {
+    public let source: String
+    public let path: String
+
+    public init(source: String, path: String) {
+        self.source = source
+        self.path = path
+    }
+}
+
 /// One authenticated agentd connection (vsock port 10000 + lane): one command at a time.
 /// The handshake is blocking and runs before the reader thread starts; afterwards frames
 /// arrive on that thread and writes go out on a serial queue.
@@ -21,6 +47,7 @@ final class VsockLane: @unchecked Sendable {
     private var pending: [[String: Any]] = []
     private var active: ActiveRun?
     private var closed = false
+    private var syncWaiter: CheckedContinuation<Void, Error>?
 
     final class ActiveRun: @unchecked Sendable {
         let runId: String
@@ -127,8 +154,23 @@ final class VsockLane: @unchecked Sendable {
     }
 
     private func handle(_ frame: [String: Any]) {
+        if frame["type"] as? String == "synced" {
+            lock.lock()
+            let waiter = syncWaiter
+            syncWaiter = nil
+            lock.unlock()
+            waiter?.resume()
+            return
+        }
         let runId = frame["run_id"] as? String
         lock.lock()
+        if frame["type"] as? String == "error", active == nil, let waiter = syncWaiter {
+            syncWaiter = nil  // an agent that doesn't know sync (or refused it)
+            lock.unlock()
+            waiter.resume(throwing: AgentVMError.agentRefused(code: frame["code"] as? String ?? "error",
+                                                              message: frame["message"] as? String ?? ""))
+            return
+        }
         guard let run = active, runId == nil || runId == run.runId else { lock.unlock(); return }
         switch frame["type"] as? String {
         case "out":
@@ -170,7 +212,7 @@ final class VsockLane: @unchecked Sendable {
     }
 
     func run(_ command: String, cwd: String, env: [String: String], user: LaneUser, timeout: Double,
-             tickets: [Data], runId: String,
+             tickets: [Data], binds: [LaneBind] = [], proxy: LaneProxy? = nil, runId: String,
              onOutput: (@Sendable (LaneStream, Data) -> Void)?) async throws -> CommandResult {
         let ticketObjects = try tickets.map { data -> Any in
             guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -178,11 +220,14 @@ final class VsockLane: @unchecked Sendable {
             }
             return object
         }
-        let frame = try AgentdProtocol.encode([
+        var message: [String: Any] = [
             "type": "run", "run_id": runId, "command": command, "cwd": cwd, "env": env,
             "user": user.rawValue, "timeout_s": timeout, "tickets": ticketObjects,
             "cgroup": [String: Any](),
-        ])
+            "binds": binds.map { ["source": $0.source, "path": $0.path] },
+        ]
+        if let proxy { message["proxy"] = ["user": proxy.user, "password": proxy.password] }
+        let frame = try AgentdProtocol.encode(message)
         return try await withCheckedThrowingContinuation { continuation in
             lock.lock()
             if closed {
@@ -222,6 +267,30 @@ final class VsockLane: @unchecked Sendable {
             continuation.resume(throwing: AgentVMError.timedOut(lane: self.index, seconds: timeout,
                                                                  tail: "agentd stopped answering"))
             self.close()  // never reuse a lane whose agent didn't answer
+        }
+    }
+
+    /// Asks agentd to flush every write (an idle lane only), waiting for its answer.
+    func sync(timeout: Double) async throws {
+        let frame = try AgentdProtocol.encode(["type": "sync"])
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            lock.lock()
+            if closed || syncWaiter != nil {
+                lock.unlock()
+                continuation.resume(throwing: AgentVMError.laneClosed(lane: index))
+                return
+            }
+            syncWaiter = continuation
+            lock.unlock()
+            send(frame)
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                let waiter = self.syncWaiter
+                self.syncWaiter = nil
+                self.lock.unlock()
+                waiter?.resume(throwing: AgentVMError.timedOut(lane: self.index, seconds: timeout, tail: "sync"))
+            }
         }
     }
 
@@ -268,7 +337,10 @@ final class VsockLane: @unchecked Sendable {
         active = nil
         let continuation = run?.continuation
         run?.continuation = nil
+        let waiter = syncWaiter
+        syncWaiter = nil
         lock.unlock()
         continuation?.resume(throwing: AgentVMError.laneClosed(lane: index))
+        waiter?.resume(throwing: AgentVMError.laneClosed(lane: index))
     }
 }

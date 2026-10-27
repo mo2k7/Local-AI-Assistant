@@ -16,6 +16,13 @@ final class ResponseInlineMarkdownCache {
 
     private init() {}
 
+    /// Inline Markdown of a chat answer; only web links stay clickable (`ModelTextLinks`).
+    static func parse(_ source: String) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        return ModelTextLinks.sanitized(
+            (try? AttributedString(markdown: source, options: options)) ?? AttributedString(source))
+    }
+
     func value(for source: String, builder: () -> AttributedString) -> AttributedString {
         if source.count > maxCachedSourceLength {
             return builder()

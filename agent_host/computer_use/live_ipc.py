@@ -384,6 +384,8 @@ class IPCGuardPrompt:
         verdict: GuardVerdict,
         frame: tuple[float, float, float, float] | None,
         action: PlannedAction | None = None,
+        *,
+        owner_auth: bool = False,
     ) -> Decision:
         guard_id = uuid.uuid4().hex
         future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
@@ -406,7 +408,8 @@ class IPCGuardPrompt:
             "frame": list(frame) if frame is not None else None,
             "full_what": self.card_full_what(verdict, action),
             # Ruling 100: the app asks for Touch ID / the login password to approve.
-            "owner_auth": verdict.category in OWNER_AUTH_CATEGORIES,
+            # Agent environment E2: Full Access adds a send to the Touch ID cards (never fewer).
+            "owner_auth": verdict.category in OWNER_AUTH_CATEGORIES or owner_auth,
             # Ruling 109: the planned action's name, so the app never infers it from `what`.
             "action": action.name if action is not None else "",
         }
