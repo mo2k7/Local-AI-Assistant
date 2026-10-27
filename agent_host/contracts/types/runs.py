@@ -39,6 +39,7 @@ _WORKSPACE_ID_RE: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _SKILL_RE: Final = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _RUN_ID_RE: Final = re.compile(r"^run-[a-f0-9]{32}$")
 DEFAULT_WORKSPACE_ID: Final = "default"
+SKILL_MODES: Final = frozenset({"code", "research", "assistant"})
 
 
 def is_run_id(value: object) -> bool:
@@ -159,6 +160,7 @@ class RunSpec:
     workspace_id: str = DEFAULT_WORKSPACE_ID
     mode: ExecutionMode = ExecutionMode.DIRECT
     skills: tuple[str, ...] = ()
+    skill_mode: str = "assistant"     # code | research | assistant (Session 2)
     budget: RunBudget = field(default_factory=RunBudget)
     parent: RunId | None = None       # the lead run that delegated this one (Session 3)
     model: str | None = None          # None: the backend's default model
@@ -177,6 +179,8 @@ class RunSpec:
         if len(set(self.skills)) != len(self.skills) or not all(
                 isinstance(s, str) and _SKILL_RE.fullmatch(s) for s in self.skills):
             raise ValueError("skills must be distinct lowercase names")
+        if self.skill_mode not in SKILL_MODES:
+            raise ValueError("skill_mode must be code, research or assistant")
         if not isinstance(self.budget, RunBudget):
             raise ValueError("budget must be a RunBudget")
         _optional_run_id("parent", self.parent)
@@ -190,7 +194,8 @@ class RunSpec:
 
     def to_wire(self) -> dict[str, Any]:
         return {"task": self.task, "workspace_id": self.workspace_id, "mode": self.mode.value,
-                "skills": list(self.skills), "budget": self.budget.to_wire(),
+                "skills": list(self.skills), "skill_mode": self.skill_mode,
+                "budget": self.budget.to_wire(),
                 "parent": self.parent, "model": self.model, "deep_think": self.deep_think,
                 "retry_of": self.retry_of}
 
@@ -215,6 +220,7 @@ class RunSpec:
             workspace_id=value.get("workspace_id", DEFAULT_WORKSPACE_ID),
             mode=mode,
             skills=tuple(skills_raw),
+            skill_mode=value.get("skill_mode", "assistant"),
             budget=RunBudget.from_wire(value.get("budget")),
             parent=_optional_run_id("parent", value.get("parent")),
             model=value.get("model"),
@@ -223,7 +229,8 @@ class RunSpec:
         )
 
 
-_SPEC_FIELDS: Final = frozenset({"task", "workspace_id", "mode", "skills", "budget", "parent",
+_SPEC_FIELDS: Final = frozenset({"task", "workspace_id", "mode", "skills", "skill_mode",
+                                 "budget", "parent",
                                  "model", "deep_think", "retry_of"})
 
 
@@ -383,5 +390,5 @@ __all__ = [
     "BudgetLimit", "CheckpointRef", "DEFAULT_WORKSPACE_ID", "EVENT_PAYLOAD_KEYS",
     "MAX_PINNED_RULES", "MAX_RULE_CHARS", "MAX_SKILLS", "MAX_STEER_CHARS", "MAX_TASK_CHARS",
     "PinnedRule", "QuestionChoice", "RunBudget", "RunEvent", "RunEventKind", "RunId",
-    "RunSnapshot", "RunSpec", "RunState", "SteerHow", "SteerStatus", "is_run_id",
+    "RunSnapshot", "RunSpec", "RunState", "SKILL_MODES", "SteerHow", "SteerStatus", "is_run_id",
 ]

@@ -182,6 +182,7 @@ Every other timeline item (§4.6).
 | `workspace_id` | string | 1–64 of `A-Z a-z 0-9 . _ -`, starting with a letter or digit. Default `default`. |
 | `mode` | string | `direct` (default), `plan` or `teacher`. |
 | `skills` | array of strings | Skill names to enable (Session 2), at most 16, lowercase `a-z 0-9 -`. |
+| `skill_mode` | string | `assistant` (default), `code` or `research`: which skills apply (Session 2). |
 | `budget` | object | A `RunBudget`. Default: no caps. |
 | `parent` | string or null | The lead run that delegated this one (Session 3). |
 | `model` | string or null | Model id; null = the backend default. |

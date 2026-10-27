@@ -5,6 +5,7 @@
     "workspace_id": "default",
     "mode": "direct",
     "skills": [],
+    "skill_mode": "assistant",
     "budget": {"max_tokens": 200000, "max_seconds": 900, "max_cost_usd": 0.5},
     "parent": null,
     "model": null,

@@ -105,3 +105,11 @@ def test_pinned_rule_text_is_bounded():
         PinnedRule("rule-1", "")
     with pytest.raises(ValueError):
         PinnedRule("rule-1", "x" * 501)
+
+
+def test_skill_mode_defaults_to_assistant_and_is_validated():
+    assert RunSpec(task="t").skill_mode == "assistant"
+    assert RunSpec.from_wire({"task": "t", "skill_mode": "code"}).skill_mode == "code"
+    assert RunSpec(task="t", skill_mode="research").to_wire()["skill_mode"] == "research"
+    with pytest.raises(ValueError):
+        RunSpec.from_wire({"task": "t", "skill_mode": "study"})
