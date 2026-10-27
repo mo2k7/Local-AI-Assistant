@@ -40,6 +40,13 @@ Progress and the full checklist: `docs/superpowers/plans/2026-10-27-session7-pro
 - ADR-0012: a legacy `task_state` memory is adopted as history (`INFERRED_NOTE`), not a task choice.
   Conversation outcomes are stored as `task_state`, and keeping them in their chat would gut
   cross-chat recall (Session 6's seam). Accepted by the integrator.
+- §9.8 discourse state is **on by default** (`discourse_state`, a switch in Speed and Cost for
+  rollback). It isn't an evidence-gated optimization: spec §25 keeps *semantic* changes (semantic
+  result reuse, prefix scheduling) off until offline replay or shadow evidence, and says to "start
+  with request-preserving and deterministic optimizations". Discourse state is both: worked out in
+  code with no model call, it never removes or rewrites the request or any context item, it only
+  adds one bounded block of labelled guidance after the stable prefix (caching unaffected). §9.8
+  requires it ("Maintain lightweight discourse state"); it isn't one of §25's flagged optimizations.
 - Prefix scheduling stays `available: false`. Its only gain (implicit cache hits from grouping
   same-prefix calls) trades latency, and the spec forbids delaying a request the owner waits on. It
   needs the live measurement first.
@@ -91,3 +98,12 @@ Progress and the full checklist: `docs/superpowers/plans/2026-10-27-session7-pro
 - Under the lock: merge main, then the `LANDING=1` full Swift suite and the full Python suite. The
   assemble-only check is skipped this time: the owner is running the app from the main checkout, and
   until the integrator says otherwise no session runs `start_latest_app.sh` or touches its cache.
+
+### Landing result (under the lock, 18:54–19:12)
+
+- ruff and mypy clean (380 files).
+- `pytest -n 3`: **9476 passed, 1 failed, 9 skipped** (8:25). The failure was
+  `test_one_megabyte_output_to_model_text_budget`, a wall-clock budget: 1.520 s against 1.5 s at a load of
+  61 to 81. Re-run alone three times, it passed each time (7.99 s, 7.23 s, 4.75 s). This slice changes
+  nothing in the shell tool or its workload tests, so the failure was load-only.
+- swift build passed; swift test **2581 passed** (86.5 s).
