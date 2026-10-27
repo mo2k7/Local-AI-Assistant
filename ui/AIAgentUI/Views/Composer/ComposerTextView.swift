@@ -16,7 +16,8 @@ import AppKit
 
 /// Keys the composer handles itself. The handler returns `true` to consume.
 enum ComposerKey: Equatable, Sendable {
-    case submit          // ⏎ (without ⇧)
+    case submit          // ⏎ (without ⇧ or ⌥)
+    case optionSubmit    // ⌥⏎: a correction for after this answer while a task runs
     case escape
     case up
     case down
@@ -278,7 +279,9 @@ final class ComposerNSTextView: NSTextView {
             return nil
         }
         switch event.keyCode {
-        case 36, 76: return shift || flags.contains(.option) ? nil : .submit
+        case 36, 76:
+            if shift { return nil }
+            return flags.contains(.option) ? .optionSubmit : .submit
         case 53: return .escape
         case 126: return flags.isEmpty || flags == .numericPad || flags == [.numericPad, .function] ? .up : nil
         case 125: return flags.isEmpty || flags == .numericPad || flags == [.numericPad, .function] ? .down : nil

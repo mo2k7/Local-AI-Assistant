@@ -319,6 +319,8 @@ struct TimelineRunRecord: Equatable, Sendable {
     var stopRequested = false
     var endedAt: Date?
     var outcome: TimelineRunOutcome?
+    /// Corrections the owner sent while it ran (`prompt.steer`), oldest first.
+    var corrections: [TimelineCorrection] = []
 
     var hasCompletedTool: Bool { tools.contains { $0.call.status.isComplete } }
 }
@@ -354,6 +356,24 @@ struct TimelineRunLedger: Equatable, Sendable {
     mutating func noteStopRequested() {
         guard let id = liveRowID else { return }
         records[id]?.stopRequested = true
+    }
+
+    /// A correction sent to the live run (else to the newest run this session saw).
+    mutating func noteCorrection(_ correction: TimelineCorrection) {
+        let target = liveRowID ?? records.max { $0.value.startedAt < $1.value.startedAt }?.key
+        guard let target, var record = records[target] else { return }
+        record.corrections = Array((record.corrections + [correction]).suffix(50))
+        records[target] = record
+    }
+
+    /// Updates the correction `id` wherever it is (statuses arrive after its run ended too).
+    mutating func updateCorrection(_ id: String, _ change: (inout TimelineCorrection) -> Void) {
+        for (rowID, var record) in records {
+            guard let index = record.corrections.firstIndex(where: { $0.id == id }) else { continue }
+            change(&record.corrections[index])
+            records[rowID] = record
+            return
+        }
     }
 
     mutating func appendThoughtSummary(rowID: UUID, delta: String, done: Bool = false) {
@@ -458,6 +478,16 @@ final class TimelineRunRecorder: ObservableObject {
         self.clock = clock
     }
 
+    func noteCorrection(_ correction: TimelineCorrection) {
+        ledger.noteCorrection(correction)
+    }
+
+    func updateCorrection(_ id: String, _ change: (inout TimelineCorrection) -> Void) {
+        var next = ledger
+        next.updateCorrection(id, change)
+        if next != ledger { ledger = next }
+    }
+
     func observe(_ live: TimelineLiveSnapshot) {
         flushThoughtSummaries()
         var next = ledger
@@ -541,8 +571,8 @@ enum TimelineItemKind: Equatable, Sendable {
     case text(rowID: UUID, isStreaming: Bool)
     /// A system row (error notices and the like), verbatim.
     case event(text: String, icon: IconKey, tone: TimelineTone)
-    /// A correction the owner sent while it ran. Never built from live state:
-    /// STUB(T02): corrections need `prompt.steer` + `step.correction` — BACKEND.md R7.
+    /// A correction the owner sent while it ran (`prompt.steer`); its status is the
+    /// item's `correctionStatus`.
     case correction(text: String)
     /// A pending inline owner approval, hosted by the existing `ApprovalCardHost`.
     case approvalPending(request: ApprovalCardModel.Request, since: Date?)
@@ -555,6 +585,8 @@ struct TimelineItem: Identifiable, Equatable, Sendable {
     let id: String
     let kind: TimelineItemKind
     var usage: ResultUsage? = nil
+    /// A correction's status line ("applies from the next step", "Applied at step 2").
+    var correctionStatus: String? = nil
 }
 
 struct TimelineUserMessage: Equatable, Sendable {
@@ -657,6 +689,12 @@ enum TimelineBuilder {
                     call: call, presentation: .describe(call),
                     status: call.status == .failed ? .failed : call.status == .success ? .done : .stopped,
                     startedAt: nil, duration: nil, liveDetail: "")))))
+        }
+
+        for correction in record?.corrections ?? [] {
+            timed.append((correction.sentAt, TimelineItem(
+                id: runID + "-" + correction.id, kind: .correction(text: correction.text),
+                correctionStatus: correction.statusLabel)))
         }
 
         for row in rows where row.role == .system {

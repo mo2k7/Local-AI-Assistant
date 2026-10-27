@@ -2,7 +2,7 @@
 //  BackgroundWindows.swift
 //  AIAgentUI
 //
-//  Session 2 · The Inbox and Skills windows (menu Window › Inbox ⌘⇧I and Skills ⌘⇧K; the
+//  Session 2 · The Inbox and Skills windows (menu Window › Inbox ⌘⇧I and Skills ⌘⇧L; the
 //  menu bar extra), and starting a task in the background (the composer's Run in Background,
 //  ⌘⌥Return): `run.start`, then `run.background` on the same connection.
 //
@@ -55,6 +55,12 @@ enum BackgroundEntryPoints {
 
     static let skillsTitle = "Skills"
     static let skillsSymbol = "book"
+
+    /// Window menu keys: Inbox ⌘⇧I, Skills ⌘⇧L (library). ⌘⇧K is the panel's show / hide key
+    /// (`PanelHotkeyRouter`), whose Carbon hotkey would take it before the menu.
+    static let inboxKey: KeyEquivalent = "i"
+    static let skillsKey: KeyEquivalent = "l"
+    static let menuModifiers: EventModifiers = [.command, .shift]
 }
 
 #if os(macOS)

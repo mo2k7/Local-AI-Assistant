@@ -243,7 +243,8 @@ struct TimelineItemRow: View {
         case .event(let text, _, _):
             TimelineEventContent(text: text)
         case .correction(let text):
-            TimelineEventContent(text: "You: “" + text + "” · applies from the next step")
+            TimelineEventContent(text: "You: “" + text + "” · "
+                                 + (item.correctionStatus ?? ChatCorrections.Copy.sent))
         case .approvalPending:
             // Drawn by `body` (the row follows the card model).
             EmptyView()

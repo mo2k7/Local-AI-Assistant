@@ -64,8 +64,22 @@ enum ComposerCopy {
     static let deepThink = "Deep Think"
     static let remove = "Remove"
 
-    // Not in the copy deck. Corrections while it runs need the backend
-    // (STUB(T02): BACKEND.md R7), so the field says so instead of pretending.
+    // Corrections while it runs (`prompt.steer`, deck copy).
+    static let placeholderSteer = "Add a correction…"
+    static let hintSteer = "⌘. Stop · ⏎ Sends a correction"
+    static let hintWaitingSteer = "Approve or deny above, or type what to change"
+    static let correctionSent = "Correction sent · applies from the next step"
+    static let correctionSentWaiting = "Sent · the agent will revise before asking again"
+    static let sendCorrectionTip = "Send correction ⏎"
+    // Not in the copy deck: ⌥⏎ and ⌘. with a note (owner directive), and the honest failures.
+    static let hintSteerRight = "⌥⏎ After this answer · ⇧⏎ Newline"
+    static let correctionQueued = "Correction queued · applies after this answer"
+    static let correctionInterrupt = "Correction sent · the current step stops first"
+    static let correctionAfterCard = "Correction sent · applies after you answer above"
+    static let correctionNotSent = "Correction not sent. It's back in the field."
+
+    // Not in the copy deck. A backend without `prompt.steer` can't take corrections while it
+    // runs, so the field says so instead of pretending.
     static let correctionsUnavailable = "Corrections while it runs aren't available yet"
     static let notAvailableYet = "Not available yet"
     static let clipboardEmpty = "Clipboard has no text"
@@ -348,10 +362,48 @@ struct ComposerHints: Equatable, Sendable {
     let right: String
 }
 
+/// How a correction went (`ComposerActions.steer`).
+enum ComposerSteerResult: Equatable, Sendable {
+    case sent
+    /// Sent while an approval waited: the card was denied, the agent revises first.
+    case revising
+    /// Sent while an approval waited that couldn't be answered here: it lands after it.
+    case afterCard
+    case notSent
+}
+
+enum ComposerSteerAction: Equatable, Sendable {
+    case none, stop
+    case steer(SteerHow)
+}
+
+/// What a key does while a task runs (owner directive: the field stays editable).
+/// ⏎ steers at the next step, ⌥⏎ queues for after this answer, ⌘. with a note interrupts
+/// the step (with an empty field, or a backend that can't steer, it stops).
+enum ComposerSteering {
+    static func action(for key: ComposerKey, busy: Bool, canSteer: Bool, hasDraft: Bool) -> ComposerSteerAction {
+        guard busy else { return .none }
+        let steering = canSteer && hasDraft
+        switch key {
+        case .commandPeriod: return steering ? .steer(.interrupt) : .stop
+        case .submit: return steering ? .steer(.nextStep) : .none
+        case .optionSubmit: return steering ? .steer(.queue) : .none
+        default: return .none
+        }
+    }
+
+    /// Run in Background (⌘⌥⏎, Session 2) takes the draft as a new task, so only from an idle
+    /// composer: while a task runs the field holds a correction.
+    static func canSendToBackground(busy: Bool, editable: Bool, hasDraft: Bool) -> Bool {
+        !busy && editable && hasDraft
+    }
+}
+
 enum ComposerText {
-    static func placeholder(state: ComposerAgentState, mode: ExecutionMode) -> String {
+    static func placeholder(state: ComposerAgentState, mode: ExecutionMode, canSteer: Bool = false) -> String {
         switch state {
-        case .running, .waiting: return ComposerCopy.correctionsUnavailable
+        case .running: return canSteer ? ComposerCopy.placeholderSteer : ComposerCopy.correctionsUnavailable
+        case .waiting: return canSteer ? ComposerCopy.placeholderReply : ComposerCopy.correctionsUnavailable
         case .replying: return ComposerCopy.placeholderReply
         case .idle: return ComposerModeStyle.placeholder(mode)
         }
@@ -359,18 +411,18 @@ enum ComposerText {
 
     static func hints(
         state: ComposerAgentState, text: String, isFocused: Bool, hasLastMessage: Bool,
-        menu: ComposerMenuKind?, isTalking: Bool
+        menu: ComposerMenuKind?, isTalking: Bool, canSteer: Bool = false
     ) -> ComposerHints {
         var left = ComposerCopy.hintIdle
         var right = ComposerCopy.hintSend
         switch state {
         case .running:
-            // The deck's "⏎ Sends a correction" half is dropped: corrections aren't sent (R7).
-            left = ComposerCopy.hintStop
-            right = ""
+            // Without `prompt.steer` the deck's "⏎ Sends a correction" half is dropped.
+            left = canSteer ? ComposerCopy.hintSteer : ComposerCopy.hintStop
+            right = canSteer ? ComposerCopy.hintSteerRight : ""
         case .waiting:
-            left = ComposerCopy.hintApproveAbove
-            right = ComposerCopy.hintStop
+            left = canSteer ? ComposerCopy.hintWaitingSteer : ComposerCopy.hintApproveAbove
+            right = canSteer ? ComposerCopy.hintSendShort : ComposerCopy.hintStop
         case .replying:
             right = ComposerCopy.hintSendShort
         case .idle:
@@ -386,6 +438,21 @@ enum ComposerText {
             right = ""
         }
         return ComposerHints(left: left, right: right)
+    }
+
+    /// The banner after a correction was sent.
+    static func correctionFlash(_ result: ComposerSteerResult, how: SteerHow) -> String {
+        switch result {
+        case .revising: return ComposerCopy.correctionSentWaiting
+        case .afterCard: return ComposerCopy.correctionAfterCard
+        case .notSent: return ComposerCopy.correctionNotSent
+        case .sent:
+            switch how {
+            case .nextStep: return ComposerCopy.correctionSent
+            case .queue: return ComposerCopy.correctionQueued
+            case .interrupt: return ComposerCopy.correctionInterrupt
+            }
+        }
     }
 
     /// The prompt to send: the text, or "See attached" when only files are attached.

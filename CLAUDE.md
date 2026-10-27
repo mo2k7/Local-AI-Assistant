@@ -94,8 +94,8 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   75; Ruling 76a). The model's text comes from one redaction pass over the RAW output (`shell.done.output`), never
   from the drawer stream. Contract: `docs/shell-protocol.md`.
 - IPC rate limits are per connection (Rulings 76h/76i): run replies (`shell.*` run messages,
-  `computer.screen_state`/`act_result`) share a 2,000-per-10 s bucket, the owner's `tool.confirm`/`computer.control`/
-  `computer.stop` have their own, every other RPC keeps 30 per 10 s.
+  `computer.screen_state`/`act_result`, `run.subscribe`) share a 2,000-per-10 s bucket, the owner's `tool.confirm`/
+  `computer.control`/`computer.stop`/`run.stop`/`run.steer`/`run.answer` have their own, every other RPC keeps 30 per 10 s.
 - Secure defaults: `audit_include_prompt=false`, TLS verify on; opening apps/files is a carded shell `open`.
   Flipping these requires explicit env opt-in.
 - Mission control, layouts, best-of-N (Session 3; `docs/mission-protocol.md`): every `layout.*`,
@@ -107,6 +107,20 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   allowlist fed data only. Best-of-N variants run in Plan mode (write-free); choosing stops the rest first
   and the winner acts under normal cards. `run.layout`/`mission.changed` carry ids, enums and numbers only.
 
+- Agent runs (Session 1; `docs/runs-protocol.md`): a run is a prompt the backend starts itself through
+  `handle_prompt` (`core/runs/`), so every tool call keeps the chat's validation, cards, sandbox and audit; a run
+  never gets broader access. Its `RunClient` presents the owner's own address (so `tool.confirm` and capabilities
+  work) and forwards only shell/computer/screen/device/approval traffic raw. Steering lands only at step
+  boundaries; tool output claiming `[Owner steering]` is not the owner (system prompt). Steer/pin/rewind are
+  audited by SHA-256 only. Rewind undoes only `files` changes by their `undo_token` (Trash, re-checked) and
+  reports commands/approved plans it can't undo. The Run board allows a plain Allow only for `request_permission`
+  (as the chat does); approval-port cards keep owner auth, computer-use tasks their own panel. Code-block Run
+  starts a run after the owner confirms the exact command (fenced as data). The blackboard lives in the
+  blocked memory root. Each start of a run's prompt has its own request id (`<run id>.<n>` after a rewind of an
+  ended run or `run.resume`; map with `run_id_of`), because the conversation store refuses a reused event id;
+  never weaken that guard. `run.resume` (stopped/failed only) keeps the whole history, undoes nothing.
+  `prompt.steer` corrects the owner's own running chat prompt the same way (owning connection only; a note never
+  answers a card). Typing a correction while this chat's card waits denies that card (never approves).
 - Skills, background tasks, Inbox (Session 2; `docs/skills-inbox-protocol.md`): skill text is
   untrusted guidance — it never grants a permission or approves a card. Only name + description
   of the chat's visible skills reach the prompt; bodies and files come from the read-only `skill`
@@ -168,6 +182,9 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
 - Xcode project `ui/AIAgent.xcodeproj`; SwiftPM manifest `ui/Package.swift`.
 - State is split into `AppState` / `ChatState` / `ConnectionState` / `UIThemeState` to scope SwiftUI re-renders — keep them isolated.
 - IPC is JSON-RPC 2.0 over WebSocket; incremental line-by-line streaming parser on the Swift side.
+- Rich chat (`Views/Components/RichMarkdown/`): native Markdown + math, no web views or JS. Math renders through
+  the `MathTypesetting` seam, else as Unicode (`TeXUnicode`); `run`-domain events route in `SystemEventRouter`
+  (synchronous, beside `computer`), never through `AppState.handleSystemEvent`.
 - **Workspaces → Runs window** (Session 4, `ui/AIAgentUI/Workspace/`): sidebar Inbox · Mission Control ·
   Workspaces (Run Board, History) · Skills · Settings; canvas = Run board + run inspector; the composer becomes
   the selected agent's steer box (⏎ / ⌥⏎ / ⌘. through Session 1's `SteeringComposerModel`); Stop asks first.
@@ -190,7 +207,7 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
 - Three execution modes (`Direct` / `Plan` / `Teacher`) live in `adapters/modes/`; Plan Mode has a clarification → discovery → plan → approval → apply state machine — don't short-circuit it.
 - `files apply` uses trash-based deletion (never hard delete) and keeps an expiring undo — preserve this safety net.
 - Poetry, not pip — don't add `requirements.txt`.
-- Skills live in `~/.aiagent/skills/<name>/SKILL.md` (global) and `<granted folder>/.aiagent/skills/` (project); a hand-copied or edited skill shows Needs Review until approved in the Skills window (⌘⇧K). `main.py` has a 1,500-line guard (`test_architecture_rules`): wire new features through `composition.py` helpers.
+- Skills live in `~/.aiagent/skills/<name>/SKILL.md` (global) and `<granted folder>/.aiagent/skills/` (project); a hand-copied or edited skill shows Needs Review until approved in the Skills window (⌘⇧L). `main.py` has a 1,500-line guard (`test_architecture_rules`): wire new features through `composition.py` helpers.
 - Computer use is the **live loop** (`agent_host/computer_use/live_session.py` and the Swift `ComputerUse/Live/`). Every step goes through perceive, plan on the owner's selected model only, `actions.validate_action`, `Guard.check`, a fresh-perceive pre-check (same app/host, targets and verdict), audit-before-act, act, and post-check. Tasks start from chat and the owner approves the task first (`tool.confirm`). `computer.start` is a backend-internal/test entry that the app's gate refuses.
   - **Guard cards** (8 categories) are approved only by a provably real click on the overlay. Touch ID or the login password is also required for shell, credential, purchase, delete, permission and settings (`owner_auth`). Denials are sticky; they are keyed on the target, the physical click point and the landing element. Never route an act around the guard or the pre-check.
   - **Shell:** `run_shell` runs in the computer-use session's own sandboxed `ShellSession` (the chat shell's engine, `ComputerUseShell`), TCC-disclaimed, process group killed on timeout, Stop and session end; 60 s cap or the act's expiry. The backend classifies each command with the chat shell's classifier; any right beyond the default sandbox (network, exact outside-root write paths, `open`) is shown in full on the SHELL card (one path per line, at most 8; Allow arms only after the details are read to the end, Ruling 75b) and approved with Touch ID for that one elevated run (Ruling 28: fixed base env, never carried exports); sudo and refused commands never run; only a plain `git init <dir>`/`git clone <url> <dir>` may create a `.git`, and only one simple git command with a safe setting may write an existing repository's `.git/config` — both run as argv without a shell (Rulings 77f/77g); no other run gets a grant to any repository auto-run file. The app's `ShellApprovalLatch` must hold the exact command bytes plus exactly those rights. The model sees only `ShellRunResult.modelOutput`, redacted again by the backend and capped at 4000 chars; the audit gets the exit status/signal, duration and output size only (protocol C19).

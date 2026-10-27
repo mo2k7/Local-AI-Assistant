@@ -33,7 +33,7 @@ from agent_host.contracts.types.inbox import (
 )
 from agent_host.contracts.types.runs import (
     MAX_TASK_CHARS, RunBudget, RunEvent, RunEventKind, RunId, RunSnapshot, RunSpec, RunState,
-    is_run_id,
+    run_id_of,
 )
 from agent_host.core.background.inbox import Inbox, run_title
 
@@ -247,11 +247,15 @@ class BackgroundService:
         return count
 
     def approval_window_ms(self, request_id: str) -> int | None:
-        """24 h for a background run's cards (owner decision); ``None``: the default."""
-        if not is_run_id(request_id):
+        """24 h for a background run's cards (owner decision); ``None``: the default.
+
+        ``request_id`` is the asking prompt's: a run's after a rewind or resume is
+        ``<run id>.<n>``, so it maps through ``run_id_of``."""
+        run_id = run_id_of(request_id)
+        if run_id is None:
             return None
         try:
-            background = self._runs.get(RunId(request_id)).background
+            background = self._runs.get(run_id).background
         except RunNotFoundError:
             return None
         return BACKGROUND_APPROVAL_WINDOW_MS if background else None

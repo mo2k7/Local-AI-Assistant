@@ -81,6 +81,11 @@ class RunManagerPort(Protocol):
         """Undo the files changed after the checkpoint, cut the conversation back, resume."""
         ...
 
+    async def resume(self, run_id: RunId) -> RunSnapshot:
+        """A stopped or failed run goes on with its whole history (nothing undone).
+        Raises ``ValueError`` for a run that is still going or finished."""
+        ...
+
     async def set_budget(self, run_id: RunId, budget: RunBudget) -> RunSnapshot:
         """Replace the caps. A run waiting on "Budget reached" resumes if now under them."""
         ...

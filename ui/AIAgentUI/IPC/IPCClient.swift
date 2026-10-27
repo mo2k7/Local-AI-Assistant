@@ -239,13 +239,20 @@ final class SystemEventRouter {
     /// Agent runs: `run`-domain events carry their own per-run `seq` and are applied
     /// synchronously too (docs/runs-protocol.md §3), never behind the lifecycle queue.
     private let runs: RunStore
+    /// Chat corrections: `steer`-domain statuses (§3.4), applied synchronously like runs.
+    private let corrections: ChatCorrections
+    private let recorder: TimelineRunRecorder
 
     init(computer: @escaping @MainActor (IPCSystemEvent) -> Void,
          other: @escaping @MainActor (IPCSystemEvent) async -> Void,
-         runs: RunStore = .shared) {
+         runs: RunStore = .shared,
+         corrections: ChatCorrections = .shared,
+         recorder: TimelineRunRecorder = .shared) {
         self.computer = computer
         self.other = other
         self.runs = runs
+        self.corrections = corrections
+        self.recorder = recorder
     }
 
     func receive(_ event: IPCSystemEvent) {
@@ -256,6 +263,7 @@ final class SystemEventRouter {
         // Session 4: Session 3's run.layout / mission.changed go to the workspace window.
         if MissionEvents.receive(event) { return }
         if runs.receive(event) { return }
+        if corrections.receive(event, recorder: recorder) { return }
         pending.append(event)
         guard !draining else { return }
         draining = true

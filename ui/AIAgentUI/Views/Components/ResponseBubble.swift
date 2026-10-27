@@ -55,6 +55,7 @@ struct ResponseBubble: View {
     @AppStorage("readableProHighContrastEnabled") private var readableProHighContrastEnabled = true
     @AppStorage("streamingAnimationStyle") private var streamingAnimationStyleRaw = StreamingAnimationStyle.waveReveal.rawValue
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openURL) private var openURL
 
     // MARK: - State
 
@@ -100,6 +101,7 @@ struct ResponseBubble: View {
 
     var body: some View {
         presentationLayout
+            .environment(\.openURL, ModelTextLinks.guardAction(openURL))  // model text's links
             .accessibilityElement(children: .combine)
             .accessibilityLabel("\(roleLabel): \(message.content)")
             .accessibilityHint(message.isStreaming ? Text("Message is still loading") : Text(""))
@@ -515,7 +517,14 @@ struct ResponseBubble: View {
     /// The rendered text blocks, extracted so the reveal mask can wrap them.
     @ViewBuilder
     private var textBlocks: some View {
-        if showPlainTextStreamingContent || parsedBlocks.isEmpty {
+        if message.role == .assistant,
+           RichMarkdownRouting.wantsRich(displayedText, streaming: message.isStreaming) {
+            // Rich chat (Session 1): math, code and diagrams render natively.
+            VStack(alignment: .leading, spacing: blockSpacing) {
+                RichMarkdownView(text: displayedText, isStreaming: message.isStreaming)
+                if !message.isStreaming { RichMarkdownCopyMenu(source: message.content) }
+            }
+        } else if showPlainTextStreamingContent || parsedBlocks.isEmpty {
             Text(displayedText)
                 .font(paragraphFont)
                 .foregroundColor(primaryTextColor)
@@ -1399,10 +1408,7 @@ struct ResponseBubble: View {
     @MainActor
     private func inlineMarkdown(_ source: String) -> AttributedString {
         ResponseInlineMarkdownCache.shared.value(for: source) {
-            let options = AttributedString.MarkdownParsingOptions(
-                interpretedSyntax: .inlineOnlyPreservingWhitespace
-            )
-            return (try? AttributedString(markdown: source, options: options)) ?? AttributedString(source)
+            ResponseInlineMarkdownCache.parse(source)
         }
     }
 

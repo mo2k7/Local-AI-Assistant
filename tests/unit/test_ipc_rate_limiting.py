@@ -129,6 +129,7 @@ RUN_REPLIES = ["shell.output", "shell.done", "shell.stop", "shell.jobs",
                "run.subscribe"]  # agent runs: a board subscribes to every live run at once
 OWNER_CONTROLS = ["tool.confirm", "computer.control", "computer.stop",
                   "run.stop", "run.steer", "run.answer",  # agent runs: the owner's own controls
+                  "prompt.steer",  # a correction to the owner's running chat prompt
                   "inbox.act", "run.background"]  # Session 2: Inbox answers, background moves
 
 

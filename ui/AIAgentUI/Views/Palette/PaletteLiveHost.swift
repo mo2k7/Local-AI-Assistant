@@ -135,6 +135,30 @@ enum PaletteLiveSource {
     static func actions(appState: AppState, chatState: ChatState, shellState: ShellState,
                         recorder: TimelineRunRecorder?,
                         openSettings: (@MainActor (SettingsDeepLink) -> Void)?) -> PaletteActions {
+        var actions = baseActions(appState: appState, chatState: chatState, shellState: shellState,
+                                  recorder: recorder, openSettings: openSettings)
+        if appState.supportsBackendFeature("prompt.steer") {
+            actions.correct = { text, done in
+                guard let requestID = appState.currentPromptRequestID else { return done(false) }
+                Task { @MainActor in
+                    do {
+                        try await ChatCorrections.shared.send(
+                            text, how: .nextStep, requestID: requestID, client: appState.promptSteering,
+                            recorder: recorder ?? .shared)
+                        done(true)
+                    } catch {
+                        done(false)
+                    }
+                }
+            }
+            actions.focusComposer = { chatState.requestComposerFocus() }
+        }
+        return actions
+    }
+
+    private static func baseActions(appState: AppState, chatState: ChatState, shellState: ShellState,
+                                    recorder: TimelineRunRecorder?,
+                                    openSettings: (@MainActor (SettingsDeepLink) -> Void)?) -> PaletteActions {
         PaletteActions(
             ask: { text, mode in
                 Task { @MainActor in
@@ -170,7 +194,7 @@ enum PaletteLiveSource {
     /// "Ask the Agent": the composer's own call (`AppState.sendPrompt`, which reads the
     /// field). The owner's unsent draft is put back once the sentence is on its way.
     static func send(_ text: String, mode: ExecutionMode?, appState: AppState, chatState: ChatState) async {
-        // Never as a new prompt while a run is active (corrections are BACKEND.md R7).
+        // Never as a new prompt while a run is active (that is a correction: `actions.correct`).
         guard !chatState.status.isBusy, !appState.isSendingPrompt else { return }
         if let mode { appState.setExecutionMode(mode) }
         let draft = chatState.currentInput

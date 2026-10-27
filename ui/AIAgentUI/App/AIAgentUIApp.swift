@@ -129,9 +129,9 @@ struct AIAgentUIApp: App {
             // Session 2: the Inbox and the Skills library.
             CommandGroup(after: .windowList) {
                 Button("Inbox") { BackgroundWindows.shared.showInbox() }
-                    .keyboardShortcut("i", modifiers: [.command, .shift])
+                    .keyboardShortcut(BackgroundEntryPoints.inboxKey, modifiers: BackgroundEntryPoints.menuModifiers)
                 Button("Skills") { BackgroundWindows.shared.showSkills() }
-                    .keyboardShortcut("k", modifiers: [.command, .shift])
+                    .keyboardShortcut(BackgroundEntryPoints.skillsKey, modifiers: BackgroundEntryPoints.menuModifiers)
             }
         }
     }
