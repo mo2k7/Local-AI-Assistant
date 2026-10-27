@@ -175,7 +175,7 @@ struct WorkspaceRootView: View {
             case .settings:
                 if let settings { settings() } else { Text("Settings").foregroundStyle(Theme.fg2) }
             case .project(let id):
-                ProjectPageView(env: env, projectID: id)
+                ProjectPageView(env: env, projectID: id).id(id)
             case .chat(let id):
                 if let chat { chat(id) } else { Text("This chat opens in the chat window.").foregroundStyle(Theme.fg2) }
             case .allChats(let id):
