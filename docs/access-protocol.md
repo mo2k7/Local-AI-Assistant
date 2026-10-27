@@ -59,18 +59,33 @@ keep today's view of the granted folders).
 
 ## What the folders mean for a run
 
-A run bound to a workspace with folders (its prompt's `workspace_id`):
+A run is bound to a project when its prompt's `workspace_id` names a workspace the owner set
+up (any but `general`, with a chosen mode). Such a run:
 
-- edits in the agent's environment get writable clones of exactly its editable folders;
-  a folder whose effective mode is Read Only is never cloned writable;
-- the shell refuses, before any card, a change inside any Read Only folder (every
-  workspace's, for every run), and the lander re-checks each landed path;
-- the hidden Mac sees exactly its folders (read-only), never another workspace's.
+- **files tool**: reads, inspects and finds only inside the project's folders (its Read Only
+  folders included); changes only inside its editable ones, judged on every path a change,
+  its stored plan or its undo record touches, before any card and in every mode
+  (`OUTSIDE_PROJECT_FILES_TEXT`); `find` keeps only hits inside them and says so;
+- **host shell**: classifies against the project's editable folders and sends them as
+  `shell.run` `write_roots` (`docs/shell-protocol.md` §2.1), so the app's sandbox writes
+  only there; a resolved write into (or around) another workspace's folder is refused before
+  any card in every mode, Full included (`OTHER_WORKSPACE_TEXT`); in Edit a write outside
+  the project's folders is refused, below Full it is an outside write as before; an app
+  without `shell.write_roots.v1` runs nothing for a project;
+- **agent's environment (VM)**: edits get writable clones of exactly its editable folders; a
+  folder whose effective mode is Read Only is never cloned writable;
+- **hidden Mac**: sees exactly its folders (read-only), never another workspace's;
+- **every run**: the shell refuses, before any card, a change inside any Read Only folder
+  (every workspace's), and the lander re-checks each landed path.
 
-A workspace without folders (`general`) keeps today's view of every granted folder.
-Not yet scoped per workspace: the files tool (next slice), the host shell's writes (next
-slice) and the Linux environment's read view (the slice after). Until the VM shell
-replaces it, the Mac shell can still read other granted folders.
+A project the owner set up without folders fails closed: nothing to read or change through
+the files tool, no writable folder for the shell (`write_roots: []`), nothing shared with the
+hidden Mac. `general`, and a workspace the owner never set up, keep today's view of every
+granted folder (with today's cards).
+
+Not yet narrowed: reads on the host. Until the VM shell replaces it (Phase J), the Mac shell
+can still read other granted folders; the Linux environment's read view is narrowed next
+(slice C).
 
 ## Storage
 

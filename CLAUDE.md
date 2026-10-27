@@ -125,7 +125,10 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   tightens); a prompt or run is bound to the workspace it names (`workspace_id`: the chat sends
   `general`, a run its `RunSpec`'s), a mode applies only after the owner chooses it, an unbound run never
   borrows a looser one, no run in any mode changes a Read Only workspace's folder (the lander re-checks each
-  landed path), and in every chosen mode the harm guards (purchase, send,
+  landed path); a run of a project the owner set up uses only its own folders: the files tool reads only those
+  and changes only the editable ones, the host shell's sandbox writes only there (`shell.run` `write_roots`),
+  and a write into another workspace's folder is refused before any card in every mode (host-shell reads stay
+  broad until Phase J); `general` keeps every granted folder. In every chosen mode the harm guards (purchase, send,
   credential) and code they can't read (inline interpreters, AppleScript, substitution, pipes into a shell) ask
   for Touch ID. Below Full, `mac <cmd>` runs in the hidden Mac (`agentd-mac`, agentd's protocol with its own
   secret) as the hidden standard user `aiagent`, never root; a call sees only its run's folders the backend
