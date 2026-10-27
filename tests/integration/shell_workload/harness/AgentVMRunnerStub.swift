@@ -13,10 +13,12 @@ actor AgentVMRunner {
         let output: String
         let timedOut: Bool
         let stopped: Bool
+        var signal: Int32? = nil
+        var notice: String? = nil
     }
 
-    func run(runId: String, command: String, cwd: String, allowedRoots: [URL],
-             timeout: TimeInterval) async -> Output? {
+    func run(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
+             onOutput: @escaping @Sendable (Data) -> Void) async -> Output? {
         nil
     }
 

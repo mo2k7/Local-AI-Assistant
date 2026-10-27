@@ -4,18 +4,25 @@ import Darwin
 import Foundation
 
 /// Runs card-free, read-only shell commands in the agent's Linux VM (agent environment,
-/// "safe now"). The granted folders are mounted read-only at their own absolute paths, so
-/// commands and the working directory need no translation. Commands that write the owner's
-/// folders, use the network, run in the background or need macOS stay on the sandboxed host
-/// engine; so does everything when the VM or its image is unavailable (`run` returns nil).
+/// "safe now"). The granted folders are shared read-only at their own absolute paths, so
+/// commands and the working directory need no translation. Each lane is an authenticated
+/// agentd connection: output streams as it arrives and Stop sends INT (then KILL) to the
+/// command's process group. Commands that write the owner's folders, use the network, run
+/// in the background or need macOS stay on the sandboxed host engine; so does everything
+/// when the VM or its image is unavailable (`run` returns nil before anything ran).
 actor AgentVMRunner {
     static let shared = AgentVMRunner()
+    /// Stop: INT first, KILL if the command is still running after this long.
+    static let stopGraceSeconds: Double = 2
 
     struct Output: Sendable, Equatable {
         let exitCode: Int32?
         let output: String
         let timedOut: Bool
         let stopped: Bool
+        var signal: Int32? = nil
+        /// Set when the run ended abnormally (the agent's environment stopped mid-run).
+        var notice: String? = nil
     }
 
     /// The guest image (`Image`, `agent-rootfs.cpio.gz`), built by
@@ -40,28 +47,44 @@ actor AgentVMRunner {
         return roots
     }
 
-    /// The lane command: start in the session's cwd (the same path inside the guest).
-    nonisolated static func framed(command: String, cwd: String) -> String {
-        "cd " + LaneProtocol.shellQuote(cwd) + " && " + command
+    /// Each root shared read-only at its own path (tags root0, root1, … in sorted order).
+    nonisolated static func shares(for roots: [String]) -> [LinuxMachine.Share] {
+        roots.enumerated().map {
+            LinuxMachine.Share(tag: "root\($0.offset)", hostURL: URL(fileURLWithPath: $0.element),
+                               guestPath: $0.element, readOnly: true)
+        }
     }
 
-    func run(runId: String, command: String, cwd: String, allowedRoots: [URL],
-             timeout: TimeInterval) async -> Output? {
+    /// The runner's view of a lane result: a signal death has no exit code; a Stop that
+    /// landed before the end reports stopped (never together with a timeout).
+    nonisolated static func output(from result: CommandResult, stopped: Bool) -> Output {
+        Output(exitCode: result.signal == nil ? result.exitCode : nil, output: result.output,
+               timedOut: result.timedOut, stopped: stopped && !result.timedOut, signal: result.signal)
+    }
+
+    func run(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
+             onOutput: @escaping @Sendable (Data) -> Void) async -> Output? {
         guard startFailure == nil,
               let roots = Self.eligibleRoots(cwd: cwd, allowedRoots: allowedRoots),
               let machine = await machine(for: roots) else { return nil }
         let lane = await machine.acquireLane()
         lanesByRun[runId] = lane
+        let streamed = StreamFlag()
         let output: Output?
         do {
-            let result = try await machine.run(Self.framed(command: command, cwd: cwd), lane: lane,
-                                               timeout: timeout)
-            output = Output(exitCode: result.exitCode, output: result.output, timedOut: false,
-                            stopped: stoppedRuns.contains(runId))
-        } catch AgentVMError.timedOut {
-            output = Output(exitCode: nil, output: "", timedOut: true, stopped: stoppedRuns.contains(runId))
+            let result = try await machine.run(command, lane: lane, cwd: cwd, timeout: timeout, runId: runId,
+                                               onOutput: { _, data in
+                                                   streamed.set()
+                                                   onOutput(data)
+                                               })
+            output = Self.output(from: result, stopped: stoppedRuns.contains(runId))
         } catch {
-            output = nil  // a read-only command; the host engine runs it instead
+            // Nothing reached the drawer: the host engine runs this read-only command instead.
+            // Output already streamed: report what ran, never run it twice.
+            output = streamed.isSet
+                ? Output(exitCode: nil, output: "", timedOut: false, stopped: stoppedRuns.contains(runId),
+                         notice: "The agent's environment stopped during this command.")
+                : nil
         }
         lanesByRun[runId] = nil
         stoppedRuns.remove(runId)
@@ -69,16 +92,26 @@ actor AgentVMRunner {
         return output
     }
 
-    /// Owner Stop: Ctrl-C to the run's lane.
+    /// Owner Stop: INT to the run's process group, then KILL after the grace period.
     func stop(runId: String) {
         guard let lane = lanesByRun[runId], let machine else { return }
         stoppedRuns.insert(runId)
-        machine.interrupt(lane: lane)
+        machine.signal(lane: lane, .int)
+        Task {
+            try? await Task.sleep(nanoseconds: UInt64(Self.stopGraceSeconds * 1_000_000_000))
+            await self.killIfStillRunning(runId: runId, lane: lane)
+        }
     }
 
-    /// The running machine for exactly these roots, booting (or rebooting when idle) as needed.
+    private func killIfStillRunning(runId: String, lane: Int) {
+        guard lanesByRun[runId] == lane, let machine else { return }
+        machine.signal(lane: lane, .kill)
+    }
+
+    /// The running machine for exactly these roots, booting (or rebooting when idle or
+    /// broken) as needed.
     private func machine(for roots: [String]) async -> LinuxMachine? {
-        if let machine, mountedRoots == roots { return machine }
+        if let machine, mountedRoots == roots, machine.isHealthy { return machine }
         if let current = machine {
             guard lanesByRun.isEmpty else { return nil }  // busy with other folders: host engine
             await current.stop()
@@ -92,12 +125,8 @@ actor AgentVMRunner {
         config.cpuCount = max(2, min(ProcessInfo.processInfo.activeProcessorCount - 2, 6))
         config.memoryBytes = 2 << 30
         config.laneCount = 4
-        config.mountAtHostPaths = true
-        config.readOnlyShares = true
         config.laneUID = Int(getuid())
-        config.sharedFolders = Dictionary(uniqueKeysWithValues: roots.enumerated().map {
-            ("root\($0.offset)", URL(fileURLWithPath: $0.element))
-        })
+        config.shares = Self.shares(for: roots)
         let next = LinuxMachine(config)
         do {
             try await next.start()
@@ -109,5 +138,13 @@ actor AgentVMRunner {
         mountedRoots = roots
         return next
     }
+}
+
+/// Set from the lane's reader thread when the first chunk arrives.
+private final class StreamFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    func set() { lock.lock(); value = true; lock.unlock() }
+    var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
 }
 #endif
