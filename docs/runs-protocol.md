@@ -121,9 +121,18 @@ same id): subscribe again to follow it.
   comes back out of the Trash the same way, and a copy goes to the Trash. Nothing is ever
   hard-deleted, and a protected place (Ruling 81a) is never undone without its own card.
   The model never sees any of this: undoing an approved plan is an owner action.
+- **VM landings** (an edit run's changes landed from its workspace clone, agent environment
+  Phase B) go back through Session 5's `LandingUndo`: `tokens_for(prompt ids, since_ms)` finds
+  the run's landing records (every attempt's prompt id, at or after the checkpoint) and
+  `reverse(token)` judges every step of a record first, all or nothing, then acts
+  fd-relative from its granted folder (the landed item to the Trash, the kept original back).
+  A landing is refused, and kept, when its folder is no longer granted, is Read Only now,
+  blocked or protected, or the item changed since (`shell/landing_rewind.py` maps the
+  reason). Landings and the files engine's changes are one newest-first sequence, so a file
+  a landing made and a plan then moved comes back in the right order.
 - What can't be undone is left as it is, missing from `undone` and named in an `error`
   event ("Can't undo notes.txt: it changed since."). Shell commands are reported the same
-  way. The plan ledger is in memory for now: after a backend restart, a plan from before it
+  way (a VM edit run's landed files go back; the command's other effects don't). The plan ledger is in memory for now: after a backend restart, a plan from before it
   reports "the agent restarted since this change", never nothing.
 
 ### 2.8 `run.budget`
