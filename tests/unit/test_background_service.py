@@ -273,6 +273,118 @@ async def test_changes_are_published_and_persisted(env: Env, tmp_path: Path) -> 
     assert stat.S_IMODE((tmp_path / "inbox.json").stat().st_mode) == 0o600
 
 
+@pytest.mark.asyncio
+async def test_open_cards_and_questions_are_never_written_to_disk(env: Env, tmp_path: Path) -> None:
+    # A restart closes them anyway (their ids die with the process), so their text (a command,
+    # a question) has no reason to sit in inbox.json. Results are kept for Run Again.
+    run = await env.service.start_background(RunSpec(task="Deploy the site"), env.client)
+    await env.runs.emit(run, RunEventKind.APPROVAL, {
+        "approval_id": "approval-9", "tool": "shell", "title": "Run command",
+        "detail": "curl -H 'Authorization: Bearer s3cr3t-token' https://example.com",
+        "risk": "medium", "requires_owner_auth": False, "expires_at_ms": 99},
+        state=RunState.NEEDS_YOU)
+    await env.runs.emit(run, RunEventKind.QUESTION, {
+        "question_id": "q-1", "text": "Which staging account?", "choices": ["A", "B"]})
+    await until(lambda: len(env.service.items()) == 2)
+    await env.service.stop()
+    on_disk = (tmp_path / "inbox.json").read_text()
+    assert "s3cr3t-token" not in on_disk and "Which staging account?" not in on_disk
+    assert json.loads(on_disk)["items"] == []
+    assert sorted(i.kind.value for i in env.service.items()) == ["approval", "question"]
+    await env.runs.finish(run, RunState.DONE, sentence="Deployed.")
+    env.service._watcher = None
+    await env.service.start()       # watching again; the result is saved as before
+    await until(lambda: any(i.kind is InboxKind.RESULT for i in env.service.items()))
+    await until(lambda: '"inbox-result-' in (tmp_path / "inbox.json").read_text())
+
+
+class _BreakingRuns(FakeRunManager):
+    """Its first event stream breaks at once (a bug in a run engine, say)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.breaks = 1
+        self.subscriptions = 0
+
+    async def watch_all(self):  # type: ignore[override]
+        self.subscriptions += 1
+        if self.breaks:
+            self.breaks -= 1
+            raise RuntimeError("stream broke")
+        async for event in super().watch_all():
+            yield event
+
+
+@pytest.mark.asyncio
+async def test_the_inbox_watches_again_after_the_run_stream_breaks(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("agent_host.core.background.service.WATCH_RETRY_S", 0.01)
+    env = Env(tmp_path)
+    env.runs = runs = _BreakingRuns()
+    env.service = BackgroundService(runs, Inbox(clock=_Clock()), env.store, clock=_Clock())
+    await env.service.start()
+    try:
+        run = await env.service.start_background(RunSpec(task="Rename photos"), env.client)
+        await until(lambda: runs.subscriptions == 2 and len(runs._watchers) == 1)
+        await runs.finish(run, RunState.DONE, sentence="Renamed 40 photos.")
+        await until(lambda: any(i.run_id == run for i in env.service.items()))
+        [result] = env.service.items()
+        assert result.result["outcome"] == "done"
+        assert result.result["sentence"] == "Renamed 40 photos."
+    finally:
+        await env.service.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_result_missed_while_the_stream_was_down_still_arrives(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("agent_host.core.background.service.WATCH_RETRY_S", 0.2)
+    env = Env(tmp_path)
+    env.runs = runs = _BreakingRuns()
+    env.service = BackgroundService(runs, Inbox(clock=_Clock()), env.store, clock=_Clock())
+    await env.service.start()
+    try:
+        done = await env.service.start_background(RunSpec(task="Tidy Downloads"), env.client)
+        failed = await env.service.start_background(RunSpec(task="Book a table"), env.client)
+        assert runs._watchers == []                  # down: these finishes reach no one
+        await runs.finish(done, RunState.DONE)
+        await runs.finish(failed, RunState.FAILED, error="The site was down.")
+        await until(lambda: len(env.service.items()) == 2, timeout=5)
+        outcomes = {i.run_id: (i.result["outcome"], i.result["error"])
+                    for i in env.service.items()}
+        assert outcomes[done] == ("done", None)
+        # The failed one went through the normal path: it was retried with its error.
+        assert outcomes[failed][0] == "failed"
+        assert runs.started[-1].retry_of == failed
+        assert "The site was down." in runs.started[-1].task
+        assert env.service.running_background() == 1    # only the retry
+    finally:
+        await env.service.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_failing_catch_up_never_costs_the_live_stream(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("agent_host.core.background.service.WATCH_RETRY_S", 0.01)
+    env = Env(tmp_path)
+    env.runs = runs = _BreakingRuns()
+    env.service = BackgroundService(runs, Inbox(clock=_Clock()), env.store, clock=_Clock())
+    await env.service.start()
+
+    async def broken_catch_up() -> None:
+        raise ValueError("bad snapshot")
+
+    monkeypatch.setattr(env.service, "_catch_up", broken_catch_up)
+    try:
+        run = await env.service.start_background(RunSpec(task="Sort receipts"), env.client)
+        await until(lambda: len(runs._watchers) == 1)
+        await runs.finish(run, RunState.DONE)
+        await until(lambda: any(i.run_id == run for i in env.service.items()))
+        assert runs.subscriptions == 2   # broke once, watched again once: no restart loop
+    finally:
+        await env.service.stop()
+
+
 @pytest.mark.parametrize("content", ["not json", "[]", json.dumps({"version": 2}),
                                      json.dumps({"version": 1, "items": [{"id": 3}]})])
 def test_inbox_store_roundtrip_and_corrupt_resets(tmp_path: Path, content: str) -> None:
