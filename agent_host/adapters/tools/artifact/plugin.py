@@ -128,7 +128,7 @@ class ArtifactPlugin:
             (k, self._store.load(v, scope=scope)[0].content_hash) for k, v in inputs.items()
             if self._store.columns_of(str(v), scope=scope) is not None)).encode()).hexdigest()
         if binding.missing:
-            registry.record_run(procedure_id, inputs_digest=digest, validated=False,
+            registry.record_run(procedure_id, inputs_digest=digest, scope=scope, validated=False,
                                 fell_back=True)
             return {"ok": True, "status": "fallback", "why": list(binding.missing),
                     "note": "This procedure doesn't fit these inputs. Do the task directly."}
@@ -142,7 +142,7 @@ class ArtifactPlugin:
             checks = [v for k, v in result.get("outputs", {}).items()
                       if k in binding.procedure.postconditions and isinstance(v, dict)]
             validated = bool(checks) and all(c.get("ok") for c in checks)
-            updated = registry.record_run(procedure_id, inputs_digest=digest,
+            updated = registry.record_run(procedure_id, inputs_digest=digest, scope=scope,
                                           validated=validated)
             result["procedure"] = {"id": procedure_id, "state": updated.state.value.lower(),
                                    "validated": validated}

@@ -67,6 +67,49 @@ def _inputs_of(plan_raw: Mapping[str, Any]) -> list[str]:
     return names
 
 
+@dataclass(frozen=True)
+class _Admission:
+    effects: tuple[EffectClass, ...]
+    decision_points: tuple[str, ...]
+    postconditions: tuple[str, ...]
+    output_schema: str
+    preconditions: tuple[str, ...]
+
+
+def _admit(plan_raw: Mapping[str, Any], input_schema: Mapping[str, Any], *,
+           what: str) -> _Admission:
+    """The one admission check for a proposal and a repair: a valid typed plan, every input
+    typed, only mediated effects, and a VALIDATE step (its postcondition)."""
+    try:
+        plan = Plan.parse(plan_raw)
+    except PlanError as exc:
+        raise ProcedureError(f"{what} isn't valid: {exc}") from None
+    inputs = _inputs_of(plan_raw)
+    declared = input_schema.get("inputs")
+    if not isinstance(declared, Mapping) or set(declared) != set(inputs) or not inputs:
+        raise ProcedureError("every input is typed: input_schema.inputs must name exactly "
+                             "the plan's $input.* sources")
+    for name, spec in declared.items():
+        if not isinstance(spec, Mapping) or not isinstance(spec.get("columns"), list):
+            raise ProcedureError(f"input {name!r} must list the columns it requires")
+    effects: list[EffectClass] = []
+    for step in plan.steps:
+        if step.op == PlanOp.EFFECT:
+            if step.params.get("effect") not in ALLOWED_EFFECTS:
+                raise ProcedureError(f"step {step.id}: only these effects can be mediated: "
+                                     f"{sorted(ALLOWED_EFFECTS)}")
+            effects.append(EffectClass.LOCAL_ARTIFACT)
+    if not any(step.op == PlanOp.VALIDATE for step in plan.steps):
+        raise ProcedureError("a procedure needs a VALIDATE step (its postcondition)")
+    return _Admission(
+        effects=tuple(effects),
+        decision_points=tuple(s.id for s in plan.steps if s.op in SEMANTIC_OPS),
+        postconditions=tuple(s.id for s in plan.steps if s.op == PlanOp.VALIDATE),
+        output_schema=json.dumps({"render": [s.id for s in plan.steps if s.op == PlanOp.RENDER]}),
+        preconditions=tuple(f"{name}: columns {declared[name]['columns']}"
+                            for name in sorted(declared)))
+
+
 class ProcedureRegistry:
     def __init__(self, store: ProcedureStorePort, *,
                  clock_ms: Callable[[], int] = lambda: time.time_ns() // 1_000_000) -> None:
@@ -79,42 +122,19 @@ class ProcedureRegistry:
                 compile_cost_usd: str = "0") -> Procedure:
         if not family or len(family) > 60:
             raise ProcedureError("a procedure serves one named, bounded task family")
-        try:
-            plan = Plan.parse(plan_raw)
-        except PlanError as exc:
-            raise ProcedureError(f"the plan isn't valid: {exc}") from None
-        inputs = _inputs_of(plan_raw)
-        declared = input_schema.get("inputs")
-        if not isinstance(declared, Mapping) or set(declared) != set(inputs) or not inputs:
-            raise ProcedureError("every input is typed: input_schema.inputs must name exactly "
-                                 "the plan's $input.* sources")
-        for name, spec in declared.items():
-            if not isinstance(spec, Mapping) or not isinstance(spec.get("columns"), list):
-                raise ProcedureError(f"input {name!r} must list the columns it requires")
-        effects: list[EffectClass] = []
-        for step in plan.steps:
-            if step.op == PlanOp.EFFECT:
-                if step.params.get("effect") not in ALLOWED_EFFECTS:
-                    raise ProcedureError(f"step {step.id}: only these effects can be mediated: "
-                                         f"{sorted(ALLOWED_EFFECTS)}")
-                effects.append(EffectClass.LOCAL_ARTIFACT)
-        if not any(step.op == PlanOp.VALIDATE for step in plan.steps):
-            raise ProcedureError("a procedure needs a VALIDATE step (its postcondition)")
-        decision_points = tuple(s.id for s in plan.steps if s.op in SEMANTIC_OPS)
+        admitted = _admit(plan_raw, input_schema, what="the plan")
         now = self._clock()
         procedure = Procedure(
             procedure_id=f"proc-{secrets.token_hex(8)}", version=1, family=family,
             title=title.strip()[:120] or family,
             input_schema=json.dumps(input_schema, sort_keys=True),
-            output_schema=json.dumps({"render": [s.id for s in plan.steps
-                                                 if s.op == PlanOp.RENDER]}),
+            output_schema=admitted.output_schema,
             graph_json=json.dumps(plan_raw, sort_keys=True), scope=scope,
             state=ProcedureState.CANDIDATE, created_ms=now,
-            preconditions=tuple(f"{name}: columns {declared[name]['columns']}"
-                                for name in sorted(declared)),
-            decision_points=decision_points,
-            postconditions=tuple(s.id for s in plan.steps if s.op == PlanOp.VALIDATE),
-            effects=tuple(effects),
+            preconditions=admitted.preconditions,
+            decision_points=admitted.decision_points,
+            postconditions=admitted.postconditions,
+            effects=admitted.effects,
             tool_versions={"plan_ops": "1", "artifact": "1"},
             dependencies=DependencyManifest((Dependency(DependencyKind.TOOL, "tool:artifact",
                                                         "1"),), complete=True),
@@ -126,15 +146,13 @@ class ProcedureRegistry:
 
     def bind(self, procedure_id: str, inputs: Mapping[str, str], *,
              columns_of: Callable[[str], Sequence[str] | None], scope: str) -> Binding:
-        procedure = self._get(procedure_id)
+        procedure = self._scoped(procedure_id, scope)
         # A candidate earns its validated runs by running (its VALIDATE step checks each one);
         # an invalidated, repairing or retired procedure never runs.
         if procedure.state not in (ProcedureState.CANDIDATE, ProcedureState.VALIDATING,
                                    ProcedureState.ACTIVE):
             raise ProcedureError(f"this procedure is {procedure.state.value.lower()}; do the "
                                  "task directly instead")
-        if procedure.scope not in readable_scopes(scope):
-            raise ProcedureError("this procedure belongs to another project")
         schema = json.loads(procedure.input_schema)["inputs"]
         missing: list[str] = []
         for name, spec in schema.items():
@@ -162,8 +180,8 @@ class ProcedureRegistry:
     # -- lifecycle ----------------------------------------------------------------------------
 
     def record_run(self, procedure_id: str, *, inputs_digest: str, validated: bool,
-                   fell_back: bool = False) -> Procedure:
-        procedure = self._get(procedure_id)
+                   scope: str, fell_back: bool = False) -> Procedure:
+        procedure = self._scoped(procedure_id, scope)
         seen = list(procedure.input_digests)
         if validated and inputs_digest not in seen:
             seen.append(inputs_digest)
@@ -185,9 +203,10 @@ class ProcedureRegistry:
         return updated
 
     def promote(self, procedure_id: str, *, model_only_cost_usd: Decimal,
-                execution_cost_usd: Decimal, validation_cost_usd: Decimal = Decimal(0),
+                execution_cost_usd: Decimal, scope: str,
+                validation_cost_usd: Decimal = Decimal(0),
                 fallback_cost_usd: Decimal = Decimal(0)) -> tuple[Procedure, Economics]:
-        procedure = self._get(procedure_id)
+        procedure = self._scoped(procedure_id, scope)
         econ = economics(procedure, model_only_cost_usd=model_only_cost_usd,
                          execution_cost_usd=execution_cost_usd,
                          validation_cost_usd=validation_cost_usd,
@@ -205,34 +224,53 @@ class ProcedureRegistry:
         self._store.put_procedure(active)
         return active, econ
 
-    def invalidate(self, procedure_id: str, reason: str) -> Procedure:
-        procedure = self._transition(self._get(procedure_id), ProcedureState.INVALIDATED)
+    def invalidate(self, procedure_id: str, reason: str, *, scope: str) -> Procedure:
+        procedure = self._transition(self._scoped(procedure_id, scope),
+                                     ProcedureState.INVALIDATED)
         procedure = replace(procedure, retired_reason=reason[:200])
         self._store.put_procedure(procedure)
         return procedure
 
     def repair(self, procedure_id: str, *, plan_raw: Mapping[str, Any],
-               repair_cost_usd: str) -> Procedure:
-        old = self._get(procedure_id)
+               repair_cost_usd: str, scope: str) -> Procedure:
+        """A new version of the graph, admitted exactly as a proposal is (allowed effects, a
+        VALIDATE step, the same typed inputs); its effects, decision points, postconditions
+        and output are recomputed from it. Only the procedure's own scope may rewrite it."""
+        old = self._scoped(procedure_id, scope)
+        if old.scope != scope:
+            raise ProcedureError("a procedure can be repaired only from where it was made")
         repairing = self._transition(old, ProcedureState.REPAIRING)
-        try:
-            Plan.parse(plan_raw)
-        except PlanError as exc:
-            raise ProcedureError(f"the repaired plan isn't valid: {exc}") from None
-        if set(_inputs_of(plan_raw)) != set(json.loads(old.input_schema)["inputs"]):
+        schema = json.loads(old.input_schema)
+        if set(_inputs_of(plan_raw)) != set(schema["inputs"]):
             raise ProcedureError("a repair keeps the same typed inputs")
+        admitted = _admit(plan_raw, schema, what="the repaired plan")
         new = replace(repairing, version=old.version + 1, graph_json=json.dumps(
             plan_raw, sort_keys=True), state=ProcedureState.VALIDATING, validated_runs=0,
+            effects=admitted.effects, decision_points=admitted.decision_points,
+            postconditions=admitted.postconditions, output_schema=admitted.output_schema,
+            preconditions=admitted.preconditions,
             distinct_inputs=0, retired_reason="", input_digests=(),
             repair_cost_usd=str(Decimal(old.repair_cost_usd) + Decimal(repair_cost_usd)),
             created_ms=self._clock())
         self._store.put_procedure(new)
         return new
 
-    def retire(self, procedure_id: str, reason: str) -> Procedure:
-        procedure = replace(self._transition(self._get(procedure_id), ProcedureState.RETIRED),
+    def retire(self, procedure_id: str, reason: str, *, scope: str) -> Procedure:
+        procedure = replace(self._transition(self._scoped(procedure_id, scope),
+                                             ProcedureState.RETIRED),
                             retired_reason=reason[:200])
         self._store.put_procedure(procedure)
+        return procedure
+
+    def get(self, procedure_id: str, *, scope: str) -> Procedure:
+        return self._scoped(procedure_id, scope)
+
+    def _scoped(self, procedure_id: str, scope: str) -> Procedure:
+        """Every lifecycle call names its caller's scope: another project's procedure is never
+        run, counted, promoted or changed from here."""
+        procedure = self._get(procedure_id)
+        if procedure.scope not in readable_scopes(scope):
+            raise ProcedureError("this procedure belongs to another project")
         return procedure
 
     def usable(self, *, scope: str, family: str | None = None) -> list[Procedure]:

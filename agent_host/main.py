@@ -635,9 +635,9 @@ async def run_server(
     usage_meter = build_session6(config=config, server=server, ipc_bridge=ipc_bridge,  # Session 6
                                  clock=approval_clock, gemini_client=gemini_client,
                                  memory_manager=memory_manager)
-    memory_arch = build_memory_architecture(config=config, memory=memory_manager, server=server,
-                                            runs=run_manager, orchestrator=orchestrator,
-                                            gemini=gemini_client, tools=tool_executor)
+    memory_arch = build_memory_architecture(
+        config=config, memory=memory_manager, server=server, runs=run_manager, usage=usage_meter,
+        orchestrator=orchestrator, gemini=gemini_client, tools=tool_executor)
 
     # Use cases (session / memory / notes / models), then the audit event subscriber.
     session_uc, notes_uc, memory_uc, models_uc = build_use_cases(

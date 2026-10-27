@@ -69,6 +69,12 @@ class UsageLedger:
         self._changed: dict[str, str] = {}                         # chat → newest request
         self._dirty = False
         self._task: asyncio.Task[None] | None = None
+        # Session 7 (M1, ADR-0003): the per-call journal is this ledger's second view, fed by
+        # the same reports and priced by the same catalog; None keeps the aggregates alone.
+        self._journal: Any = None
+
+    def attach_journal(self, journal: Any) -> None:
+        self._journal = journal
 
     # -- lifecycle -----------------------------------------------------------------------
 
@@ -139,6 +145,16 @@ class UsageLedger:
                 self._inflight.pop(request, None)
                 self._changed[chat] = request
             self._dirty = True
+        journal = self._journal
+        if journal is not None:
+            journal.observe(call)            # memory only, never raises
+
+    def attempt(self, call: ModelCallUsage) -> None:
+        """Session 7 (M1): a call that ended without usage (failed or cancelled). The journal
+        records it as possibly charged; the totals never show an invented $0 for it."""
+        journal = self._journal
+        if journal is not None:
+            journal.observe_attempt(call)
 
     def progress(self, call: ModelCallUsage) -> None:
         """A streaming call's counts so far: shown live, never added to a total."""
@@ -260,6 +276,12 @@ class UsageLedger:
                 chats=dict(self._chats))
 
     async def flush(self) -> None:
+        journal = self._journal
+        if journal is not None:              # attempts don't dirty the totals: always flush
+            try:
+                await journal.flush()
+            except Exception:
+                logger.warning("usage journal flush failed; retrying on the next flush")
         with self._lock:
             if not self._dirty:
                 return

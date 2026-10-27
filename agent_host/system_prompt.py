@@ -188,7 +188,7 @@ def format_tool_belt(tools: Sequence[dict[str, Any]]) -> str:
         )
     if "artifact" in available_tool_names:
         lines.extend([
-            "- A large table you read (CSV, TSV, a sheet) comes back as an artifact: its columns, row count and first rows, plus an id. Don't page through it or add numbers up yourself: use `artifact` (filter, aggregate, join, project, diff, render) for exact rows and totals. Read more rows with action=read only when you need to see them.",
+            "- Totals, counts or groups from a CSV, TSV or sheet take two calls: `files` action=read on the file (a large table comes back whole as an artifact: columns, row count, first rows and an id), then one `artifact` action=aggregate with that id, group_by and metrics. Answer with its table_markdown. Don't page through the table, read it again or add numbers up yourself; use filter, join, project, diff or render for other exact work, and action=read only to see particular rows.",
             "- For several exact steps over tables, send one `artifact` action=pipeline plan. If a step needs judgment (SEMANTIC_CLASSIFY), it returns the distinct values: decide them yourself and call action=resume with the same plan and your decisions. Set independent=true when the owner asks for a fresh look.",
             "- To put a table in Notes, call `manage_notes` action=create with from_artifact {id} instead of retyping the rows.",
             "- `artifact` action=procedures lists saved procedures for recurring tasks here. Run one with run_procedure only when it clearly fits this request; if it reports a fallback, do the task directly. Save a working pipeline for a task the owner repeats with save_procedure.",
@@ -288,6 +288,8 @@ def format_tool_belt(tools: Sequence[dict[str, Any]]) -> str:
             "- The `query` field should contain the specific filename or content search term, NOT the full natural language request",
             "- Strip filler words from the query — pass only meaningful search tokens",
             "- When the user mentions a file type category (documents, images, code, etc.), always provide the corresponding `extensions` array",
+            "- `query` is required. When only the type matters (\"my biggest CSV\"), pass the extension as the query too: query \"csv\", extensions [\"csv\"]",
+            "- Each result has its size and modified time: pick the biggest or newest from one find instead of searching again",
         ]
     )
 

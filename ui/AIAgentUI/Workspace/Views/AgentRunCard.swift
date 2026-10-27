@@ -31,17 +31,8 @@ struct AgentRunCard: View {
         let _ = RenderProbe.count("card", entry.id)
         #endif
         let snapshot = entry.snapshot
-        Group {
-            if let fixedNowMs {
-                content(RunCardFacts.make(snapshot, nowMs: fixedNowMs))
-            } else if staticRendering || snapshot.state.isTerminal {
-                content(RunCardFacts.make(snapshot, nowMs: snapshot.endedMs ?? Self.nowMs()))
-            } else {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    content(RunCardFacts.make(snapshot, nowMs: Int(context.date.timeIntervalSince1970 * 1_000)))
-                }
-            }
-        }
+        // Only the elapsed time ticks (elapsedText): the card itself never sits in a TimelineView.
+        content(RunCardFacts.make(snapshot, nowMs: fixedNowMs ?? (snapshot.state.isTerminal ? snapshot.endedMs : nil) ?? Self.nowMs()))
         .padding(9)
         .modifier(WorkspaceCardSurface(isTarget: isTarget, isSelected: isSelected))
         .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.group))
@@ -54,6 +45,20 @@ struct AgentRunCard: View {
     }
 
     private static func nowMs() -> Int { Int(Date().timeIntervalSince1970 * 1_000) }
+
+    /// A live run's elapsed time, redrawn once a second on its own, counted from the run's start
+    /// (a schedule from `.now` would restart, and fire, every time the card is rebuilt).
+    @ViewBuilder
+    private func elapsedText(_ facts: RunCardFacts) -> some View {
+        let snapshot = entry.snapshot
+        if fixedNowMs == nil, !staticRendering, !snapshot.state.isTerminal {
+            TimelineView(.periodic(from: Date(timeIntervalSince1970: Double(snapshot.startedMs) / 1_000), by: 1)) { context in
+                Text(verbatim: RunCardFacts.elapsed(ms: Int(context.date.timeIntervalSince1970 * 1_000) - snapshot.startedMs))
+            }
+        } else {
+            Text(verbatim: facts.elapsed)
+        }
+    }
 
     @ViewBuilder
     private func content(_ facts: RunCardFacts) -> some View {
@@ -75,7 +80,7 @@ struct AgentRunCard: View {
             StepStrip(count: facts.strip.count, live: facts.strip.live)
             // All four figures always; a narrow column wraps them onto a second line.
             ChipFlow(spacing: 8) {
-                Text(verbatim: facts.elapsed)
+                elapsedText(facts)
                 Text(verbatim: facts.tokens)
                 Text(verbatim: facts.cost)
                 Text(verbatim: facts.files)

@@ -19,3 +19,12 @@ report no usage and skip the spend guard; retrieval fails closed when embeddings
 - Lexical retrieval (token overlap + exact identifiers) ranks every candidate even with no embeddings.
 - Embedding calls report usage (`operation=embedding`, estimated from characters when the API returns
   no counts) and pass the spend guard.
+
+## Status check (2026-10-27, deprecations page updated 2026-10-22)
+- `text-embedding-004`: shut down 2026-01-14. Rows still labelled with it are re-embedded with the
+  current model before any comparison (existing behaviour in `_retrieve_semantic_hits`), so vectors
+  are never mixed.
+- `gemini-embedding-001` (what the app uses): earliest shutdown 2028-05-14; replacement
+  `gemini-embedding-2`. Not urgent.
+- Still to build: generation tracking, a bounded background rebuild (instead of re-embedding on the
+  prompt path) and the evaluation before promoting `gemini-embedding-2`.
