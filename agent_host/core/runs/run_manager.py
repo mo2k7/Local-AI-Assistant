@@ -63,6 +63,7 @@ MAX_SUBSCRIBER_BACKLOG: Final = 20_000
 BUDGET_REASON: Final = "Budget reached"
 DAILY_LIMIT_REASON: Final = "Daily limit reached"
 APPROVAL_REASON: Final = "Waiting for your approval"
+PAUSING_REASON: Final = "Pauses after this step"
 _BUDGET_UNITS: Final = {BudgetLimit.TOKENS: "tokens", BudgetLimit.TIME: "seconds"}
 
 
@@ -117,6 +118,8 @@ class _Run:
     question: _Question | None = None
     current_tool: str | None = None
     rewinding: asyncio.Lock = field(default_factory=asyncio.Lock)
+    pause_requested: bool = False      # Pause after this step: parks at the next boundary
+    pause_release: asyncio.Event | None = None  # set while parked; Continue sets it
     meter_seen: tuple[int, int, int] = (0, 0, 0)
     last_publish: int | None = None
     publish_pending: bool = False
@@ -273,7 +276,7 @@ class RunManager:
         run.events = deque(maxlen=self._max_events)
         run.control = RunControl(
             run.id, emit=lambda kind, payload: self._emit(run, kind, payload),
-            clock=self._clock, gate=lambda step: self._gate(run))
+            clock=self._clock, gate=lambda step: self._gate(run, step))
         self._runs[run.id] = run
         self._set_state(run, RunState.QUEUED)
         self._pump()
@@ -418,9 +421,37 @@ class RunManager:
             self._reopen(run, "Resumed")
         return self._snapshot(run)
 
+    async def pause(self, run_id: RunId) -> RunSnapshot:
+        """Pause after this step: the run finishes the step it is on, then waits at the next
+        step boundary (`PAUSED`) until `continue_run` or a stop. Asking again changes nothing."""
+        run = self._live(run_id)
+        if not run.pause_requested and run.pause_release is None:
+            run.pause_requested = True
+            await self._audit_event("run.pause", {"run_id": run.id})
+            self._emit(run, RunEventKind.STATUS, {"text": PAUSING_REASON})
+            if run.state is RunState.WORKING:
+                self._set_state(run, RunState.WORKING, PAUSING_REASON)
+        return self._snapshot(run)
+
+    async def continue_run(self, run_id: RunId) -> RunSnapshot:
+        """A paused run goes on; one only asked to pause no longer will."""
+        run = self._live(run_id)
+        if run.pause_release is None and not run.pause_requested:
+            raise ValueError("Only a paused run can continue")
+        await self._audit_event("run.continue", {"run_id": run.id})
+        self._emit(run, RunEventKind.STATUS, {"text": "Continued"})
+        run.pause_requested = False
+        if run.pause_release is not None:
+            run.pause_release.set()
+            self._resume_working(run)
+        elif run.state is RunState.WORKING:
+            self._set_state(run, RunState.WORKING, "")
+        return self._snapshot(run)
+
     def _reopen(self, run: _Run, reason: str = "Rewound") -> None:
         """An ended run goes on (a rewind or resume): back in the queue with the same id."""
         run.ended_ms, run.error, run.stop_reason, run.reason = None, None, "", ""
+        run.pause_requested = False
         run.step, run.held, run.requeues = "Queued", False, 0
         self._set_state(run, RunState.QUEUED, reason)
         self._pump()
@@ -554,6 +585,9 @@ class RunManager:
         run.approvals_waiting = 0
         if run.question is not None:
             self._resolve(run, QuestionChoice.STOP.value)
+        run.pause_requested = False
+        if run.pause_release is not None:
+            run.pause_release.set()
         run.control.drop_pending()
         run.step = {RunState.DONE: "Done", RunState.FAILED: "Failed"}.get(state, "Stopped")
         self._set_state(run, state, run.reason)
@@ -605,8 +639,9 @@ class RunManager:
             max_seconds=None if seconds is None else int(seconds),
             max_cost_usd=grown(BudgetLimit.COST))
 
-    async def _gate(self, run: _Run) -> None:
-        """Before every model call: fold in usage, then wait on the owner if over budget."""
+    async def _gate(self, run: _Run, step: int) -> None:
+        """Before every model call: fold in usage, wait on the owner if over budget, then
+        park if the owner asked to pause after this step."""
         async with run.rewinding:  # a rewind in progress finishes its file undo first
             pass
         handle = RunHandle(self, run)
@@ -650,6 +685,25 @@ class RunManager:
                 await self._stop(run, "Stopped at the daily limit")
                 raise asyncio.CancelledError("Stopped at the daily limit")
             self._resume_working(run)
+        if run.pause_requested and not run.stop_reason:
+            await self._park(run, step)
+
+    async def _park(self, run: _Run, step: int) -> None:
+        run.pause_requested = False
+        release = run.pause_release = asyncio.Event()
+        paused_at = self._clock.monotonic_ms()
+        reason = f"Paused after step {step - 1}" if step > 1 else "Paused before the first step"
+        self._set_state(run, RunState.PAUSED, reason)
+        self._emit(run, RunEventKind.STATUS, {"text": reason})
+        try:
+            with exempt_from_prompt_timeout():
+                await release.wait()  # a stop cancels this wait like any step
+        finally:
+            run.pause_release = None
+            if run.working_since is not None:  # time paused is not working time (max_seconds)
+                run.working_since += max(0, self._clock.monotonic_ms() - paused_at)
+        if run.stop_reason:
+            raise asyncio.CancelledError(run.stop_reason)
 
     def _resume_working(self, run: _Run) -> None:
         self._set_state(run, RunState.NEEDS_YOU if run.approvals_waiting else RunState.WORKING,
