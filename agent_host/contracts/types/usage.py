@@ -124,6 +124,18 @@ def reset_usage_sink(token: contextvars.Token[UsageSink | None]) -> None:
     _USAGE_SINK.reset(token)
 
 
+def current_usage_snapshot() -> Usage | None:
+    """The usage so far of the prompt running in this context, if its sink can tell.
+
+    Agent runs read it before each model call to enforce their budgets.
+    """
+    snapshot = getattr(_USAGE_SINK.get(), "snapshot", None)
+    if not callable(snapshot):
+        return None
+    usage = snapshot()
+    return usage if isinstance(usage, Usage) else None
+
+
 def report_model_usage(call: ModelCallUsage) -> None:
     """Never raises: usage accounting must not break a model call."""
     sink = _USAGE_SINK.get()

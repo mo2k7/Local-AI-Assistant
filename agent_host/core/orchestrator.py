@@ -32,6 +32,7 @@ from agent_host.core.parallel_tools import (
     unanswered_payloads,
 )
 from agent_host.core.tool_scheduler import ToolScheduler
+from agent_host.core.runs.control import INTERRUPTED_TEXT, RunStepHooks, StepInterrupted
 from agent_host.contracts.types.tool_context import (
     NoteToolContext,
     ScreenToolContext,
@@ -110,6 +111,20 @@ _PERMISSION_TOOL_ALIASES: dict[str, str] = {
 _PERMISSION_GRANT_MAX_SESSIONS = 512
 
 
+def inject_owner_notes(history: list[types.Content], notes: list[str]) -> None:
+    """Add a run's owner notes as text parts of the last user turn (a new one after a model
+    turn). Replaces the last Content instead of mutating it, so earlier references keep
+    what they held."""
+    if not notes:
+        return
+    parts = [types.Part.from_text(text=note) for note in notes]
+    if history and history[-1].role == "user":
+        last = history[-1]
+        history[-1] = types.Content(role="user", parts=[*(last.parts or []), *parts])
+    else:
+        history.append(types.Content(role="user", parts=parts))
+
+
 class PromptOrchestrator:
     """Orchestrates the full prompt processing pipeline.
 
@@ -185,7 +200,12 @@ class PromptOrchestrator:
         # one model turn run together under the scheduler and its resource governor.
         parallel_tools: bool = True,
         resource_sampler: Any = None,
+        # Agent runs (docs/runs-protocol.md): the steering hooks of the run whose request
+        # id this is, or None for an ordinary chat prompt (which then behaves exactly as
+        # before).
+        run_hooks: Callable[[str], RunStepHooks | None] | None = None,
     ) -> None:
+        self._run_hooks = run_hooks
         self._approval_port = approval_port
         self._permission_classifier = permission_classifier
         self._parallel_tools = parallel_tools
@@ -264,6 +284,15 @@ class PromptOrchestrator:
         # rest of that session (insertion-ordered for LRU eviction). A key is the tool
         # name, or "tool:action_class" when the tool classifies its actions (T0).
         self._session_permission_grants: dict[str, set[str]] = {}
+
+    def _hooks_for(self, request_id: str) -> RunStepHooks | None:
+        lookup = getattr(self, "_run_hooks", None)
+        return lookup(request_id) if lookup is not None else None
+
+    @staticmethod
+    def _step_scope(hooks: RunStepHooks | None) -> contextlib.AbstractAsyncContextManager[Any]:
+        """A step the owner can interrupt (⌘.) when this prompt is a run; else a no-op."""
+        return hooks.step_scope() if hooks is not None else contextlib.nullcontext()
 
     def approval_requester(self, *, client: Any, request_id: str) -> ApprovalRequester | None:
         """Owner-approval function for tools in this prompt, or None if not wired."""
@@ -1129,6 +1158,13 @@ class PromptOrchestrator:
             conversation_history: list[types.Content] = [
                 types.Content(role="user", parts=[types.Part.from_text(text=prompt_for_model)])
             ]
+            # Agent runs: steering at step boundaries; a rewound run resumes its own history.
+            run_hooks = self._hooks_for(request_id)
+            if run_hooks is not None:
+                resumed_history = run_hooks.initial_history()
+                if resumed_history is not None:
+                    conversation_history = list(resumed_history)
+                run_hooks.attach_history(conversation_history)
             active_tool_names = {
                 str(tool.get("name", "")).strip()
                 for tool in active_tools
@@ -1187,6 +1223,14 @@ class PromptOrchestrator:
                 status_msg = mode_handler.get_chain_status_message(chain_depth)
                 if status_msg:
                     await _send_mode_status(status_msg)
+
+                # A step boundary: the owner's notes land here, never mid-stream.
+                turn_system_instruction = system_instruction
+                if run_hooks is not None:
+                    inject_owner_notes(conversation_history, await run_hooks.before_model_call(
+                        step=chain_depth, history=conversation_history))
+                    if pinned_block := run_hooks.pinned_block():
+                        turn_system_instruction = f"{system_instruction}\n\n{pinned_block}"
 
                 provider_cancel = threading.Event()
                 delivery = AnswerDeliveryBuffer()
@@ -1247,47 +1291,55 @@ class PromptOrchestrator:
                         pending.cancel()
                         raise
 
-                if chain_depth == 1:
-                    response = await self._run_blocking(
-                        label="model.generate_content",
-                        timeout_seconds=_model_timeout_for_turn(continuation=False),
-                        func=self._gemini_client.send_prompt_with_tools,
-                        args=(),
-                        kwargs={
-                            "prompt": prompt_for_model,
-                            "tools": active_tools,
-                            "system_instruction": system_instruction,
-                            "model": model,
-                            "deep_think": deep_think,
-                            "stream_callback": _provider_chunk,
-                            "cancellation": provider_cancel,
-                        },
-                        request_id=request_id,
-                        method=request.method,
-                    )
-                else:
-                    continuation_callable = getattr(self._gemini_client, "send_continuation", None)
-                    if not callable(continuation_callable):
-                        raise RuntimeError(
-                            "Gemini client does not implement required continuation API"
-                        )
-                    response = await self._run_blocking(
-                        label="model.generate_content.continuation",
-                        timeout_seconds=_model_timeout_for_turn(continuation=True),
-                        func=continuation_callable,
-                        args=(),
-                        kwargs={
-                            "contents": conversation_history,
-                            "tools": active_tools,
-                            "system_instruction": system_instruction,
-                            "model": model,
-                            "deep_think": deep_think,
-                            "stream_callback": _provider_chunk,
-                            "cancellation": provider_cancel,
-                        },
-                        request_id=request_id,
-                        method=request.method,
-                    )
+                try:
+                    # A run always sends its whole conversation: notes may already be in it.
+                    async with self._step_scope(run_hooks):
+                        if chain_depth == 1 and run_hooks is None:
+                            response = await self._run_blocking(
+                                label="model.generate_content",
+                                timeout_seconds=_model_timeout_for_turn(continuation=False),
+                                func=self._gemini_client.send_prompt_with_tools,
+                                args=(),
+                                kwargs={
+                                    "prompt": prompt_for_model,
+                                    "tools": active_tools,
+                                    "system_instruction": turn_system_instruction,
+                                    "model": model,
+                                    "deep_think": deep_think,
+                                    "stream_callback": _provider_chunk,
+                                    "cancellation": provider_cancel,
+                                },
+                                request_id=request_id,
+                                method=request.method,
+                            )
+                        else:
+                            continuation_callable = getattr(
+                                self._gemini_client, "send_continuation", None)
+                            if not callable(continuation_callable):
+                                raise RuntimeError(
+                                    "Gemini client does not implement required continuation API"
+                                )
+                            response = await self._run_blocking(
+                                label="model.generate_content.continuation",
+                                timeout_seconds=_model_timeout_for_turn(continuation=True),
+                                func=continuation_callable,
+                                args=(),
+                                kwargs={
+                                    "contents": conversation_history,
+                                    "tools": active_tools,
+                                    "system_instruction": turn_system_instruction,
+                                    "model": model,
+                                    "deep_think": deep_think,
+                                    "stream_callback": _provider_chunk,
+                                    "cancellation": provider_cancel,
+                                },
+                                request_id=request_id,
+                                method=request.method,
+                            )
+                except StepInterrupted:
+                    # ⌘. while the model thinks: drop this answer, ask again with the note.
+                    provider_cancel.set()
+                    continue
 
                 provider_cancel.set()
                 await _sync_delivery_retention()
@@ -1307,6 +1359,8 @@ class PromptOrchestrator:
                 )
 
                 tool_call = parser_instance.parse_response(response)
+                if run_hooks is not None and tool_call is not None:
+                    run_hooks.label_step(chain_depth, f"After {tool_call.name}")
 
                 if tool_call is None:
                     if response.get("text"):
@@ -1518,6 +1572,15 @@ class PromptOrchestrator:
                                         "Refining plan alignment to your request..."
                                     )
                                     continue
+                        # The run's turn ends here unless the owner left a note for it:
+                        # then it keeps going with the note instead of finishing.
+                        if run_hooks is not None and chain_depth < self._max_tool_chain_depth:
+                            owner_notes = run_hooks.at_turn_end(step=chain_depth)
+                            if owner_notes:
+                                conversation_history.append(types.Content(
+                                    role="model", parts=[types.Part.from_text(text=raw_text)]))
+                                inject_owner_notes(conversation_history, owner_notes)
+                                continue
                         text = _decorate_mode_result(text)
                         await mode_handler.post_generation_hook(response_text=text)
                         if not stream_started:
@@ -1708,13 +1771,20 @@ class PromptOrchestrator:
                         )
                     else:
                         await _send_mode_status("Fetching live web sources...")
-                    batch_parts, batch_content = await self._run_parallel_batch(
-                        all_tool_calls,
-                        client=client,
-                        request_id=request_id,
-                        method=request.method,
-                        show_tool_call_card=show_tool_call_card,
-                    )
+                    try:
+                        async with self._step_scope(run_hooks):
+                            batch_parts, batch_content = await self._run_parallel_batch(
+                                all_tool_calls,
+                                client=client,
+                                request_id=request_id,
+                                method=request.method,
+                                show_tool_call_card=show_tool_call_card,
+                            )
+                    except StepInterrupted:
+                        batch_parts = [types.Part.from_function_response(
+                            name=call.name, response={"ok": False, "output": INTERRUPTED_TEXT},
+                        ) for call in all_tool_calls]
+                        batch_content = INTERRUPTED_TEXT
                     if not self._ipc_bridge.is_request_in_flight(request_id):
                         logger.info(
                             "Skipping late parallel tool results for inactive request: %s",
@@ -2283,19 +2353,23 @@ class PromptOrchestrator:
                     try:
                         if _shell_plugin is None:
                             raise RuntimeError("No async plugin for tool: shell")
-                        _shell_result = await _shell_plugin.execute(
-                            tool_call.arguments,
-                            ctx=self._shell_tool_context(
-                                client=client, request_id=request_id,
-                                session_id=session_id, execution_mode=execution_mode,
-                            ),
-                        )
+                        async with self._step_scope(run_hooks):
+                            _shell_result = await _shell_plugin.execute(
+                                tool_call.arguments,
+                                ctx=self._shell_tool_context(
+                                    client=client, request_id=request_id,
+                                    session_id=session_id, execution_mode=execution_mode,
+                                ),
+                            )
                         from agent_host.contracts.types.result import Failure as _ShF
                         if isinstance(_shell_result, _ShF):
                             _shell_execution = {"ok": False,
                                                 "output": str(_shell_result.error.message)}
                         else:
                             _shell_execution = dict(_shell_result.value)
+                    except StepInterrupted:
+                        # The shell plugin's cancel path already sent shell.stop (Ctrl-C).
+                        _shell_execution = {"ok": False, "output": INTERRUPTED_TEXT}
                     except Exception as exc:
                         logger.error("shell failed (request %s): %s", request_id, exc)
                         _shell_execution = {"ok": False, "output": f"shell failed: {exc}"}
@@ -2508,9 +2582,10 @@ class PromptOrchestrator:
                         _note_plugin = self._async_plugins.get(tool_call.name)
                         if _note_plugin is None:
                             raise RuntimeError(f"No async plugin for tool: {tool_call.name}")
-                        _note_result = await _note_plugin.execute(
-                            tool_call.arguments, ctx=_note_ctx,
-                        )
+                        async with self._step_scope(run_hooks):
+                            _note_result = await _note_plugin.execute(
+                                tool_call.arguments, ctx=_note_ctx,
+                            )
                         from agent_host.contracts.types.result import Failure as _NF
                         if isinstance(_note_result, _NF):
                             note_execution = {
@@ -2521,6 +2596,8 @@ class PromptOrchestrator:
                             }
                         else:
                             note_execution = _note_result.value
+                    except StepInterrupted:
+                        note_execution = {"ok": False, "output": INTERRUPTED_TEXT}
                     except TimeoutError as te:
                         logger.warning("Note tool %s timed out: %s", tool_call.name, te)
                         note_execution = {
@@ -2617,6 +2694,7 @@ class PromptOrchestrator:
                 execution_content: str
                 execution_summary: str
                 plan_mode_result_override: str | None = None
+                step_interrupted = False
                 try:
                     # Device-aware routing: proxy to mobile or execute locally
                     _device_info = self._device_registry.get(client.address)
@@ -2653,7 +2731,8 @@ class PromptOrchestrator:
                                     ).to_bytes(),
                                     require_in_flight=True,
                                 )
-                                execution = await _proxy_future
+                                async with self._step_scope(run_hooks):
+                                    execution = await _proxy_future
                         except TimeoutError:
                             execution = {
                                 "tool": tool_call.name,
@@ -2690,30 +2769,46 @@ class PromptOrchestrator:
                                 )
 
                             files_plugin = self._tool_executor.get("files")
-                            execution = await files_plugin.execute_scoped(
-                                local_tool_arguments,
-                                ctx=FileToolContext(
-                                    request_approval=self.approval_requester(
-                                        client=client, request_id=request_id
+                            async with self._step_scope(run_hooks):
+                                execution = await files_plugin.execute_scoped(
+                                    local_tool_arguments,
+                                    ctx=FileToolContext(
+                                        request_approval=self.approval_requester(
+                                            client=client, request_id=request_id
+                                        ),
+                                        execute=execute_files,
                                     ),
-                                    execute=execute_files,
-                                ),
-                            )
+                                )
                         else:
-                            execution = await self._run_blocking(
-                                label="tool.execute",
-                                timeout_seconds=self._tool_timeout_seconds,
-                                func=self._tool_executor.execute,
-                                args=(tool_call.name, local_tool_arguments),
-                                request_id=request_id,
-                                method=request.method,
-                            )
+                            async with self._step_scope(run_hooks):
+                                execution = await self._run_blocking(
+                                    label="tool.execute",
+                                    timeout_seconds=self._tool_timeout_seconds,
+                                    func=self._tool_executor.execute,
+                                    args=(tool_call.name, local_tool_arguments),
+                                    request_id=request_id,
+                                    method=request.method,
+                                )
                     if not self._ipc_bridge.is_request_in_flight(request_id):
                         logger.info(
                             "Skipping late tool execution response for inactive request: %s",
                             request_id,
                         )
                         return
+                except StepInterrupted:
+                    step_interrupted = True
+                    execution = {"tool": tool_call.name, "ok": False,
+                                 "output": {"error": INTERRUPTED_TEXT}, "error": INTERRUPTED_TEXT}
+                    execution_content = execution_summary = INTERRUPTED_TEXT
+                    if show_tool_call_card:
+                        await self._ipc_bridge.send_request_message(
+                            client=client, request_id=request_id,
+                            payload=ToolCallNotification.failed(
+                                request_id, tool_call.name, tool_call.arguments,
+                                execution_summary,
+                            ).to_bytes(),
+                            require_in_flight=True,
+                        )
                 except ToolExecutionError as e:
                     error_text = str(e)
                     execution = {
@@ -2832,7 +2927,8 @@ class PromptOrchestrator:
                     )
                     final_assistant_response = plan_mode_result_override
                     break
-                if (tool_call.name in self._destructive_tool_names
+                if not step_interrupted and (
+                        tool_call.name in self._destructive_tool_names
                         or (tool_call.name == "files" and tool_call.arguments.get("action") == "apply")):
                     await mode_handler.post_generation_hook(response_text=execution_content)
                     await _sync_delivery_retention()
