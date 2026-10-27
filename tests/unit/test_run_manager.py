@@ -382,3 +382,54 @@ async def _take(stream: Any, limit: int, *, stop_kind: str) -> Any:
         count += 1
         if event.kind.value == stop_kind or count >= limit:
             return
+
+
+@pytest.mark.asyncio
+async def test_repeated_requeues_back_off():
+    attempts: list[float] = []
+
+    async def body(run: RunHandle) -> RunOutcome:
+        attempts.append(asyncio.get_running_loop().time())
+        if len(attempts) < 4:
+            return RunOutcome(RunState.QUEUED, requeue=True)
+        return RunOutcome(RunState.DONE)
+
+    manager = _manager(_Executor(body), requeue_delay_ms=20)
+    run_id = await manager.start(RunSpec(task="Busy backend"))
+    await _settle(manager, run_id, RunState.DONE)
+    gaps = [b - a for a, b in zip(attempts, attempts[1:])]
+    assert gaps[0] >= 0.019 and gaps[1] >= 0.039 and gaps[2] >= 0.079  # 20, 40, 80 ms
+
+
+class _SpendGate:
+    def __init__(self) -> None:
+        self.allowed = False
+        self.checks = 0
+
+    def check(self) -> Any:
+        self.checks += 1
+        return type("SpendCheck", (), {"allowed": self.allowed})()
+
+
+@pytest.mark.asyncio
+async def test_spend_gate_stops_work_at_the_next_model_call_until_raised():
+    gate = _SpendGate()
+
+    async def body(run: RunHandle) -> RunOutcome:
+        await run.control.before_model_call(step=2, history=[])
+        return RunOutcome(RunState.DONE)
+
+    manager = _manager(_Executor(body), spend_gate=gate)
+    run_id = await manager.start(RunSpec(task="Job"))
+    await _settle(manager, run_id, RunState.NEEDS_YOU)
+    assert manager.get(run_id).reason == "Daily limit reached"
+    question = [e async for e in _take(manager.subscribe(run_id), 50, stop_kind="question")][-1]
+    assert question.payload["choices"] == ["Continue", "Stop"]
+    await manager.answer(run_id, question.payload["question_id"], "Continue")  # still blocked
+    await asyncio.sleep(0.02)
+    assert manager.get(run_id).state is RunState.NEEDS_YOU
+    gate.allowed = True
+    again = [e async for e in _take(manager.subscribe(run_id, from_seq=question.seq), 50,
+                                    stop_kind="question")][-1]
+    await manager.answer(run_id, again.payload["question_id"], "Continue")
+    await _settle(manager, run_id, RunState.DONE)

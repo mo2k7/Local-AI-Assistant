@@ -133,6 +133,17 @@ class RunControl:
                 self._status(steer, SteerStatus.INTERRUPTED)
         return steer.steer_id
 
+    def record_delivered(self, text: str, how: SteerHow) -> str:
+        """A note another engine took at once (the live computer-use session)."""
+        if not isinstance(text, str) or not text.strip() or len(text) > MAX_STEER_CHARS:
+            raise ValueError(f"A note must be 1-{MAX_STEER_CHARS} characters")
+        steer = _Steer(f"steer-{uuid.uuid4().hex[:12]}", text, SteerHow(how))
+        self._emit(RunEventKind.STEER, {"steer_id": steer.steer_id, "text": text,
+                                        "how": steer.how.value})
+        self._status(steer, SteerStatus.SENT)
+        self._status(steer, SteerStatus.APPLIED, self._step)
+        return steer.steer_id
+
     def pin(self, text: str) -> PinnedRule:
         if len(self._rules) >= MAX_PINNED_RULES:
             raise ValueError(f"A run can have at most {MAX_PINNED_RULES} pinned rules")
@@ -168,6 +179,10 @@ class RunControl:
             self._rewind_len = None
         else:
             self._rewind_len = history_len
+
+    def interrupt_step(self) -> bool:
+        """Cancel the step that is running (a rewind replaces it)."""
+        return self._scope.interrupt() if self._scope is not None else False
 
     def drop_pending(self) -> int:
         """The run ended: every note that hasn't landed is dropped."""

@@ -22,6 +22,7 @@ EXPECTED = {
     "invalid_params", "not_found", "owner_auth_required", "owner_auth_invalid", "above_floor",
     "locked", "version_conflict", "store_unavailable", "not_owner", "not_in_flight", "busy",
     "expired", "superseded", "capability_missing", "blocked_path", "outside_ceiling", "cap",
+    "spend_limit_reached",  # Session 3: the daily spend cap
 }
 
 

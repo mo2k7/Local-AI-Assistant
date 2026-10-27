@@ -544,6 +544,11 @@ async def run_server(
 
     from agent_host.adapters.runtime.resource_sampler import MacResourceSampler
 
+    # --- Session 3: daily spend cap (docs/mission-protocol.md §5). Built before the run
+    # manager, which asks it before every model call (RunManager(spend_gate=spend_ledger)).
+    from agent_host.composition import build_mission_control, build_spend_ledger
+    spend_ledger = build_spend_ledger(config.memory_root.parent / "mission", approval_clock)
+
     orchestrator = PromptOrchestrator(
         parallel_tools=os.environ.get("AI_AGENT_PARALLEL_TOOLS", "1").strip().lower()
         not in {"0", "false", "no", "off"},
@@ -649,7 +654,28 @@ async def run_server(
         computer_checkpoints=computer_checkpoints,
         approval_responses=approval_responses,
         owner_auth=build_owner_auth_verifier(),
+        spend_gate=spend_ledger,
     )
+
+    # --- Agent runs (docs/runs-protocol.md): many concurrent runs, each a prompt the
+    # backend starts itself; steering reaches the orchestrator at step boundaries.
+    from agent_host.composition import build_agent_runs
+    run_manager, run_uc, handle_client_disconnect = build_agent_runs(
+        config=config, infra=infra, orchestrator=orchestrator, memory_manager=memory_manager,
+        tool_executor=tool_executor, active_prompt_tasks=active_prompt_tasks, runtime=runtime,
+        record_audit=record_approval_audit, clock=approval_clock, spend_gate=spend_ledger,
+        tool_timeout_seconds=tool_timeout_seconds,
+    )
+
+    # --- Session 3: layouts, mission control, best-of-N, on Session 1's run manager.
+    session3_run_manager = run_manager
+    mission_services = build_mission_control(
+        spend=spend_ledger, state_dir=config.memory_root.parent / "mission", server=server,
+        ipc_bridge=ipc_bridge, audit_logger=audit_logger, gemini_client=gemini_client,
+        clock=approval_clock, owner_auth=build_owner_auth_verifier(),
+        run_manager=session3_run_manager,
+    )
+    mission_services.register(server)
 
     # ------------------------------------------------------------------
     # Use case instances (session / memory / notes / models handlers)
@@ -713,7 +739,7 @@ async def run_server(
     # ------------------------------------------------------------------
     # Client disconnect handler
     # ------------------------------------------------------------------
-    server.set_disconnect_handler(infra.handle_client_disconnect)
+    server.set_disconnect_handler(handle_client_disconnect)
 
     # ------------------------------------------------------------------
     # Reload and version handlers (depend on reload_manager, kept as closures)
@@ -841,12 +867,13 @@ async def run_server(
     # the delegation marker must never reach the model (ambition doc §7).
     orchestrator.set_computer_use_launcher(infra.run_computer_session)
     register_shell(server, config, memory_manager, audit_logger, event_bus, _async_plugins,
-                   permission_classifier, plan_mode_allowed_tools, infra.handle_client_disconnect,
+                   permission_classifier, plan_mode_allowed_tools, handle_client_disconnect,
                    computer_shell=infra.set_computer_shell, blocked=blocked_paths)
     server.register_handler("device.register", infra.handle_device_register)
     server.register_handler("tool.execute_response", infra.handle_tool_execute_response)
     server.register_handler("ping", infra.handle_ping)
     server.register_handler("system.diagnostics", infra.handle_system_diagnostics)
+    run_uc.register(server)
     server.register_handler("session.create", session_uc.handle_create)
     server.register_handler("session.list", session_uc.handle_list)
     server.register_handler("session.list_since", session_uc.handle_list_since)
@@ -955,6 +982,7 @@ async def run_server(
 
     # Start server
     try:
+        await mission_services.start()
         socket_bind_started = time.perf_counter()
         await server.start()
         socket_bind_ms = (time.perf_counter() - socket_bind_started) * 1000.0
@@ -1016,6 +1044,7 @@ async def run_server(
             await asyncio.gather(*active_prompt_tasks.values(), return_exceptions=True)
         await reload_manager.stop()
         await server.stop()
+        await mission_services.stop()
         try:
             # Disconnect/finished callbacks can still own durable lifecycle work.
             # Drain that work before refusing new submissions on the isolated lanes.

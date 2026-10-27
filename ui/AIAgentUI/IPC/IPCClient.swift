@@ -236,10 +236,16 @@ final class SystemEventRouter {
     private var pending: [IPCSystemEvent] = []
     private var draining = false
 
+    /// Agent runs: `run`-domain events carry their own per-run `seq` and are applied
+    /// synchronously too (docs/runs-protocol.md §3), never behind the lifecycle queue.
+    private let runs: RunStore
+
     init(computer: @escaping @MainActor (IPCSystemEvent) -> Void,
-         other: @escaping @MainActor (IPCSystemEvent) async -> Void) {
+         other: @escaping @MainActor (IPCSystemEvent) async -> Void,
+         runs: RunStore = .shared) {
         self.computer = computer
         self.other = other
+        self.runs = runs
     }
 
     func receive(_ event: IPCSystemEvent) {
@@ -247,6 +253,7 @@ final class SystemEventRouter {
             computer(event)
             return
         }
+        if runs.receive(event) { return }
         pending.append(event)
         guard !draining else { return }
         draining = true
@@ -1739,6 +1746,15 @@ extension IPCClient: ShellIPCSending {}
 extension IPCClient {
     /// `run.*` requests for `RunsClient` (Runs/RunsClient.swift); the reply's `result.content`.
     func sendRunRPC(method: String, params: [String: AnyCodable]) async throws -> String {
+        try await sendRPC(method: method, params: params)
+    }
+}
+
+// MARK: - Mission control, layouts, spend, best-of-N (docs/mission-protocol.md)
+
+extension IPCClient {
+    /// Session 3 requests for `MissionClient` (Mission/MissionClient.swift); the reply's `result.content`.
+    func sendMissionRPC(method: String, params: [String: AnyCodable]) async throws -> String {
         try await sendRPC(method: method, params: params)
     }
 }

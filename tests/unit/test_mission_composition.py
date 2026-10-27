@@ -1,0 +1,113 @@
+"""Session 3: composition wires the spend cap always and the run services with a run manager."""
+
+import asyncio
+import json
+
+import pytest
+
+from agent_host.composition import build_mission_control, build_spend_ledger
+from agent_host.contracts.types.errors import SpendLimitReachedError
+from agent_host.contracts.types.ipc_messages import BROADCAST_DOMAINS
+from agent_host.contracts.types.runs import RunEventKind, RunSpec, RunState
+from agent_host.contracts.types.usage import (
+    ModelCallUsage, check_model_call, report_model_usage,
+)
+from tests.unit.mission_fakes import Clock, FakeRuns, snapshot
+
+SPEND = {"spend.status", "spend.set_limit"}
+ALL = SPEND | {"mission.snapshot", "layout.get", "layout.pin", "layout.unpin", "layout.undo",
+               "layout.set", "run.compare", "run.report", "bestof.start", "bestof.get",
+               "bestof.list", "bestof.choose", "bestof.cancel", "bestof.compare"}
+
+
+class Server:
+    def __init__(self):
+        self.handlers, self.broadcasts = {}, []
+
+    def register_handler(self, name, handler):
+        self.handlers[name] = handler
+
+    def enqueue_broadcast(self, message: bytes) -> None:
+        self.broadcasts.append(json.loads(message))
+
+
+class Bridge:
+    def __init__(self):
+        self.lifecycle = []
+
+    async def broadcast_lifecycle(self, domain, action, payload):
+        assert domain in BROADCAST_DOMAINS
+        self.lifecycle.append((domain, action, payload))
+        return len(self.lifecycle)
+
+
+class Audit:
+    def log_event(self, event, data):
+        pass
+
+
+def build(tmp_path, runs=None):
+    clock, server, bridge = Clock(), Server(), Bridge()
+    spend = build_spend_ledger(tmp_path / "mission", clock)
+    services = build_mission_control(
+        spend=spend, state_dir=tmp_path / "mission", server=server, ipc_bridge=bridge,
+        audit_logger=Audit(), gemini_client=None, clock=clock, owner_auth=None,
+        run_manager=runs)
+    services.register(server)
+    return services, server, bridge
+
+
+def test_mission_is_a_broadcast_domain():
+    assert "mission" in BROADCAST_DOMAINS
+
+
+def test_composition_registers_spend_without_run_manager(tmp_path):
+    services, server, _ = build(tmp_path)
+    assert set(server.handlers) == SPEND
+    assert services.layouts is None and services.best_of is None
+
+
+def test_composition_registers_everything_with_run_manager(tmp_path):
+    services, server, _ = build(tmp_path, FakeRuns())
+    assert set(server.handlers) == ALL
+
+
+@pytest.mark.asyncio
+async def test_start_installs_guard_and_observer_and_stop_removes_them(tmp_path):
+    services, _, _ = build(tmp_path)
+    await services.start()
+    try:
+        services.spend.set_limit(0.5)
+        report_model_usage(ModelCallUsage("gemini-2.5-pro", 1_000_000, 0, 0))
+        assert services.spend.status().blocked
+        with pytest.raises(SpendLimitReachedError):
+            check_model_call()
+    finally:
+        await services.stop()
+    check_model_call()                          # guard removed
+    before = services.spend.status().spent_usd
+    report_model_usage(ModelCallUsage("gemini-2.5-pro", 1_000_000, 0, 0))
+    assert services.spend.status().spent_usd == before   # observer removed
+    assert (tmp_path / "mission" / "spend.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_pump_feeds_facts_layouts_and_mission(tmp_path):
+    runs = FakeRuns()
+    services, server, bridge = build(tmp_path, runs)
+    rid = runs.add(snapshot(RunSpec("Plot the CSV"), state=RunState.WORKING)).id
+    await services.start()
+    try:
+        runs.emit(rid, RunEventKind.TEXT, delta="Average is 4.2")
+        runs.emit(rid, RunEventKind.TOOL, name="shell", status="executing", summary="ls")
+        for _ in range(100):
+            if services.facts.get(rid) and bridge.lifecycle:
+                break
+            await asyncio.sleep(0.02)
+    finally:
+        await services.stop()
+    assert services.facts.get(rid).answer == "Average is 4.2"
+    layout, = [b for b in server.broadcasts if b["system"]["action"] == "layout"]
+    assert layout["id"] == rid and layout["system"]["domain"] == "run"
+    assert layout["system"]["payload"]["intent"] == "data"
+    assert bridge.lifecycle[0][:2] == ("mission", "changed")

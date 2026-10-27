@@ -22,6 +22,7 @@ from agent_host.contracts.ports.runs import (
     RunEndedError,
     RunNotFoundError,
     TooManyRunsError,
+    UnknownCheckpointError,
     UnknownQuestionError,
 )
 from agent_host.contracts.types.runs import (
@@ -46,15 +47,19 @@ from agent_host.core.reliability import exempt_from_prompt_timeout
 from agent_host.core.runs.control import RunControl
 from agent_host.core.runs.executor import RunExecutor, RunOutcome
 from agent_host.core.runs.pricing import estimate_cost_usd
+from agent_host.core.runs.rewind import changes_not_undoable, undo_tokens_after
 from agent_host.core.tool_scheduler import ConcurrencyGovernor
 
 logger = logging.getLogger(__name__)
 
 Audit = Callable[[str, dict[str, Any]], Awaitable[None]]
+UndoFile = Callable[[str], Awaitable[bool]]
 
 PUBLISH_INTERVAL_MS: Final = 500
+MAX_REQUEUE_DELAY_S: Final = 10.0
 MAX_SUBSCRIBER_BACKLOG: Final = 20_000
 BUDGET_REASON: Final = "Budget reached"
+DAILY_LIMIT_REASON: Final = "Daily limit reached"
 APPROVAL_REASON: Final = "Waiting for your approval"
 _BUDGET_UNITS: Final = {BudgetLimit.TOKENS: "tokens", BudgetLimit.TIME: "seconds"}
 
@@ -72,7 +77,7 @@ def _budget_text(limit: BudgetLimit, used: float, cap: float) -> str:
 @dataclass
 class _Question:
     question_id: str
-    limit: BudgetLimit
+    limit: BudgetLimit | None  # None: the daily spend limit (Session 3's spend gate)
     future: asyncio.Future[str]
     choices: tuple[str, ...] = (QuestionChoice.CONTINUE.value, QuestionChoice.STOP.value)
 
@@ -99,12 +104,16 @@ class _Run:
     task_id: str | None = None
     session_id: str | None = None
     seq: int = 0
+    finished_seq: int = 0              # the latest `finished` event (a rewound run reopens)
     events: deque[RunEvent] = field(default_factory=deque)
     subscribers: set[asyncio.Queue[RunEvent | None]] = field(default_factory=set)
     driver: asyncio.Task[None] | None = None
     held: bool = False
+    requeues: int = 0
     stop_reason: str = ""
     question: _Question | None = None
+    current_tool: str | None = None
+    rewinding: asyncio.Lock = field(default_factory=asyncio.Lock)
     meter_seen: tuple[int, int, int] = (0, 0, 0)
     last_publish: int | None = None
     publish_pending: bool = False
@@ -176,12 +185,19 @@ class RunHandle:
 
     def record_usage(self, usage: Usage) -> None:
         """Fold in the current prompt's cumulative usage (counts only what is new)."""
-        current = (usage.tokens_in or 0, usage.tokens_out or 0, usage.tokens_thinking or 0)
+        self.record_usage_counts(usage.models[-1] if usage.models else "",
+                                 usage.tokens_in or 0, usage.tokens_out or 0,
+                                 usage.tokens_thinking or 0)
+
+    def record_usage_counts(self, model: str, tokens_in: int, tokens_out: int,
+                            tokens_thinking: int) -> None:
+        current = (tokens_in, tokens_out, tokens_thinking)
         delta = tuple(max(0, now - seen) for now, seen in zip(current, self._run.meter_seen))
-        self._run.meter_seen = current
+        self._run.meter_seen = tuple(max(now, seen) for now, seen in  # type: ignore[assignment]
+                                     zip(current, self._run.meter_seen))
         if not any(delta):
             return
-        model = usage.models[-1] if usage.models else (self._run.spec.model or "default")
+        model = model or self._run.spec.model or "default"
         self._run.tokens += sum(delta)
         self._run.cost_usd += estimate_cost_usd(model, *delta)
         self._manager._publish(self._run)
@@ -199,6 +215,10 @@ class RunHandle:
         else:
             self._manager._publish(run, force=True)
 
+    def set_current_tool(self, name: str | None) -> None:
+        """The tool the run is inside right now (steers to computer_use reach the session)."""
+        self._run.current_tool = name
+
     def set_files_touched(self, count: int) -> None:
         if count != self._run.files_touched:
             self._run.files_touched = max(0, count)
@@ -210,9 +230,18 @@ class RunManager:
 
     def __init__(self, *, executor: RunExecutor, governor: ConcurrencyGovernor, clock: Clock,
                  audit: Audit | None = None, max_events: int = 5000, max_ended: int = 50,
-                 max_live: int = 50, requeue_delay_ms: int = 1000) -> None:
+                 max_live: int = 50, requeue_delay_ms: int = 1000,
+                 spend_gate: Any | None = None,
+                 computer_steer: Callable[[str], bool] | None = None,
+                 undo_file: UndoFile | None = None) -> None:
         self._executor, self._governor, self._clock, self._audit = (
             executor, governor, clock, audit)
+        # Session 3's daily spend cap: any object whose .check() has .allowed.
+        self._spend_gate = spend_gate
+        # Delivers a note to the live computer-use session (computer.steer{kind:"type"}).
+        self._computer_steer = computer_steer
+        # Undoes one files change by its undo_token (files{action:"undo"}); True if undone.
+        self._undo_file = undo_file
         self._max_events, self._max_ended, self._max_live = max_events, max_ended, max_live
         self._requeue_delay_s = requeue_delay_ms / 1000
         self._runs: dict[RunId, _Run] = {}
@@ -223,8 +252,14 @@ class RunManager:
     async def start(self, spec: RunSpec, *, client: object | None = None) -> RunId:
         if sum(not r.state.is_terminal for r in self._runs.values()) >= self._max_live:
             raise TooManyRunsError(f"At most {self._max_live} runs can be live at once")
+        session_id = spec.continues_session
+        if spec.continues is not None:
+            earlier = self._get(spec.continues)
+            if not earlier.state.is_terminal:
+                raise ValueError("That run is still going: finish or stop it first")
+            session_id = earlier.session_id
         run = _Run(id=RunId(f"run-{uuid.uuid4().hex}"), spec=spec, budget=spec.budget,
-                   client=client, started_ms=self._clock.wall_ms())
+                   client=client, started_ms=self._clock.wall_ms(), session_id=session_id)
         run.events = deque(maxlen=self._max_events)
         run.control = RunControl(
             run.id, emit=lambda kind, payload: self._emit(run, kind, payload),
@@ -255,7 +290,8 @@ class RunManager:
                 if event.seq > last:
                     last = event.seq
                     yield event
-                    if event.kind is RunEventKind.FINISHED:
+                    if (event.kind is RunEventKind.FINISHED and run.state.is_terminal
+                            and event.seq >= run.finished_seq):
                         return
             if run.state.is_terminal and run.ended_ms is not None and not queue.qsize():
                 return
@@ -283,8 +319,14 @@ class RunManager:
 
     async def steer(self, run_id: RunId, text: str, how: SteerHow) -> str:
         run = self._live(run_id)
-        steer_id = run.control.steer(text, how)
-        await self._audit_event("run.steer", {"run_id": run.id, "how": SteerHow(how).value,
+        how = SteerHow(how)
+        if (run.current_tool == "computer_use" and how is not SteerHow.QUEUE
+                and self._computer_steer is not None and self._deliver_to_computer(text)):
+            # One steering path for every tool: on screen, the live session hears it now.
+            steer_id = run.control.record_delivered(text, how)
+        else:
+            steer_id = run.control.steer(text, how)
+        await self._audit_event("run.steer", {"run_id": run.id, "how": how.value,
                                               "text_sha256": _sha256(text)})
         return steer_id
 
@@ -301,7 +343,64 @@ class RunManager:
             await self._audit_event("run.unpin", {"run_id": run.id, "rule_id": rule_id})
 
     async def rewind(self, run_id: RunId, checkpoint: str) -> RunSnapshot:
-        raise NotImplementedError("rewind lands with Task 8")
+        return (await self.rewind_with_count(run_id, checkpoint))[0]
+
+    async def rewind_with_count(self, run_id: RunId, checkpoint: str) -> tuple[RunSnapshot, int]:
+        """Undo the files the run changed after ``checkpoint``, cut its conversation back to
+        that point and let it go on from there (an ended run starts again)."""
+        run = self._get(run_id)
+        history_len = run.control.checkpoint_history_len(checkpoint)
+        history = run.control.history
+        if history_len is None or history is None:
+            raise UnknownCheckpointError(checkpoint)
+        async with run.rewinding:  # the run's next model call waits for the undo
+            ended = run.state.is_terminal
+            run.control.request_rewind(
+                checkpoint, resumed_history=list(history[:history_len]) if ended else None)
+            if not ended:
+                run.control.interrupt_step()
+            tokens = undo_tokens_after(history, history_len)
+            skipped = changes_not_undoable(history, history_len)
+            undone = 0
+            for token in tokens:
+                if await self._undo(token):
+                    undone += 1
+            await self._audit_event("run.rewind", {"run_id": run.id, "checkpoint": checkpoint,
+                                                   "undone": undone, "kept": skipped})
+            failed = len(tokens) - undone
+            if failed or skipped:
+                problems = []
+                if failed:
+                    problems.append(f"{failed} file change{'s' if failed > 1 else ''} couldn't "
+                                    "be undone (changed since)")
+                if skipped:
+                    problems.append(f"{skipped} command{'s' if skipped > 1 else ''} or approved "
+                                    "plan can't be undone by a rewind")
+                self._emit(run, RunEventKind.ERROR, {"message": "; ".join(problems) + "."})
+            label = next((ref.label for ref in run.control.checkpoints
+                          if ref.checkpoint == checkpoint), checkpoint)
+            self._emit(run, RunEventKind.STATUS, {"text": f"Rewound to {label}"})
+            if ended:
+                self._reopen(run)
+            else:
+                self._publish(run, force=True)
+        return self._snapshot(run), undone
+
+    async def _undo(self, token: str) -> bool:
+        if self._undo_file is None:
+            return False
+        try:
+            return await self._undo_file(token)
+        except Exception as exc:  # the engine refuses changed or expired items: reported, kept
+            logger.info("rewind: an undo was refused (%s)", type(exc).__name__)
+            return False
+
+    def _reopen(self, run: _Run) -> None:
+        """An ended run goes on from a rewind: back in the queue with the same id."""
+        run.ended_ms, run.error, run.stop_reason, run.reason = None, None, "", ""
+        run.step, run.held, run.requeues = "Queued", False, 0
+        self._set_state(run, RunState.QUEUED, "Rewound")
+        self._pump()
 
     async def set_budget(self, run_id: RunId, budget: RunBudget) -> RunSnapshot:
         run = self._live(run_id)
@@ -326,9 +425,11 @@ class RunManager:
                 choice not in question.choices):
             raise UnknownQuestionError(question_id)
         if choice == QuestionChoice.CONTINUE.value:
-            self._raise_reached_caps(run)
+            if question.limit is not None:
+                self._raise_reached_caps(run)
         else:
-            run.stop_reason = "Stopped at the budget"
+            run.stop_reason = ("Stopped at the budget" if question.limit is not None
+                               else "Stopped at the daily limit")
         await self._audit_event("run.answer", {"run_id": run.id, "question_id": question_id,
                                                "choice": choice})
         self._resolve(run, choice)
@@ -387,7 +488,9 @@ class RunManager:
         if outcome.requeue and not run.stop_reason:
             run.held, run.step = True, "Queued"
             self._set_state(run, RunState.QUEUED, "Waiting for a free slot")
-            asyncio.get_running_loop().call_later(self._requeue_delay_s, self._release, run.id)
+            delay = min(MAX_REQUEUE_DELAY_S, self._requeue_delay_s * 2 ** run.requeues)
+            run.requeues += 1
+            asyncio.get_running_loop().call_later(delay, self._release, run.id)
         else:
             self._finish(run, outcome)
         self._pump()
@@ -432,6 +535,7 @@ class RunManager:
         if run.error:
             finished["error"] = run.error
         self._emit(run, RunEventKind.FINISHED, finished)
+        run.finished_seq = run.seq
         self._evict()
 
     def _evict(self) -> None:
@@ -475,6 +579,8 @@ class RunManager:
 
     async def _gate(self, run: _Run) -> None:
         """Before every model call: fold in usage, then wait on the owner if over budget."""
+        async with run.rewinding:  # a rewind in progress finishes its file undo first
+            pass
         handle = RunHandle(self, run)
         if (usage := current_usage_snapshot()) is not None:
             handle.record_usage(usage)
@@ -499,8 +605,44 @@ class RunManager:
             if choice == QuestionChoice.STOP.value or run.stop_reason:
                 await self._stop(run, "Stopped at the budget")
                 raise asyncio.CancelledError("Stopped at the budget")
-            self._set_state(run, RunState.NEEDS_YOU if run.approvals_waiting else RunState.WORKING,
-                            APPROVAL_REASON if run.approvals_waiting else "")
+            self._resume_working(run)
+        while self._spend_gate is not None and not self._spend_allowed():
+            question = _Question(f"q-{uuid.uuid4().hex[:12]}", None,
+                                 asyncio.get_running_loop().create_future())
+            run.question = question
+            self._set_state(run, RunState.NEEDS_YOU, DAILY_LIMIT_REASON)
+            self._emit(run, RunEventKind.QUESTION, {
+                "question_id": question.question_id, "text": f"{DAILY_LIMIT_REASON}.",
+                "choices": list(question.choices)})
+            with exempt_from_prompt_timeout():
+                choice = await question.future
+            if run.question is question:
+                run.question = None
+            if choice == QuestionChoice.STOP.value or run.stop_reason:
+                await self._stop(run, "Stopped at the daily limit")
+                raise asyncio.CancelledError("Stopped at the daily limit")
+            self._resume_working(run)
+
+    def _resume_working(self, run: _Run) -> None:
+        self._set_state(run, RunState.NEEDS_YOU if run.approvals_waiting else RunState.WORKING,
+                        APPROVAL_REASON if run.approvals_waiting else "")
+
+    def _spend_allowed(self) -> bool:
+        gate = self._spend_gate
+        if gate is None:
+            return True
+        try:
+            return bool(getattr(gate.check(), "allowed", True))
+        except Exception as exc:  # a broken ledger must not stop every run
+            logger.warning("spend gate check failed: %s", type(exc).__name__)
+            return True
+
+    def _deliver_to_computer(self, text: str) -> bool:
+        try:
+            return bool(self._computer_steer is not None and self._computer_steer(text))
+        except Exception as exc:  # the session may have just ended: the note waits instead
+            logger.debug("computer steer not delivered: %s", type(exc).__name__)
+            return False
 
     def _resolve(self, run: _Run, choice: str) -> None:
         question, run.question = run.question, None
