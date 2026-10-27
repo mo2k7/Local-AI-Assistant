@@ -706,9 +706,13 @@ and audits `shell.bridge` (the words' digest, never the words) before answering.
   refused; no call runs for a VM command that has ended. The machine boots on the
   first call and stops after 5 idle minutes. Until macOS is installed and its one-time setup
   is done (Settings › Agent Environment › Hidden Mac), the call exits 127 saying so. Setup
-  shares only a kit (the agent, its LaunchDaemon, the secret, `install.sh`) with the guest;
-  the app marks it ready only once the agent proves it holds the secret, then removes the
-  kit.
+  shares a kit (the agent, its LaunchDaemon, the secret, `install.sh`) and the host's Xcode
+  with the guest; the app marks it ready only once the agent proves it holds the secret,
+  then removes the kit. Every call sees the host's Xcode (what `xcode-select -p` names: the
+  whole `.app`, or the Command Line Tools folder) read-only as
+  `/Volumes/My Shared Files/xcode`, with `DEVELOPER_DIR` set to its developer folder, so the
+  hidden Mac needs no Xcode of its own; setup accepts its licence and runs its first launch
+  once.
 - The helper (`runtime/AIAgentHelper`, a LaunchDaemon registered with `SMAppService.daemon`)
   serves only the app signed by the same team and the app talks only to it (code-signing
   requirements both ways). A command runs only while this app process holds Full Access: a

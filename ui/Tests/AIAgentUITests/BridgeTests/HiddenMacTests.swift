@@ -11,7 +11,7 @@ private final class FakeMachine: HiddenMacMachine, @unchecked Sendable {
     var stops = 0
     var shares: [[MacMachine.Share]] = []
     var secrets: [Data] = []
-    var runs: [(command: String, lane: Int, cwd: String, timeout: Double, runId: String)] = []
+    var runs: [(command: String, lane: Int, cwd: String, timeout: Double, runId: String, env: [String: String])] = []
     var failStart: Error?
     var runResult: (stdout: String, stderr: String, code: Int32) = ("", "", 0)
     var runDelay: UInt64 = 0
@@ -40,7 +40,7 @@ private final class FakeMachine: HiddenMacMachine, @unchecked Sendable {
     func run(_ command: String, lane: Int, cwd: String, env: [String: String], timeout: Double, runId: String,
              onOutput: (@Sendable (LaneStream, Data) -> Void)?) async throws -> CommandResult {
         lock.withLock {
-            runs.append((command, lane, cwd, timeout, runId))
+            runs.append((command, lane, cwd, timeout, runId, env))
             events.append("start:" + runId)
         }
         defer { lock.withLock { events.append("end:" + runId) } }
@@ -87,8 +87,9 @@ final class HiddenMacTests {
         return secret
     }
 
-    private func hiddenMac(idle: Double = 60) -> HiddenMac {
-        HiddenMac(folder: folder, idleSeconds: idle) { [machine] _, shares in
+    private func hiddenMac(idle: Double = 60,
+                           developer: (share: MacMachine.Share, developerDir: String)? = nil) -> HiddenMac {
+        HiddenMac(folder: folder, idleSeconds: idle, developer: developer) { [machine] _, shares in
             self.made.append(shares)
             return machine
         }
@@ -341,6 +342,28 @@ final class HiddenMacTests {
         #expect(reply.code == 0)
         #expect(machine.stops == 1 && machine.starts == 2)  // a fresh boot has nothing left behind
         #expect(made == [MacMachine.readOnlyShares(forRoots: ["/r/a"]), MacMachine.readOnlyShares(forRoots: ["/r/b"])])
+    }
+
+    @Test func everyCallSeesTheHostsXcodeAndUsesIt() async throws {
+        _ = try installed()
+        let developer = try #require(MacMachine.developerShare(developerDir: "/Applications/Xcode.app/Contents/Developer"))
+        let mac = hiddenMac(developer: developer)
+        _ = await mac.run(runId: "A", argv: ["xcodebuild", "-version"], cwd: nil, stdin: Data(), roots: ["/r/site"])
+        #expect(made == [[developer.share] + MacMachine.readOnlyShares(forRoots: ["/r/site"])])
+        #expect(machine.runs.first?.env == ["DEVELOPER_DIR": "/Volumes/My Shared Files/xcode/Contents/Developer"])
+    }
+
+    @Test func withoutXcodeOnTheHostOnlyTheFoldersAreShared() async throws {
+        _ = try installed()
+        _ = await hiddenMac().run(runId: "A", argv: ["sw_vers"], cwd: nil, stdin: Data(), roots: ["/r/site"])
+        #expect(made == [MacMachine.readOnlyShares(forRoots: ["/r/site"])])
+        #expect(machine.runs.first?.env == [:])
+    }
+
+    @Test func theHostsDeveloperToolsAreFoundOnlyWhenTheyExist() {
+        #expect(HiddenMac.developerTools(selected: "/nonexistent/Xcode.app/Contents/Developer") == nil)
+        #expect(HiddenMac.developerTools(selected: "/etc") == nil)
+        #expect(HiddenMac.developerTools(selected: nil) == nil)
     }
 
     @Test func theStateFollowsTheFolder() throws {

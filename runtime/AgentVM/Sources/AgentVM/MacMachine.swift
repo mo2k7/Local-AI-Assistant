@@ -231,6 +231,27 @@ public final class MacMachine: @unchecked Sendable {
     /// The owner's granted folders as read-only shares.
     public static func readOnlyShares(forRoots roots: [String]) -> [Share] { shares(forRoots: roots) }
 
+    /// The share name of the host's developer tools in the guest.
+    public static let developerShareName = "xcode"
+
+    /// The host's Xcode (or Command Line Tools), shared read-only so the hidden Mac needs no
+    /// copy of its own, and where its developer folder appears in the guest (DEVELOPER_DIR).
+    /// Only a toolchain: an app's Contents/Developer (the whole app is shared) or the
+    /// Command Line Tools folder; nothing else, and never a path with `..`.
+    public static func developerShare(developerDir: String) -> (share: Share, developerDir: String)? {
+        guard developerDir.hasPrefix("/"), !developerDir.split(separator: "/").contains("..") else { return nil }
+        let path = URL(fileURLWithPath: developerDir).standardizedFileURL.path
+        let root = "\(guestSharesRoot)/\(developerShareName)"
+        if path == "/Library/Developer/CommandLineTools" {
+            return (Share(name: developerShareName, hostURL: URL(fileURLWithPath: path), readOnly: true), root)
+        }
+        guard path.hasSuffix(".app/Contents/Developer") else { return nil }
+        let app = String(path.dropLast("/Contents/Developer".count))
+        guard app.count > ".app".count + 1 else { return nil }
+        return (Share(name: developerShareName, hostURL: URL(fileURLWithPath: app), readOnly: true),
+                root + "/Contents/Developer")
+    }
+
     /// Where a host path appears in the guest: inside a share, under /Volumes/My Shared
     /// Files/<name>; nil when no share holds it.
     public static func guestPath(forHostPath path: String, shares: [Share]) -> String? {
