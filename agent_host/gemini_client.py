@@ -12,6 +12,7 @@ import logging
 import math
 import os
 import re
+import threading
 import time
 from typing import Any, Dict, List, Optional, Union
 
@@ -225,44 +226,14 @@ class GeminiClient:
             ``output_token_limit``.
         """
         now = time.time()
-        if (
-            not force_refresh
-            and self._cached_models
-            and now < self._cached_models_expires_at
-        ):
+        if not force_refresh and self._cached_models:
+            if now >= self._cached_models_expires_at:
+                # Stale: answer from the cache and refresh off the request path, so a prompt
+                # never waits on ``GET /models`` (time to first token, Session 6).
+                self._refresh_models_in_background()
             models = self._cached_models
         else:
-            try:
-                try:
-                    pager = self._client.models.list(
-                        config=types.ListModelsConfig(page_size=200),
-                    )
-                except TypeError:
-                    pager = self._client.models.list()
-            except Exception as exc:
-                raise GeminiClientError(f"Failed to list models: {exc}") from exc
-
-            models = []
-            for model in pager:
-                raw_name = str(getattr(model, "name", "") or "").strip()
-                if not raw_name:
-                    continue
-                normalized_name = self._normalize_model_name(raw_name)
-                supported_actions = getattr(model, "supported_actions", None) or []
-                if not isinstance(supported_actions, (list, tuple)):
-                    supported_actions = []
-                record = {
-                    "name": normalized_name,
-                    "display_name": str(getattr(model, "display_name", "") or ""),
-                    "description": str(getattr(model, "description", "") or ""),
-                    "supported_actions": [str(a) for a in supported_actions],
-                    "input_token_limit": int(getattr(model, "input_token_limit", 0) or 0),
-                    "output_token_limit": int(getattr(model, "output_token_limit", 0) or 0),
-                }
-                record.update(self._derive_model_metadata(record))
-                models.append(record)
-            self._cached_models = self._sort_model_catalog(models)
-            self._cached_models_expires_at = now + self._MODEL_CACHE_TTL_SECONDS
+            models = self._fetch_model_catalog(now)
 
         if filter_action:
             lowered_filter = filter_action.strip().lower()
@@ -271,6 +242,57 @@ class GeminiClient:
                 if any(lowered_filter in str(a).lower() for a in m["supported_actions"])
             ]
         return list(models)
+
+    def _refresh_models_in_background(self) -> None:
+        """One refresh at a time; a failed refresh keeps the last good catalog."""
+        lock = self.__dict__.setdefault("_models_refresh_lock", threading.Lock())
+        if not lock.acquire(blocking=False):
+            return
+
+        def refresh() -> None:
+            try:
+                self._fetch_model_catalog(time.time())
+            except Exception as exc:  # the cached list stays until the next refresh
+                logger.warning("Background model catalog refresh failed: %s", type(exc).__name__)
+            finally:
+                lock.release()
+
+        threading.Thread(target=refresh, name="gemini-model-catalog", daemon=True).start()
+
+    def _fetch_model_catalog(self, now: float) -> list[dict[str, Any]]:
+        """``GET /models``: replaces the cached catalog and returns it."""
+        try:
+            try:
+                pager = self._client.models.list(
+                    config=types.ListModelsConfig(page_size=200),
+                )
+            except TypeError:
+                pager = self._client.models.list()
+        except Exception as exc:
+            raise GeminiClientError(f"Failed to list models: {exc}") from exc
+
+        models = []
+        for model in pager:
+            raw_name = str(getattr(model, "name", "") or "").strip()
+            if not raw_name:
+                continue
+            normalized_name = self._normalize_model_name(raw_name)
+            supported_actions = getattr(model, "supported_actions", None) or []
+            if not isinstance(supported_actions, (list, tuple)):
+                supported_actions = []
+            record = {
+                "name": normalized_name,
+                "display_name": str(getattr(model, "display_name", "") or ""),
+                "description": str(getattr(model, "description", "") or ""),
+                "supported_actions": [str(a) for a in supported_actions],
+                "input_token_limit": int(getattr(model, "input_token_limit", 0) or 0),
+                "output_token_limit": int(getattr(model, "output_token_limit", 0) or 0),
+            }
+            record.update(self._derive_model_metadata(record))
+            models.append(record)
+        self._cached_models = self._sort_model_catalog(models)
+        self._cached_models_expires_at = now + self._MODEL_CACHE_TTL_SECONDS
+        return self._cached_models
 
     @classmethod
     def _extract_model_version(cls, model_name: str) -> tuple[int, int, int]:
