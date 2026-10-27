@@ -32,8 +32,23 @@ private func folder(_ name: String) -> String {
 }
 
 @MainActor
-private func executor(_ recorder: Recorder, copies: String) -> HostActionExecutor {
-    HostActionExecutor(effects: recorder.effects, viewCopies: URL(fileURLWithPath: copies))
+private func executor(_ recorder: Recorder, copies: String,
+                      host: (any HostCommandRunning)? = nil) -> HostActionExecutor {
+    HostActionExecutor(effects: recorder.effects, viewCopies: URL(fileURLWithPath: copies), hostCommands: host)
+}
+
+/// Stands in for the Full Access helper.
+@MainActor
+private final class FakeHost: HostCommandRunning {
+    var calls: [(argv: [String], asRoot: Bool, cwd: String?)] = []
+    var stopped: [String] = []
+
+    func run(runId: String, argv: [String], asRoot: Bool, cwd: String?, stdin: Data) async -> BridgeReply {
+        calls.append((argv, asRoot, cwd))
+        return BridgeReply(stdout: Data("ran \(argv.joined(separator: " "))\n".utf8), code: 0)
+    }
+
+    func stop(vmRunId: String) async { stopped.append(vmRunId) }
 }
 
 @MainActor
@@ -161,6 +176,29 @@ func routesWithoutAnExecutorYetSaySo() async {
                                       roots: [], services: nil)
         #expect(reply.code == 127, "\(route) \(argv)")
     }
+}
+
+@Test @MainActor
+func hostCommandsGoToTheHelperAsOwnerOrRoot() async {
+    let host = FakeHost()
+    let run = executor(Recorder(), copies: folder("copies"), host: host)
+    let brew = await run.execute(route: "host", argv: ["brew", "list"], open: nil, stdin: Data(), runId: "r1",
+                                 roots: [], services: nil, cwd: "/Users/o/proj")
+    #expect(brew.code == 0 && String(decoding: brew.stdout, as: UTF8.self) == "ran brew list\n")
+    let root = await run.execute(route: "host_root", argv: ["sudo", "softwareupdate", "-l"], open: nil, stdin: Data(),
+                                 runId: "r1", roots: [], services: nil)
+    #expect(root.code == 0)
+    #expect(host.calls.map(\.argv) == [["brew", "list"], ["softwareupdate", "-l"]])  // sudo itself never runs
+    #expect(host.calls.map(\.asRoot) == [false, true] && host.calls[0].cwd == "/Users/o/proj")
+    // `sudo -u x …` or a bare `sudo`: not a plain administrator command.
+    for argv in [["sudo"], ["sudo", "-u", "root", "id"]] {
+        let reply = await run.execute(route: "host_root", argv: argv, open: nil, stdin: Data(), runId: "r1",
+                                      roots: [], services: nil)
+        #expect(reply.code == 2)
+    }
+    let gone = await run.execute(route: "host", argv: ["brew", "list"], open: nil, stdin: Data(), runId: "r1",
+                                 roots: nil, services: nil)
+    #expect(gone.code == 126 && host.calls.count == 2)  // the run ended: nothing reaches the helper
 }
 
 @Test

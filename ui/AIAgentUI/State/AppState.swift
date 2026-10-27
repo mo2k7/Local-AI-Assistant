@@ -3291,6 +3291,9 @@ final class AppState: ObservableObject {
         }
         // Before the lifecycle `seq` guard: shell events have their own state and ordering.
         if Self.routeShellEvent(event) { return }
+        #if os(macOS)
+        FullAccessHelper.observe(event)  // agent environment G: leaving Full voids the helper's token
+        #endif
         if let seq = event.seq {
             guard seq > lastLifecycleSeq else { return }
             lastLifecycleSeq = seq

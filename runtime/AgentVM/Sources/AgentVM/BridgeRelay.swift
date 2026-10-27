@@ -9,12 +9,16 @@ public struct BridgeRequest: Sendable {
     /// The ticket object as JSON (the backend redeems it).
     public let ticket: Data
     public let stdin: Data
+    /// Where the `mac` command ran in the VM (granted folders keep their Mac paths); a host
+    /// command starts there when it exists on the Mac.
+    public let cwd: String?
 
-    public init(runId: String, argv: [String], ticket: Data, stdin: Data) {
+    public init(runId: String, argv: [String], ticket: Data, stdin: Data, cwd: String? = nil) {
         self.runId = runId
         self.argv = argv
         self.ticket = ticket
         self.stdin = stdin
+        self.cwd = cwd
     }
 }
 
@@ -99,7 +103,9 @@ public final class BridgeRelay: NSObject, VZVirtioSocketListenerDelegate, @unche
                                                   digest: AgentdProtocol.argvDigest(argv), ticketId: ticketId)
         guard AgentdProtocol.constantTimeEquals(stamp, expected) else { return nil }
         let stdin = (frame["stdin"] as? String).flatMap { Data(base64Encoded: $0) } ?? Data()
-        return BridgeRequest(runId: runId, argv: argv, ticket: ticketData, stdin: stdin)
+        let cwd = (frame["cwd"] as? String).flatMap { $0.hasPrefix("/") && $0.utf8.count <= 4096
+                                                      && !$0.contains("\0") ? $0 : nil }
+        return BridgeRequest(runId: runId, argv: argv, ticket: ticketData, stdin: stdin, cwd: cwd)
     }
 
     static func readFrame(_ fd: Int32) -> [String: Any]? {

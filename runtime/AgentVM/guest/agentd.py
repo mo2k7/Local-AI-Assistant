@@ -1191,8 +1191,11 @@ async def bridge_call(run_id: str, secret: bytes, reader: asyncio.StreamReader,
             await writer.drain()
             return
         digest = proto.argv_digest(argv)
+        cwd = request.get("cwd")
         stamped = {"type": "mac", "run_id": run_id, "argv": argv, "ticket": ticket,
                    "stdin": stdin,
+                   **({"cwd": cwd} if isinstance(cwd, str) and cwd.startswith("/")
+                      and len(cwd) <= 4096 else {}),
                    "mac": proto.bridge_stamp(secret, run_id, digest, str(ticket.get("ticket_id", "")))}
         host_reader, host_writer = await open_host()
         host_writer.write(proto.encode(stamped))

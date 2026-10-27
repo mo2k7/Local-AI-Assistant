@@ -120,6 +120,7 @@ actor AgentVMRunner {
         lanesByRun[runId] = nil
         stoppedRuns.remove(runId)
         await machine.releaseLane(lane)
+        await MacBridgeService.shared.runEnded(runId)  // its Mac commands end with it
         return output
     }
 
@@ -174,6 +175,7 @@ actor AgentVMRunner {
         lanesByRun[runId] = nil
         stoppedRuns.remove(runId)
         await machine.releaseLane(lane)
+        await MacBridgeService.shared.runEnded(runId)  // its Mac commands end with it
         let (changes, overflow) = collector.finish()
         output.changes = changes
         output.changesOverflow = overflow

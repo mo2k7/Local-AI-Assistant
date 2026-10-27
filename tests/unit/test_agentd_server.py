@@ -744,7 +744,7 @@ def test_the_guest_mac_clis_request_is_one_agentd_accepts() -> None:
                                             lambda: asyncio.open_connection("127.0.0.1", port)),
             path=path)
         reader, writer = await asyncio.open_unix_connection(path)
-        writer.write(cli.request_frame(argv, ticket, ""))
+        writer.write(cli.request_frame(argv, ticket, "", "/Users/o/proj"))
         await writer.drain()
         frames = proto.FrameReader()
         replies: list[dict[str, Any]] = []
@@ -752,6 +752,7 @@ def test_the_guest_mac_clis_request_is_one_agentd_accepts() -> None:
             replies.extend(frames.feed(await asyncio.wait_for(reader.read(65536), 3)))
         assert replies == [{"type": "exit", "code": 0}]
         assert seen["argv"] == argv and seen["run_id"] == "run-c"
+        assert seen["cwd"] == "/Users/o/proj"  # host commands start where the call ran
         writer.close()
         bridge.close()
         server.close()

@@ -31,9 +31,12 @@ def frame(message):
     return struct.pack(">I", len(body)) + body
 
 
-def request_frame(argv, ticket, stdin):
+def request_frame(argv, ticket, stdin, cwd=None):
     """The call as agentd reads it (every frame names its type)."""
-    return frame({"type": "mac", "argv": argv, "ticket": ticket, "stdin": stdin})
+    message = {"type": "mac", "argv": argv, "ticket": ticket, "stdin": stdin}
+    if cwd:
+        message["cwd"] = cwd
+    return frame(message)
 
 
 def read_frames(sock):
@@ -74,7 +77,11 @@ def main(argv):
     except OSError:
         print("mac: the bridge to the Mac is unavailable in this run", file=sys.stderr)
         return 127
-    sock.sendall(request_frame(argv, ticket, stdin))
+    try:
+        cwd = os.getcwd()
+    except OSError:
+        cwd = None
+    sock.sendall(request_frame(argv, ticket, stdin, cwd))
     code = 127
     for message in read_frames(sock):
         if message.get("type") == "out":

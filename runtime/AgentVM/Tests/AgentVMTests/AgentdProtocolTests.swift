@@ -119,6 +119,11 @@ func bridgeRequestsNeedAgentdsStamp() throws {
     let good = AgentdProtocol.bridgeStamp(secret: secret, runId: "run-1",
                                           digest: AgentdProtocol.argvDigest(["notify", "hi"]), ticketId: "t1")
     #expect(BridgeRelay.verify(frame(stamp: good), secret: secret)?.runId == "run-1")
+    var withCwd = frame(stamp: good)
+    withCwd["cwd"] = "/Users/o/proj"
+    #expect(BridgeRelay.verify(withCwd, secret: secret)?.cwd == "/Users/o/proj")
+    withCwd["cwd"] = "relative"
+    #expect(BridgeRelay.verify(withCwd, secret: secret)?.cwd == nil)  // only an absolute path
     #expect(BridgeRelay.verify(frame(stamp: good, runId: "run-2"), secret: secret) == nil)  // another run
     #expect(BridgeRelay.verify(frame(stamp: good, argv: ["notify", "other"]), secret: secret) == nil)
     #expect(BridgeRelay.verify(frame(stamp: String(repeating: "0", count: 64)), secret: secret) == nil)

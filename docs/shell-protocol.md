@@ -668,8 +668,20 @@ and audits `shell.bridge` (the words' digest, never the words) before answering.
   namespace (only loopback), so no other run reaches that port (or the run's proxy port);
   agentd signs each tunnel (`agentd-service|run_id|port`, vsock 9200) and the app connects
   only (run, port) pairs it granted to a run that is still running.
-  Host commands (the Full Access helper), administrator commands and the hidden Mac exit 127
-  saying what isn't installed yet; `screen` points to computer use.
+  Other Mac commands (`host`) and `mac sudo …` (`host_root`, the words after `sudo` run as
+  root; `sudo` itself never runs) go to the Full Access helper (Phase G), starting in the
+  folder the call ran from when it exists on the Mac. Without the helper turned on and
+  approved they exit 127 saying how to turn it on; the hidden Mac exits 127 (not set up yet);
+  `screen` points to computer use.
+- The helper (`runtime/AIAgentHelper`, a LaunchDaemon registered with `SMAppService.daemon`)
+  serves only the app signed by the same team and the app talks only to it (code-signing
+  requirements both ways). A command runs only while this app process holds Full Access: a
+  token over `{epoch, app pid, time, nonce}` signed by a Secure Enclave key that needs the
+  owner's Touch ID or login password, pinned by the helper on first use. Leaving Full
+  (`access.changed`), the app quitting or a helper restart voids it; the next command asks
+  again. Owner commands drop to the owner's account (groups, gid, uid; root can't be
+  regained) and run with a fixed environment; every command runs in its own process group,
+  ended on Stop, at the VM command's end, or at the timeout.
 - The app waits up to 150 s for the answer (a card auto-denies at 2:00). If the backend
   can't be reached or answers malformed, the call exits 127 and nothing acts.
 

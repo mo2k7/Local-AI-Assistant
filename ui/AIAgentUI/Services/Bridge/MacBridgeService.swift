@@ -61,7 +61,13 @@ final class MacBridgeService {
             plan = HostActionExecutor.OpenPlan(kind: kind, target: target)
         }
         return await executor.execute(route: route, argv: request.argv, open: plan, stdin: request.stdin,
-                                      runId: request.runId, roots: roots(request.runId), services: services)
+                                      runId: request.runId, roots: roots(request.runId), services: services,
+                                      cwd: request.cwd)
+    }
+
+    /// The VM command ended: host commands its `mac` calls started end with it.
+    func runEnded(_ runId: String) async {
+        await FullAccessHelper.shared.stop(vmRunId: runId)
     }
 }
 #endif

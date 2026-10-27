@@ -18,8 +18,9 @@ import UserNotifications
 /// - clipboard (write from stdin, or read), notify, and `port N` (the run's guest port N
 ///   reaches the Mac's 127.0.0.1:N until the run ends).
 ///
-/// The hidden Mac (Phase H) and host commands (the Full Access helper, Phase G) aren't
-/// here yet: those calls exit 127 saying so.
+/// Host commands and administrator commands (Full Access) go to the privileged helper
+/// (`HostCommandRunning`, Phase G). The hidden Mac (Phase H) isn't set up yet: those calls
+/// exit 127 saying so.
 @MainActor
 final class HostActionExecutor {
     /// The side effects, injectable so tests never touch the real Mac.
@@ -73,10 +74,21 @@ final class HostActionExecutor {
 
     private let effects: Effects
     private let viewCopies: URL
+    private let hostCommands: (any HostCommandRunning)?
 
-    init(effects: Effects = .live, viewCopies: URL = HostActionExecutor.defaultViewCopies) {
+    init(effects: Effects = .live, viewCopies: URL = HostActionExecutor.defaultViewCopies,
+         hostCommands: (any HostCommandRunning)? = FullAccessHelper.shared) {
         self.effects = effects
         self.viewCopies = viewCopies
+        self.hostCommands = hostCommands
+    }
+
+    /// A host command (Full Access), as the owner or as root, through the helper.
+    private func hostCommand(_ argv: [String], asRoot: Bool, runId: String, cwd: String?, stdin: Data) async -> BridgeReply {
+        guard let hostCommands else {
+            return .refused("mac: running Mac commands needs the Full Access helper, which isn't installed", code: 127)
+        }
+        return await hostCommands.run(runId: runId, argv: argv, asRoot: asRoot, cwd: cwd, stdin: stdin)
     }
 
     nonisolated static var defaultViewCopies: URL {
@@ -86,13 +98,17 @@ final class HostActionExecutor {
 
     /// Runs one allowed call. `roots` are the run's granted folders (nil: the run is gone).
     func execute(route: String, argv: [String], open plan: OpenPlan?, stdin: Data, runId: String,
-                 roots: [String]?, services: ServiceRelay?) async -> BridgeReply {
+                 roots: [String]?, services: ServiceRelay?, cwd: String? = nil) async -> BridgeReply {
         switch route {
         case "hidden_mac":
             return .refused("mac: the hidden Mac this mode runs commands in isn't set up yet", code: 127)
         case "host_root":
-            return .refused("mac: running as administrator needs the Full Access helper, which isn't installed",
-                            code: 127)
+            // `mac sudo …`: the words after sudo run as root (the helper never runs sudo itself).
+            guard argv.first == "sudo", argv.count >= 2, !argv[1].hasPrefix("-") else {
+                return .refused("usage: mac sudo <command> [args...]", code: 2)
+            }
+            guard roots != nil else { return .refused("mac: the command this call belongs to has ended") }
+            return await hostCommand(Array(argv.dropFirst()), asRoot: true, runId: runId, cwd: cwd, stdin: stdin)
         case "host":
             break
         default:
@@ -129,8 +145,10 @@ final class HostActionExecutor {
         case "screen":
             return .refused("mac: screen control runs through computer use; ask for it in the chat", code: 127)
         default:
-            return .refused("mac: running Mac commands needs the Full Access helper, which isn't installed",
-                            code: 127)
+            // Any other Mac command (or `open` beyond what's safe below Full): the backend
+            // routed it to the host, which only Full Access does.
+            guard roots != nil else { return .refused("mac: the command this call belongs to has ended") }
+            return await hostCommand(argv, asRoot: false, runId: runId, cwd: cwd, stdin: stdin)
         }
     }
 
