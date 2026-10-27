@@ -47,8 +47,11 @@ class FakeRuns:
         self.stopped: list[RunId] = []
         self.log: list[tuple[str, str]] = []
         self.fail_start_after: int | None = None
+        self.clients: list[object | None] = []
         self._queue: asyncio.Queue[RunEvent] = asyncio.Queue()
         self._seq: dict[RunId, int] = {}
+        self._log: dict[RunId, list[RunEvent]] = {}
+        self._changed: dict[RunId, asyncio.Event] = {}
 
     # -- RunManagerPort -------------------------------------------------------------------
 
@@ -56,6 +59,7 @@ class FakeRuns:
         if self.fail_start_after is not None and len(self.started) >= self.fail_start_after:
             raise RuntimeError("too_many_runs")
         self.started.append(spec)
+        self.clients.append(client)
         snap = snapshot(spec)
         self.add(snap)
         self.log.append(("start", snap.id))
@@ -78,8 +82,20 @@ class FakeRuns:
         except KeyError:
             raise RunNotFoundError(run_id) from None
 
-    def subscribe(self, run_id: RunId, *, from_seq: int = 0) -> AsyncIterator[RunEvent]:
-        raise NotImplementedError
+    async def subscribe(self, run_id: RunId, *,  # type: ignore[override]
+                        from_seq: int = 0) -> AsyncIterator[RunEvent]:
+        """Replay this run's emitted events after ``from_seq``, then follow; ends after
+        ``finished`` (the RunManagerPort contract)."""
+        self.get(run_id)
+        seen = from_seq
+        while True:
+            for event in [e for e in self._log.get(run_id, []) if e.seq > seen]:
+                seen = event.seq
+                yield event
+                if event.kind is RunEventKind.FINISHED:
+                    return
+            changed = self._changed.setdefault(run_id, asyncio.Event())
+            await changed.wait()
 
     async def watch_all(self) -> AsyncIterator[RunEvent]:  # type: ignore[override]
         while True:
@@ -130,5 +146,16 @@ class FakeRuns:
 
     def emit(self, run_id: RunId, kind: RunEventKind, **payload: Any) -> RunEvent:
         event = self.event(run_id, kind, **payload)
+        self._log.setdefault(run_id, []).append(event)
         self._queue.put_nowait(event)
+        if (changed := self._changed.pop(run_id, None)) is not None:
+            changed.set()
         return event
+
+    def finish_with(self, run_id: RunId, text: str, *,
+                    state: RunState = RunState.DONE) -> None:
+        """The run writes ``text`` and ends in ``state`` (events + snapshot)."""
+        self.emit(run_id, RunEventKind.TEXT, delta=text)
+        self.set_state(run_id, state, ended_ms=5_000)
+        outcome = {RunState.DONE: "done", RunState.FAILED: "failed"}.get(state, "stopped")
+        self.emit(run_id, RunEventKind.FINISHED, outcome=outcome, task_id="task-1")
