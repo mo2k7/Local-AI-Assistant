@@ -171,10 +171,14 @@ async def _prompt(server, client, session_id: str, request_id: str, **params: ob
 async def test_prompt_carries_skill_block_for_chat_mode(harness) -> None:
     run_task, server, client, session_id = await _start(harness)
     try:
+        # Deadlines, not paces: the second prompt to this chat first waits for the first one
+        # to finish saving its turn (Session 6's handoff), all of it slow on a busy Mac.
         await _prompt(server, client, session_id, "req-code", skill_mode="code")
-        await _wait_until(lambda: _status_complete(client, "req-code"), what="code prompt")
+        await _wait_until(lambda: _status_complete(client, "req-code"), timeout=30,
+                          what="code prompt")
         await _prompt(server, client, session_id, "req-asst")
-        await _wait_until(lambda: _status_complete(client, "req-asst"), what="assistant prompt")
+        await _wait_until(lambda: _status_complete(client, "req-asst"), timeout=30,
+                          what="assistant prompt")
         code, assistant = _RecordingClient.instructions[-2:]
         assert "## SKILLS" in code and "`deploy` (global): Use for deploy work." in code
         assert "(Code mode)" in code
