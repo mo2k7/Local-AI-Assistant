@@ -33,13 +33,14 @@ from agent_host.contracts.types.runs import (
     SteerHow,
     is_run_id,
 )
+from agent_host.core.runs.chat_steering import ChatSteering, SteerNotOwnerError
 from agent_host.core.runs.run_manager import RunManager
 
 logger = logging.getLogger(__name__)
 
 RUN_METHODS: Final = ("run.start", "run.stop", "run.list", "run.subscribe", "run.unsubscribe",
-                      "run.steer", "run.pin", "run.unpin", "run.rewind", "run.budget",
-                      "run.answer")
+                      "run.steer", "run.pin", "run.unpin", "run.rewind", "run.resume",
+                      "run.budget", "run.answer")
 SessionExists = Callable[[str], Awaitable[bool]]
 
 
@@ -63,13 +64,37 @@ def notification(event: RunEvent, snapshot: Callable[[], dict[str, Any]]) -> Sys
 
 
 class RunUseCases:
-    def __init__(self, *, runs: RunManager, session_exists: SessionExists | None = None) -> None:
+    def __init__(self, *, runs: RunManager, session_exists: SessionExists | None = None,
+                 chat_steering: ChatSteering | None = None) -> None:
         self._runs, self._session_exists = runs, session_exists
+        self._chat_steering = chat_steering
         self._subscriptions: dict[tuple[int, str], asyncio.Task[None]] = {}
 
     def register(self, server: Any) -> None:
         for method in RUN_METHODS:
             server.register_handler(method, getattr(self, "handle_" + method.split(".", 1)[1]))
+        if self._chat_steering is not None:
+            server.register_handler("prompt.steer", self.handle_prompt_steer)
+
+    async def handle_prompt_steer(self, request: IncomingRequest, client: Any) -> None:
+        """`prompt.steer{request_id, text, how}`: correct the owner's own running chat prompt."""
+        async def steer() -> dict[str, Any]:
+            assert self._chat_steering is not None
+            request_id = request.params.get("request_id")
+            if not isinstance(request_id, str) or not 0 < len(request_id) <= 200:
+                raise _Refused("invalid_params", "request_id must be a prompt request id")
+            text = self._text(request, "text", MAX_STEER_CHARS)
+            try:
+                how = SteerHow(str(request.params.get("how", SteerHow.NEXT_STEP.value)))
+            except ValueError:
+                raise _Refused("invalid_params", "how must be next_step, queue or interrupt") from None
+            try:
+                return {"steer_id": await self._chat_steering.steer(request_id, client, text, how)}
+            except SteerNotOwnerError:
+                raise _Refused("not_owner", "That request belongs to another window") from None
+            except LookupError:
+                raise _Refused("not_in_flight", "That request has already finished") from None
+        await self._reply(request, client, steer)
 
     # -- handlers --------------------------------------------------------------------
 
@@ -156,6 +181,11 @@ class RunUseCases:
             snapshot, undone = await self._runs.rewind_with_count(run_id, checkpoint)
             return {"run": snapshot.to_wire(), "undone": undone}
         await self._reply(request, client, rewind)
+
+    async def handle_resume(self, request: IncomingRequest, client: Any) -> None:
+        async def resume() -> dict[str, Any]:
+            return {"run": (await self._runs.resume(self._id(request))).to_wire()}
+        await self._reply(request, client, resume)
 
     async def handle_budget(self, request: IncomingRequest, client: Any) -> None:
         async def budget() -> dict[str, Any]:

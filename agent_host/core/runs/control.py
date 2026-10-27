@@ -31,6 +31,7 @@ PINNED_RULES_HEADER: Final = (
     "Standing rules from the owner (added during this task; follow them until the task ends):"
 )
 INTERRUPTED_TEXT: Final = "Interrupted by the owner before it finished."
+RESUME_TEXT: Final = "Go on from where you stopped."
 MAX_CHECKPOINTS: Final = 50
 
 Emit = Callable[[RunEventKind, dict[str, Any]], None]
@@ -113,6 +114,7 @@ class RunControl:
         self._history: list[Any] | None = None
         self._initial: list[Any] | None = None
         self._rewind_len: int | None = None
+        self._resuming = False
         self._scope: _StepScope | None = None
         self._step = 0
 
@@ -180,6 +182,13 @@ class RunControl:
         else:
             self._rewind_len = history_len
 
+    def request_resume(self) -> None:
+        """An ended run goes on with its whole conversation (nothing undone): its next
+        prompt starts from it and is told to go on."""
+        if self._history is not None:
+            self._initial = list(self._history)
+        self._resuming = True
+
     def interrupt_step(self) -> bool:
         """Cancel the step that is running (a rewind replaces it)."""
         return self._scope.interrupt() if self._scope is not None else False
@@ -228,7 +237,11 @@ class RunControl:
         self._pending = [s for s in self._pending if s.how is SteerHow.QUEUE]
         for steer in ready:
             self._status(steer, SteerStatus.APPLIED, step)
-        return [STEER_PREFIX + steer.text for steer in ready]
+        notes = [STEER_PREFIX + steer.text for steer in ready]
+        if self._resuming:  # the owner pressed Resume: the model is told, once
+            self._resuming = False
+            notes.insert(0, STEER_PREFIX + RESUME_TEXT)
+        return notes
 
     def pinned_block(self) -> str:
         if not self._rules:

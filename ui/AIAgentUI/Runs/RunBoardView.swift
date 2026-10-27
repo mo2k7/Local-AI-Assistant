@@ -99,7 +99,7 @@ private struct RunBoardColumnView: View {
                     ForEach(runs) { run in
                         if let entry = store.entry(run.id) {
                             RunCardView(entry: entry, number: live.firstIndex(of: run.id).map { $0 + 1 },
-                                        client: client, approvals: approvals, target: target)
+                                        store: store, client: client, approvals: approvals, target: target)
                         }
                     }
                 }
@@ -114,10 +114,13 @@ private struct RunBoardColumnView: View {
 private struct RunCardView: View {
     let entry: RunEntry
     let number: Int?
+    let store: RunStore
     let client: RunsClient?
     let approvals: ApprovalResponding?
     let target: SteerTargetModel
     @State private var rewindTo: CheckpointRef?
+    @State private var confirmingStop = false
+    @State private var problem: String?
     @ReducedMotion private var reduceMotion
 
     var body: some View {
@@ -165,7 +168,9 @@ private struct RunCardView: View {
         .accessibilityAddTraits(isTarget ? .isSelected : [])
         .confirmationDialog("Rewind this agent?", isPresented: Binding(
             get: { rewindTo != nil }, set: { if !$0 { rewindTo = nil } }), presenting: rewindTo) { ref in
-            Button("Rewind to \u{201C}\(ref.label)\u{201D}") { act { _ = try await $0.rewindRun(run.id, checkpoint: ref.checkpoint) } }
+            Button("Rewind to \u{201C}\(ref.label)\u{201D}") {
+                perform("Couldn't rewind") { try await store.rewind(run.id, checkpoint: ref.checkpoint) }
+            }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
             Text("Its file changes after that point are undone (to the Trash). Commands and approved plans can't be undone this way.")
@@ -243,18 +248,51 @@ private struct RunCardView: View {
     }
 
     private func actions(_ run: RunSnapshot, isTarget: Bool) -> some View {
-        HStack(spacing: Theme.Spacing.s) {
-            if !run.state.isTerminal {
-                Button(isTarget ? "Steering" : "Steer") { target.select(run.id) }
-                    .buttonStyle(SmallNeutralButtonStyle())
-                Button("Stop") { act { _ = try await $0.stopRun(run.id) } }
-                    .buttonStyle(SmallNeutralButtonStyle())
-            }
-            if !run.checkpoints.isEmpty {
-                Menu("Rewind") {
-                    ForEach(run.checkpoints.reversed()) { ref in Button(ref.label) { rewindTo = ref } }
+        VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+            HStack(spacing: Theme.Spacing.s) {
+                ForEach(RunCardActions.leading(state: run.state, hasCheckpoints: !run.checkpoints.isEmpty),
+                        id: \.self) { action in
+                    switch action {
+                    case .steer:
+                        Button(isTarget ? "Steering" : "Steer") { target.select(run.id) }
+                            .buttonStyle(SmallNeutralButtonStyle())
+                    case .resume:
+                        Button {
+                            perform("Couldn't resume") { try await store.resume(run.id) }
+                        } label: {
+                            Label(RunCardActions.resume, systemImage: IconKey.play.systemName)
+                        }
+                        .buttonStyle(SmallNeutralButtonStyle())
+                        .help("Go on from where it stopped, keeping everything it did")
+                    case .rewind:
+                        Menu("Rewind") {
+                            ForEach(run.checkpoints.reversed()) { ref in Button(ref.label) { rewindTo = ref } }
+                        }
+                        .menuStyle(.borderlessButton).fixedSize().font(Theme.Fonts.buttonSmall)
+                    }
                 }
-                .menuStyle(.borderlessButton).fixedSize().font(Theme.Fonts.buttonSmall)
+                // Stop sits apart from Steer, in the danger tone, and asks first.
+                Spacer(minLength: Theme.Spacing.l)
+                if RunCardActions.showsStop(state: run.state) {
+                    Button { confirmingStop = true } label: {
+                        Label("Stop", systemImage: IconKey.stop.systemName)
+                    }
+                    .buttonStyle(SmallDestructiveButtonStyle())
+                    .help("Stop this agent")
+                    .confirmationDialog(RunCardActions.stopTitle(task: run.spec.task),
+                                        isPresented: $confirmingStop) {
+                        Button(RunCardActions.stopAgent, role: .destructive) {
+                            perform("Couldn't stop") { _ = try await store.client?.stopRun(run.id) }
+                        }
+                        Button(RunCardActions.keepRunning, role: .cancel) {}
+                            .keyboardShortcut(.defaultAction)
+                    } message: {
+                        Text(RunCardActions.stopMessage)
+                    }
+                }
+            }
+            if let problem {
+                Text(verbatim: problem).font(Theme.Fonts.caption).foregroundStyle(Theme.danger)
             }
         }
     }
@@ -262,6 +300,29 @@ private struct RunCardView: View {
     private func act(_ work: @escaping @MainActor (RunsClient) async throws -> Void) {
         guard let client else { return }
         Task { try? await work(client) }
+    }
+
+    /// A card action whose failure the card says (Resume, Rewind, Stop).
+    private func perform(_ failure: String, _ work: @escaping @MainActor () async throws -> Void) {
+        problem = nil
+        Task {
+            do { try await work() } catch { problem = "\(failure): \(error.localizedDescription)" }
+        }
+    }
+}
+
+/// Stop on a card: the small button's shape in the danger tone, so it never reads as Steer.
+private struct SmallDestructiveButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.smallButton, style: .continuous)
+        configuration.label
+            .font(Theme.Fonts.buttonSmall)
+            .foregroundStyle(Theme.danger)
+            .padding(.horizontal, 10)
+            .frame(height: Theme.Size.smallButton)
+            .background(shape.fill(Theme.danger.opacity(configuration.isPressed ? 0.18 : 0.10)))
+            .overlay(shape.strokeBorder(Theme.danger.opacity(0.35), lineWidth: Theme.Size.hairline))
+            .contentShape(shape)
     }
 }
 

@@ -1,8 +1,9 @@
 """Runs execute as prompts: the same pipeline, rules and tools as the owner's chat.
 
 ``PromptRunExecutor`` gives each run its own chat session (so its own conversation and
-shell session), then hands ``handle_prompt`` a request whose id is the run id and a
-``RunClient`` in place of the owner's connection. Stop goes through the real ``cancel``
+shell session), then hands ``handle_prompt`` a request whose id is the run's prompt id (the
+run id; ``<run id>.<n>`` once a rewind or resume starts it again) and a ``RunClient`` in place
+of the owner's connection. Stop goes through the real ``cancel``
 handler, the same path as the Stop button.
 """
 
@@ -49,22 +50,25 @@ class PromptRunExecutor:
             return RunOutcome(RunState.FAILED, error="That conversation no longer exists.")
         except WorkerCapacityError:
             return RunOutcome(RunState.QUEUED, requeue=True)
-        client = RunClient(run)
         run.begin_invocation()
+        client = RunClient(run)
         spec = run.spec
         params: dict[str, Any] = {
             "prompt": spec.task, "session_id": session_id,
             "execution_mode": spec.mode.value, "deep_think": spec.deep_think,
             "thought_summaries": True,
+            # Session 2 binds the run's skills; Session 5 its workspace's access mode.
+            "skill_mode": spec.skill_mode, "skills": list(spec.skills),
+            "workspace_id": spec.workspace_id,
         }
         if spec.model:
             params["model"] = spec.model
         try:
             await self._handle_prompt(
-                IncomingRequest(id=run.run_id, method="prompt", params=params), client)
+                IncomingRequest(id=client.request_id, method="prompt", params=params), client)
         except WorkerCapacityError:  # the backend's workers are busy: try again shortly
             return RunOutcome(RunState.QUEUED, requeue=True)
-        task = self._active_tasks.get(run.run_id)
+        task = self._active_tasks.get(client.request_id)
         if task is not None:
             # The prompt's own Stop, timeout and error paths end it; never cancel it from here.
             await asyncio.wait({task})
@@ -73,7 +77,7 @@ class PromptRunExecutor:
     async def stop(self, run: RunHandle) -> None:
         await self._handle_cancel(
             IncomingRequest(id=f"stop-{run.run_id}", method="cancel",
-                            params={"request_id": run.run_id}),
+                            params={"request_id": run.prompt_id}),
             RunClient(run))
 
     async def _session(self, run: RunHandle) -> str:

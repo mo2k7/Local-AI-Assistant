@@ -65,12 +65,13 @@ class RunClient:
 
     def __init__(self, run: RunHandle) -> None:
         self._run = run
+        self.request_id = run.prompt_id  # the prompt this client carries (one per start)
         self._owner: Any = run.client
         self._completed = False
         self._error: dict[str, Any] | None = None
         self._streamed = False
         self._open_approvals: dict[str, str] = {}   # approval_id → tool
-        self._legacy_cards: dict[str, str] = {}     # tool → approval_id (cards keyed by run id)
+        self._legacy_cards: dict[str, str] = {}     # tool → approval_id (the prompt's request id)
 
     # -- connection surface ------------------------------------------------------------
 
@@ -94,8 +95,15 @@ class RunClient:
             message = json.loads(payload.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             return
-        if not isinstance(message, dict) or message.get("id") != self._run.run_id:
+        if not isinstance(message, dict) or message.get("id") != self.request_id:
             return  # e.g. the reply to the executor's own cancel request
+        try:
+            await self._translate(message, payload)
+        except Exception as exc:  # the run's mirror must never fail the run's own prompt
+            logger.warning("run %s: a %s message wasn't mirrored (%s)", self._run.run_id,
+                           message.get("type"), type(exc).__name__)
+
+    async def _translate(self, message: dict[str, Any], payload: bytes) -> None:
         kind = message.get("type")
         if kind == "status":
             self._on_status(message)
@@ -166,8 +174,8 @@ class RunClient:
                 if isinstance(arguments.get("expires_at_ms"), int) else None,
             }
         else:
-            # A confirm card answered by request id (tool.confirm{request_id: <run id>}).
-            approval_id = self._run.run_id
+            # A confirm card answered by request id (tool.confirm{request_id: <prompt id>}).
+            approval_id = self.request_id
             self._legacy_cards[name] = approval_id
             payload = {
                 "approval_id": approval_id, "tool": name, "title": f"Allow {name}",
