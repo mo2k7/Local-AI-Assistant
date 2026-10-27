@@ -106,6 +106,27 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   or clearing the limit needs owner auth; lowering never does. Panels are the fixed native `PanelKind`
   allowlist fed data only. Best-of-N variants run in Plan mode (write-free); choosing stops the rest first
   and the winner acts under normal cards. `run.layout`/`mission.changed` carry ids, enums and numbers only.
+- Agent environment (Session 5; `docs/superpowers/specs/2026-10-26-agent-environment-design.md`, wire in
+  `docs/shell-protocol.md` §2.1 `vm*`): VM lanes are authenticated agentd connections (mutual HMAC over vsock,
+  secret over hvc0, never the kernel command line); each run pivots into the environment overlay with an
+  allowlisted `/dev`, so agentd, its secret and the consoles are unreachable; privileged (install) runs drop
+  SYS_ADMIN/PTRACE/MODULE/MKNOD/… and see read-only kernel knobs. VM edits run on APFS workspace clones and land
+  only through `shell/lander.py` (the files rules, fd-relative O_NOFOLLOW, no symlinks, protected paths and
+  planted HEADs refused, conflicts kept, originals to the Trash with undo); only the host observes clones. The VM
+  has no network device and each run has its own network namespace (loopback only, so runs can't reach each
+  other's ports): a run reaches the internet only through its own `vm_egress` proxy (read-only mirrors
+  free; upload-capable registries and other hosts ask once per task below Full; private/metadata/IP literals
+  never). Access modes are per workspace, set only by `access.set` from the UI (loosening needs owner auth, Full
+  resets on start); a prompt or run is bound to the workspace it names (`workspace_id`: the chat sends
+  `general`, a run its `RunSpec`'s), a mode applies only after the owner chooses it, an unbound run never
+  borrows a looser one, no run in any mode changes a Read Only workspace's folder (the lander re-checks each
+  landed path), and in every chosen mode the harm guards (purchase, send,
+  credential) and code they can't read (inline interpreters, AppleScript, substitution, pipes into a shell) ask
+  for Touch ID. Installs (`vm_install`) are one checked argv of named packages, carded below Full, snapshotted
+  first and rolled back if interrupted. `mac` host commands (Full Access only) run through the privileged
+  helper (`runtime/AIAgentHelper`): same-team code signing both ways, a Touch ID-signed Full token per app
+  process that leaving Full voids; never relax its requirement or its token check. `sandbox-exec` remains the
+  host engine until Phase J.
 
 - Agent runs (Session 1; `docs/runs-protocol.md`): a run is a prompt the backend starts itself through
   `handle_prompt` (`core/runs/`), so every tool call keeps the chat's validation, cards, sandbox and audit; a run

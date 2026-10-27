@@ -224,11 +224,13 @@ class FakeGuardPrompt:
         self.decisions = list(decisions or [])
         self.asked: list[GuardVerdict] = []
         self.actions: list[Any] = []
+        self.owner_auth: list[bool] = []
         self.delay = delay
 
-    async def ask(self, verdict: GuardVerdict, frame, action=None) -> str:
+    async def ask(self, verdict: GuardVerdict, frame, action=None, *, owner_auth: bool = False) -> str:
         self.asked.append(verdict)
         self.actions.append(action)
+        self.owner_auth.append(owner_auth)
         if self.delay:
             await asyncio.sleep(self.delay)
         return self.decisions.pop(0) if self.decisions else "deny"
@@ -254,6 +256,7 @@ class Harness:
         guard: Guard | None = None,
         prompt_delay: float = 0.0,
         shell_redactor: Callable[[str], str] | None = None,
+        access_mode: Callable[[], Any] | None = None,
     ) -> None:
         self.log = Log()
         self.reasoner = FakeReasoner(steps)
@@ -273,6 +276,7 @@ class Harness:
             self.audit,
             policy or harness_policy(),
             shell_output_redactor=shell_redactor,
+            access_mode=access_mode,
         )
 
     async def audit(self, record: dict) -> None:

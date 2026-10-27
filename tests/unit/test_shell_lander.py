@@ -301,3 +301,45 @@ def test_a_fifo_in_the_clone_never_blocks_the_landing(world) -> None:
     os.mkfifo(world["clone"] / "pipe")
     report = _land(world, [Change(0, "pipe", "upsert")])  # must return, not hang
     assert report.landed == () and report.refused[0].reason == "only files and folders land"
+
+
+def test_nothing_lands_inside_a_read_only_workspaces_folder(world) -> None:
+    """Phase E: a Read Only workspace's folder never changes, whatever mode the run had."""
+    baseline = snapshot(world["real"])
+    (world["clone"] / "src" / "app.py").write_text("print('v2')\n")
+    (world["clone"] / "src" / "new.txt").write_text("new\n")
+    (world["clone"] / "README.md").write_text("changed\n")
+    lander = Lander(home=world["home"], allowed_roots=[world["real"]], trash_dir=world["trash"],
+                    workspaces_base=world["base"], undo=LandingUndo(),
+                    read_only_folders=lambda: [str(world["real"] / "SRC")])  # APFS ignores case
+    report = _land(world, [Change(0, "src/app.py", "upsert", size=12),
+                           Change(0, "src/new.txt", "upsert", size=4),
+                           Change(0, "src/gone.txt", "delete"),
+                           Change(0, "README.md", "upsert", size=8)], baseline, lander)
+    assert [item.relative for item in report.landed] == ["README.md"]
+    assert sorted(item.relative for item in report.refused) == [
+        "src/app.py", "src/gone.txt", "src/new.txt"]
+    assert all("Read Only" in item.reason and item.needs_card is False for item in report.refused)
+    assert (world["real"] / "src" / "app.py").read_text() == "print('v1')\n"
+    assert not (world["real"] / "src" / "new.txt").exists()
+
+
+def test_a_read_only_folder_around_the_granted_folder_refuses_everything(world) -> None:
+    (world["clone"] / "README.md").write_text("changed\n")
+    lander = Lander(home=world["home"], allowed_roots=[world["real"]], trash_dir=world["trash"],
+                    workspaces_base=world["base"], undo=LandingUndo(),
+                    read_only_folders=lambda: [str(world["home"] / "Projects")])
+    report = _land(world, [Change(0, "README.md", "upsert", size=8)], lander=lander)
+    assert report.landed == () and [item.relative for item in report.refused] == ["README.md"]
+    assert (world["real"] / "README.md").read_text() == "readme\n"
+
+
+def test_an_unreadable_read_only_list_lands_nothing(world) -> None:
+    def broken() -> list[str]:
+        raise OSError("store unreadable")
+
+    (world["clone"] / "README.md").write_text("changed\n")
+    lander = Lander(home=world["home"], allowed_roots=[world["real"]], trash_dir=world["trash"],
+                    workspaces_base=world["base"], undo=LandingUndo(), read_only_folders=broken)
+    report = _land(world, [Change(0, "README.md", "upsert", size=8)], lander=lander)
+    assert report.landed == () and (world["real"] / "README.md").read_text() == "readme\n"

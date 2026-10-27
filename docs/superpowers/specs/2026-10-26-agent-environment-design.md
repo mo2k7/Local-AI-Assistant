@@ -79,6 +79,16 @@ Not yet measured: M1/macOS 14, full container lanes (cgroups + overlay), VirtioF
 - **Tests**: the full suite went from 45 failures to green (fixtures outside the install
   folder, the WebKit test-sandbox guard, Codex's IPC/harness fixes, benchmark re-pin).
 
+## Status update (2026-10-26 night, Session 5)
+
+Built and verified in the real VM (`agentvm selftest`, `--network`, `--persist` all pass):
+authenticated vsock lanes (agentd, mutual HMAC, per-run cgroups and namespaces, an
+allowlisted `/dev`, pivot into an overlay so agentd's root is unreachable), clone-and-land
+edits with undo, guarded network through a per-run proxy (no network device in the VM),
+the persistent environment disk with snapshots and crash rollback, and per-workspace
+access modes enforced in shell and files. Details and the remaining tasks: the Status
+section of `docs/superpowers/plans/2026-10-26-agent-environment-remaining.md`.
+
 ## Next (in order)
 
 1. **Phase A rest:** parallel `files` read/find/info through the sensitive-read card path; several

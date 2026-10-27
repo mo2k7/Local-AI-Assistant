@@ -22,6 +22,8 @@ let package = Package(
         .package(path: "AIAgentCore"),
         // The agent's Linux VM runtime (agent environment).
         .package(path: "../runtime/AgentVM"),
+        // The Full Access helper's shared protocol (agent environment, Phase G).
+        .package(path: "../runtime/AIAgentHelper"),
     ],
     targets: [
         // Main executable target with all UI components
@@ -30,12 +32,14 @@ let package = Package(
             dependencies: [
                 .product(name: "AIAgentCore", package: "AIAgentCore"),
                 .product(name: "AgentVM", package: "AgentVM", condition: .when(platforms: [.macOS])),
+                .product(name: "HelperCore", package: "AIAgentHelper", condition: .when(platforms: [.macOS])),
             ],
             path: "AIAgentUI",
             exclude: [
                 "App/Info.plist",
                 "App/Info-iOS.plist",
-                "App/AIAgent.entitlements"
+                "App/AIAgent.entitlements",
+                "App/LaunchDaemons",
             ],
             resources: [
                 .process("Resources/Assets.xcassets"),

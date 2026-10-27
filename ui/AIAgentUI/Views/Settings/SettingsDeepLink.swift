@@ -16,6 +16,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
     case toolPermissions
     case withoutAsking
     case folders
+    case agentEnvironment
     case privacy
 
     var id: String { rawValue }
@@ -28,6 +29,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .toolPermissions: return "Tool Permissions"
         case .withoutAsking: return "Without Asking"
         case .folders: return "Folders"
+        case .agentEnvironment: return "Agent Environment"
         case .privacy: return "Privacy"
         }
     }
@@ -47,6 +49,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .toolPermissions: return .sliders
         case .withoutAsking: return .check
         case .folders: return .folder
+        case .agentEnvironment: return .terminal
         case .privacy: return .eye
         }
     }
@@ -58,6 +61,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .toolPermissions: return .graphite
         case .withoutAsking: return .green
         case .folders: return .blue
+        case .agentEnvironment: return .graphite
         case .privacy: return .teal
         }
     }
@@ -65,7 +69,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
     /// Sidebar groups: [General, Model] | Permissions: [Tool Permissions, Without Asking, Folders] | [Privacy].
     static let sidebarGroups: [(title: String?, panes: [SettingsPane])] = [
         (nil, [.general, .model]),
-        ("Permissions", [.toolPermissions, .withoutAsking, .folders]),
+        ("Permissions", [.toolPermissions, .withoutAsking, .folders, .agentEnvironment]),
         (nil, [.privacy]),
     ]
 }

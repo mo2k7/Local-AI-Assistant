@@ -1,6 +1,7 @@
 """Unified file tool. Mutations are added behind owner approval in B6."""
 
 import asyncio
+import os
 import re
 import threading
 from contextvars import ContextVar
@@ -24,6 +25,8 @@ from agent_host.adapters.tools.files.info import file_info
 from agent_host.adapters.tools.files.read import read_file
 from agent_host.adapters.tools.files.read.archive import SENSITIVE_MEMBER_OK
 from agent_host.adapters.tools.files.sensitive import sensitive_read
+from agent_host.contracts.ports.access import current_workspace, inside_any
+from agent_host.contracts.types.agent_environment import AccessMode
 from agent_host.contracts.ports.spotlight import SpotlightPort
 from agent_host.contracts.ports.roots import BlockedSet
 from agent_host.contracts.types.approval import ApprovalRequest, PermissionClass
@@ -135,6 +138,32 @@ class _ApprovalPermit:
     protected_paths: frozenset[str] = frozenset()  # exactly what that card showed
 
 
+_PATH_KEYS = frozenset({"path", "to", "src", "dest", "source", "destination", "target", "from",
+                        "folder", "new_path"})
+
+
+def _argument_paths(value: Any) -> list[str]:
+    """Every path-like string in a files call's arguments (ops lists included)."""
+    found: list[str] = []
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if key in _PATH_KEYS and isinstance(item, str) and item:
+                found.append(item)
+            elif isinstance(item, Mapping | list | tuple):
+                found.extend(_argument_paths(item))
+    elif isinstance(value, list | tuple):
+        for item in value:
+            found.extend(_argument_paths(item))
+    return found
+
+
+#: Phase E: actions that change disk (or plan a change); refused in a Read Only workspace.
+_CHANGE_ACTIONS = frozenset({"create_folder", "rename", "copy", "undo", "propose", "apply"})
+READ_ONLY_FILES_TEXT = (
+    "This workspace is Read Only: the owner allows only reading here, so nothing was changed. "
+    "Ask the owner to switch it to Edit Approved Files or Full Access.")
+
+
 class FilesPlugin:
     name = "files"
     description = "Find, read and safely organize files inside allowed folders."
@@ -223,6 +252,25 @@ class FilesPlugin:
         action = arguments.get("action")
         return f"files:{action}" if action in _ACTIONS else "files"
 
+    def _change_paths(self, arguments: Mapping[str, Any]) -> list[str] | None:
+        """Every path a change touches: its arguments, an apply's stored plan, an undo's
+        record. None when an apply's plan or an undo's record can't be found (the caller
+        refuses: fail closed)."""
+        paths = _argument_paths(arguments)
+        action = arguments.get("action")
+        changes = getattr(self, "changes", None)
+        if action == "apply":
+            plan = changes.store.get_plan(str(arguments.get("plan_id"))) if changes else None
+            if not isinstance(plan, Mapping):
+                return None
+            paths += _argument_paths(plan.get("ops", []))
+        elif action == "undo":
+            record = changes.undo.records.get(str(arguments.get("undo_token"))) if changes else None
+            if record is None:
+                return None
+            paths += [str(record.path)] + ([str(record.original)] if record.original else [])
+        return paths
+
     def _check_active(self) -> None:
         revoked = self._revoked.get()
         if revoked is not None and revoked.is_set():
@@ -238,6 +286,18 @@ class FilesPlugin:
         it outlives coroutine cancellation, including direct changes and undo.
         """
         validated = self.validate(arguments)
+        # Phase E: a Read Only workspace (the owner's explicit choice) changes nothing.
+        access = getattr(self, "access", None)
+        workspace = current_workspace()
+        if arguments.get("action") in _CHANGE_ACTIONS and access is not None:
+            if workspace is not None and access.mode_for(workspace) == AccessMode.READ_ONLY:
+                raise ToolExecutionError(READ_ONLY_FILES_TEXT, error_type="permission")
+            # Any run: never a change inside a Read Only workspace's folder (fail closed by path).
+            folders = access.read_only_folders()
+            touched = self._change_paths(arguments) if folders else []
+            if folders and (touched is None or any(
+                    inside_any(os.path.realpath(os.path.expanduser(p)), folders) for p in touched)):
+                raise ToolExecutionError(READ_ONLY_FILES_TEXT, error_type="permission")
         read_permit = None
         if arguments.get("action") == "read":
             read_permit = await self._approve_sensitive_read(arguments, ctx)

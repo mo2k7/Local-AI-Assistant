@@ -3274,6 +3274,10 @@ final class AppState: ObservableObject {
     /// Shell tool events (shell.run / stop / end) drive the terminal drawer's own state.
     /// Returns true when `event` was one. (A seam: tests cannot build an AppState.)
     static func routeShellEvent(_ event: IPCSystemEvent, to shell: ShellState = .shared) -> Bool {
+        #if os(macOS)
+        FullAccessHelper.observe(event)  // agent environment G: leaving Full voids the helper's token
+        #endif
+        LandingStore.shared.observe(event)  // agent environment B5: shell.landed (Undo, conflicts)
         guard event.domain == "shell" else { return false }
         #if os(macOS)
         // S4b: the shell IPC handler runs the command and drives the drawer.

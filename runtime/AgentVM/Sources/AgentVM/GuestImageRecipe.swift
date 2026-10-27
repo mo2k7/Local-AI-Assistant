@@ -9,10 +9,10 @@ public enum GuestImageRecipe {
                                   "coreutils", "findutils", "grep", "sed", "curl", "ca-certificates",
                                   "make", "file", "jq", "openssh-client", "e2fsprogs"]
     /// Files copied from runtime/AgentVM/guest into the staging folder's `guest/`.
-    public static let guestFiles = ["agentd.py", "agentd_protocol.py", "agent-init"]
+    public static let guestFiles = ["agentd.py", "agentd_protocol.py", "agent-init", "mac"]
     /// Modules agent-init loads; each must be in the image (or built into the kernel).
-    public static let requiredModules = ["virtio_rng", "vsock", "vmw_vsock_virtio_transport", "virtiofs",
-                                         "overlay", "ext4"]
+    public static let requiredModules = ["virtio_rng", "virtio_balloon", "virtio_blk", "vsock", "vmw_vsock_virtio_transport",
+                                         "virtiofs", "overlay", "ext4"]
 
     public struct Step: Sendable, Equatable {
         public let name: String
@@ -48,6 +48,8 @@ public enum GuestImageRecipe {
                  + "install -m 0644 -o root -g root /mac/build/guest/agentd_protocol.py "
                  + "\(root)/usr/local/sbin/agentd_protocol.py && echo AGENTD", timeout: 60),
             // Also at /init: busybox switch_root (agent-init's stage 1) insists on it.
+            Step(name: "mac", command: "install -m 0755 -o root -g root /mac/build/guest/mac "
+                 + "\(root)/usr/local/bin/mac && echo MAC", timeout: 60),
             Step(name: "init", command: "install -m 0755 -o root -g root /mac/build/guest/agent-init "
                  + "\(root)/sbin/agent-init && install -m 0755 -o root -g root /mac/build/guest/agent-init "
                  + "\(root)/init && echo INIT", timeout: 60),

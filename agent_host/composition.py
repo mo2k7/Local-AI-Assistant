@@ -171,6 +171,7 @@ def register_shell(
     developer_bin: Callable[[], str | None] | None = None,
     owner_path: str | None = None,
     computer_shell: Callable[[Any], None] | None = None,
+    computer_access: Callable[[Any], None] | None = None,
     blocked: BlockedSet | None = None,
 ) -> Any:
     """Wire the ``shell`` tool (S4a, docs/shell-protocol.md) and return its IPC handlers.
@@ -228,16 +229,59 @@ def register_shell(
     plugin.configure(client=client, allow_store=allow_store, allowed_roots=roots, home=home,
                      blocked=blocked,
                      audit=audit)
+    # Agent environment (Phase E): the owner's access mode per workspace, set only from the
+    # app (access.*), read by the shell through the AccessModes port.
+    purpose_key = getattr(getattr(memory_manager, "store", None), "purpose_key", None)
+    if callable(purpose_key):
+        from agent_host.adapters.access.ipc import AccessIPCHandlers
+        from agent_host.adapters.access.store import AccessStateStore
+
+        access_store = AccessStateStore(config.memory_root.parent / "access" / "modes.bin",
+                                        purpose_key("access"), shared_roots=roots)
+        access = AccessIPCHandlers(access_store, build_owner_auth_verifier(), audit=audit,
+                                   broadcast=getattr(server, "broadcast", None),
+                                   granted_roots=lambda: roots)
+        server.register_handler("access.get", access.handle_get)
+        server.register_handler("access.list", access.handle_list)
+        server.register_handler("access.set", access.handle_set)
+        plugin.configure(access=access_store)
+        files_plugin = async_plugins.get("files")
+        if files_plugin is not None:
+            files_plugin.access = access_store  # Read Only refuses every files change
+        if computer_access is not None:
+            computer_access(access_store)  # computer use follows the chat workspace's mode
     permission_classifier.register("shell", plugin.permission_class)
     plan_mode_allowed_tools.add("shell")
 
     handlers = ShellIPCHandlers(client, allow_store)
     server.register_handler("shell.output", handlers.handle_output)
     server.register_handler("shell.done", handlers.handle_done)
-    server.register_handler("shell.stop", handlers.handle_app_stop)
+    async def handle_app_stop(request: Any, client: Any) -> None:
+        plugin.revoke_bridge()  # Phase F: owner Stop ends every outstanding `mac` ticket
+        await handlers.handle_app_stop(request, client)
+
+    server.register_handler("shell.stop", handle_app_stop)
     server.register_handler("shell.jobs", handlers.handle_jobs)
     server.register_handler("shell.allow_list", handlers.handle_allow_list)
     server.register_handler("shell.allow_remove", handlers.handle_allow_remove)
+    from agent_host.adapters.tools.shell.landing_ipc import LandingIPCHandlers
+
+    landing = LandingIPCHandlers(plugin)  # VM edits: the owner's Undo and conflict answers
+    server.register_handler("shell.landing_undo", landing.handle_undo)
+    server.register_handler("shell.conflict_resolve", landing.handle_resolve)
+
+    async def handle_bridge_redeem(request: Any, client: Any) -> None:
+        import json
+
+        from agent_host.contracts.types.ipc_messages import ResultMessage
+
+        params = request.params if isinstance(getattr(request, "params", None), dict) else {}
+        reply = await plugin.bridge.redeem(params)
+        await client.send(ResultMessage.create(request.id, json.dumps(reply)).to_bytes())
+
+    server.register_handler("bridge.redeem", handle_bridge_redeem)  # Phase F, app → backend
+    plugin.bridge.protected_ports = lambda: tuple(  # `mac port` never reaches our own IPC
+        port for port in (getattr(server, "port", None),) if isinstance(port, int))
     event_bus.subscribe("session.deleted", handlers.on_session_deleted)
     server.set_disconnect_handler(handlers.wrap_disconnect(disconnect_handler))
     if computer_shell is not None:
