@@ -181,6 +181,8 @@ struct WorkspaceButtonStyle: ButtonStyle {
     enum Kind { case neutral, accent, danger }
     var kind: Kind = .neutral
     var small = true
+    /// Stretch to share a row equally (card actions); false keeps the label's width.
+    var fill = true
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -188,7 +190,7 @@ struct WorkspaceButtonStyle: ButtonStyle {
             .labelStyle(.titleAndIcon)
             .foregroundStyle(kind == .accent ? Theme.onFill : (kind == .danger ? Theme.danger : Theme.fg1))
             .padding(.horizontal, small ? 8 : 12)
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: fill ? .infinity : nil)
             .frame(height: small ? Theme.Size.smallButton - 2 : Theme.Size.button)
             .background(fill(pressed: configuration.isPressed),
                         in: RoundedRectangle(cornerRadius: small ? Theme.Radius.smallButton : Theme.Radius.button))
