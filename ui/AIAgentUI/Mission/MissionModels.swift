@@ -125,12 +125,15 @@ struct MissionRunRow: Codable, Hashable, Sendable, Identifiable {
     /// The best-of-N group this run is a variant of, and its label ("B · Thorough").
     let groupID: String?
     let variant: String?
+    /// For an agent (lead + workers): the run that started it, or the chat session that did.
+    var parent: RunID? = nil
+    var leadSession: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case id = "run_id", task, state, step, stepIndex = "step_index", startedMs = "started_ms"
         case endedMs = "ended_ms", tokens, costUSD = "cost_usd", filesTouched = "files_touched"
         case approvalsWaiting = "approvals_waiting", workspaceID = "workspace_id", background
-        case intent, groupID = "group_id", variant
+        case intent, groupID = "group_id", variant, parent, leadSession = "lead_session"
     }
 }
 

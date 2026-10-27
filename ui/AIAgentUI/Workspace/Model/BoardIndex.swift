@@ -25,6 +25,8 @@ final class BoardIndex {
     private(set) var allIDs: [RunID] = []
     /// Mission Control's order across every workspace: Needs You, working, queued, then ended.
     private(set) var missionOrder: [RunID] = []
+    /// Session 3: each agent's lead, so Mission Control nests agents without reading snapshots.
+    private(set) var missionLeads: [RunID: MissionLead] = [:]
 
     @ObservationIgnored private let store: RunStore
     @ObservationIgnored private var infos: [RunID: BoardRunInfo] = [:]
@@ -75,11 +77,14 @@ final class BoardIndex {
         if ids != allIDs { allIDs = ids }
         let order = MissionTally.order(all.map { (id: $0.id, wireState: $0.state, startedMs: $0.startedMs) })
         if order != missionOrder { missionOrder = order }
+        var leads: [RunID: MissionLead] = [:]
+        for info in all { if let lead = info.lead { leads[info.id] = lead } }
+        if leads != missionLeads { missionLeads = leads }
     }
 
     private static func info(_ snapshot: RunSnapshot) -> BoardRunInfo {
         BoardRunInfo(id: snapshot.id, workspaceID: snapshot.spec.workspaceID, state: snapshot.state.rawValue,
-                     startedMs: snapshot.startedMs, endedMs: snapshot.endedMs)
+                     startedMs: snapshot.startedMs, endedMs: snapshot.endedMs, lead: MissionLead.of(snapshot.spec))
     }
 
     private func trackOrder() {

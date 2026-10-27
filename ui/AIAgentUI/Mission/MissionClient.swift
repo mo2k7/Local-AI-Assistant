@@ -173,6 +173,11 @@ final class MissionClient {
     func bestOfCompare(_ group: String) async throws -> [RunComparison] {
         try await call("bestof.compare", ["group_id": group], as: ComparisonsReply.self).comparisons
     }
+
+    /// The whole group as one report: every variant's answer and which one was chosen.
+    func bestOfReport(_ group: String) async throws -> RunReportDocument {
+        try await call("bestof.report", ["group_id": group], as: RunReportDocument.self)
+    }
 }
 
 #if os(macOS)
