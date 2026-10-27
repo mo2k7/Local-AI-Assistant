@@ -56,8 +56,13 @@ extension WorkspaceEnvironment {
             // Session 2: the same shared Inbox and library the menu bar and Settings use.
             skillsInbox: appState.ipcClientForSkillsInbox,
             inboxFeed: .shared,
-            skillsLibrary: .shared)
+            skillsLibrary: .shared,
+            // Session 5: access modes, enforced by the backend for every run in a workspace.
+            access: AccessModesModel(transport: appState.accessTransport, ownerAuth: {
+                guard await auth.authorize(reason: WorkspaceStore.authReason) else { throw WorkspaceAccessDeclined() }
+            }))
         MissionEvents.sink = { [weak env] note in env?.receiveMission(note) }
+        WorkspaceAccessEvents.sink = { [weak env] payload in env?.receiveAccess(payload) }
         // Session 3's delegated agents in the chat: live rows and Open in Run Board.
         DelegatedAgentLinks.follow = { [weak env] id in Task { await env?.follow(id) } }
         DelegatedAgentLinks.open = { id in Task { _ = await AgentWindowController.shared.revealRun(id) } }

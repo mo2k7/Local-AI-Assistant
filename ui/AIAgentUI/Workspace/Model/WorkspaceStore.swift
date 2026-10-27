@@ -154,6 +154,15 @@ final class WorkspaceStore {
         return true
     }
 
+    /// The backend's mode for a workspace (Session 5 enforces it; the owner already confirmed
+    /// any loosening there): shown and kept here, never asked again.
+    func mirror(_ mode: WorkspaceAccessMode, for id: String) {
+        guard let index = workspaces.firstIndex(where: { $0.id == id }), workspaces[index].mode != mode else { return }
+        workspaces[index].mode = mode
+        if mode != .full { workspaces[index].lastNonFullMode = mode }
+        persistence.save(workspaces)
+    }
+
     /// 1–64 of `a-z 0-9 . _ -` from the folder name, `-2`, `-3`… when taken.
     static func slug(forFolder path: String, taken: Set<String>) -> String {
         let name = URL(fileURLWithPath: path).lastPathComponent.lowercased()

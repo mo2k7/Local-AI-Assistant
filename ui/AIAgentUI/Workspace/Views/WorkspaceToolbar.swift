@@ -69,13 +69,16 @@ struct AccessModePill: View {
     }
 
     var body: some View {
-        let mode = env.workspaces.workspace(env.currentWorkspaceID)?.mode ?? .readOnly
+        let mode = env.accessMode(env.currentWorkspaceID)
+        let enforced = env.accessEnforced(env.currentWorkspaceID)
         Menu {
             ForEach(WorkspaceAccessMode.allCases, id: \.self) { option in
                 Button { Task { await env.setMode(option) } } label: {
                     Label(option.title, systemImage: option.symbol)
                 }
-                .disabled(option == .edit && env.workspaces.workspace(env.currentWorkspaceID)?.folderPath == nil)
+                // Without Session 5, Edit needs a folder; with it, General's Edit is edit-approved-files.
+                .disabled(env.access == nil && option == .edit
+                          && env.workspaces.workspace(env.currentWorkspaceID)?.folderPath == nil)
             }
         } label: {
             Label(mode.title, systemImage: mode.symbol)
@@ -88,7 +91,9 @@ struct AccessModePill: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("Access for this workspace. More access asks for Touch ID; less applies at once. Not enforced by the backend yet.")
+        .help(enforced
+              ? "Access for this workspace, enforced for every run here. More access asks for Touch ID; less applies at once."
+              : "Access for this workspace. More access asks for Touch ID; less applies at once. Not enforced by the backend yet.")
         .accessibilityLabel(Text(verbatim: "Access: \(mode.title)"))
     }
 }

@@ -5058,4 +5058,6 @@ extension AppState {
 extension AppState {
     /// Mission control's wire (`spend.*`, `mission.*`) for the workspace window's spend chip.
     var missionTransport: any MissionTransport { ipcClient }
+    /// Session 5's `access.*` for the workspace pill.
+    var accessTransport: any AccessModesTransport { ipcClient }
 }

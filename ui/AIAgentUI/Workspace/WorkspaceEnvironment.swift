@@ -9,7 +9,8 @@
 //
 //  Session 2's engines bind here: `inbox.*` feeds the Inbox (`InboxFeed`), `skill.*` the
 //  Skills library (`LibrarySkillSource`), `run.background` New Run's switch and Move to
-//  Background. Per-workspace access enforcement (Session 5) goes through `WorkspaceStore`.
+//  Background. Session 5's `access.*` enforces each workspace's mode for its runs: the pill
+//  reads and sets it through `AccessModesModel`, and `WorkspaceStore` mirrors it.
 //
 
 import Combine
@@ -84,6 +85,8 @@ final class WorkspaceEnvironment {
     @ObservationIgnored let skillsLibrary: SkillsLibraryModel?
     @ObservationIgnored private var backendItems: [InboxItemWire] = []
     @ObservationIgnored private var inboxWatch: AnyCancellable?
+    /// Session 5's access modes (nil without the engine: the pill keeps the local mode).
+    @ObservationIgnored let access: AccessModesModel?
 
     private(set) var spendStatus: SpendStatus?
     private(set) var bestOfGroups: [BestOfGroup] = []
@@ -95,7 +98,8 @@ final class WorkspaceEnvironment {
          grantFolder: @escaping @MainActor (String) async throws -> Void,
          mission: MissionClient? = nil,
          skillsInbox: SkillsInboxTransport? = nil, inboxFeed: InboxModel? = nil,
-         skillsLibrary: SkillsLibraryModel? = nil) {
+         skillsLibrary: SkillsLibraryModel? = nil,
+         access: AccessModesModel? = nil) {
         self.store = store
         self.client = client
         self.workspaces = workspaces
@@ -104,6 +108,7 @@ final class WorkspaceEnvironment {
         self.skillsInbox = skillsInbox
         self.inboxFeed = inboxFeed
         self.skillsLibrary = skillsLibrary
+        self.access = access
         self.index = BoardIndex(store: store)
         // The store resumes, rewinds and subscribes through the same client (Session 1).
         if store.client == nil { store.client = client }
@@ -154,8 +159,45 @@ final class WorkspaceEnvironment {
         subscribed.removeAll()
         await availability.probe { _ = try await client.listRuns() }
         await connectSkillsInbox()
+        await connectAccess()
         guard availability.isAvailable else { return }
         await sync()
+    }
+
+    /// Loads every workspace's mode. A workspace the backend knows (and General, which the
+    /// chat shares) shows the backend's; a project it doesn't know yet registers its folder and
+    /// the owner's mode from this window (never Full, so connecting never asks for Touch ID).
+    private func connectAccess() async {
+        guard let access, (try? await access.refresh()) != nil else { return }
+        for workspace in workspaces.workspaces {
+            let entry = access.entry(workspace.id)
+            if entry.enforced || workspace.id == Workspace.generalID {
+                mirror(entry.mode, workspace.id)
+            } else if let folder = workspace.folderPath,
+                      let mode = AgentAccessMode(rawValue: (workspace.mode == .full ? workspace.lastNonFullMode : workspace.mode).rawValue) {
+                try? await access.set(mode, workspaceID: workspace.id, folder: folder)
+                mirror(access.entry(workspace.id).mode, workspace.id)
+            }
+        }
+    }
+
+    /// The mode the pill shows: the backend's when it enforces modes, else the local one.
+    func accessMode(_ id: String) -> WorkspaceAccessMode {
+        if let access { return WorkspaceAccessMode(rawValue: access.entry(id).mode.rawValue) ?? .edit }
+        return workspaces.workspace(id)?.mode ?? .readOnly
+    }
+
+    func accessEnforced(_ id: String) -> Bool { access?.entry(id).enforced ?? false }
+
+    /// `access.changed` from another window or launch.
+    func receiveAccess(_ payload: [String: Any]) {
+        guard let access, let id = payload["workspace_id"] as? String else { return }
+        access.apply(changed: payload)
+        mirror(access.entry(id).mode, id)
+    }
+
+    private func mirror(_ mode: AgentAccessMode, _ id: String) {
+        if let local = WorkspaceAccessMode(rawValue: mode.rawValue) { workspaces.mirror(local, for: id) }
     }
 
     /// Probes Session 2's engine, then loads its Inbox and skills library.
@@ -491,15 +533,31 @@ final class WorkspaceEnvironment {
             return nil
         }
         let workspace = workspaces.addFolder(path)
+        // The backend binds the granted folder, so the new workspace's mode holds for its runs.
+        if let access { try? await access.set(.edit, workspaceID: workspace.id, folder: path) }
         navigation.destination = .board(workspace.id)
         reconcile()
         return workspace
     }
 
+    /// Loosening asks for Touch ID first (in `AccessModesModel`); tightening applies at once.
     func setMode(_ mode: WorkspaceAccessMode) async {
         let id = currentWorkspaceID
-        let changed = await workspaces.setMode(mode, for: id)
-        if !changed { toast = "Nothing changed. Touch ID didn’t go through." }
+        guard let access else {
+            let changed = await workspaces.setMode(mode, for: id)
+            if !changed { toast = "Nothing changed. Touch ID didn’t go through." }
+            return
+        }
+        guard let target = AgentAccessMode(rawValue: mode.rawValue), access.entry(id).mode != target else { return }
+        let folder = id == Workspace.generalID ? nil : workspaces.workspace(id)?.folderPath
+        do {
+            try await access.set(target, workspaceID: id, folder: folder)
+            mirror(access.entry(id).mode, id)
+        } catch is WorkspaceAccessDeclined {
+            toast = "Nothing changed. Touch ID didn’t go through."
+        } catch {
+            toast = "Nothing changed. " + error.skillsInboxMessage
+        }
     }
 
     private func perform(_ work: @escaping @MainActor () async throws -> Void) async {

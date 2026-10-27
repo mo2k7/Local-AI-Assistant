@@ -654,4 +654,35 @@ enum PreviewWorkspace {
         .redesignPreviewCanvas()
         .preferredColorScheme(.light).forceReducedMotion()
 }
+
+#Preview("RunLandingsSection · Light") {
+    let store = LandingStore()
+    store.record(LandingEvent.parse(["run_id": "shell-1", "request_id": "run-demo-1", "session_id": "s", "workspace_id": "ledger-app",
+                                     "summary": "Edited README", "landed": [["root": "/Users/me/ledger-app", "relative": "README.md",
+                                                                            "action": "modified", "undo_token": "land-1"]]])!)
+    return RunLandingsSection(runID: "run-demo-1", store: store).frame(width: 420)
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.light)
+}
+
+#Preview("RunLandingsSection · Dark") {
+    let store = LandingStore()
+    store.record(LandingEvent.parse(["run_id": "shell-1", "request_id": "run-demo-1", "session_id": "s", "workspace_id": "ledger-app",
+                                     "summary": "Edited README", "landed": [["root": "/Users/me/ledger-app", "relative": "README.md",
+                                                                            "action": "modified", "undo_token": "land-1"]]])!)
+    return RunLandingsSection(runID: "run-demo-1", store: store).frame(width: 420)
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.dark)
+}
+
+#Preview("RunLandingsSection · Reduce Motion") {
+    let store = LandingStore()
+    store.record(LandingEvent.parse(["run_id": "shell-1", "request_id": "run-demo-1", "session_id": "s", "workspace_id": "ledger-app",
+                                     "summary": "Edited README", "landed": [["root": "/Users/me/ledger-app", "relative": "README.md",
+                                                                            "action": "modified", "undo_token": "land-1"]]])!)
+    return RunLandingsSection(runID: "run-demo-1", store: store).frame(width: 420)
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.light).forceReducedMotion()
+}
+
 #endif

@@ -76,6 +76,7 @@ struct RunInspectorView: View {
             header(snapshot, info: info)
             pins(snapshot)
             RunApprovalsSection(entry: entry, responder: actions.approvalResponder, onConfirm: actions.onConfirm)
+            RunLandingsSection(runID: entry.id)
             panelGrid(info, isLive: RunPresentation.isLive(snapshot.state))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
