@@ -1,9 +1,11 @@
 """Safe dispatch: size/format guards before invoking bounded document readers."""
 
 import json
+import logging
 import os
 import stat
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +27,35 @@ PARSER_TYPES = frozenset({
 }) | IMAGE_TYPES
 
 
+logger = logging.getLogger(__name__)
+_WORKER = "agent_host.adapters.tools.files.read.worker"
+#: Recognition of one image (and every other parser's read) keeps its own wall budget.
+OCR_IMAGE_TIMEOUT_S = 90
+PARSER_TIMEOUT_S = 15
+#: The one-time OCR model compile gets its own bound, before the first image read.
+OCR_WARM_UP_TIMEOUT_S = 600
+OCR_TIMED_OUT = "Text recognition timed out on this image."
+_WARM_LOCK = threading.Lock()
+_WARMED: set[str] = set()   # native homes whose OCR model is compiled (or was tried)
+
+
+def _warm_ocr() -> None:
+    """Compile the OCR model once per native home before the first image read, so a cold
+    compile on a busy Mac never eats an image's budget (it once returned empty text). A failed
+    warm-up is logged and not retried on every read; the read still has its own budget."""
+    home = os.environ.get("CFFIXED_USER_HOME") or os.environ.get("HOME", "")
+    with _WARM_LOCK:
+        if home in _WARMED:
+            return
+        try:
+            run_bounded([sys.executable, "-m", _WORKER, "--warm"], payload=b"",
+                        timeout=OCR_WARM_UP_TIMEOUT_S, max_output=4096, memory_mb=512,
+                        cwd=str(Path(__file__).parents[5]), isolate=True)
+        except AdapterError as exc:
+            logger.warning("OCR warm-up didn't finish (%s); reading anyway", exc)
+        _WARMED.add(home)
+
+
 def read_file(path: Path, arguments: dict[str, Any]) -> dict[str, Any]:
     status = stat_nofollow(path)
     if stat.S_ISLNK(status.st_mode):
@@ -42,19 +73,21 @@ def read_file(path: Path, arguments: dict[str, Any]) -> dict[str, Any]:
             elif kind in TEXT_TYPES:
                 result = read_text(stream, arguments)
             elif kind in PARSER_TYPES:
+                if kind in IMAGE_TYPES:
+                    _warm_ocr()
                 try:
-                    # A cold Vision OCR worker must compile its local model cache.
                     output = run_bounded(
-                        [sys.executable, "-m", "agent_host.adapters.tools.files.read.worker",
-                         str(stream.fileno()), kind],
+                        [sys.executable, "-m", _WORKER, str(stream.fileno()), kind],
                         payload=json.dumps(arguments).encode(), pass_fds=(stream.fileno(),),
-                        timeout=90 if kind in IMAGE_TYPES else 15,
+                        timeout=OCR_IMAGE_TIMEOUT_S if kind in IMAGE_TYPES else PARSER_TIMEOUT_S,
                         max_output=4 * 1024**2, memory_mb=512,
                         cwd=str(Path(__file__).parents[5]), isolate=True,
                     )
                     result = json.loads(output)
-                except (AdapterError, ValueError):
-                    result = unavailable(kind, "Can't read this document within the parser limits.")
+                except (AdapterError, ValueError) as exc:
+                    timed_out = kind in IMAGE_TYPES and "time limit" in str(exc)
+                    result = unavailable(kind, OCR_TIMED_OUT if timed_out else
+                                         "Can't read this document within the parser limits.")
             else:
                 # Extensionless UTF-8 text is useful; binary formats stay metadata-only.
                 sample = stream.read(4096)
