@@ -27,9 +27,10 @@ struct RunBoardView: View {
             Divider()
             HStack(alignment: .top, spacing: Theme.Spacing.m) {
                 ForEach(RunBoardColumn.allCases, id: \.self) { column in
+                    let runs = columns[column] ?? []
                     RunBoardColumnView(
-                        column: column, runs: columns[column] ?? [], store: store, client: client,
-                        approvals: approvals, live: live, target: target)
+                        column: column, count: runs.count, groups: RunListModel.groups(runs, all: snapshots),
+                        store: store, client: client, approvals: approvals, live: live, target: target)
                 }
             }
             .padding(Theme.Spacing.m)
@@ -80,7 +81,8 @@ struct RunBoardView: View {
 
 private struct RunBoardColumnView: View {
     let column: RunBoardColumn
-    let runs: [RunSnapshot]
+    let count: Int
+    let groups: [RunBoardGroup]
     let store: RunStore
     let client: RunsClient?
     let approvals: ApprovalResponding?
@@ -91,15 +93,24 @@ private struct RunBoardColumnView: View {
         VStack(alignment: .leading, spacing: Theme.Spacing.s) {
             HStack(spacing: Theme.Spacing.xs) {
                 Text(column.title).font(Theme.Fonts.capsLabel).foregroundStyle(Theme.fg2)
-                Text(verbatim: "\(runs.count)").font(Theme.Fonts.badge).foregroundStyle(Theme.fg3)
+                Text(verbatim: "\(count)").font(Theme.Fonts.badge).foregroundStyle(Theme.fg3)
             }
             .accessibilityElement(children: .combine)
             ScrollView {
-                LazyVStack(spacing: Theme.Spacing.s) {
-                    ForEach(runs) { run in
-                        if let entry = store.entry(run.id) {
-                            RunCardView(entry: entry, number: live.firstIndex(of: run.id).map { $0 + 1 },
-                                        store: store, client: client, approvals: approvals, target: target)
+                LazyVStack(alignment: .leading, spacing: Theme.Spacing.s) {
+                    ForEach(groups) { group in
+                        if let header = group.header {
+                            Text(verbatim: header).font(Theme.Fonts.caption).foregroundStyle(Theme.fg2)
+                                .padding(.top, Theme.Spacing.xs)
+                        }
+                        ForEach(group.cards) { card in
+                            if let entry = store.entry(card.id) {
+                                // A worker sits indented under its lead (Session 3's lead + workers).
+                                RunCardView(entry: entry, number: live.firstIndex(of: card.id).map { $0 + 1 },
+                                            from: card.from, store: store, client: client,
+                                            approvals: approvals, target: target)
+                                    .padding(.leading, card.isNested ? Theme.Spacing.l : 0)
+                            }
                         }
                     }
                 }
@@ -114,6 +125,8 @@ private struct RunBoardColumnView: View {
 private struct RunCardView: View {
     let entry: RunEntry
     let number: Int?
+    /// "From “<lead task>”" for a worker whose lead isn't right above it.
+    var from: String?
     let store: RunStore
     let client: RunsClient?
     let approvals: ApprovalResponding?
@@ -137,6 +150,9 @@ private struct RunCardView: View {
                 }
             }
             .foregroundStyle(TimelineColors.color(chip.tone))
+            if let from {
+                Text(verbatim: from).font(Theme.Fonts.caption).foregroundStyle(Theme.fg3).lineLimit(1)
+            }
             Text(verbatim: run.spec.task).font(Theme.Fonts.rowTitle).foregroundStyle(Theme.fg1).lineLimit(2)
             Text(verbatim: run.reason.isEmpty ? run.step : run.reason)
                 .font(Theme.Fonts.secondaryBody).foregroundStyle(Theme.fg2).lineLimit(2)

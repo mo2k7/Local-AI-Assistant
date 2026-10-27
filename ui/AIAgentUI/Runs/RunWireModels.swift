@@ -52,6 +52,8 @@ struct RunSpec: Codable, Hashable, Sendable {
     var retryOf: RunID?
     var continues: RunID?
     var continuesSession: String?
+    /// The chat session that delegated this run (Session 3). Host-set: read, never sent.
+    var leadSession: String?
 
     init(task: String, workspaceID: String = "general", mode: AgentMode = .direct,
          budget: RunBudget = RunBudget(), model: String? = nil, deepThink: Bool = false,
@@ -69,6 +71,7 @@ struct RunSpec: Codable, Hashable, Sendable {
         case task, mode, skills, budget, parent, model, continues
         case workspaceID = "workspace_id", skillMode = "skill_mode", deepThink = "deep_think"
         case retryOf = "retry_of", continuesSession = "continues_session"
+        case leadSession = "lead_session"
     }
 
     func encode(to encoder: Encoder) throws {

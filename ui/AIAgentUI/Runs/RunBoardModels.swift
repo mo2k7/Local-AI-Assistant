@@ -105,6 +105,75 @@ enum RunListModel {
     }
 }
 
+// MARK: - Lead and workers (Session 3)
+
+/// One card in a column. A worker sits under its lead's card when both are in the column;
+/// otherwise it says which task it came from.
+struct RunBoardCard: Equatable, Identifiable, Sendable {
+    let run: RunSnapshot
+    var isNested = false
+    var from: String?
+    var id: RunID { run.id }
+}
+
+/// A column's cards: its own runs (leads with their workers), then one "From chat" group per
+/// chat session that delegated (depth is 1: a worker never has workers).
+struct RunBoardGroup: Equatable, Identifiable, Sendable {
+    let header: String?
+    let id: String
+    let cards: [RunBoardCard]
+}
+
+extension RunListModel {
+    static let fromChat = "From chat"
+    static let fromUnknownLead = "From a lead task"
+    static let leadTitleCharacters = 40
+
+    /// `column` in its column order, nested by `spec.parent` / grouped by `spec.leadSession`;
+    /// `all` names the leads that sit in other columns.
+    static func groups(_ column: [RunSnapshot], all: [RunSnapshot]) -> [RunBoardGroup] {
+        let leads = Set(column.filter { $0.spec.parent == nil && $0.spec.leadSession == nil }.map(\.id))
+        var workers: [RunID: [RunSnapshot]] = [:]
+        var chats: [(session: String, runs: [RunSnapshot])] = []
+        var own: [RunSnapshot] = []
+        for run in column {
+            if let lead = run.spec.parent, leads.contains(lead) {
+                workers[lead, default: []].append(run)
+            } else if let session = run.spec.leadSession {
+                if let index = chats.firstIndex(where: { $0.session == session }) {
+                    chats[index].runs.append(run)
+                } else {
+                    chats.append((session, [run]))
+                }
+            } else {
+                own.append(run)
+            }
+        }
+        let tasks = Dictionary(all.map { ($0.id, $0.spec.task) }, uniquingKeysWith: { first, _ in first })
+        var cards: [RunBoardCard] = []
+        for run in own {
+            cards.append(RunBoardCard(run: run, from: run.spec.parent.map { fromLabel(leadTask: tasks[$0]) }))
+            cards += (workers[run.id] ?? []).map { RunBoardCard(run: $0, isNested: true) }
+        }
+        var groups = cards.isEmpty ? [] : [RunBoardGroup(header: nil, id: "", cards: cards)]
+        groups += chats.map { chat in
+            RunBoardGroup(header: fromChat, id: "chat:" + chat.session,
+                          cards: chat.runs.map { RunBoardCard(run: $0, isNested: true) })
+        }
+        return groups
+    }
+
+    /// "From “<lead task>”": the lead's first line, shortened.
+    static func fromLabel(leadTask: String?) -> String {
+        guard let line = leadTask?.split(whereSeparator: \.isNewline).first.map(String.init),
+              !line.isEmpty else { return fromUnknownLead }
+        let title = line.count > leadTitleCharacters
+            ? String(line.prefix(leadTitleCharacters)).trimmingCharacters(in: .whitespaces) + "\u{2026}"
+            : line
+        return "From \u{201C}" + title + "\u{201D}"
+    }
+}
+
 // MARK: - Steer target
 
 /// Which run the composer is talking to. Keyed by run id, so it survives the board
