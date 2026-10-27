@@ -54,7 +54,10 @@ class UsageTotals:
         unknown = set(value) - {*_COUNT_KEYS, "cost_usd", "estimated"}
         if unknown:
             raise ValueError("unknown usage totals keys")
-        return cls(*(value.get(key, 0) for key in _COUNT_KEYS),
+        return cls(calls=value.get("calls", 0), tokens_in=value.get("tokens_in", 0),
+                   tokens_out=value.get("tokens_out", 0),
+                   tokens_thinking=value.get("tokens_thinking", 0),
+                   tokens_cached=value.get("tokens_cached", 0),
                    cost_usd=value.get("cost_usd", 0.0), estimated=value.get("estimated", False))
 
 

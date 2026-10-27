@@ -500,7 +500,7 @@ class RunManager:
         self._pump()
 
     def _pump(self) -> None:
-        in_use = sum(run.occupies_slot for run in self._runs.values())
+        in_use = float(sum(run.occupies_slot for run in self._runs.values()))
         if self._external_load is not None:
             in_use += self._external_load()
         for run in list(self._runs.values()):
