@@ -31,7 +31,8 @@ public enum MacSetupKit {
 
     /// Writes the kit into `folder` (replacing an older one): the agent, its LaunchDaemon,
     /// the secret, the installer and a README.
-    public static func write(to folder: URL, agentBinary: URL, secret: Data) throws {
+    /// `developerDir`: where the host's shared Xcode appears in the guest, if it is shared.
+    public static func write(to folder: URL, agentBinary: URL, secret: Data, developerDir: String? = nil) throws {
         let fm = FileManager.default
         guard fm.isReadableFile(atPath: agentBinary.path) else { throw KitError.missingAgent(agentBinary.path) }
         try? fm.removeItem(at: folder)
@@ -42,7 +43,8 @@ public enum MacSetupKit {
         try write(Data((AgentdProtocol.hex(secret) + "\n").utf8), to: folder.appendingPathComponent("secret"), mode: 0o600)
         let plist = try PropertyListSerialization.data(fromPropertyList: launchDaemon, format: .xml, options: 0)
         try write(plist, to: folder.appendingPathComponent("\(daemonLabel).plist"), mode: 0o644)
-        try write(Data(installScript.utf8), to: folder.appendingPathComponent("install.sh"), mode: 0o755)
+        try write(Data(installScript(developerDir: developerDir).utf8),
+                  to: folder.appendingPathComponent("install.sh"), mode: 0o755)
         try write(Data(readme.utf8), to: folder.appendingPathComponent("README.txt"), mode: 0o644)
     }
 
@@ -64,8 +66,24 @@ public enum MacSetupKit {
         ]
     }
 
-    public static var installScript: String {
-        """
+    public static var installScript: String { installScript(developerDir: nil) }
+
+    /// The installer; with `developerDir`, it also accepts the shared Xcode's licence and runs
+    /// its first-launch setup once (both need root in the guest).
+    public static func installScript(developerDir: String?) -> String {
+        let xcode = developerDir.map { dir in
+            """
+
+            # The host's Xcode, shared read-only: its licence and first-launch setup, once.
+            if [ -d '\(dir)' ]; then
+            export DEVELOPER_DIR='\(dir)'
+            xcodebuild -license accept
+            xcodebuild -runFirstLaunch
+            unset DEVELOPER_DIR
+            fi
+            """
+        } ?? ""
+        return """
         #!/bin/sh
         # The hidden Mac's one-time setup (AI Agent). Run it in this Mac's Terminal:
         #   \(guestInstallCommand)
@@ -99,7 +117,7 @@ public enum MacSetupKit {
 
         launchctl bootout system/\(daemonLabel) 2>/dev/null || true
         launchctl bootstrap system \(daemonPlistPath)
-        launchctl enable system/\(daemonLabel)
+        launchctl enable system/\(daemonLabel)\(xcode)
         echo "The hidden Mac is set up. Go back to AI Agent and click Done."
 
         """

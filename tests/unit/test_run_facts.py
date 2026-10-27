@@ -78,3 +78,14 @@ def test_terminal_state_event_also_ends_the_run():
     feed(book, runs, rid, K.TEXT, delta="x")
     feed(book, runs, rid, K.STATE, state="failed", reason="model error")
     assert book.get(rid) is None
+
+
+def test_default_retention_follows_the_run_manager():
+    import inspect
+
+    from agent_host.core.mission.facts import MAX_ENDED_RUNS
+    from agent_host.core.runs.run_manager import RunManager
+
+    kept_by_manager = inspect.signature(RunManager.__init__).parameters["max_ended"].default
+    assert kept_by_manager <= MAX_ENDED_RUNS <= 2 * kept_by_manager
+    assert RunFactsBook().max_ended == MAX_ENDED_RUNS
