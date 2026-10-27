@@ -41,5 +41,10 @@ report no usage and skip the spend guard; retrieval fails closed when embeddings
     on Google's pricing page (checked 2026-10-27), so the catalog prices it as an unknown
     embedding model, at the family's highest rate in force ($0.20 per million, `gemini-embedding-2`'s),
     marked estimated.
-- Still to build: the offline evaluation that must pass before `gemini-embedding-2` is promoted.
-  Running it costs embedding calls over the owner's records, so it waits for the owner.
+- The promotion gate (`core/knowledge/embedding_eval.py`): each of the owner's records gets a
+  lexical anchor query (its rarest words). Both generations rank the anchors among what the
+  production pre-ranking filter offers, and every result is re-checked against the read rule.
+  The gate passes only with at least 20 anchors, recall@k no worse than today's beyond 2 points,
+  and zero leaks.
+- Waits for the owner: *running* it (it costs embedding calls over his records) and then
+  switching the model. Nothing promotes a generation without a passing evaluation.
