@@ -60,6 +60,39 @@ def test_skill_file_refuses_escape(skill: Path, rel: str) -> None:
         read_skill_file(skill, rel, max_bytes=256)
 
 
+def test_skill_file_refuses_a_hard_link(tmp_path: Path) -> None:
+    folder = make_skill(tmp_path, "alpha")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret")
+    os.link(outside, folder / "linked.txt")
+    with pytest.raises(SkillPathError):
+        read_skill_file(folder, "linked.txt", max_bytes=1024)
+    scanned = scan_skill_folder(folder)
+    assert scanned.problem is not None and "hard link" in scanned.problem
+
+
+def test_scan_reads_each_file_once_and_hashes_those_bytes(tmp_path: Path, monkeypatch) -> None:
+    import hashlib
+
+    from agent_host.adapters.skills import fs
+
+    folder = make_skill(tmp_path, "alpha", {"scripts/run.sh": "echo 1\n"})
+    reads: list[str] = []
+    real = fs.read_skill_file
+
+    def counting(base: Path, rel: str, *, max_bytes: int) -> bytes:
+        reads.append(rel)
+        return real(base, rel, max_bytes=max_bytes)
+
+    monkeypatch.setattr(fs, "read_skill_file", counting)
+    scanned = fs.scan_skill_folder(folder)
+    assert sorted(reads) == ["SKILL.md", "scripts/run.sh"]
+    assert scanned.file_digests == {
+        "SKILL.md": hashlib.sha256((folder / "SKILL.md").read_bytes()).hexdigest(),
+        "scripts/run.sh": hashlib.sha256(b"echo 1\n").hexdigest(),
+    }
+
+
 def test_read_skill_file_reads_regular_files(skill: Path) -> None:
     assert read_skill_file(skill, "scripts/run.sh", max_bytes=256) == b"echo hi\n"
 

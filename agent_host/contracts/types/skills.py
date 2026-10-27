@@ -96,6 +96,8 @@ class SkillRecord:
     meta: SkillMeta
     body: str
     problem: str | None = None
+    # rel path → sha256 of the bytes this scan hashed: a later file read must match it.
+    file_digests: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

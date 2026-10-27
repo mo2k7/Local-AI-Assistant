@@ -11,11 +11,12 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from agent_host.adapters.skills.frontmatter import SkillFormatError, parse_skill_md
+from agent_host.contracts.ports.skills import SkillFileError
 from agent_host.contracts.types.skills import (
     MAX_DEPTH,
     MAX_FILES,
@@ -28,7 +29,7 @@ SKILL_MD = "SKILL.md"
 _IGNORED_NAMES = frozenset({".DS_Store"})
 
 
-class SkillPathError(ValueError):
+class SkillPathError(SkillFileError):
     """The path isn't a regular file inside the skill folder. Safe to show the model."""
 
 
@@ -41,6 +42,7 @@ class ScannedSkill:
     files: tuple[str, ...]
     content_hash: str
     problem: str | None
+    file_digests: Mapping[str, str] = field(default_factory=dict)  # rel → sha256 of its bytes
 
 
 def _components(rel: str) -> list[str]:
@@ -69,6 +71,8 @@ def read_skill_file(folder: Path, rel: str, *, max_bytes: int) -> bytes:
         info = os.fstat(descriptors[-1])
         if not stat.S_ISREG(info.st_mode):
             raise SkillPathError(f"{rel} isn't a regular file.")
+        if info.st_nlink != 1:  # a hard link could be any file on the volume
+            raise SkillPathError(f"{rel} is a hard link, which skills can't use.")
         if info.st_size > max_bytes:
             raise SkillPathError(f"{rel} is larger than {max_bytes // 1024} KB.")
         chunks: list[bytes] = []
@@ -108,6 +112,8 @@ def _walk(folder: Path) -> tuple[list[str], int]:
                         raise _ScanProblem(f"Folders nest too deep (more than {MAX_DEPTH}).")
                     visit(Path(entry.path), rel + "/", depth + 1)
                 elif stat.S_ISREG(info.st_mode):
+                    if info.st_nlink != 1:
+                        raise _ScanProblem(f"Skill folders can't contain hard links ({rel}).")
                     files.append(rel)
                     total += info.st_size
                     if len(files) > MAX_FILES:
@@ -121,14 +127,29 @@ def _walk(folder: Path) -> tuple[list[str], int]:
     return files, total
 
 
-def content_hash(folder: Path, files: Sequence[str]) -> str:
-    """sha256 over every file's relative path, size and bytes, in sorted path order."""
-    digest = hashlib.sha256()
+def _read_all(folder: Path, files: Sequence[str]) -> dict[str, bytes]:
+    """Every file read exactly once, with the running total held to the skill's size cap."""
+    blobs: dict[str, bytes] = {}
+    budget = MAX_SKILL_BYTES
     for rel in sorted(files):
-        data = read_skill_file(folder, rel, max_bytes=MAX_SKILL_BYTES)
+        data = read_skill_file(folder, rel, max_bytes=budget)
+        budget -= len(data)
+        blobs[rel] = data
+    return blobs
+
+
+def _hash_blobs(blobs: Mapping[str, bytes]) -> str:
+    digest = hashlib.sha256()
+    for rel in sorted(blobs):
+        data = blobs[rel]
         digest.update(rel.encode("utf-8") + b"\0" + str(len(data)).encode() + b"\0")
         digest.update(data)
     return digest.hexdigest()
+
+
+def content_hash(folder: Path, files: Sequence[str]) -> str:
+    """sha256 over every file's relative path, size and bytes, in sorted path order."""
+    return _hash_blobs(_read_all(folder, files))
 
 
 def scan_skill_folder(folder: Path) -> ScannedSkill:
@@ -146,19 +167,25 @@ def scan_skill_folder(folder: Path) -> ScannedSkill:
         return failed("The skill folder can't be read.")
     if SKILL_MD not in files:
         return failed("No SKILL.md in this folder.", files)
+    # One read per file: the body and the hash come from the very same bytes, so a file
+    # swapped mid-scan can't pair new instructions with an approved hash.
     try:
-        raw = read_skill_file(folder, SKILL_MD, max_bytes=MAX_SKILL_MD_BYTES)
-        text = raw.decode("utf-8")
-        front, body = parse_skill_md(text)
-        digest = content_hash(folder, files)
+        blobs = _read_all(folder, files)
+    except SkillPathError as error:
+        return failed(str(error), files)
+    if len(blobs[SKILL_MD]) > MAX_SKILL_MD_BYTES:
+        return failed("SKILL.md is larger than 64 KB.", files)
+    try:
+        front, body = parse_skill_md(blobs[SKILL_MD].decode("utf-8"))
     except UnicodeDecodeError:
         return failed("SKILL.md isn't UTF-8 text.", files)
-    except (SkillFormatError, SkillPathError) as error:
+    except SkillFormatError as error:
         return failed(str(error), files)
-    if front.name != name:
-        return ScannedSkill(str(folder), name, front, body, tuple(files), digest,
-                            f"The name in SKILL.md must match its folder name ({name}).")
-    return ScannedSkill(str(folder), name, front, body, tuple(files), digest, None)
+    digest = _hash_blobs(blobs)
+    digests = {rel: hashlib.sha256(data).hexdigest() for rel, data in blobs.items()}
+    mismatch = (None if front.name == name
+                else f"The name in SKILL.md must match its folder name ({name}).")
+    return ScannedSkill(str(folder), name, front, body, tuple(files), digest, mismatch, digests)
 
 
 def _is_real_dir(path: Path) -> bool:
