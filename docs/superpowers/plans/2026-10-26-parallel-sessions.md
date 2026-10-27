@@ -1,6 +1,6 @@
 # Parallel Sessions: Coordination Rules (2026-10-26)
 
-Six streams of work are running at the same time:
+Five Claude sessions are running at the same time. **Codex is off.** All of its work is already on `main`, including its handoff notes `docs/desktop-reliability/HANDOFF.md`, so there is nothing of Codex's left to merge.
 
 | Stream | Branch | What it owns |
 |---|---|---|
@@ -9,9 +9,8 @@ Six streams of work are running at the same time:
 | Session 3: adaptive workspace, mission control, orchestration | `feat/<topic>` | layout intents, `panel.show` + `schemas/panels/`, `mission.*`, `delegate`/`collect` |
 | Session 4: desktop UI redesign | `feat/<topic>` | `ui/AIAgentUI` views, navigation and state for the new UI |
 | Session 5: the VM | `feat/agent-env-a` | `runtime/AgentVM/`, `ui/AIAgentUI/Services/Shell/`, `agent_host/adapters/tools/shell/`, access modes, the helper, removing `sandbox-exec` |
-| Codex: desktop app | `codex/desktop-*` (never merges to `main`) | desktop window, settings and workspace UI work, integrated through `codex/desktop-reliability` |
 
-These rules override the merge steps in your session prompt wherever they differ.
+These rules override the merge steps in your session prompt wherever they differ. In particular, **skip the prompt's "merge the latest `codex/desktop-reliability`" step**: that branch is frozen and fully merged.
 
 ## 1. Stay in your lane
 
@@ -22,14 +21,14 @@ These rules override the merge steps in your session prompt wherever they differ
 
 - **Session 1 lands the run contracts first:** `agent_host/contracts/types/runs.py` (names exactly as brief 1A) and `docs/runs-protocol.md`. Make this a small early merge, within the first hour, before the rest of Session 1.
 - **Sessions 2, 3 and 4** code against those exact names. Until they land, use a stub with the same names. Once they're on `main`, merge `main` and delete the stub. Never define your own run types.
-- **Session 4 builds on Codex's desktop work and does not redo it.** Merge the latest `codex/desktop-reliability` into your branch before you start and again before each merge.
+- **Session 4 builds on the desktop app already on `main` and does not redo it.** That app is Codex's finished work: the native workspace window, inline Settings and the reliability fixes. Read `docs/desktop-reliability/HANDOFF.md` first.
 - **Session 1 and Session 5:** a run gets its own `ShellSession` instance, and Session 1 does not change the shell engine itself (Session 5 owns it).
 
 ## 3. Merging to `main`: one at a time
 
 `main` lives in the main checkout (`~/Developer/Personal AI Agent`), which every session shares. Never resolve conflicts there. Land only by fast-forward, holding the merge lock:
 
-1. **In your own worktree:** `git merge main` and the latest `codex/desktop-reliability`. Fix any conflicts there, then run your tests.
+1. **In your own worktree:** `git merge main`. Fix any conflicts there, then run your tests.
 2. **Take the lock.** It is atomic across worktrees:
    ```bash
    LOCK="$(git rev-parse --git-common-dir)/merge.lock"
