@@ -1,6 +1,7 @@
 """Reviewed plans and small reversible changes using the established operation engine."""
 
 import copy
+import time
 import hashlib
 import json
 import os
@@ -13,6 +14,7 @@ from typing import Any
 from agent_host.adapters.tools._path_security import (
     PathRefused, default_blocked_set, normalize_user_path, path_within_roots,
 )
+from agent_host.adapters.tools.files import recording
 from agent_host.adapters.tools.files.operation_engine import FileOperationEngine, _GuardStop
 from agent_host.adapters.tools.files.plan import FilePlanBuilder
 from agent_host.adapters.tools.files import protected as _protected
@@ -545,9 +547,11 @@ class FileChanges:
         for path, expected in self.snapshots[plan_id].items():
             self.path(str(path), exists=False)
             if fingerprint(path) != expected:
+                recording.record_changed_since_plan(str(path))
                 raise ValueError("Files changed after proposal; create and review a new plan")
         plan = self.store.get_plan(plan_id) or {}
         ops = plan.get("ops", [])
+        recording.record_planned(len(ops))
         for op in ops:
             if op.get("dest") and live_git_hook(
                 self.path(str(op["dest"]), exists=False),
@@ -602,7 +606,10 @@ class FileChanges:
             for destination in dict.fromkeys(destinations):
                 self._strip_protected_exec_bits(destination)
         if isinstance(result, Failure):
+            recording.record_failed_call()
             raise ValueError(result.error.message)
+        recording.record_plan_results(result.value.get("results", []), plan_id=plan_id,
+                                      plan_ops=ops, now_ms=int(time.time() * 1000))
         self.completed[plan_id] = copy.deepcopy(result.value)
         while len(self.completed) > 200:
             self.completed.pop(next(iter(self.completed)))
@@ -654,6 +661,8 @@ class FileChanges:
             self.engine.create_folder(source)
             token = self.undo.add(action, source)
             self.engine._journal({"phase": "after_mutation", "op": action, "path": str(source)})
+            recording.record_direct(action=action, source=source, destination=source,
+                                    now_ms=int(time.time() * 1000))
             return {"ok": True, "path": str(source), "undo_token": token}
         self._single_file(source, action)
         if source.is_symlink() or Path(str(arguments["path"])).expanduser().is_symlink():
@@ -699,6 +708,8 @@ class FileChanges:
         else:
             self.engine._apply_copy(**options)
         token = self.undo.add(action, destination, source if action == "rename" else None)
+        recording.record_direct(action=action, source=source, destination=destination,
+                                now_ms=int(time.time() * 1000))
         return {"ok": True, "path": str(destination), "undo_token": token}
 
     def _refuse_protected(self, destination: Path) -> None:
