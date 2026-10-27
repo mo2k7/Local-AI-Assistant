@@ -24,8 +24,14 @@ extension IPCClient: BackgroundRunStarting {}
 
 @MainActor
 enum BackgroundTaskLauncher {
-    enum Failure: Error, Equatable {
+    enum Failure: Error, Equatable, SkillsInboxOwnerMessage {
         case emptyTask
+
+        var ownerMessage: String {
+            switch self {
+            case .emptyTask: return "Type what the background task should do first."
+            }
+        }
     }
 
     /// Starts `task` as a run in the chat's skill mode, with the owner's cost cap for new

@@ -226,9 +226,15 @@ enum SkillsInboxError: Error, Equatable {
     case malformedReply(method: String)
 }
 
+/// An app-side error that already says what happened in the owner's words.
+protocol SkillsInboxOwnerMessage: Error {
+    var ownerMessage: String { get }
+}
+
 extension Error {
     /// The owner-facing text of a backend refusal (its message), else a generic line.
     var skillsInboxMessage: String {
+        if let described = self as? SkillsInboxOwnerMessage { return described.ownerMessage }
         if let request = self as? IPCRequestError, case let .refused(_, message, _) = request {
             return message
         }

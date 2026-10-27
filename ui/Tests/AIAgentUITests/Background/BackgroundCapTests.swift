@@ -158,6 +158,15 @@ import Testing
         await follow.value
     }
 
+    // MARK: Run in Background's own errors say what happened
+
+    @Test func anEmptyBackgroundTaskSaysSoInsteadOfBlamingTheBackend() {
+        #expect(BackgroundTaskLauncher.Failure.emptyTask.skillsInboxMessage
+                == "Type what the background task should do first.")
+        #expect(SkillsInboxError.malformedReply(method: "inbox.list").skillsInboxMessage
+                == "The backend didn't answer. Try again.")
+    }
+
     // MARK: Run in Background applies the new-task cap
 
     @Test func runInBackgroundStartsWithTheNewTaskCap() async throws {
