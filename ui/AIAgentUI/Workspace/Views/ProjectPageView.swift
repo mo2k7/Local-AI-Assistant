@@ -90,6 +90,7 @@ struct ProjectPageView: View {
     private var folder: some View {
         let folders = env.projectFolders(projectID)
         let mode = env.accessMode(projectID)
+        let enforced = env.accessEnforced(projectID)
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("Folders").font(Theme.Fonts.rowTitle).foregroundStyle(Theme.fg1)
@@ -107,6 +108,17 @@ struct ProjectPageView: View {
                 Text("No folder: chats here can't change files.")
                     .font(Theme.Fonts.secondaryBody).foregroundStyle(Theme.fg2)
             }
+            if env.access != nil && !enforced && !folders.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(verbatim: ProjectFolderCopy.notEnforced)
+                        .font(Theme.Fonts.secondaryBody).foregroundStyle(Theme.fg2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button("Enforce\u{2026}") { Task { await env.enforceProject(projectID) } }
+                        .buttonStyle(WorkspaceButtonStyle(fill: false))
+                        .help("Limit this project's chats and runs to its folders and mode. You approve it with Touch ID or your password.")
+                }
+            }
             ForEach(folders, id: \.path) { item in
                 HStack(spacing: 8) {
                     Label {
@@ -117,7 +129,7 @@ struct ProjectPageView: View {
                     .font(Theme.Fonts.secondaryBody)
                     .foregroundStyle(Theme.fg1)
                     Spacer(minLength: 8)
-                    if env.access != nil && !staticRendering {
+                    if env.access != nil && enforced && !staticRendering {
                         Toggle("Read Only", isOn: Binding(get: { item.readOnly }, set: { on in
                             Task { await env.setProjectFolderReadOnly(projectID, path: item.path, on) }
                         }))

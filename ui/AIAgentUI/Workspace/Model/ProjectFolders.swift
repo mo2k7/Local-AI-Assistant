@@ -57,9 +57,22 @@ enum ProjectFolderCopy {
     /// Session 5's known gap, stated exactly as docs/access-protocol.md documents it.
     static let readGap = "Until the VM shell replaces it, the Mac shell can still read other granted folders."
 
+    /// What the owner was doing when a change was refused.
+    enum Action { case add, remove, change }
+
+    /// Shown on the project page while the backend doesn't enforce the project yet (Session 5:
+    /// an unregistered project asks on a card before every change, across every granted folder).
+    static let notEnforced = "Not enforced yet. Asks before every change; the agent isn't limited to this project's folders yet."
+
     /// A refused folder change in plain words (Session 5's `data.folder_problem`).
-    static func message(for error: Error, projectName: (String) -> String) -> String {
-        if error is WorkspaceAccessDeclined { return "Not added. Approval was cancelled." }
+    static func message(for error: Error, projectName: (String) -> String, action: Action = .add) -> String {
+        if error is WorkspaceAccessDeclined {
+            switch action {
+            case .add: return "Not added. Approval was cancelled."
+            case .remove: return "Not removed. Approval was cancelled."
+            case .change: return "Nothing changed. Approval was cancelled."
+            }
+        }
         if case let IPCRequestError.refused(_, message, data) = error {
             switch data["folder_problem"]?.value as? String {
             case "folder_in_use":
