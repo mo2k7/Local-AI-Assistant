@@ -15,7 +15,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from agent_host.adapters.skills.fs import (
-    ScannedSkill, read_skill_file, scan_skill_folder, scan_skills_dir,
+    ScannedSkill, SkillPathError, read_skill_file, scan_skills_dir,
 )
 from agent_host.contracts.types.skills import (
     MAX_FILE_BYTES, SkillMeta, SkillRecord, SkillScope, StagedSkill,
@@ -95,20 +95,21 @@ class FileSkillLibrary:
                            problem=problem, file_digests=dict(scanned.file_digests))
 
     def rescan(self, meta: SkillMeta) -> SkillRecord | None:
-        folder = Path(meta.folder)
-        if not folder.is_dir() or folder.is_symlink():
-            return None
-        scanned = scan_skill_folder(folder)
-        label_prefix = meta.key.rsplit(":", 1)[0]
-        record = self._record(scanned, label_prefix, meta.scope, meta.root_label, set())
-        return record
+        """A fresh full scan (same guards, same duplicate check); this skill's record."""
+        records = self._scan_all()
+        self._cached = (self._clock(), records)
+        return next((record for record in records if record.meta.key == meta.key), None)
 
     # ---- reads ----------------------------------------------------------------------
 
     def read_file(self, meta: SkillMeta, rel: str) -> bytes:
-        if meta.key not in self._locations:
-            self.records()
-        anchor, prefix = self._locations.get(meta.key, (meta.folder, ""))
+        location = self._locations.get(meta.key)
+        if location is None:
+            self.rescan(meta)
+            location = self._locations.get(meta.key)
+        if location is None:  # fail closed: never read from a path the scan didn't anchor
+            raise SkillPathError("That skill is no longer in the library.")
+        anchor, prefix = location
         return read_skill_file(Path(anchor), prefix + rel, max_bytes=MAX_FILE_BYTES)
 
     # ---- changes (Task 6) -----------------------------------------------------------

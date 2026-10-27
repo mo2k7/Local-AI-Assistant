@@ -101,6 +101,32 @@ def test_rescan_returns_none_when_the_folder_is_gone(layout) -> None:
     assert library.rescan(beta) is None
 
 
+def test_read_file_fails_closed_for_an_unknown_skill(layout, tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    home, project = layout
+    library = _library(home, project)
+    beta = next(r.meta for r in library.records() if r.meta.name == "beta")
+    forged = replace(beta, key="project:0000000000000000:beta")  # real folder, unknown key
+    with pytest.raises(SkillFileError):
+        library.read_file(forged, "SKILL.md")
+
+
+def test_rescan_keeps_the_guards_and_the_duplicate_check(layout, tmp_path: Path) -> None:
+    home, project = layout
+    other = tmp_path / "other"
+    write_skill(other / ".aiagent" / "skills", "alpha")
+    library = _library(home, project, other)
+    dupe = next(r for r in library.records() if r.meta.name == "alpha" and r.problem)
+    rescanned = library.rescan(dupe.meta)
+    assert rescanned is not None and rescanned.problem == "Another skill already uses this name."
+    beta = next(r.meta for r in library.records() if r.meta.name == "beta")
+    moved = tmp_path / "moved"
+    shutil.move(str(project / ".aiagent"), moved)
+    (project / ".aiagent").symlink_to(moved, target_is_directory=True)
+    assert library.rescan(beta) is None
+
+
 def test_state_store_roundtrip_atomic_0600(tmp_path: Path) -> None:
     path = tmp_path / "state" / "skills-state.json"
     store = JsonSkillStateStore(path)
