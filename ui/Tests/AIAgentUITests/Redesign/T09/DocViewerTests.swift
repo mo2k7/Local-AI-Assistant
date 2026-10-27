@@ -98,6 +98,32 @@ private func cite(_ n: Int, _ page: Int, _ hex: String = "3f9a1c0b7d2e", _ quote
         #expect(controller.passageRects.count == RedesignFixtures.phys210Syllabus.pages.flatMap { $0 }.count)
     }
 
+    /// PDFView posts selection/page/scroll notifications from inside its own layout (fit-width
+    /// rescaling scrolls its clip view). Publishing there re-rendered SwiftUI mid layout pass
+    /// and crashed the app ("more Update Constraints in Window passes than there are views").
+    /// A notification now only schedules one sync on the next main-loop turn.
+    @Test func pdfViewNotificationsNeverPublishDuringThePost() async throws {
+        let controller = DocViewerFixtures.phys210()
+        let view = PDFView()
+        view.document = controller.document
+        controller.attach(view)
+        let page5 = try #require(controller.page(5))
+        let found = try #require(DocPDFController.find("Late assignments lose 10% of their mark", on: page5))
+        var published = 0
+        let token = controller.objectWillChange.sink { published += 1 }
+        defer { token.cancel() }
+
+        view.setCurrentSelection(found, animate: false)            // posts PDFViewSelectionChanged
+        NotificationCenter.default.post(name: .PDFViewSelectionChanged, object: view)
+        NotificationCenter.default.post(name: .PDFViewPageChanged, object: view)
+        #expect(published == 0)
+        #expect(controller.selection == nil)
+
+        try await Task.sleep(for: .milliseconds(50))               // the next main-loop turn
+        #expect(published == 1)                                     // three posts, one sync
+        #expect(controller.selection?.text == "Late assignments lose 10% of their mark")
+    }
+
     @Test func aCitationIsFoundOnlyOnItsOwnPage() throws {
         let controller = DocViewerFixtures.phys210()
         #expect(controller.passageLines(passageID: "p5-unknown-id", page: 5, quote: "Late assignments lose 10%") != nil)

@@ -69,15 +69,15 @@ final class DocPDFController: ObservableObject {
         pdfView = view
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: .PDFViewPageChanged, object: view, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.pageChanged() }
+            MainActor.assumeIsolated { self?.scheduleSync() }
         })
         observers.append(center.addObserver(forName: .PDFViewSelectionChanged, object: view, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.selectionChanged() }
+            MainActor.assumeIsolated { self?.scheduleSync() }
         })
         if let clip = Self.scrollView(in: view)?.contentView {
             clip.postsBoundsChangedNotifications = true
             observers.append(center.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.selectionChanged() }
+                MainActor.assumeIsolated { self?.scheduleSync() }
             })
         }
         let actions = pendingActions
@@ -87,6 +87,26 @@ final class DocPDFController: ObservableObject {
             MainActor.assumeIsolated {
                 guard let view else { return }
                 actions.forEach { $0(view) }
+            }
+        }
+    }
+
+    /// PDFView posts these notifications from inside its own layout (fit-width rescaling
+    /// scrolls the clip view). Publishing there re-renders SwiftUI mid layout pass, and a
+    /// page or selection-anchor change each pass loops until AppKit aborts the app ("more
+    /// Update Constraints in Window passes than there are views"). So a notification only
+    /// schedules one sync, on the next main-loop turn, outside layout.
+    private var syncScheduled = false
+
+    private func scheduleSync() {
+        guard !syncScheduled else { return }
+        syncScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.syncScheduled = false
+                self.pageChanged()
+                self.selectionChanged()
             }
         }
     }
