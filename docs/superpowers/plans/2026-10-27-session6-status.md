@@ -106,6 +106,17 @@ alone. Python: `PERF_GATE=1` (conftest scrubs `AI_AGENT_*`). Diagnostics: `AI_AG
 - A conversation deleted while another prompt read memory raised `Unknown session` out of that
   prompt's recall (`MemoryStore.load_records_by_ids`).
 - `DebugLogger.isEnabled` copied the whole process environment on every IPC log call.
+- With Session 1's pause after this step (merged 2026-10-27): pausing chat A and opening an idle
+  chat B wiped A's pause (the composer cleared it whenever the chat on screen went idle), so back
+  on A there was no Paused label and no Continue while the backend kept it parked; two chats
+  paused at once overwrote each other; and an off-screen chat's "Paused after step N" note landed
+  in the chat on screen. `ChatPause` now keeps one state per prompt (64, only ended prompts
+  evicted), cleared only by that prompt's end (`IPCClient.onPromptEnded`: done, Stop, failure,
+  dropped connection), and puts each note in its own chat's run. Agreed with Session 1.
+- Switching away from an answering chat ended its run in the timeline (outcome "finished" at the
+  moment of the switch, nothing recorded after it). The run now stays open off screen
+  (`TimelineRunRecorder.park`/`resume`) and ends when its prompt does, with that outcome
+  (`endParked`).
 
 ## Decisions made for the owner (cost if wrong)
 

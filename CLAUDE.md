@@ -175,10 +175,13 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
 - Parallel chats and the usage meter (Session 6; `docs/usage-protocol.md`): the owner's chats are
   admitted on the run manager's governor (one system), one prompt per chat (`chat_busy`); a chat
   keeps answering off screen, its events wait in `IPCClient`'s per-request track and replay on
-  return, and its approval cards show only in that chat. The usage ledger is a usage observer
+  return, and its approval cards show only in that chat. Pause after this step is per prompt
+  (`ChatPause`): only that prompt's end clears it (`IPCClient.onPromptEnded`), never a chat switch,
+  and its notes go into its own chat's run; a run whose chat goes off screen stays open in the
+  timeline (`TimelineRunRecorder.park`/`resume`, `endParked` when it ends off screen). The usage ledger is a usage observer
   (memory only under a lock, async flush) priced by `core/mission/pricing.py` (cached input at each
   row's dated cached rate; unknown models at the highest full rate); it stores counts only, never
-  prompt text, titles or request ids. `usage.*` and `model.warm` are UI-only.
+  prompt text, titles or request ids. `usage.*`, `model.warm` and `prompt.prepare` are UI-only.
 
 ## Code Style
 
