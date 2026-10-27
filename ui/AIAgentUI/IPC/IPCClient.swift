@@ -1127,7 +1127,8 @@ final class IPCClient: ObservableObject {
     /// The agent environment's owner controls (access modes, landing undo, conflicts): UI-only
     /// RPCs, named here so nothing else can be sent through this door.
     static let agentEnvironmentMethods: Set<String> = [
-        "access.list", "access.get", "access.set", "shell.landing_undo", "shell.conflict_resolve",
+        "access.list", "access.get", "access.set", "access.add_folder", "access.remove_folder", "access.set_folder",
+        "shell.landing_undo", "shell.conflict_resolve",
     ]
 
     func sendAgentEnvironmentRPC(method: String, params: [String: AnyCodable]) async throws -> String {

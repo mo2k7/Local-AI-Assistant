@@ -105,6 +105,15 @@ class BlockedSet:
     def with_lifted(self, keys: Iterable[str]) -> BlockedSet:
         return BlockedSet(self.entries, tuple(sorted(dict.fromkeys(fold_path(k) for k in keys))))
 
+    def touches(self, path: str) -> bool:
+        """`path` is blocked, or holds a blocked location (a folder above one): never one
+        to hand whole to something beyond the path checks (a VM share, a workspace folder)."""
+        if self.match(path) is not None:
+            return True
+        folded = fold_path(path).rstrip("/") or "/"
+        prefix = "/" if folded == "/" else folded + "/"
+        return any(entry.key == folded or entry.key.startswith(prefix) for entry in self.entries)
+
     def match_any(self, paths: Iterable[str]) -> BlockedEntry | None:
         for path in paths:
             if (hit := self.match(path)) is not None:
