@@ -76,7 +76,8 @@ alone. Python: `PERF_GATE=1` (conftest scrubs `AI_AGENT_*`). Diagnostics: `AI_AG
   off-screen chats as failures.
 - `AppState` parks an answering chat when the owner switches or starts a new chat (rows, tool
   call, approval card, run-event mapper) and restores it; approvals stay in their chat.
-- `ParallelChats` (per-chat activity entries) → `ChatActivityDot` in the chat sidebar;
+- `ParallelChats` (per-chat activity entries) → `ChatActivityDot` in the chat sidebar, whose
+  context menu stops a chat that is answering without opening it;
   `ChatNotifier` / `RunChatNotifier` (title and state only, never model text; clicks open the
   chat or reveal the run).
 - Session 4's window: sidebar **Chats** (ids from the board index, each row observes its own
@@ -84,7 +85,16 @@ alone. Python: `PERF_GATE=1` (conftest scrubs `AI_AGENT_*`). Diagnostics: `AI_AG
 - Usage meter: `UsageMeterStore` (fed synchronously by `SystemEventRouter`), `UsageMeterLine`,
   `UsageTotalLabel`, `UsagePageView` (today / this month, by model and by chat).
 - Perf: `ComposerDraft`, non-published `streamingText`, prefetched one-turn chat switch,
-  `defaultScrollAnchor(.bottom)`, coalesced bootstrap write, cached logger flag and skill mode.
+  `defaultScrollAnchor(.bottom)`, coalesced bootstrap write, cached logger flag and skill mode;
+  a reply's first words are applied in the same main-actor hop (no coalescing frame).
+
+**Reliability fixes found on the way (each with a regression test)**
+- Switching chats cancelled the answering prompt; starting a new chat routed the running
+  prompt's events into the new chat.
+- A follow-up sent the moment an answer landed could start before the previous turn was saved.
+- A conversation deleted while another prompt read memory raised `Unknown session` out of that
+  prompt's recall (`MemoryStore.load_records_by_ids`).
+- `DebugLogger.isEnabled` copied the whole process environment on every IPC log call.
 
 ## Decisions made for the owner (cost if wrong)
 
@@ -105,6 +115,15 @@ alone. Python: `PERF_GATE=1` (conftest scrubs `AI_AGENT_*`). Diagnostics: `AI_AG
   owner corrects a working chat with `prompt.steer`.
 - **Run meters key on the run's prompt ids** (`run-…`, `run-….n`); the run card's cost stays
   Session 1's snapshot (same price table), so card and inspector never disagree.
+
+## Seams with other sessions
+
+- Session 4 (Claude.ai-style sidebar, next): replaces the interim sidebar Chats section and
+  reuses `WorkspaceChatRow`, `UsageMeterStore.run/chat`, `ParallelChats`; keeps
+  `WorkspaceDestination.usage` with the app-level destinations.
+- Session 7 (memory architecture): extends this ledger and price table (one `PriceCatalog`,
+  one `UsageLedger`): optional `ModelCallUsage` fields, a per-call journal fed by an observer,
+  `call_cost` delegating to a Decimal catalog with these cached rates as one dated version.
 
 ## Follow-ups
 
