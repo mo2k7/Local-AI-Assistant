@@ -9,8 +9,11 @@
   approval, a used-up budget, or for a run that is itself a retry.
 - **Approvals:** ``approval_window_ms`` gives a background run's cards 24 hours (owner
   decision); foreground cards keep the default.
-- **Restart:** runs that were still working when the app quit come back as "Stopped" results
-  with Run Again; their open questions and approvals are gone (their ids are dead).
+- **Restart:** a background task that was working when the backend went down resumes once on
+  its own (through ``run.resume``: history and approved steps kept), saying so, unless the owner
+  quit or stopped it, it already resumed after a restart, a card was denied or expired, the
+  daily cap is reached or its budget is used up (integrator for the owner). Otherwise its result
+  offers Resume, then Run Again. Open questions and approvals are gone (their ids are dead).
 
 Background runs live only while the app runs (owner decision): a dropped connection stops
 them like any other run, and the Inbox offers Run Again.
@@ -42,6 +45,9 @@ logger = logging.getLogger(__name__)
 Publish = Callable[[list[InboxChange]], Awaitable[None]]
 AuditFn = Callable[[str, dict[str, Any]], Awaitable[None]]
 QUIT_STOPPED = "The app quit before it finished."
+RESTART_STOPPED = "The agent restarted before it finished."
+RESUMED_NOTE = "Resumed after the agent restarted."
+NOT_RESUMED = "Not resumed on its own: {}."
 BUDGET_USED = " Not retried: its budget is used up."
 NO_APP = " Not retried: the app wasn't connected."
 RETRY_HEAD = "\n\n[Previous attempt failed]\n"
@@ -101,9 +107,11 @@ def remaining_budget(snapshot: RunSnapshot, now_ms: int) -> RunBudget | None:
 class BackgroundService:
     def __init__(self, runs: RunManagerPort, inbox: Inbox, store: InboxStorePort, *,
                  clock: Clock, publish: Publish | None = None,
-                 audit: AuditFn | None = None) -> None:
+                 audit: AuditFn | None = None,
+                 spend_allowed: Callable[[], bool] | None = None) -> None:
         self._runs, self._inbox, self._store, self._clock = runs, inbox, store, clock
         self._publish, self._audit = publish, audit
+        self._spend_allowed = spend_allowed  # Session 3's daily cap; None: no cap
         self._running_changed: Callable[[], Awaitable[None]] | None = None
         self._tracked: dict[str, TrackedRun] = {}
         self._clients: dict[str, object] = {}
@@ -132,20 +140,70 @@ class BackgroundService:
                 if item.kind in (InboxKind.APPROVAL, InboxKind.QUESTION):
                     changes += [c for c in [self._inbox.close(item.id)] if c is not None]
             for tracked in saved.tracked:
-                if tracked.running:
-                    changes += self._inbox.add(self._quit_result(tracked))
                 self._tracked[tracked.run_id] = replace(tracked, running=False)
+            self._watcher = asyncio.create_task(self._watch(), name="background-inbox-watch")
+            # Ready once the stream listens, so no run's ending falls between the two (and a
+            # task resumed below is watched from its first step).
+            listening = asyncio.ensure_future(self._watching.wait())
+            await asyncio.wait({listening, self._watcher}, return_when=asyncio.FIRST_COMPLETED)
+            listening.cancel()
+            changes += await self._after_restart([t for t in saved.tracked if t.running])
             changes += self._inbox.prune()
             self._forget_untracked_specs()
             await self._save()
             await self._emit(changes)
-            self._watcher = asyncio.create_task(self._watch(), name="background-inbox-watch")
-            # Ready once the stream listens, so no run's ending falls between the two.
-            listening = asyncio.ensure_future(self._watching.wait())
-            await asyncio.wait({listening, self._watcher}, return_when=asyncio.FIRST_COMPLETED)
-            listening.cancel()
         finally:
             self._ready.set()
+
+    async def _after_restart(self, stopped: list[TrackedRun]) -> list[InboxChange]:
+        """The background tasks that were working when the backend went down: each resumes
+        once on its own, or its result explains why not and offers Resume, then Run Again."""
+        changes: list[InboxChange] = []
+        for tracked in stopped:
+            snapshot = self._resumable(tracked.run_id)
+            why = self._why_not_resumed(tracked, snapshot)
+            if snapshot is not None and why is None:
+                try:
+                    await self._runs.resume(RunId(tracked.run_id))
+                except Exception as exc:  # it stays stopped, with Resume and Run Again
+                    logger.warning("Auto-resume failed (%s)", type(exc).__name__)
+                    why = "it couldn't be resumed"
+                else:
+                    self._tracked[tracked.run_id] = replace(tracked, running=True,
+                                                            auto_resumed=True)
+                    if self._audit is not None:
+                        await self._audit("background.resume", {"run_id": tracked.run_id,
+                                                                "after": "restart"})
+                    continue
+            error = (QUIT_STOPPED if tracked.quit_by_owner or snapshot is None
+                     else RESTART_STOPPED)
+            note = NOT_RESUMED.format(why) if snapshot is not None and why else None
+            changes += self._inbox.add(self._quit_result(tracked, error=error, note=note))
+        return changes
+
+    def _resumable(self, run_id: str) -> RunSnapshot | None:
+        """The run, if the run manager has it stopped or failed (Session 7 restores the ones
+        that were working when the backend went down)."""
+        try:
+            snapshot = self._runs.get(RunId(run_id))
+        except RunNotFoundError:
+            return None
+        return snapshot if snapshot.state in (RunState.STOPPED, RunState.FAILED) else None
+
+    def _why_not_resumed(self, tracked: TrackedRun, snapshot: RunSnapshot | None) -> str | None:
+        if snapshot is None or snapshot.state is not RunState.STOPPED:
+            return None  # nothing a restart stopped (no note; Run Again only if not resumable)
+        if tracked.quit_by_owner:
+            return "you quit the app"
+        if tracked.auto_resumed:
+            return "it was already resumed once after a restart"
+        if tracked.denied:
+            return "an approval was denied or expired"
+        if self._spend_allowed is not None and not self._spend_allowed():
+            return "the daily spend limit is reached"
+        if remaining_budget(snapshot, self._clock.wall_ms()) is None:
+            return "its budget is used up"
+        return None
 
     async def ready(self) -> None:
         """Until start() restored the saved state and watches runs (the Inbox's RPCs wait)."""
@@ -158,7 +216,8 @@ class BackgroundService:
             await asyncio.gather(watcher, return_exceptions=True)
         await self._save()
 
-    def _quit_result(self, tracked: TrackedRun) -> InboxItem:
+    def _quit_result(self, tracked: TrackedRun, *, error: str = QUIT_STOPPED,
+                     note: str | None = None) -> InboxItem:
         try:
             spec = RunSpec.from_wire(tracked.spec)
             title, workspace = run_title(_snapshot_like(tracked.run_id, spec)), spec.workspace_id
@@ -169,8 +228,8 @@ class BackgroundService:
             id=f"inbox-result-{tracked.run_id}", kind=InboxKind.RESULT, run_id=tracked.run_id,
             workspace_id=workspace, title=title, created_ms=now, updated_ms=now, background=True,
             result={"outcome": "stopped", "state": "stopped", "task_id": None, "sentence": None,
-                    "error": QUIT_STOPPED, "retry_of": None, "retried_by": None,
-                    "cost_usd": None})
+                    "error": error, "retry_of": None, "retried_by": None,
+                    "cost_usd": None, "note": note})
 
     # ---- run events -------------------------------------------------------------------
 
@@ -237,10 +296,14 @@ class BackgroundService:
             snapshot: RunSnapshot | None = self._runs.get(event.id)
         except RunNotFoundError:
             snapshot = None
+        tracked = self._tracked.get(event.id)
+        denied = False
         if event.kind is RunEventKind.APPROVAL_RESOLVED and \
                 event.payload.get("decision") in ("denied", "expired"):
             self._denied.add(event.id)
-        tracked = self._tracked.get(event.id)
+            if tracked is not None and not tracked.denied:  # kept: no auto-resume later
+                tracked = self._tracked[event.id] = replace(tracked, denied=True)
+                denied = True
         repeat = (event.kind is RunEventKind.FINISHED and not caught_up
                   and event.id in self._caught_up)
         earlier = self._inbox.get(f"inbox-result-{event.id}") if repeat else None
@@ -249,6 +312,8 @@ class BackgroundService:
         if event.kind is RunEventKind.FINISHED:
             if tracked is not None:
                 self._tracked[event.id] = replace(tracked, running=False)
+                if tracked.auto_resumed and tracked.running:  # this ending's receipt says so
+                    changes += self._inbox.update_result(event.id, note=RESUMED_NOTE)
             if repeat:
                 # The ending catch-up already handled: the real event adds its receipt and
                 # sentence but keeps that retry (and any "Not retried" note); never a second one.
@@ -269,7 +334,7 @@ class BackgroundService:
                     and not snapshot.state.is_terminal):
                 self._tracked[event.id] = replace(tracked, running=True)  # run.resume
                 resumed = True
-        if changes or resumed or event.kind is RunEventKind.FINISHED:
+        if changes or resumed or denied or event.kind is RunEventKind.FINISHED:
             self._forget_untracked_specs()
             await self._save()
             await self._emit(changes)
@@ -395,7 +460,35 @@ class BackgroundService:
     # ---- the Inbox --------------------------------------------------------------------
 
     def items(self) -> list[InboxItem]:
-        return self._inbox.items()
+        """The Inbox, each result saying whether its task can be resumed right now."""
+        return [replace(item, result={**item.result, "resumable": self._can_resume(item)})
+                if item.kind is InboxKind.RESULT and item.result is not None else item
+                for item in self._inbox.items()]
+
+    def note_for(self, run_id: str) -> str | None:
+        """The running task's note in the Inbox (it resumed on its own after a restart)."""
+        tracked = self._tracked.get(run_id)
+        return RESUMED_NOTE if tracked is not None and tracked.auto_resumed \
+            and tracked.running else None
+
+    def _can_resume(self, item: InboxItem) -> bool:
+        """A background result whose run is still there, stopped or failed, not retried."""
+        result = item.result or {}
+        return (item.kind is InboxKind.RESULT and item.background
+                and not result.get("retried_by") and self._resumable(item.run_id) is not None)
+
+    async def owner_quit(self) -> int:
+        """The owner chose Quit while background tasks ran: they stop with the app and never
+        resume on their own (Resume stays one click away). Saved before it answers, so the
+        app quits only after the mark is on disk. Returns how many were marked."""
+        await self._ready.wait()
+        marked = 0
+        for run_id, tracked in list(self._tracked.items()):
+            if tracked.running and not tracked.quit_by_owner:
+                self._tracked[run_id] = replace(tracked, quit_by_owner=True)
+                marked += 1
+        await self._save()
+        return marked
 
     def open_count(self) -> int:
         return sum(1 for item in self._inbox.items()
@@ -418,7 +511,27 @@ class BackgroundService:
             if item.kind is not InboxKind.RESULT:
                 raise ValueError("Only a finished task can run again.")
             return await self._run_again(item, client)
-        raise ValueError('action must be "answer", "dismiss" or "run_again"')
+        if action == "resume":
+            return await self._resume(item, client)
+        raise ValueError('action must be "answer", "dismiss", "run_again" or "resume"')
+
+    async def _resume(self, item: InboxItem, client: object | None) -> dict[str, Any]:
+        """Resume: the same task goes on with its whole history (run.resume), back in the
+        Running group; its result leaves the Inbox until it ends again."""
+        if not self._can_resume(item):
+            raise ValueError("This task can't be resumed. Use Run Again.")
+        run_id = RunId(item.run_id)
+        snapshot = await self._runs.resume(run_id)
+        tracked = self._tracked.get(run_id) or TrackedRun(
+            run_id, snapshot.spec.to_wire(), snapshot.started_ms)
+        self._tracked[run_id] = replace(tracked, running=True)
+        if client is not None:
+            self._clients[run_id] = client
+        if self._audit is not None:
+            await self._audit("background.resume", {"run_id": run_id, "after": "owner"})
+        await self._commit([c for c in [self._inbox.dismiss(item.id)] if c is not None])
+        await self._announce_running()
+        return {"run_id": run_id}
 
     async def _answer(self, item: InboxItem, choice: str | None) -> dict[str, Any]:
         if item.kind is not InboxKind.QUESTION or item.question is None:
