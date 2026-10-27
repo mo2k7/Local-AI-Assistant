@@ -12,6 +12,13 @@ Five Claude sessions are running at the same time. **Codex is off.** All of its 
 
 These rules override the merge steps in your session prompt wherever they differ. In particular, **skip the prompt's "merge the latest `codex/desktop-reliability`" step**: that branch is frozen and fully merged.
 
+## 0. Owner directive: no shortcuts (2026-10-27)
+
+- **End to end:** every feature must be usable in the app. An engine nobody can reach is not done; neither is a feature hidden behind a menu-bar-only item. If the screen belongs to another lane, coordinate so it ships.
+- **No stubs** where the real feature belongs. For example, a chat box that locks with "…aren't available yet" must be wired, backend and UI.
+- **Highest quality:** verify for real (tests, an app build, and the flow the owner will actually use), and report honestly.
+- **Fast and parallel:** parallel tool calls, and background builds and suites while you keep coding. No subagents.
+
 ## 1. Stay in your lane
 
 - Edit only what your row owns. If you need a change in another stream's area, put a thin stub on your side behind the exact name from the brief, and list it in your status as a request. Don't edit their files.
