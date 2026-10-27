@@ -66,15 +66,10 @@ final class AXTestWindow {
         )
         window.isReleasedWhenClosed = false
         window.title = title
-        // Never visible or clickable for the owner (Ruling 46): fully
-        // transparent, click-through, no shadow, kept out of window cycling.
-        window.alphaValue = 0
-        window.ignoresMouseEvents = true
-        window.hasShadow = false
-        window.collectionBehavior = [.transient, .ignoresCycle]
         for view in views { window.contentView?.addSubview(view) }
-        // AX lists only windows that are ordered in; never made key or main.
-        window.orderFrontRegardless()
+        // AX lists only windows that are ordered in. Never visible or clickable for the
+        // owner (Ruling 46), never made key or main.
+        HiddenTestWindow.orderIn(window)
     }
 
     /// AX needs a launched NSApplication. The policy is `.prohibited`: no Dock
