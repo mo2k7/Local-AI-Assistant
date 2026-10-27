@@ -105,7 +105,13 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   manager's `spend_gate` parks working runs, and `gemini_client` refuses any call before it starts. Raising
   or clearing the limit needs owner auth; lowering never does. Panels are the fixed native `PanelKind`
   allowlist fed data only. Best-of-N variants run in Plan mode (write-free); choosing stops the rest first
-  and the winner acts under normal cards. `run.layout`/`mission.changed` carry ids, enums and numbers only.
+  and the winner acts under normal cards. With `edits` (landing 2) each variant is a held run (`RunSpec.held_edits`,
+  host-only, bound per prompt): it changes files only in its own pinned APFS clone (`held-<run id>`; recorded, never
+  landed; refused rather than run on the host; no `mac`, installs, `files` changes, computer use or `delegate`), never
+  in a Read Only workspace. Choosing needs Touch ID and the reviewed diff's digest (every changed file's whole
+  content); every variant is stopped, the winner lands only through the lander (nothing if its copy changed since
+  review, was replaced or overflowed), then every copy is discarded and checked gone.
+  `run.layout`/`mission.changed` carry ids, enums and numbers only.
   Lead + workers: the model tools `delegate`/`collect` start child runs (depth 1, ≤6 live and ≤24 per lead, not in
   Plan mode, spend cap applies, a child's caps never exceed what a run lead has left) with the lead's mode, model and
   workspace and no broader access; `collect` reads only the caller's own children (mission-protocol §10).
