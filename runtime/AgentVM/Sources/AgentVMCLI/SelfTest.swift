@@ -77,6 +77,13 @@ enum SelfTest {
         } catch {
             report.check("edit checks ran", false, String(describing: error))
         }
+        if flags.contains("--network") {
+            do {
+                try await networkChecks(machine, report: report)
+            } catch {
+                report.check("network checks ran", false, String(describing: error))
+            }
+        }
         if flags.contains("--verbose") || !report.failures.isEmpty {
             print("--- boot console ---\n\(machine.bootLog.suffix(4000))\n---")
             for (name, at) in machine.bootPhases { print(String(format: "  %6.3f s  %@", at, name)) }
@@ -115,6 +122,35 @@ enum SelfTest {
         } catch AgentVMError.agentRefused(let code, _) {
             report.check("a bind from outside the workspaces share is refused", code == "bad_request", code)
         }
+    }
+
+    /// Phase C: no network device; a run with a proxy reaches public package hosts through
+    /// the host's guarded egress proxy (AGENTVM_PROXY_PORT / _USER / _PASSWORD: a running
+    /// VmEgressProxy), and never the metadata address.
+    static func networkChecks(_ machine: LinuxMachine, report: Report) async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let port = env["AGENTVM_PROXY_PORT"].flatMap(UInt16.init), let user = env["AGENTVM_PROXY_USER"],
+              let password = env["AGENTVM_PROXY_PASSWORD"] else {
+            report.check("--network needs AGENTVM_PROXY_PORT, _USER and _PASSWORD", false)
+            return
+        }
+        let proxy = LaneProxy(hostPort: port, user: user, password: password)
+        let routes = try await machine.run("ip route; ip -o link | cut -d: -f2 | tr -d ' ' | tr '\\n' ' '", lane: 0)
+        report.check("no default route and only loopback", !routes.output.contains("default")
+                     && trimmed(routes).hasSuffix("lo"), trimmed(routes))
+        let direct = try await machine.run("curl -s -m 5 http://1.1.1.1/ >/dev/null", lane: 0, timeout: 15)
+        report.check("no way out without the proxy", direct.exitCode != 0, "\(direct.exitCode)")
+        let pypi = try await machine.run("curl -s -m 30 -o /dev/null -w '%{http_code}' https://pypi.org/simple/requests/",
+                                         lane: 0, timeout: 45, proxy: proxy)
+        report.check("https through the proxy", trimmed(pypi) == "200", trimmed(pypi))
+        let pip = try await machine.run("pip download --no-deps -q -d /tmp/dl requests && ls /tmp/dl",
+                                        lane: 1, timeout: 120, proxy: proxy)
+        report.check("pip download works", pip.exitCode == 0 && pip.output.contains("requests-"), trimmed(pip))
+        let npm = try await machine.run("npm view left-pad version", lane: 2, timeout: 120, proxy: proxy)
+        report.check("npm view works", trimmed(npm).hasSuffix("1.3.0"), trimmed(npm))
+        let metadata = try await machine.run("curl -s -m 10 -o /dev/null -w '%{http_code}' http://169.254.169.254/latest/",
+                                             lane: 3, timeout: 30, proxy: proxy)
+        report.check("the metadata address is refused", trimmed(metadata) != "200", trimmed(metadata))
     }
 
     static func coreChecks(_ machine: LinuxMachine, report: Report, workPath: String) async throws {

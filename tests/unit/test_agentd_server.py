@@ -433,3 +433,60 @@ def test_guest_config_accepts_a_workspaces_share() -> None:
         agentd.parse_config(_cfg(workspaces_tag="root0"))  # clashes with a granted folder
     with pytest.raises(ValueError):
         agentd.parse_config(_cfg(workspaces_tag="a b"))
+
+
+def test_proxy_credentials_become_the_lanes_proxy_env() -> None:
+    run = proto.parse_run(_run_msg(proxy={"user": "shell", "password": "aia-proxy-" + "a" * 24},
+                                   env={"HTTPS_PROXY": "http://evil:1"}))
+    env = agentd.run_environment(run, {}, lane=2)
+    url = "http://shell:aia-proxy-" + "a" * 24 + "@127.0.0.1:3130"
+    assert env["HTTPS_PROXY"] == env["http_proxy"] == env["PIP_PROXY"] == url
+    assert env["NO_PROXY"] == ""
+    plain = agentd.run_environment(proto.parse_run(_run_msg(env={"HTTP_PROXY": "http://x:1"})), {})
+    assert "HTTP_PROXY" not in plain  # no proxy, no network: a caller can't set one
+
+
+@pytest.mark.parametrize("proxy", [{"user": "a b", "password": "x" * 20}, {"user": "s"},
+                                   {"user": "s", "password": "short"}, "x"])
+def test_bad_proxy_credentials_are_refused(proxy) -> None:
+    with pytest.raises(proto.ProtocolError):
+        proto.parse_run(_run_msg(proxy=proxy))
+
+
+def test_tunnel_names_the_lane_then_pipes_both_ways() -> None:
+    async def body() -> None:
+        host_side: dict[str, Any] = {}
+
+        async def host(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            frames = proto.FrameReader()
+            data = await reader.read(4096)
+            got = frames.feed(data[:4 + int.from_bytes(data[:4], "big")])
+            host_side["header"] = got[0]
+            rest = data[4 + int.from_bytes(data[:4], "big"):]
+            rest += await reader.read(4096) if not rest else b""
+            host_side["payload"] = rest
+            writer.write(b"HTTP/1.1 200 OK\r\n\r\n")
+            await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_server(host, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+
+        async def open_host():
+            return await asyncio.open_connection("127.0.0.1", port)
+
+        lane_server = await asyncio.start_server(
+            lambda r, w: agentd.tunnel(3, r, w, open_host=open_host), "127.0.0.1", 0)
+        lane_port = lane_server.sockets[0].getsockname()[1]
+        reader, writer = await asyncio.open_connection("127.0.0.1", lane_port)
+        writer.write(b"CONNECT pypi.org:443 HTTP/1.1\r\n\r\n")
+        await writer.drain()
+        reply = await asyncio.wait_for(reader.read(100), 3)
+        assert reply.startswith(b"HTTP/1.1 200")
+        assert host_side["header"] == {"type": "tunnel", "lane": 3}
+        assert host_side["payload"].startswith(b"CONNECT pypi.org:443")
+        writer.close()
+        server.close()
+        lane_server.close()
+
+    _go(body)

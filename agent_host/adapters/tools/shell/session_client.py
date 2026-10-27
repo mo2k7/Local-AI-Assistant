@@ -367,6 +367,7 @@ class ShellSessionClient:
         may_change_env: bool = True,
         vm: bool | str = False,
         vm_workspace: Mapping[str, Any] | None = None,
+        vm_proxy: Mapping[str, Any] | None = None,
         run_id: str | None = None,
         log_read_job_id: str | None = None,
         egress: ProxyHandle | None = None,
@@ -417,6 +418,9 @@ class ShellSessionClient:
         elif vm is True:
             # Agent environment: a card-free read-only run may use the agent's Linux VM.
             payload["vm"] = True
+        if vm and vm_proxy is not None:
+            # Phase C: the VM's only way out, this run's guarded egress proxy.
+            payload["vm_proxy"] = dict(vm_proxy)
         if egress is not None:
             session.egress[run_id] = egress
             payload["network_proxy_port"] = egress.port

@@ -38,6 +38,15 @@ struct ShellRunRequest: Sendable {
     /// Wire `vm: "edit"` + `vm_workspace` (clone-and-land): the run may write the granted
     /// folders through its workspace clones in the VM; the backend lands what changed.
     var vmEdit: VMEditRequest? = nil
+    /// Wire `vm_proxy` (Phase C): the run's guarded egress proxy on the host; the VM has no
+    /// other way out.
+    var vmProxy: VMProxySpec? = nil
+}
+
+struct VMProxySpec: Sendable, Equatable {
+    let port: UInt16
+    let user: String
+    let password: String
 }
 
 /// An edit run's workspace: its id (one set of clones per id) and the files the owner
@@ -370,7 +379,10 @@ actor ShellSession {
         // Agent environment ("safe now"): a card-free read-only run goes to the agent's Linux
         // VM, the granted folders mounted read-only at the same paths. Its output takes the
         // same capture and redaction as a host run. Not eligible, or no VM: the host engine.
-        let vmEligible = r.vm && !r.background && r.extraWritePaths.isEmpty && !r.allowNetwork && !r.allowOpen
+        // A networked run is VM-eligible only with its own egress proxy (the VM's only way out);
+        // `allowNetwork` then stays as the approved host fallback when the VM can't run it.
+        let vmEligible = r.vm && !r.background && r.extraWritePaths.isEmpty
+            && (!r.allowNetwork || r.vmProxy != nil) && !r.allowOpen
             && r.networkProxyPort == nil && r.envOverrides.isEmpty && r.logReadJobId == nil && r.gitArgv.isEmpty
         // A card-free Edit Approved Files run exists only in the VM (with undo): never let it
         // reach the host engine, whatever made it ineligible.
@@ -389,11 +401,12 @@ actor ShellSession {
             if let edit = r.vmEdit {
                 output = await AgentVMRunner.shared.runEdit(runId: r.runId, command: r.command, cwd: cwd,
                                                             allowedRoots: allowedRoots, timeout: timeout,
-                                                            workspace: edit, onOutput: { sink.ingest($0) })
+                                                            workspace: edit, proxy: r.vmProxy,
+                                                            onOutput: { sink.ingest($0) })
             } else {
                 output = await AgentVMRunner.shared.run(runId: r.runId, command: r.command, cwd: cwd,
                                                         allowedRoots: allowedRoots, timeout: timeout,
-                                                        onOutput: { sink.ingest($0) })
+                                                        proxy: r.vmProxy, onOutput: { sink.ingest($0) })
             }
             if let output {
                 let notice = [pendingNotice, cwdNotice, output.notice].compactMap { $0 }.first

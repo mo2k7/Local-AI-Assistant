@@ -235,9 +235,15 @@ async def test_host_fallback_lands_nothing(ph) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("command", [
-    "git commit -am x", "curl -o x https://example.com", "osascript -e 'beep'",
-])
+async def test_networked_portable_commands_run_in_the_vm_with_their_own_proxy(ph) -> None:
+    await _edit(ph, "curl -o x https://example.com")
+    run = ph["app"].runs[0]
+    assert run["vm"] == "edit" and run["vm_proxy"]["user"] == "shell"
+    assert run["vm_proxy"]["port"] > 0 and len(run["vm_proxy"]["password"]) >= 16
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["git commit -am x", "osascript -e 'beep'"])
 async def test_non_portable_or_networked_edits_stay_on_the_host(ph, command) -> None:
     await _edit(ph, command)
     assert all(run.get("vm") != "edit" for run in ph["app"].runs)  # refused or on the host

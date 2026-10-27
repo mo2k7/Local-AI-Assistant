@@ -17,6 +17,7 @@ host list:
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import socket
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
@@ -100,8 +101,14 @@ class _VmProxy(_ScopedProxy):
     async def check_url(self, url: str, *, policy: bool = True) -> tuple[str, int, list[str]]:
         _, host, _, _ = _validate_url_structure(url)
         try:
+            ipaddress.ip_address(host.strip("[]"))
+        except ValueError:
+            pass
+        else:  # never ask the owner about an address: a host policy for names only
+            raise URLSecurityViolation("Only named hosts are reachable from the VM")
+        try:
             name = normalise_host(host)
-        except ValueError as exc:  # an IP literal or an odd spelling: never dialed directly
+        except ValueError as exc:  # an odd spelling: never dialed directly
             raise URLSecurityViolation("Only named hosts are reachable from the VM") from exc
         if not await self.policy.allow(name):
             raise URLSecurityViolation("The owner didn't allow this site for this task")

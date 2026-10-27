@@ -51,6 +51,8 @@ mount -t tmpfs -o nosuid,nodev,mode=0755 run /run || fail run
 chmod 755 / /bin /sbin /usr /usr/bin /usr/sbin /usr/local /usr/local/bin /usr/local/sbin \
     /lib /etc 2>/dev/null
 mkdir -p /tmp && chmod 1777 /tmp
+# Loopback only: lanes reach the network through agentd's proxy ports, never a device.
+ip link set lo up 2>/dev/null || ifconfig lo 127.0.0.1 up 2>/dev/null
 mark "stage 2"
 # virtio_rng first: until the kernel's random pool is seeded, getrandom() (Python's
 # `random` import) blocks, which cost ~10 s of boot without the host's entropy device.

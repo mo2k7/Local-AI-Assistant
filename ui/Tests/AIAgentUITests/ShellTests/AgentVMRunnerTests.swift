@@ -107,3 +107,17 @@ func editWorkspaceCarriesItsFoldersAndWhetherItIsRequired() {
     #expect(ShellWire.vmWorkspace(["id": "t", "roots": [String]()]) == nil)
     #expect(ShellWire.vmWorkspace(["id": "t"])?.required == false)
 }
+
+@Test
+func vmProxyIsValidatedStrictly() {
+    let good: [String: Any] = ["port": 54321, "user": "shell", "password": "aia-proxy-" + String(repeating: "a", count: 24)]
+    #expect(ShellWire.vmProxy(good) == VMProxySpec(port: 54321, user: "shell",
+                                                   password: "aia-proxy-" + String(repeating: "a", count: 24)))
+    for bad: [String: Any] in [["port": 0, "user": "shell", "password": String(repeating: "a", count: 20)],
+                               ["port": 1, "user": "Shell", "password": String(repeating: "a", count: 20)],
+                               ["port": 1, "user": "shell", "password": "short"],
+                               ["port": 1, "user": "shell", "password": String(repeating: "a", count: 19) + "@"]] {
+        #expect(ShellWire.vmProxy(bad) == nil)
+    }
+    #expect(AgentVMRunner.laneProxy(ShellWire.vmProxy(good))?.hostPort == 54321)
+}

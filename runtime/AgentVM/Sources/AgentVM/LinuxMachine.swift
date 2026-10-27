@@ -257,6 +257,9 @@ public final class LinuxMachine: @unchecked Sendable {
     public let configuration: Configuration
     public static let workspacesTag = "ws"
     private var workspaceShare: Share?
+    /// Routes each lane's proxy tunnels (vsock 9000) to its run's egress proxy.
+    public let egress = EgressRelay()
+    private var socketListener: VZVirtioSocketListener?
     private var vm: VZVirtualMachine?
     private var consoleLanes: [LaneChannel] = []
     private var lanes: [VsockLane] = []
@@ -407,6 +410,23 @@ public final class LinuxMachine: @unchecked Sendable {
             return opened.sorted { $0.index < $1.index }
         }
         await pool.reset(count: lanes.count)
+        try await listenForTunnels()
+    }
+
+    private func listenForTunnels() async throws {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            queue.async { [self] in
+                guard let device = vm?.socketDevices.first as? VZVirtioSocketDevice else {
+                    cont.resume(throwing: AgentVMError.notRunning)
+                    return
+                }
+                let listener = VZVirtioSocketListener()
+                listener.delegate = egress
+                device.setSocketListener(listener, forPort: EgressRelay.port)
+                socketListener = listener
+                cont.resume()
+            }
+        }
     }
 
     private func openLane(_ index: Int, secret: Data, deadline: Date) async throws -> VsockLane {
@@ -489,12 +509,17 @@ public final class LinuxMachine: @unchecked Sendable {
     /// as it arrives; a timeout returns the result with `timedOut` set.
     public func run(_ command: String, lane: Int, cwd: String = "/", env: [String: String] = [:],
                     user: LaneUser = .lane, timeout: Double = 60, tickets: [Data] = [],
-                    binds: [LaneBind] = [], runId: String = UUID().uuidString.lowercased(),
+                    binds: [LaneBind] = [], proxy: LaneProxy? = nil,
+                    runId: String = UUID().uuidString.lowercased(),
                     onOutput: (@Sendable (LaneStream, Data) -> Void)? = nil) async throws -> CommandResult {
         guard vm != nil, configuration.bootMode == .agent else { throw AgentVMError.notRunning }
         guard lanes.indices.contains(lane) else { throw AgentVMError.laneOutOfRange(lane) }
+        // The lane's tunnels reach this run's proxy, and only for the length of the run.
+        egress.setTarget(lane: lane, port: proxy?.hostPort)
+        defer { egress.setTarget(lane: lane, port: nil) }
         return try await lanes[lane].run(command, cwd: cwd, env: env, user: user, timeout: timeout,
-                                         tickets: tickets, binds: binds, runId: runId, onOutput: onOutput)
+                                         tickets: tickets, binds: binds, proxy: proxy, runId: runId,
+                                         onOutput: onOutput)
     }
 
     /// INT/TERM to the lane's running command; KILL ends its namespace (agent mode).

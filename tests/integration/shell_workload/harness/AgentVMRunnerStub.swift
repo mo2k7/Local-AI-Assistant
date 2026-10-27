@@ -21,12 +21,13 @@ actor AgentVMRunner {
     }
 
     func runEdit(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
-                 workspace: VMEditRequest, onOutput: @escaping @Sendable (Data) -> Void) async -> Output? {
+                 workspace: VMEditRequest, proxy: VMProxySpec? = nil,
+                 onOutput: @escaping @Sendable (Data) -> Void) async -> Output? {
         nil
     }
 
     func run(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
-             onOutput: @escaping @Sendable (Data) -> Void) async -> Output? {
+             proxy: VMProxySpec? = nil, onOutput: @escaping @Sendable (Data) -> Void) async -> Output? {
         nil
     }
 

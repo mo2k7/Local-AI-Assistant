@@ -63,6 +63,10 @@ actor AgentVMRunner {
         }
     }
 
+    nonisolated static func laneProxy(_ spec: VMProxySpec?) -> LaneProxy? {
+        spec.map { LaneProxy(hostPort: $0.port, user: $0.user, password: $0.password) }
+    }
+
     /// The runner's view of a lane result: a signal death has no exit code; a Stop that
     /// landed before the end reports stopped (never together with a timeout).
     nonisolated static func output(from result: CommandResult, stopped: Bool) -> Output {
@@ -71,7 +75,7 @@ actor AgentVMRunner {
     }
 
     func run(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
-             onOutput: @escaping @Sendable (Data) -> Void) async -> Output? {
+             proxy: VMProxySpec? = nil, onOutput: @escaping @Sendable (Data) -> Void) async -> Output? {
         guard startFailure == nil,
               let roots = Self.eligibleRoots(cwd: cwd, allowedRoots: allowedRoots),
               let machine = await machine(for: roots) else { return nil }
@@ -80,7 +84,8 @@ actor AgentVMRunner {
         let streamed = StreamFlag()
         let output: Output?
         do {
-            let result = try await machine.run(command, lane: lane, cwd: cwd, timeout: timeout, runId: runId,
+            let result = try await machine.run(command, lane: lane, cwd: cwd, timeout: timeout,
+                                               proxy: Self.laneProxy(proxy), runId: runId,
                                                onOutput: { _, data in
                                                    streamed.set()
                                                    onOutput(data)
@@ -105,7 +110,8 @@ actor AgentVMRunner {
     /// anything ran when the VM or a clone isn't available (another volume, a clone that
     /// can't be made): the host engine runs it instead, as before clone-and-land.
     func runEdit(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
-                 workspace edit: VMEditRequest, onOutput: @escaping @Sendable (Data) -> Void) async -> Output? {
+                 workspace edit: VMEditRequest, proxy: VMProxySpec? = nil,
+                 onOutput: @escaping @Sendable (Data) -> Void) async -> Output? {
         guard startFailure == nil,
               let roots = Self.eligibleRoots(cwd: cwd, allowedRoots: allowedRoots) else { return nil }
         // Only the workspace's folders get a writable clone; the rest stay read-only.
@@ -135,7 +141,8 @@ actor AgentVMRunner {
         var output: Output
         do {
             let result = try await machine.run(command, lane: lane, cwd: cwd, timeout: timeout, binds: binds,
-                                               runId: runId, onOutput: { _, data in
+                                               proxy: Self.laneProxy(proxy), runId: runId,
+                                               onOutput: { _, data in
                                                    streamed.set()
                                                    onOutput(data)
                                                })

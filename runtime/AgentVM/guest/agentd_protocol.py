@@ -33,6 +33,8 @@ MAX_OUT_CHUNK = 64 * 1024
 NONCE_BYTES = 16
 SECRET_BYTES = 32
 LANE_PORT_BASE = 10000
+PROXY_PORT_BASE = 3128      # a lane's guest-side proxy: 127.0.0.1:3128 + lane
+EGRESS_VSOCK_PORT = 9000    # agentd tunnels each proxy connection to the host here
 AUTH_DOMAIN = b"agentd-v1|"
 SERVER_DOMAIN = b"agentd-v1-server|"
 
@@ -47,6 +49,8 @@ MAX_BINDS = 64
 _RUN_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _ENV_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 _HEX = re.compile(r"[0-9a-f]+")
+_PROXY_USER = re.compile(r"[a-z]{1,16}")
+_PROXY_PASSWORD = re.compile(r"[A-Za-z0-9-]{16,128}")
 
 
 class ProtocolError(Exception):
@@ -161,6 +165,7 @@ class RunRequest:
     memory_max: int | None = None
     cpu_weight: int | None = None
     binds: tuple[Bind, ...] = ()
+    proxy: tuple[str, str] | None = None  # (user, password) of the run's egress proxy
 
 
 def parse_run(msg: dict[str, Any]) -> RunRequest:
@@ -212,6 +217,16 @@ def parse_run(msg: dict[str, Any]) -> RunRequest:
         binds.append(Bind(source, path))
     if len({b.path for b in binds}) != len(binds):
         raise ProtocolError("two binds for one path")
+    proxy_raw = msg.get("proxy")
+    proxy: tuple[str, str] | None = None
+    if proxy_raw is not None:
+        if not isinstance(proxy_raw, dict) or not isinstance(proxy_raw.get("user"), str) \
+                or not isinstance(proxy_raw.get("password"), str) \
+                or not _PROXY_USER.fullmatch(proxy_raw["user"]) \
+                or not _PROXY_PASSWORD.fullmatch(proxy_raw["password"]):
+            raise ProtocolError("proxy must be {user, password}")
+        proxy = (proxy_raw["user"], proxy_raw["password"])
     return RunRequest(run_id=run_id, command=command, cwd=cwd, env=dict(env), user=user,
                       timeout_s=float(timeout), tickets=tuple(tickets),
-                      memory_max=memory_max, cpu_weight=cpu_weight, binds=tuple(binds))
+                      memory_max=memory_max, cpu_weight=cpu_weight, binds=tuple(binds),
+                      proxy=proxy)

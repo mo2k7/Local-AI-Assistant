@@ -8,6 +8,20 @@ public enum LaneUser: String, Sendable { case lane, privileged }
 public enum LaneStream: Sendable, Equatable { case stdout, stderr }
 public enum LaneSignal: String, Sendable { case int = "INT", term = "TERM", kill = "KILL" }
 
+/// A run's egress proxy: the host loopback port the lane's tunnels go to and the
+/// credentials agentd puts in the run's proxy variables (the proxy checks them).
+public struct LaneProxy: Sendable, Equatable {
+    public let hostPort: UInt16
+    public let user: String
+    public let password: String
+
+    public init(hostPort: UInt16, user: String, password: String) {
+        self.hostPort = hostPort
+        self.user = user
+        self.password = password
+    }
+}
+
 /// An edit run's view: the workspace clone `source` (relative to the workspaces share)
 /// stands in, read-write, for the granted folder mounted at `path`.
 public struct LaneBind: Sendable, Equatable {
@@ -182,7 +196,7 @@ final class VsockLane: @unchecked Sendable {
     }
 
     func run(_ command: String, cwd: String, env: [String: String], user: LaneUser, timeout: Double,
-             tickets: [Data], binds: [LaneBind] = [], runId: String,
+             tickets: [Data], binds: [LaneBind] = [], proxy: LaneProxy? = nil, runId: String,
              onOutput: (@Sendable (LaneStream, Data) -> Void)?) async throws -> CommandResult {
         let ticketObjects = try tickets.map { data -> Any in
             guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -190,12 +204,14 @@ final class VsockLane: @unchecked Sendable {
             }
             return object
         }
-        let frame = try AgentdProtocol.encode([
+        var message: [String: Any] = [
             "type": "run", "run_id": runId, "command": command, "cwd": cwd, "env": env,
             "user": user.rawValue, "timeout_s": timeout, "tickets": ticketObjects,
             "cgroup": [String: Any](),
             "binds": binds.map { ["source": $0.source, "path": $0.path] },
-        ])
+        ]
+        if let proxy { message["proxy"] = ["user": proxy.user, "password": proxy.password] }
+        let frame = try AgentdProtocol.encode(message)
         return try await withCheckedThrowingContinuation { continuation in
             lock.lock()
             if closed {

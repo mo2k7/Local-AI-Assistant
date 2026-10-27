@@ -181,3 +181,17 @@ async def test_hosts_that_accept_uploads_ask_outside_full(host) -> None:
     finally:
         await handle.close()
         server.close()
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["http://93.184.215.14/", "http://169.254.169.254/", "http://[2001:db8::1]/"])
+async def test_addresses_are_refused_without_asking(target) -> None:
+    world, memory = World(), TaskHostMemory()
+    server, handle = await _proxy(world, AccessMode.EDIT, memory, "t1")
+    try:
+        response = await _request(handle, target)
+        assert not response.endswith(b"ok") and world.asked == [] and world.dials == []
+    finally:
+        await handle.close()
+        server.close()

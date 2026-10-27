@@ -705,6 +705,10 @@ struct ShellRunPayload {
             run.vmEdit = edit
         default: return refuse("invalid vm")
         }
+        if let rawProxy = payload["vm_proxy"] {
+            guard run.vm, let proxy = ShellWire.vmProxy(rawProxy) else { return refuse("invalid vm_proxy") }
+            run.vmProxy = proxy
+        }
         return .success(ShellRunPayload(sessionId: sessionId, allowedRoots: roots, home: home, basePath: basePath,
                                         hardDeniedWrites: hardDenied,
                                         cwd: payload["cwd"] as? String, run: run))

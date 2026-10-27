@@ -43,6 +43,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from agent_host.adapters.tools.shell.allow_store import _normalize
 from agent_host.contracts.types.audit import audit_digest
@@ -74,7 +75,10 @@ from agent_host.adapters.tools.shell.output import DEFAULT_OUTPUT_LIMIT, cap_out
 from agent_host.adapters.tools.shell.program_paths import programs_from_writable_dirs
 from agent_host.adapters.tools.shell.redact import redact
 from agent_host.adapters.tools.shell.result_parsers import parse_tool_output
-from agent_host.adapters.tools.shell.egress_proxy import EgressProxy
+from agent_host.adapters.tools.shell.egress_proxy import EgressProxy, ProxyHandle
+from agent_host.adapters.tools.shell.vm_egress import (
+    TaskHostMemory, VmEgressPolicy, VmEgressProxy,
+)
 from agent_host.adapters.tools.shell.lander import Lander, LandingUndo
 from agent_host.adapters.tools.shell.workspaces import (
     WorkspaceRegistry, journal_entries, landing_text,
@@ -268,6 +272,8 @@ class ShellPlugin:
         self._workspaces: WorkspaceRegistry | None = None
         # Phase E: the owner's access mode per workspace (None: today's cards everywhere).
         self._access: AccessModes | None = None
+        # Phase C: hosts the owner allowed or refused for the VM, per task.
+        self._hosts = TaskHostMemory()
 
     # ------------------------------------------------------------------ plugin protocol
 
@@ -705,6 +711,12 @@ class ShellPlugin:
                          and not plan.privileged_argv and not plan.extra_write_paths
                          and not plan.allow_open and not assessment.network
                          and plan.network_hosts is None and vm_edit_portable(plan.executed))
+        # Phase C: a networked command of portable tools may run in the VM, whose only way
+        # out is its own guarded egress proxy.
+        net_eligible = (_vm_edit_enabled() and assessment.network and not background
+                        and not plan.git_argv and not plan.privileged_argv
+                        and not plan.extra_write_paths and not plan.allow_open
+                        and plan.network_hosts is None and vm_network_portable(plan.executed))
 
         denied = self._denied.get(str(ctx.request_id), set())
         if command in denied and not plan.card_free:
@@ -712,7 +724,7 @@ class ShellPlugin:
             self._audit_decision(ctx, command, assessment, "sticky_deny", plan,
                                  run_id=run_id, background=background, timeout_s=timeout_s)
             return _failure(STICKY_DENY_TEXT)
-        if mode == AccessMode.EDIT and not plan.card_free and edit_eligible:
+        if mode == AccessMode.EDIT and not plan.card_free and (edit_eligible or net_eligible):
             # Edit Approved Files: inside the folder, no card; the VM edit lands with undo.
             decision, carded = "access_edit", False
         elif mode == AccessMode.FULL and not plan.card_free:
@@ -765,8 +777,9 @@ class ShellPlugin:
         vm_mode: bool | str = vm
         vm_workspace: dict[str, Any] | None = None
         workspace_id = _workspace_id(ctx)
+        vm_egress: ProxyHandle | None = None
         if (not vm and decision in ("once", "always", "allow_store", "access_edit")
-                and edit_eligible and proxy is None):
+                and (edit_eligible or net_eligible) and proxy is None):
             edit_roots = self._edit_roots(workspace)
             try:
                 refresh = await asyncio.to_thread(self._registry().prepare, workspace_id, edit_roots)
@@ -778,6 +791,19 @@ class ShellPlugin:
                 vm_mode = "edit"
                 vm_workspace = {"id": workspace_id, "refresh": refresh, "roots": edit_roots,
                                 "required": decision == "access_edit"}
+                if net_eligible:
+                    # Legacy (no chosen mode): the owner approved this networked command,
+                    # so any public host; a chosen mode asks per unknown host.
+                    policy = VmEgressPolicy(
+                        mode=mode or AccessMode.FULL, memory=self._hosts, task_id=workspace_id,
+                        approve=lambda host: self._approve_host(ctx, host))
+                    try:
+                        vm_egress = await VmEgressProxy().start(policy, run_id=run_id)
+                    except Exception:
+                        outcome = RunOutcome(run_id, error="The agent's network proxy could not "
+                                             "start; nothing was run.")
+                        self._audit_done(command, outcome)
+                        return _failure(outcome.error or "The network proxy could not start.")
         try:
             with (ctx.timeout_exempt() if carded else contextlib.nullcontext()):
                 outcome = await self._client.run(
@@ -802,6 +828,7 @@ class ShellPlugin:
                     egress=proxy,
                     vm=vm_mode,
                     vm_workspace=vm_workspace,
+                    vm_proxy=_proxy_spec(vm_egress),
                 )
         except asyncio.CancelledError:
             # M1 / Ruling 76f: the prompt went away mid-run (owner Stop, prompt timeout,
@@ -817,6 +844,8 @@ class ShellPlugin:
             outcome = replace(outcome, hint="The host-scoped proxy refused a destination or exceeded its "
                               "connection/request/byte budget. Only the approved hosts and public IPs "
                               "are reachable; there is no whole-network retry.")
+        if vm_egress is not None:
+            await vm_egress.close()
         self._audit_done(command, outcome)
         landing_note: str | None = None
         if vm_mode == "edit" and outcome.vm_changes is not None:
@@ -888,6 +917,18 @@ class ShellPlugin:
         if decision in ("timeout", "undelivered"):
             return decision, True
         return ("once" if decision in ("once", "always") else "deny"), True
+
+    async def _approve_host(self, ctx: Any, host: str) -> bool:
+        """Phase C: one card per unknown host per task (uploads ask)."""
+        if ctx.request_approval is None:
+            return False
+        request = ApprovalRequest(
+            tool=TOOL_NAME, title=f"Let the agent reach {host}", detail=host,
+            reasons=(HOST_CARD_REASON,), risk="medium", offers_always=False,
+            requires_owner_auth=False)
+        with ctx.timeout_exempt():
+            decision = await ctx.request_approval(request)
+        return decision in ("once", "always")
 
     def _edit_roots(self, workspace: str | None) -> list[str]:
         """An edit run may write only its workspace's folder when it has one."""
@@ -1406,6 +1447,24 @@ def vm_mount_point_ok(path: str) -> bool:
     if not path.startswith("/") or len(path) < 2 or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
         return False
     return path.strip("/").split("/")[0] not in _GUEST_SYSTEM_TOPS
+
+
+#: Phase C: tools a networked command may use in the VM (through its egress proxy).
+VM_NETWORK_PROGRAMS = VM_EDIT_PROGRAMS | frozenset({"curl", "wget", "pip", "pip3", "npm", "npx"})
+HOST_CARD_REASON = (
+    "A command in the agent's environment wants to reach this site. Package mirrors are always "
+    "allowed; other sites ask once per task, since the agent could send them your data")
+
+
+def vm_network_portable(command: str) -> bool:
+    return _programs_within(command, VM_NETWORK_PROGRAMS)
+
+
+def _proxy_spec(handle: ProxyHandle | None) -> dict[str, Any] | None:
+    if handle is None:
+        return None
+    url = urlsplit(handle.url)
+    return {"port": handle.port, "user": url.username, "password": url.password}
 
 
 def _vm_edit_enabled() -> bool:

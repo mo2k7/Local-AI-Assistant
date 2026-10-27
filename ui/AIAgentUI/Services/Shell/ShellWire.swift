@@ -45,8 +45,19 @@ enum ShellWire {
         "run_id", "session_id", "command", "timeout_s", "background", "extra_write_paths", "allow_network",
         "allow_open", "privileged", "privileged_argv", "env_overrides", "base_path", "allowed_roots", "home",
         "cwd", "git_argv", "hard_denied_writes", "log_read_job_id", "network_proxy_port", "vm",
-        "vm_workspace",
+        "vm_workspace", "vm_proxy",
     ]
+
+    /// `vm_proxy {port, user, password}`: the run's egress proxy on the host; nil if malformed.
+    static func vmProxy(_ raw: Any?) -> VMProxySpec? {
+        guard let object = raw as? [String: Any], let port = (object["port"] as? NSNumber)?.intValue,
+              (1...65_535).contains(port), let user = object["user"] as? String,
+              let password = object["password"] as? String,
+              (1...16).contains(user.count), user.allSatisfy({ $0.isASCII && $0.isLowercase }),
+              (16...128).contains(password.count),
+              password.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else { return nil }
+        return VMProxySpec(port: UInt16(port), user: user, password: password)
+    }
 
     /// `vm_workspace {id, refresh: [{root, paths}]}` for a `vm: "edit"` run; nil if malformed.
     static func vmWorkspace(_ raw: Any?) -> VMEditRequest? {

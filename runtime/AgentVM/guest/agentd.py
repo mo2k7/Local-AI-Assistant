@@ -60,7 +60,10 @@ PYTHON_FLAGS = ("-I", "-S")  # never load site-packages (.pth files) into agentd
 
 BASE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 # Set by agentd only; a run's env can't override them.
-RESERVED_ENV = frozenset({"PATH", "HOME", "USER", "LOGNAME", "SHELL", "AGENT_MAC_TICKETS"})
+PROXY_ENV_KEYS = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy",
+                  "all_proxy", "npm_config_proxy", "npm_config_https_proxy", "PIP_PROXY")
+RESERVED_ENV = frozenset({"PATH", "HOME", "USER", "LOGNAME", "SHELL", "AGENT_MAC_TICKETS",
+                          "NO_PROXY", "no_proxy", *PROXY_ENV_KEYS})
 HANDSHAKE_TIMEOUT_S = 10.0
 OUTPUT_DRAIN_S = 2.0
 DEFAULT_PIDS_MAX = 4096
@@ -69,9 +72,11 @@ QUEUE_HIGH_WATER = 64  # output chunks buffered before agentd stops reading a ru
 SIGNAL_NUMBERS = {"INT": signal.SIGINT, "TERM": signal.SIGTERM, "KILL": signal.SIGKILL}
 
 
-def run_environment(run: proto.RunRequest, extra: Mapping[str, str]) -> dict[str, str]:
+def run_environment(run: proto.RunRequest, extra: Mapping[str, str],
+                    lane: int = 0) -> dict[str, str]:
     """The run's environment: a fixed base, the caller's variables (never the reserved
-    ones), agentd's own (`extra`, e.g. the proxy), then the bridge tickets."""
+    ones), agentd's own (`extra`), the lane's egress proxy when the run has one (no proxy:
+    no network at all, the VM has no network device), then the bridge tickets."""
     env = {"PATH": BASE_PATH, "LANG": "C.UTF-8", "TERM": "dumb", "TMPDIR": "/tmp",
            "SHELL": "/bin/sh"}
     if run.user == "lane":
@@ -80,6 +85,11 @@ def run_environment(run: proto.RunRequest, extra: Mapping[str, str]) -> dict[str
         env.update(HOME="/root", USER="root", LOGNAME="root")
     env.update({k: v for k, v in run.env.items() if k not in RESERVED_ENV})
     env.update(extra)
+    if run.proxy is not None:
+        user, password = run.proxy
+        url = f"http://{user}:{password}@127.0.0.1:{proto.PROXY_PORT_BASE + lane}"
+        env.update(dict.fromkeys(PROXY_ENV_KEYS, url))
+        env.update(NO_PROXY="", no_proxy="")
     if run.tickets:
         env["AGENT_MAC_TICKETS"] = json.dumps(list(run.tickets), separators=(",", ":"),
                                               sort_keys=True)
@@ -213,7 +223,7 @@ class _Connection:
                 await self._send_error("bad_request", f"unknown message type {kind!r}")
 
     async def _execute(self, run: proto.RunRequest) -> None:
-        env = run_environment(run, self.server.extra_env)
+        env = run_environment(run, self.server.extra_env, self.lane)
         try:
             proc = await self.server.spawner.start(run, self.lane, env)
         except Exception as exc:  # noqa: BLE001 - reported to the host, never fatal to agentd
@@ -847,6 +857,53 @@ async def _read_pid(loop: asyncio.AbstractEventLoop, fd: int) -> int | None:
     return struct.unpack(">i", data)[0] if len(data) == 4 else None
 
 
+async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    try:
+        while data := await reader.read(65536):
+            writer.write(data)
+            await writer.drain()
+    except (ConnectionError, OSError):
+        pass
+    finally:
+        with contextlib.suppress(Exception):
+            writer.close()
+
+
+async def tunnel(lane: int, client_reader: asyncio.StreamReader,
+                 client_writer: asyncio.StreamWriter, *, open_host: Any = None) -> None:
+    """One lane proxy connection: a vsock stream to the host (port 9000) whose first frame
+    names the lane (routing only; the host's proxy authenticates the run by its token),
+    then bytes both ways until either side ends."""
+    try:
+        if open_host is None:
+            sock = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+            sock.setblocking(False)
+            await asyncio.get_running_loop().sock_connect(
+                sock, (socket.VMADDR_CID_HOST, proto.EGRESS_VSOCK_PORT))
+            host_reader, host_writer = await asyncio.open_connection(sock=sock)
+        else:
+            host_reader, host_writer = await open_host()
+        host_writer.write(proto.encode({"type": "tunnel", "lane": lane}))
+        await host_writer.drain()
+    except OSError:
+        client_writer.close()
+        return
+    await asyncio.gather(_pipe(client_reader, host_writer), _pipe(host_reader, client_writer))
+
+
+async def serve_proxies(lanes: int) -> list[asyncio.base_events.Server]:
+    """Each lane's guest-side proxy port (loopback only: there is no other interface)."""
+    servers = []
+    for lane in range(lanes):
+        async def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
+                         lane: int = lane) -> None:
+            await tunnel(lane, reader, writer)
+
+        servers.append(await asyncio.start_server(accept, "127.0.0.1",
+                                                  proto.PROXY_PORT_BASE + lane))
+    return servers
+
+
 async def serve_vsock(server: AgentServer, lanes: int) -> None:
     servers = []
     for lane in range(lanes):
@@ -863,8 +920,9 @@ async def serve_vsock(server: AgentServer, lanes: int) -> None:
             await server.serve(reader, writer, lane)
 
         servers.append(await asyncio.start_server(accept, sock=sock))
+    proxies = await serve_proxies(lanes)
     print(f"agentd: ready on {lanes} lanes", file=sys.stderr, flush=True)
-    await asyncio.gather(*(s.serve_forever() for s in servers))
+    await asyncio.gather(*(s.serve_forever() for s in [*servers, *proxies]))
 
 
 def main() -> None:
