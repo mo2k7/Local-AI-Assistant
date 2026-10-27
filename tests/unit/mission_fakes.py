@@ -159,3 +159,14 @@ class FakeRuns:
         self.set_state(run_id, state, ended_ms=5_000)
         outcome = {RunState.DONE: "done", RunState.FAILED: "failed"}.get(state, "stopped")
         self.emit(run_id, RunEventKind.FINISHED, outcome=outcome, task_id="task-1")
+
+
+async def eventually(predicate: Any, *, timeout: float = 20.0, what: str = "condition") -> None:
+    """Wait for ``predicate()`` with a deadline generous enough for a loaded machine; returns
+    as soon as it holds, so fast runs stay fast."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not predicate():
+        if loop.time() > deadline:
+            raise AssertionError(f"timed out after {timeout:g} s waiting for {what}")
+        await asyncio.sleep(0.01)

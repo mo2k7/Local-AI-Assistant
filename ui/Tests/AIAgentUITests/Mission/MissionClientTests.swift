@@ -7,10 +7,13 @@ private final class FakeTransport: MissionTransport {
     var calls: [(method: String, params: [String: Any])] = []
     var replies: [String: String] = [:]
     var log: [String] = []
+    /// Errors thrown by the next calls, in order.
+    var refusals: [Error] = []
 
     func sendMissionRPC(method: String, params: [String: AnyCodable]) async throws -> String {
         log.append("rpc:\(method)")
         calls.append((method, params.mapValues(\.value)))
+        if !refusals.isEmpty { throw refusals.removeFirst() }
         return replies[method] ?? "{}"
     }
 }
@@ -118,4 +121,38 @@ func malformedReplyThrows() async {
     await #expect(throws: MissionClientError.malformedReply(method: "mission.snapshot")) {
         _ = try await client.snapshot()
     }
+}
+
+
+@Test @MainActor
+func staleStatusRetriesOnceWithOwnerAuth() async throws {
+    // The app thought there was no limit, but another device had set one: the backend
+    // calls this change a loosening and asks for owner authentication.
+    let transport = FakeTransport()
+    transport.refusals = [IPCRequestError.refused(reason: "owner_auth_required",
+                                                  message: "Raising the daily limit needs Touch ID.")]
+    transport.replies["spend.set_limit"] = spendReply(limit: 8.0)
+    let client = MissionClient(transport: transport, ownerAuth: { transport.log.append("auth") })
+    let updated = try await client.setSpendLimit(8.0, current: status(limit: nil))
+    #expect(transport.log == ["rpc:spend.set_limit", "auth", "rpc:spend.set_limit"])
+    #expect(transport.calls[0].params["owner_authenticated"] == nil)
+    #expect(transport.calls[1].params["owner_authenticated"] as? Bool == true)
+    #expect(updated.limitUSD == 8.0)
+}
+
+@Test @MainActor
+func authenticatedRefusalAndOtherReasonsAreNotRetried() async throws {
+    let transport = FakeTransport()
+    transport.refusals = [IPCRequestError.refused(reason: "owner_auth_invalid", message: "No.")]
+    let client = MissionClient(transport: transport, ownerAuth: { transport.log.append("auth") })
+    await #expect(throws: IPCRequestError.self) {
+        _ = try await client.setSpendLimit(9.0, current: try status(limit: 1.0))   // loosening
+    }
+    #expect(transport.log == ["auth", "rpc:spend.set_limit"])
+    transport.log = []
+    transport.refusals = [IPCRequestError.refused(reason: "store_unavailable", message: "Disk.")]
+    await #expect(throws: IPCRequestError.self) {
+        _ = try await client.setSpendLimit(0.5, current: try status(limit: 1.0))   // lowering
+    }
+    #expect(transport.log == ["rpc:spend.set_limit"])
 }
