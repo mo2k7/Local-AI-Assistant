@@ -39,7 +39,7 @@ public struct LaneBind: Sendable, Equatable {
 /// arrive on that thread and writes go out on a serial queue.
 final class VsockLane: @unchecked Sendable {
     let index: Int
-    private let connection: VZVirtioSocketConnection  // retained: it owns the fd
+    private let owner: AnyObject?  // retained: it owns the fd (a VZ connection)
     private let fd: Int32
     private let writes: DispatchQueue
     private let lock = NSLock()
@@ -65,15 +65,25 @@ final class VsockLane: @unchecked Sendable {
         }
     }
 
-    init(index: Int, connection: VZVirtioSocketConnection) {
+    convenience init(index: Int, connection: VZVirtioSocketConnection) {
+        self.init(index: index, fd: connection.fileDescriptor, owner: connection)
+    }
+
+    /// Any stream to an agent: a VZ vsock connection (which `owner` keeps open), or a plain
+    /// socket this lane owns (`owner` nil; the hidden Mac's agent in tests).
+    init(index: Int, fd: Int32, owner: AnyObject?) {
         self.index = index
-        self.connection = connection
-        fd = connection.fileDescriptor
+        self.owner = owner
+        self.fd = fd
         writes = DispatchQueue(label: "agentvm.lane\(index).write")
         let flags = fcntl(fd, F_GETFL)
         if flags >= 0 { _ = fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) }
         var on: Int32 = 1
         _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+    }
+
+    deinit {
+        if owner == nil { Darwin.close(fd) }  // a VZ connection closes its own
     }
 
     // MARK: Handshake (blocking)
