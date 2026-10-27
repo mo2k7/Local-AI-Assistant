@@ -649,6 +649,12 @@ _sign_and_verify_bundle() {
     echo "[frontend] FATAL: secrets.json is missing from ${res_bundle} — the shell's redactor can't load its patterns." >&2
     exit 1
   fi
+  # Chat math (SwiftMath) loads its fonts from its own resource bundle on the first formula.
+  math_bundle="${APP_BUNDLE}/Contents/Resources/SwiftMath_SwiftMath.bundle"
+  if [[ -z "$(find "${math_bundle}" -name latinmodern-math.otf -type f 2>/dev/null | head -1)" ]]; then
+    echo "[frontend] FATAL: ${math_bundle} has no latinmodern-math.otf — chat math would trap on its first formula." >&2
+    exit 1
+  fi
   if ! codesign --verify --deep --strict "${APP_BUNDLE}" >>"${LOG_FILE}" 2>&1; then
     echo "[frontend] FATAL: signature verification failed for ${APP_BUNDLE} (see ${LOG_FILE})." >&2
     exit 1
