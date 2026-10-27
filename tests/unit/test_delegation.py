@@ -222,3 +222,24 @@ async def test_child_budget_never_exceeds_what_the_lead_has_left():
     runs.set_state(lead, RunState.WORKING, tokens=10_000)
     used_up = await delegate(service, as_run(lead), "C")
     assert not used_up["ok"] and "budget" in used_up["error"]
+
+
+@pytest.mark.asyncio
+async def test_stopping_the_lead_during_collect_leaves_children_running():
+    service, runs, _ = make()
+    ids = [(await delegate(service, chat(), f"Part {i}"))["run_id"] for i in range(2)]
+    waiting = asyncio.create_task(service.handle("collect", {"ids": ids}, chat()))
+    await asyncio.sleep(0.02)
+    waiting.cancel()                                   # the owner stops the chat
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    assert runs.stopped == []                          # the agents keep working on the board
+    await asyncio.sleep(0)
+    assert not [t for t in asyncio.all_tasks()          # and no follower leaks
+                if getattr(t.get_coro(), "__name__", "") == "_follow" and not t.done()]
+    assert all(not runs.get(RunId(rid)).state.is_terminal for rid in ids)
+    # Nothing is left following them: a later collect still works and sees their answers.
+    for rid in ids:
+        runs.finish_with(RunId(rid), f"answer {rid[-4:]}")
+    later = await service.handle("collect", {"ids": ids, "timeout_s": 5}, chat())
+    assert [r["answer"] for r in later["results"]] == [f"answer {rid[-4:]}" for rid in ids]
