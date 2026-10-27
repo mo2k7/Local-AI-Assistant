@@ -67,6 +67,29 @@ import Testing
         #expect(SwiftMathTypesetter.accepts(#"\mathrm{colour}"#))  // the word itself is fine
     }
 
+    /// Each of these hit a SwiftMath `assert` in a debug build (fuzzing, 2026-10-27): a stray `}`
+    /// inside `\sqrt[`, a fraction with an empty range. The vendored copy compiles asserts out,
+    /// as upstream release builds do; the remote package in a debug app would trap here.
+    @Test func inputsThatTrappedSwiftMathsAssertsNowTypesetOrFallBack() {
+        let typesetter = SwiftMathTypesetter()
+        let trapped = [
+            #"[\atop\sqrt[\lim\binom\ldots}\sum|\end{pmatrix}\end{matrix}_\tilde\bar"#,
+            #"\infty\infty\sqrt[}}\lim\text{\nolimits-}-["#,
+            #"\sqrt[\,}}(\overset\cancel\right.['\dot("#,
+            #"\sqrt[}x\nolimits%\,\boxed{\not\cancel \lim"#,
+            #"\overline^\binom"#,
+            #"\binom\sqrt[|%}\widehatx\over\begin{matrix}x2\end{aligned}\widehat "#,
+        ]
+        for tex in trapped {
+            #expect(SwiftMathTypesetter.accepts(tex), "\(tex) must reach SwiftMath for this test to mean anything")
+            for display in [false, true] {
+                guard let math = typesetter.render(tex, fontSize: 13, color: .black, display: display) else { continue }
+                var rect = NSRect(origin: .zero, size: math.image.size)
+                #expect(math.image.cgImage(forProposedRect: &rect, context: nil, hints: nil) != nil)
+            }
+        }
+    }
+
     /// Hostile TeX a model might write (empty groups, stray operators, unknown environments):
     /// each is typeset and drawn without crashing the app (a probe found only the color forms).
     @Test func hostileTeXNeverCrashesTheApp() {
