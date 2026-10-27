@@ -44,7 +44,7 @@ enum RichMarkdownStyle: Sendable {
 
 @MainActor
 enum RichMarkdownText {
-    static let pendingMathPlaceholder = "\u{22EF}"
+    nonisolated static let pendingMathPlaceholder = "\u{22EF}"
     static let mathFontSize: CGFloat = 13  // = Theme.Fonts.body
 
     private static var attributedCache: [String: AttributedString] = [:]
@@ -97,6 +97,19 @@ enum RichMarkdownText {
         default:
             return nil
         }
+    }
+
+    /// The same Markdown with its inline math as Unicode (code spans untouched): for text
+    /// that renders through `AttributedString` (notes, document answers).
+    nonisolated static func unicodeMath(_ markdown: String) -> String {
+        guard markdown.contains("$") || markdown.contains("\\(") else { return markdown }
+        return RichMarkdownParser.inlines(markdown, streaming: false).map { inline in
+            switch inline {
+            case .markdown(let text): text
+            case .math(let tex): TeXUnicode.convert(tex)
+            case .pendingMath: pendingMathPlaceholder
+            }
+        }.joined()
     }
 
     /// Plain text of the blocks: Markdown markup removed, math as Unicode.
@@ -262,5 +275,28 @@ private struct RichDisplayMathView: View {
 
     private var unicode: some View {
         Text(verbatim: TeXUnicode.convert(tex)).font(Theme.Fonts.body).italic().foregroundStyle(Theme.fg1)
+    }
+}
+
+
+/// Which messages render through `RichMarkdownView` (math, code or diagrams); plain prose
+/// keeps the chat bubble's own renderer and its look.
+enum RichMarkdownRouting {
+    static func wantsRich(_ text: String, streaming: Bool = false) -> Bool {
+        guard text.contains("$") || text.contains("\\(") || text.contains("\\[") || text.contains("```")
+        else { return false }
+        return RichMarkdownParser.parse(text, streaming: streaming).contains { block in
+            switch block {
+            case .code, .mermaid, .math: return true
+            case .heading(_, let inlines), .paragraph(let inlines), .quote(let inlines): return hasMath(inlines)
+            case .bullet(let items), .numbered(_, let items): return items.contains(where: hasMath)
+            case .table(let headers, let rows): return headers.contains(where: hasMath) || rows.contains { $0.contains(where: hasMath) }
+            case .rule: return false
+            }
+        }
+    }
+
+    private static func hasMath(_ inlines: [RichInline]) -> Bool {
+        inlines.contains { if case .markdown = $0 { return false } else { return true } }
     }
 }
