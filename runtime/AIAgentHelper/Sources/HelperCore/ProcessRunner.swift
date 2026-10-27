@@ -1,9 +1,23 @@
 import Darwin
 import Foundation
+import HelperSpawn
 
 /// Runs one command in its own process group with captured, capped output. Stop and the
 /// timeout end the whole group: TERM, then KILL after a grace.
 public final class ProcessRunner: @unchecked Sendable {
+    /// Who an owner command runs as (the helper itself is root).
+    public struct Account: Sendable, Equatable {
+        public let uid: uid_t
+        public let gid: gid_t
+        public let groups: [gid_t]
+
+        public init(uid: uid_t, gid: gid_t, groups: [gid_t]) {
+            self.uid = uid
+            self.gid = gid
+            self.groups = groups
+        }
+    }
+
     public struct Spec: Sendable {
         public var executable: String
         public var argv: [String]
@@ -11,15 +25,18 @@ public final class ProcessRunner: @unchecked Sendable {
         public var cwd: String?
         public var stdin: Data
         public var timeout: TimeInterval
+        /// Set: fork, drop to this account (never back to root), then exec. Nil: as is.
+        public var account: Account?
 
         public init(executable: String, argv: [String], environment: [String: String], cwd: String?,
-                    stdin: Data = Data(), timeout: TimeInterval) {
+                    stdin: Data = Data(), timeout: TimeInterval, account: Account? = nil) {
             self.executable = executable
             self.argv = argv
             self.environment = environment
             self.cwd = cwd
             self.stdin = stdin
             self.timeout = timeout
+            self.account = account
         }
     }
 
@@ -53,27 +70,6 @@ public final class ProcessRunner: @unchecked Sendable {
             for fd in inPipe + outPipe + errPipe where fd >= 0 { close(fd) }
             return .refused("couldn't make pipes")
         }
-        var actions: posix_spawn_file_actions_t?
-        posix_spawn_file_actions_init(&actions)
-        defer { posix_spawn_file_actions_destroy(&actions) }
-        posix_spawn_file_actions_adddup2(&actions, inPipe[0], 0)
-        posix_spawn_file_actions_adddup2(&actions, outPipe[1], 1)
-        posix_spawn_file_actions_adddup2(&actions, errPipe[1], 2)
-        if let cwd = spec.cwd { posix_spawn_file_actions_addchdir_np(&actions, cwd) }
-        var attributes: posix_spawnattr_t?
-        posix_spawnattr_init(&attributes)
-        defer { posix_spawnattr_destroy(&attributes) }
-        // Its own group (Stop and the timeout end everything it starts); no inherited fds.
-        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT
-                                                    | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
-        posix_spawnattr_setpgroup(&attributes, 0)
-        var all = sigset_t()
-        sigfillset(&all)
-        posix_spawnattr_setsigdefault(&attributes, &all)
-        var none = sigset_t()
-        sigemptyset(&none)
-        posix_spawnattr_setsigmask(&attributes, &none)
-
         let argv = spec.argv.map { strdup($0) } + [nil]
         let envp = spec.environment.sorted { $0.key < $1.key }.map { strdup("\($0.key)=\($0.value)") } + [nil]
         defer {
@@ -81,7 +77,19 @@ public final class ProcessRunner: @unchecked Sendable {
             for pointer in envp { free(pointer) }
         }
         var pid: pid_t = 0
-        let status = posix_spawn(&pid, spec.executable, &actions, &attributes, argv, envp)
+        let status: Int32
+        if let account = spec.account {
+            // Fork, drop, exec: no second program ever runs as root on the way down.
+            let groups = Array(account.groups.prefix(Int(NGROUPS_MAX)))
+            let result = groups.withUnsafeBufferPointer { list in
+                aiagent_spawn_as(account.uid, account.gid, list.baseAddress, Int32(list.count), spec.cwd ?? "/",
+                                 spec.executable, argv, envp, inPipe[0], outPipe[1], errPipe[1], getdtablesize())
+            }
+            if result > 0 { pid = result; status = 0 } else { status = -result }
+        } else {
+            status = posixSpawn(&pid, spec, argv: argv, envp: envp, stdin: inPipe[0], stdout: outPipe[1],
+                                stderr: errPipe[1])
+        }
         close(inPipe[0]); close(outPipe[1]); close(errPipe[1])
         guard status == 0 else {
             close(inPipe[1]); close(outPipe[0]); close(errPipe[0])
@@ -133,6 +141,31 @@ public final class ProcessRunner: @unchecked Sendable {
                             signal: signaled ? waitStatus & 0x7f : nil,
                             stdout: stdout, stderr: stderr, timedOut: timedOut, stopped: wasStopped && !timedOut)
     }
+}
+
+/// `posix_spawn` in its own process group, signals reset, no inherited descriptors.
+private func posixSpawn(_ pid: inout pid_t, _ spec: ProcessRunner.Spec, argv: [UnsafeMutablePointer<CChar>?],
+                        envp: [UnsafeMutablePointer<CChar>?], stdin: Int32, stdout: Int32, stderr: Int32) -> Int32 {
+    var actions: posix_spawn_file_actions_t?
+    posix_spawn_file_actions_init(&actions)
+    defer { posix_spawn_file_actions_destroy(&actions) }
+    posix_spawn_file_actions_adddup2(&actions, stdin, 0)
+    posix_spawn_file_actions_adddup2(&actions, stdout, 1)
+    posix_spawn_file_actions_adddup2(&actions, stderr, 2)
+    if let cwd = spec.cwd { posix_spawn_file_actions_addchdir_np(&actions, cwd) }
+    var attributes: posix_spawnattr_t?
+    posix_spawnattr_init(&attributes)
+    defer { posix_spawnattr_destroy(&attributes) }
+    posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT
+                                                | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
+    posix_spawnattr_setpgroup(&attributes, 0)
+    var all = sigset_t()
+    sigfillset(&all)
+    posix_spawnattr_setsigdefault(&attributes, &all)
+    var none = sigset_t()
+    sigemptyset(&none)
+    posix_spawnattr_setsigmask(&attributes, &none)
+    return posix_spawn(&pid, spec.executable, &actions, &attributes, argv, envp)
 }
 
 /// Reads a pipe to its end on its own thread, keeping at most `cap` bytes.

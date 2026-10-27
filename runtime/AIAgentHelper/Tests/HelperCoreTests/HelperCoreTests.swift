@@ -163,8 +163,7 @@ func hostRunsNeedFullAccessForThisProcess() throws {
     let owner = P256.Signing.PrivateKey()
     let state = HelperState(keyFile: tempKeyFile())
     _ = state.enroll(ownerKeySPKI: owner.publicKey.derRepresentation)
-    let service = HelperService(state: state, runner: ProcessRunner(), peerPID: 42, peerUID: getuid(),
-                                helperPath: "/nonexistent")
+    let service = HelperService(state: state, runner: ProcessRunner(), peerPID: 42, peerUID: getuid())
     let request = try JSONEncoder().encode(HostRunRequest(runId: "r1", argv: ["echo", "hi"], cwd: "/tmp",
                                                           asRoot: true))
     #expect(service.handle(request).error?.contains("Full Access") == true)
@@ -181,12 +180,20 @@ func hostRunsNeedFullAccessForThisProcess() throws {
 }
 
 @Test
-func execAsArgumentsRoundTripAndRefuseRoot() {
-    let args = ExecAs.arguments(helper: "/h", uid: 501, gid: 20, cwd: "/Users/o", argv: ["ls", "-la"])
-    #expect(ExecAs.parse(args) == ExecAs.Parsed(uid: 501, gid: 20, cwd: "/Users/o", argv: ["ls", "-la"]))
-    #expect(ExecAs.parse(ExecAs.arguments(helper: "/h", uid: 0, gid: 0, cwd: "/", argv: ["id"])) == nil)
-    #expect(ExecAs.parse(["/h", "--exec-as", "501", "20", "rel", "--", "ls"]) == nil)
-    #expect(ExecAs.parse(["/h", "--exec-as", "501", "20", "/", "ls"]) == nil)
+func droppingToAnAccountForksWithoutAnyReExecAndFailsClosed() {
+    // Not root here: setgroups is refused in the child, which must report it and never exec.
+    let runner = ProcessRunner()
+    let me = ProcessRunner.Account(uid: getuid(), gid: getgid(), groups: [getgid()])
+    let reply = runner.run(.init(executable: "/usr/bin/touch", argv: ["touch", "/tmp/helper-should-not-exist"],
+                                 environment: [:], cwd: "/tmp", timeout: 5, account: me), runId: "drop")
+    if getuid() != 0 {
+        #expect(reply.error?.contains("couldn't start") == true)
+        #expect(!FileManager.default.fileExists(atPath: "/tmp/helper-should-not-exist"))
+    }
+    let root = ProcessRunner.Account(uid: 0, gid: 0, groups: [0])
+    let refused = runner.run(.init(executable: "/usr/bin/true", argv: ["true"], environment: [:], cwd: "/",
+                                   timeout: 5, account: root), runId: "root")
+    #expect(refused.error != nil)  // the drop path never "drops" to root
 }
 
 @Test

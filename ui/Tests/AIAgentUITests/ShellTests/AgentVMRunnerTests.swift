@@ -121,3 +121,24 @@ func vmProxyIsValidatedStrictly() {
     }
     #expect(AgentVMRunner.laneProxy(ShellWire.vmProxy(good))?.hostPort == 54321)
 }
+
+@Test
+func globalSkillsAreSharedReadOnlyAtTheirPathNeverThroughALink() throws {
+    let shares = AgentVMRunner.shares(for: ["/Users/o/proj"], skills: "/Users/o/.aiagent/skills")
+    #expect(shares.map(\.tag) == ["root0", "skills"])
+    #expect(shares.last?.guestPath == "/Users/o/.aiagent/skills" && shares.last?.readOnly == true)
+    #expect(AgentVMRunner.shares(for: ["/Users/o"], skills: "/Users/o/.aiagent/skills").map(\.tag) == ["root0"])
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("skills-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: home) }
+    try FileManager.default.createDirectory(at: home.appendingPathComponent(".aiagent"), withIntermediateDirectories: true)
+    #expect(AgentVMRunner.skillsFolder(home: home) == nil)  // none yet
+    let elsewhere = home.appendingPathComponent("elsewhere")
+    try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(at: home.appendingPathComponent(".aiagent/skills"),
+                                               withDestinationURL: elsewhere)
+    #expect(AgentVMRunner.skillsFolder(home: home) == nil)  // a link: never mounted
+    try FileManager.default.removeItem(at: home.appendingPathComponent(".aiagent/skills"))
+    try FileManager.default.createDirectory(at: home.appendingPathComponent(".aiagent/skills"),
+                                            withIntermediateDirectories: true)
+    #expect(AgentVMRunner.skillsFolder(home: home)?.hasSuffix("/.aiagent/skills") == true)
+}

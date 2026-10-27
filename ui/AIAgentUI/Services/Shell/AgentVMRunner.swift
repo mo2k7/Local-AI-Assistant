@@ -60,11 +60,30 @@ actor AgentVMRunner {
     }
 
     /// Each root shared read-only at its own path (tags root0, root1, … in sorted order).
-    nonisolated static func shares(for roots: [String]) -> [LinuxMachine.Share] {
-        roots.enumerated().map {
+    nonisolated static func shares(for roots: [String],
+                                   skills: String? = AgentVMRunner.skillsFolder()) -> [LinuxMachine.Share] {
+        var shares = roots.enumerated().map {
             LinuxMachine.Share(tag: "root\($0.offset)", hostURL: URL(fileURLWithPath: $0.element),
                                guestPath: $0.element, readOnly: true)
         }
+        // Session 2's global skills, read-only at their own path, so `bash '<skill>/scripts/x'`
+        // can run in the VM. Mounting grants nothing: those runs keep the shell's usual rules.
+        if let skills, !roots.contains(where: { skills == $0 || skills.hasPrefix($0 + "/") }) {
+            shares.append(LinuxMachine.Share(tag: "skills", hostURL: URL(fileURLWithPath: skills),
+                                             guestPath: skills, readOnly: true))
+        }
+        return shares
+    }
+
+    /// `~/.aiagent/skills` as a real path, when it is a real folder (never through a link).
+    nonisolated static func skillsFolder(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String? {
+        let path = home.appendingPathComponent(".aiagent/skills").path
+        var info = stat()
+        guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else { return nil }
+        let real = LaneProtocol.realPath(path)
+        guard real == LaneProtocol.realPath(home.path) + "/.aiagent/skills", LaneProtocol.isValidMountPoint(real)
+        else { return nil }
+        return real
     }
 
     nonisolated static func laneProxy(_ spec: VMProxySpec?) -> LaneProxy? {
@@ -223,7 +242,8 @@ actor AgentVMRunner {
     /// The running machine for exactly these roots, booting (or rebooting when idle or
     /// broken) as needed.
     private func machine(for roots: [String]) async -> LinuxMachine? {
-        if let machine, mountedRoots == roots, machine.isHealthy { return machine }
+        let mounts = roots + (Self.skillsFolder().map { ["skills:" + $0] } ?? [])
+        if let machine, mountedRoots == mounts, machine.isHealthy { return machine }
         if let current = machine {
             guard lanesByRun.isEmpty else { return nil }  // busy with other folders: host engine
             await current.shutdown()
@@ -257,7 +277,7 @@ actor AgentVMRunner {
             return nil
         }
         machine = next
-        mountedRoots = roots
+        mountedRoots = mounts
         if let governorLimit { await next.applyGovernor(limit: governorLimit) }
         return next
     }

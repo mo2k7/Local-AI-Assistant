@@ -9,16 +9,14 @@ public final class HelperService: NSObject, AIAgentHelperXPC, @unchecked Sendabl
     private let runner: ProcessRunner
     private let peerPID: Int32
     private let peerUID: uid_t
-    private let helperPath: String
     private let log: (String) -> Void
 
-    public init(state: HelperState, runner: ProcessRunner, peerPID: Int32, peerUID: uid_t, helperPath: String,
+    public init(state: HelperState, runner: ProcessRunner, peerPID: Int32, peerUID: uid_t,
                 log: @escaping (String) -> Void = { _ in }) {
         self.state = state
         self.runner = runner
         self.peerPID = peerPID
         self.peerUID = peerUID
-        self.helperPath = helperPath
         self.log = log
     }
 
@@ -79,6 +77,16 @@ public final class HelperService: NSObject, AIAgentHelperXPC, @unchecked Sendabl
         }
     }
 
+    /// The owner's group list, as the login session has it.
+    static func groups(user: String, gid: gid_t) -> [gid_t] {
+        var count: Int32 = 64
+        var groups = [Int32](repeating: 0, count: Int(count))
+        guard getgrouplist(user, Int32(bitPattern: gid), &groups, &count) >= 0 || count > 0 else {
+            return [gid]
+        }
+        return groups.prefix(Int(max(0, count))).map { gid_t(bitPattern: $0) }
+    }
+
     func handle(_ data: Data) -> HostRunReply {
         guard let request = try? JSONDecoder().decode(HostRunRequest.self, from: data) else {
             return .refused("malformed request")
@@ -92,19 +100,13 @@ public final class HelperService: NSObject, AIAgentHelperXPC, @unchecked Sendabl
         let cwd = FileManager.default.fileExists(atPath: request.cwd, isDirectory: &isDir) && isDir.boolValue
             ? request.cwd : home
         let env = HostEnvironment.compose(request.env, user: user, home: home, root: request.asRoot)
-        let spec: ProcessRunner.Spec
-        if request.asRoot {
-            guard let program = HostEnvironment.resolve(request.argv[0], path: env["PATH"] ?? "/usr/bin:/bin") else {
-                return HostRunReply(exitCode: 127, stderr: Data("mac: \(request.argv[0]): command not found\n".utf8))
-            }
-            spec = .init(executable: program, argv: request.argv, environment: env, cwd: cwd,
-                         stdin: request.stdin, timeout: request.timeoutS)
-        } else {
-            spec = .init(executable: helperPath,
-                         argv: ExecAs.arguments(helper: helperPath, uid: peerUID, gid: gid, cwd: cwd,
-                                                argv: request.argv),
-                         environment: env, cwd: "/", stdin: request.stdin, timeout: request.timeoutS)
+        guard let program = HostEnvironment.resolve(request.argv[0], path: env["PATH"] ?? "/usr/bin:/bin") else {
+            return HostRunReply(exitCode: 127, stderr: Data("mac: \(request.argv[0]): command not found\n".utf8))
         }
+        let account = request.asRoot ? nil
+            : ProcessRunner.Account(uid: peerUID, gid: gid, groups: Self.groups(user: user, gid: gid))
+        let spec = ProcessRunner.Spec(executable: program, argv: request.argv, environment: env, cwd: cwd,
+                                      stdin: request.stdin, timeout: request.timeoutS, account: account)
         log("run \(request.runId) as \(request.asRoot ? "root" : user): \(request.argv.count) words")
         return runner.run(spec, runId: request.runId)
     }

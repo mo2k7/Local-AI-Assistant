@@ -54,7 +54,7 @@ private func vmRequest(_ runId: String, _ command: String) -> ShellRunRequest {
 }
 
 private func waitUntil(_ condition: @escaping @Sendable () async -> Bool) async -> Bool {
-    let deadline = Date().addingTimeInterval(3)
+    let deadline = Date().addingTimeInterval(20)  // generous: the full suite runs in parallel
     while Date() < deadline {
         if await condition() { return true }
         try? await Task.sleep(nanoseconds: 10_000_000)

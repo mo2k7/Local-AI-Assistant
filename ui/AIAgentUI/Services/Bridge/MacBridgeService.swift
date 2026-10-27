@@ -38,7 +38,9 @@ final class MacBridgeService {
         }
         let answer: String
         do {
-            answer = try await redeem(["run_id": request.runId, "argv": request.argv, "ticket": ticket])
+            var params: [String: Any] = ["run_id": request.runId, "argv": request.argv, "ticket": ticket]
+            if let cwd = request.cwd { params["cwd"] = cwd }  // the backend decides where it may start
+            answer = try await redeem(params)
         } catch {
             return .refused("mac: the agent's backend didn't answer, so nothing ran", code: 127)
         }
@@ -62,7 +64,7 @@ final class MacBridgeService {
         }
         return await executor.execute(route: route, argv: request.argv, open: plan, stdin: request.stdin,
                                       runId: request.runId, roots: roots(request.runId), services: services,
-                                      cwd: request.cwd)
+                                      cwd: decision["cwd"] as? String)
     }
 
     /// The VM command ended: host commands its `mac` calls started end with it.

@@ -12,7 +12,8 @@ let package = Package(
         .executable(name: "AIAgentHelper", targets: ["AIAgentHelper"]),
     ],
     targets: [
-        .target(name: "HelperCore"),
+        .target(name: "HelperSpawn"),
+        .target(name: "HelperCore", dependencies: ["HelperSpawn"]),
         .executableTarget(name: "AIAgentHelper", dependencies: ["HelperCore"]),
         .testTarget(name: "HelperCoreTests", dependencies: ["HelperCore"]),
     ]

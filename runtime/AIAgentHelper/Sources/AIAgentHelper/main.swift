@@ -6,15 +6,6 @@ import os
 // The Full Access helper (agent environment Phase G). Started by launchd from the app's
 // bundle (SMAppService.daemon); serves only the app signed by the same team.
 
-let arguments = CommandLine.arguments
-if arguments.count > 1, arguments[1] == ExecAs.flag {
-    guard let parsed = ExecAs.parse(arguments) else {
-        FileHandle.standardError.write(Data("mac: bad helper arguments\n".utf8))
-        exit(126)
-    }
-    ExecAs.run(parsed)
-}
-
 let logger = Logger(subsystem: HelperIdentity.helperIdentifier, category: "helper")
 
 guard getuid() == 0 else {
@@ -28,7 +19,6 @@ guard let requirement = HelperIdentity.requirement(identifier: HelperIdentity.ap
     exit(1)
 }
 
-let helperPath = Bundle.main.executablePath ?? arguments[0]
 let state = HelperState(keyFile: URL(fileURLWithPath: "/Library/Application Support/\(HelperIdentity.helperIdentifier)/owner-key.spki"))
 let runner = ProcessRunner()
 
@@ -38,7 +28,6 @@ final class ListenerDelegate: NSObject, NSXPCListenerDelegate {
         let uid = connection.effectiveUserIdentifier
         connection.exportedInterface = NSXPCInterface(with: AIAgentHelperXPC.self)
         connection.exportedObject = HelperService(state: state, runner: runner, peerPID: pid, peerUID: uid,
-                                                  helperPath: helperPath,
                                                   log: { message in logger.info("\(message, privacy: .public)") })
         connection.invalidationHandler = { state.peerEnded(pid: pid) }  // the app quit: Full ends
         connection.resume()

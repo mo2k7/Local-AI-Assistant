@@ -248,3 +248,22 @@ func theServiceActsOnlyOnTheBackendsAnswer() async throws {
     #expect(recorder.notes.count == 1)  // nothing acted without the backend's yes
 }
 #endif
+
+@Test @MainActor
+func hostCommandsStartWhereTheBackendSaysNotWhereTheGuestAsked() async throws {
+    let host = FakeHost()
+    var sent: [String: Any] = [:]
+    var answer = #"{"ok": true, "route": "host", "open": null, "cwd": "/Users/o/proj"}"#
+    let service = MacBridgeService(redeem: { params in sent = params; return answer }, roots: { _ in [] },
+                                   executor: HostActionExecutor(effects: Recorder().effects,
+                                                                viewCopies: URL(fileURLWithPath: folder("c")),
+                                                                hostCommands: host))
+    let ticket = try JSONSerialization.data(withJSONObject: ["ticket_id": "t1"])
+    let request = BridgeRequest(runId: "r1", argv: ["brew", "list"], ticket: ticket, stdin: Data(), cwd: "/etc")
+    #expect(await service.handle(request, services: nil).code == 0)
+    #expect(sent["cwd"] as? String == "/etc")  // the backend sees what the guest asked for
+    #expect(host.calls.last?.cwd == "/Users/o/proj")  // and decides
+    answer = #"{"ok": true, "route": "host", "open": null, "cwd": null}"#
+    _ = await service.handle(request, services: nil)
+    #expect(host.calls.last?.cwd == nil)  // the owner's home
+}

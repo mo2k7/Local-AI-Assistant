@@ -71,7 +71,7 @@ def test_view_copy_for_a_document_in_a_granted_folder(tmp_path) -> None:
     ticket = service.tickets.mint(run_id="r1", lane_id="r1", argv=argv)
     service.register_run("r1", Ctx(), "site")
     reply = _call(service, "r1", argv, ticket)
-    assert reply == {"ok": True, "route": "host", "open": {
+    assert reply == {"ok": True, "route": "host", "cwd": None, "open": {
         "kind": "view_copy", "target": os.path.realpath(tmp_path / "granted" / "report.pdf")}}
     assert audits[-1][1]["outcome"] == "allowed" and "argv_sha256" in audits[-1][1]
     assert "report.pdf" not in str(audits)  # the digest, never the words
@@ -124,7 +124,8 @@ def test_full_sudo_routes_to_host_root(tmp_path) -> None:
     argv = ["sudo", "softwareupdate", "-l"]
     ticket = service.tickets.mint(run_id="r1", lane_id="r1", argv=argv)
     service.register_run("r1", Ctx(), "site")
-    assert _call(service, "r1", argv, ticket) == {"ok": True, "route": "host_root", "open": None}
+    assert _call(service, "r1", argv, ticket) == {"ok": True, "route": "host_root", "open": None,
+                                                  "cwd": None}
 
 
 def test_harm_guard_needs_owner_auth(tmp_path) -> None:
@@ -169,7 +170,7 @@ def test_mac_port_never_reaches_the_backends_own_port(tmp_path) -> None:
     assert audits[-1][1]["outcome"] == "refused"
     ticket = service.tickets.mint(run_id="r1", lane_id="r1", argv=["port", "5432"])
     assert _call(service, "r1", ["port", "5432"], ticket) == {"ok": True, "route": "host",
-                                                              "open": None}
+                                                              "open": None, "cwd": None}
 
 
 def test_mac_port_card_names_the_port_in_edit(tmp_path) -> None:
@@ -202,3 +203,28 @@ def test_a_run_that_ended_while_the_card_was_up_gets_nothing(tmp_path) -> None:
     reply = _call(service, "r1", ["port", "5432"], ticket)
     assert reply["ok"] is False and "ended" in reply["reason"]
     assert audits[-1][1]["outcome"] == "refused"
+
+
+def test_a_host_command_starts_only_in_a_granted_folder_and_the_card_says_where(tmp_path) -> None:
+    service, _ = _service(tmp_path, AccessMode.FULL)
+    (tmp_path / "granted" / "proj").mkdir()
+    service.register_run("r1", Ctx(), "site")
+    argv = ["brew", "list"]
+
+    def redeem(cwd: str) -> dict[str, Any]:
+        ticket = service.tickets.mint(run_id="r1", lane_id="r1", argv=argv)
+        return asyncio.run(service.redeem({"run_id": "r1", "argv": argv, "cwd": cwd,
+                                           "ticket": dataclasses.asdict(ticket)}))
+
+    inside = redeem(str(tmp_path / "granted" / "proj"))
+    assert inside["ok"] and inside["cwd"] == os.path.realpath(tmp_path / "granted" / "proj")
+    for outside in ("/", str(tmp_path), "relative", str(tmp_path / "granted" / "missing")):
+        assert redeem(outside)["cwd"] is None  # the owner's home, never the agent's pick
+    # A guarded command's card shows the folder it would run in.
+    guarded = ["security", "find-generic-password", "-s", "x", "-w"]
+    ctx = Ctx(answer="deny")
+    service.register_run("r2", ctx, "site")
+    ticket = service.tickets.mint(run_id="r2", lane_id="r2", argv=guarded)
+    asyncio.run(service.redeem({"run_id": "r2", "argv": guarded, "cwd": "/etc",
+                                "ticket": dataclasses.asdict(ticket)}))
+    assert ctx.cards[0].detail.endswith("in your home folder")

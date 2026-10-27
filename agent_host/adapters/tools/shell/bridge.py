@@ -89,8 +89,19 @@ class BridgeService:
                          executable=bool(status.st_mode & 0o111) and not is_dir, is_dir=is_dir,
                          is_bundle=bundle)
 
+    def host_cwd(self, raw: Any) -> str | None:
+        """Where a host command may start: the folder the call ran from, resolved, only when
+        it is inside a granted folder (the agent picks it); else None (the owner's home)."""
+        if not isinstance(raw, str) or not raw.startswith("/") or "\x00" in raw or len(raw) > 4096:
+            return None
+        real = os.path.realpath(raw)
+        granted = [os.path.realpath(r) for r in self._roots()]
+        inside = any(real == g or real.startswith(g.rstrip("/") + "/") for g in granted)
+        return real if inside and os.path.isdir(real) else None
+
     async def redeem(self, params: Mapping[str, Any]) -> dict[str, Any]:
-        """The decision for one ``mac`` call (``{ok, reason}`` or ``{ok, route, open}``)."""
+        """The decision for one ``mac`` call (``{ok, reason}`` or ``{ok, route, open, cwd}``).
+        ``cwd`` is the only folder a host command may start in (None: the owner's home)."""
         run_id, argv, raw = params.get("run_id"), params.get("argv"), params.get("ticket")
         if not isinstance(run_id, str) or not isinstance(argv, list) or not argv \
                 or not all(isinstance(word, str) for word in argv) or not isinstance(raw, dict):
@@ -127,8 +138,11 @@ class BridgeService:
         if verdict is Verdict.REFUSE or decision.route is None:
             self._log(run_id, argv, "refused", decision.decision.reason)
             return {"ok": False, "reason": decision.decision.reason}
+        host = decision.route.value in ("host", "host_root") and decision.open_plan is None
+        cwd = self.host_cwd(params.get("cwd")) if host else None
         if verdict in (Verdict.ASK, Verdict.TOUCH_ID):
-            if not await self._ask(run.ctx, argv, owner_auth=verdict is Verdict.TOUCH_ID):
+            where = (f"in {cwd}" if cwd else "in your home folder") if host else None
+            if not await self._ask(run.ctx, argv, owner_auth=verdict is Verdict.TOUCH_ID, where=where):
                 self._log(run_id, argv, "denied", decision.decision.reason)
                 return {"ok": False, "reason": "mac: the owner didn't allow this"}
             with self._lock:
@@ -140,9 +154,11 @@ class BridgeService:
         self._log(run_id, argv, "allowed", decision.decision.reason, route=decision.route.value)
         plan = decision.open_plan
         return {"ok": True, "route": decision.route.value,
-                "open": {"kind": plan.kind.value, "target": plan.target} if plan else None}
+                "open": {"kind": plan.kind.value, "target": plan.target} if plan else None,
+                "cwd": cwd}
 
-    async def _ask(self, ctx: Any, argv: Sequence[str], *, owner_auth: bool) -> bool:
+    async def _ask(self, ctx: Any, argv: Sequence[str], *, owner_auth: bool,
+                   where: str | None = None) -> bool:
         request_approval = getattr(ctx, "request_approval", None)
         if request_approval is None:
             return False
@@ -154,8 +170,9 @@ class BridgeService:
         else:
             title = "Let the agent act on your Mac"
             reasons = ("A command in the agent's environment calls the Mac through the bridge",)
+        detail = "mac " + shlex.join(argv) + (f"\n{where}" if where else "")
         request = ApprovalRequest(
-            tool="shell", title=title, detail="mac " + shlex.join(argv), reasons=reasons,
+            tool="shell", title=title, detail=detail, reasons=reasons,
             risk="high" if owner_auth else "medium", offers_always=False,
             requires_owner_auth=owner_auth)
         exempt = getattr(ctx, "timeout_exempt", None)

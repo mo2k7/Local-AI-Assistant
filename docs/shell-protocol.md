@@ -669,8 +669,9 @@ and audits `shell.bridge` (the words' digest, never the words) before answering.
   agentd signs each tunnel (`agentd-service|run_id|port`, vsock 9200) and the app connects
   only (run, port) pairs it granted to a run that is still running.
   Other Mac commands (`host`) and `mac sudo …` (`host_root`, the words after `sudo` run as
-  root; `sudo` itself never runs) go to the Full Access helper (Phase G), starting in the
-  folder the call ran from when it exists on the Mac. Without the helper turned on and
+  root; `sudo` itself never runs) go to the Full Access helper (Phase G). They start in the
+  folder the call ran from only when the backend finds it inside a granted folder (the
+  answer's `cwd`, shown on any card), else in the owner's home. Without the helper turned on and
   approved they exit 127 saying how to turn it on; the hidden Mac exits 127 (not set up yet);
   `screen` points to computer use.
 - The helper (`runtime/AIAgentHelper`, a LaunchDaemon registered with `SMAppService.daemon`)
