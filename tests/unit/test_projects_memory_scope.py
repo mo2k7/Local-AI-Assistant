@@ -201,3 +201,36 @@ def test_the_public_read_rule(manager: MemoryManager) -> None:
     assert not MemoryManager.scope_may_read(a, b, MemoryKind.PREFERENCE)
     assert not MemoryManager.scope_may_read(GENERAL_SCOPE, a, MemoryKind.PREFERENCE)
     assert not MemoryManager.scope_may_read(a, None, MemoryKind.PREFERENCE)
+
+
+def test_an_older_store_migrates_with_every_session_kept(tmp_path, monkeypatch) -> None:
+    """A store from before Projects: no project_id column, rows signed with the original payload,
+    messages and memory in place. Reopening adds the column and loses nothing."""
+    monkeypatch.setenv("AI_AGENT_MEMORY_MASTER_KEY_B64", base64.b64encode(b"m" * 32).decode("ascii"))
+    root = tmp_path / "memory"
+    old = MemoryManager(root)
+    old.set_embedding_service(_Embeddings())
+    ids = []
+    for index in range(25):
+        session = old.create_session(title=f"Old chat {index}")
+        old.store.append_message(session.session_id, role="user", content=f"note {index}", message_key="k")
+        ids.append(session.session_id)
+    _remember(old, ids[0], MemoryKind.PREFERENCE, "pref", "prefers quarterly report deadline summaries")
+    with sqlite3.connect(old.store.db_path) as conn:
+        conn.execute("ALTER TABLE sessions DROP COLUMN project_id")
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+    assert "project_id" not in columns  # exactly an older store's shape
+
+    reopened = MemoryManager(root)
+    reopened.set_embedding_service(_Embeddings())
+    listed = {s.session_id: s for s in reopened.list_sessions(limit=0)}
+    assert set(ids) <= set(listed)
+    assert all(listed[i].project_id is None for i in ids)                    # every old chat is a normal chat
+    assert all(reopened.get_session(i).title == f"Old chat {n}" for n, i in enumerate(ids))
+    assert [m.content for m in reopened.store.list_messages(ids[3])] == ["note 3"]
+    with sqlite3.connect(reopened.store.db_path) as conn:
+        assert "project_id" in {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+    # General memory still reaches normal chats, and an old chat can join a project.
+    assert "prefers quarterly report deadline summaries" in _recalled(reopened, ids[1])
+    moved = reopened.set_session_project(ids[2], project_id="ledger-app")
+    assert moved.project_id == "ledger-app" and reopened.get_session(ids[2]).project_id == "ledger-app"
