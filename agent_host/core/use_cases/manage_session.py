@@ -20,6 +20,8 @@ from agent_host.contracts.types.ipc_messages import ErrorMessage, IncomingReques
 from agent_host.contracts.ports.client_connection import ClientConnectionPort as ClientConnection
 from agent_host.contracts.types.errors import MemoryStoreError
 from agent_host.contracts.types.domain import MemoryMode
+from agent_host.contracts.types.ipc_errors import reason_error
+from agent_host.contracts.types.projects import is_project_id
 
 logger = logging.getLogger(__name__)
 
@@ -64,12 +66,25 @@ class SessionUseCases:
                 return
             mode = parsed_mode
         title = title_raw if isinstance(title_raw, str) else None
+        # Projects (Session 4): a chat can start inside a project; without one it's a normal chat.
+        project_id = request.params.get("project_id")
+        if project_id is not None and not getattr(client, "is_local_owner", False):
+            # Putting a chat in a project changes what the agent is told and which memory it
+            # reads: project management is the Mac app's (owner-only), like project.*.
+            await client.send(reason_error(request.id, "owner_auth_required",
+                                           "Projects are managed in the Mac app.").to_bytes())
+            return
+        if project_id is not None and not is_project_id(project_id):
+            await client.send(ErrorMessage.invalid_request(
+                request.id, "project_id must be a project id (1-64 of A-Z a-z 0-9 . _ -, not general)",
+            ).to_bytes())
+            return
         session = await self._run_blocking(
             label="db.create_session",
             timeout_seconds=self._db_timeout,
             func=self._memory.create_session,
             args=(),
-            kwargs={"title": title, "memory_mode": mode},
+            kwargs={"title": title, "memory_mode": mode, "project_id": project_id},
             request_id=request.id,
             method=request.method,
         )
@@ -83,6 +98,45 @@ class SessionUseCases:
                 source="session_use_case",
                 payload={"session_id": payload.get("session_id", "")},
             ))
+
+    # ------------------------------------------------------------------
+    # session.set_project (Projects, Session 4)
+    # ------------------------------------------------------------------
+
+    async def handle_set_project(self, request: IncomingRequest, client: ClientConnection) -> None:
+        """Move a chat into a project, or out to the normal chats (``project_id: null``). Owner-only."""
+        if not getattr(client, "is_local_owner", False):
+            await client.send(reason_error(request.id, "owner_auth_required",
+                                           "Projects are managed in the Mac app.").to_bytes())
+            return
+        session_id = request.params.get("session_id")
+        if not isinstance(session_id, str) or not session_id or "project_id" not in request.params:
+            await client.send(ErrorMessage.invalid_request(
+                request.id, "session.set_project needs session_id and project_id (a project id or null)",
+            ).to_bytes())
+            return
+        project_id = request.params.get("project_id")
+        if project_id is not None and not is_project_id(project_id):
+            await client.send(ErrorMessage.invalid_request(
+                request.id, "project_id must be a project id (1-64 of A-Z a-z 0-9 . _ -, not general) or null",
+            ).to_bytes())
+            return
+        try:
+            session = await self._run_blocking(
+                label="db.set_session_project",
+                timeout_seconds=self._db_timeout,
+                func=self._memory.set_session_project,
+                args=(session_id,),
+                kwargs={"project_id": project_id},
+                request_id=request.id,
+                method=request.method,
+            )
+        except (ValueError, MemoryStoreError) as exc:
+            await client.send(ErrorMessage.invalid_request(request.id, str(exc)).to_bytes())
+            return
+        payload = self._ipc.session_payload(session)
+        await client.send(ResultMessage.create(request.id, json.dumps(payload)).to_bytes())
+        await self._ipc.broadcast_session_event(action="updated", session=payload)
 
     # ------------------------------------------------------------------
     # session.list

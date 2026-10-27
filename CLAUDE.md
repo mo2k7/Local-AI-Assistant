@@ -149,7 +149,8 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   ended run or `run.resume`; map with `run_id_of`), because the conversation store refuses a reused event id;
   never weaken that guard. `run.resume` (stopped/failed only) keeps the whole history, undoes nothing.
   A run's `input_paths` are only shaped by the run contract and passed as the prompt's own, so the prompt's
-  blocked-path and allowed-root checks decide each one.
+  blocked-path and allowed-root checks decide each one. Pause after this step (`run.pause`/`prompt.pause`) parks
+  at the next step boundary through the same gate; Stop still ends it and paused time isn't working time.
   `prompt.steer` corrects the owner's own running chat prompt the same way (owning connection only; a note never
   answers a card). Typing a correction while this chat's card waits denies that card (never approves).
   Links in chat answers (model text): only http(s) with a host stay clickable (`ModelTextLinks`, both
@@ -239,6 +240,17 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   runs in General, and `WorkspaceStore` only mirrors. Model text (answers, diffs) is untrusted and
   fail-closed: no link opens anything, invisibles escaped, capped in characters, paragraphs and lines
   (`RunAnswerText` in front of Session 1's `RichMarkdownView`).
+- **Projects** (Session 4, `docs/projects-protocol.md`): a project is a workspace (same id) with its own chats,
+  runs, owner-written instructions and private memory; normal chats (Recents) use general memory. A chat's
+  `project_id` is signed with its session row (HMAC covers it when set); recall filters by scope in SQL before
+  ranking and re-checks each candidate's signed source (`MemoryManager.scope_may_read`; a project reads general
+  only for preferences / profile facts; nothing reads another project). A run's project is its `workspace_id`;
+  a delegated agent's is its lead chat's. Binding a chat or prompt to a project (`session.create project_id`,
+  `session.set_project`, a prompt's `workspace_id`) and `project.*` are owner-only. The PROJECT INSTRUCTIONS
+  block is guidance only (never access, cards or blocked paths; no enforcement module reads it).
+  `search_past_chats` (T0) searches only the caller's exact scope; the audit gets the query's length and digest.
+  The app: sidebar Projects / Recents (`SidebarModel`), `.project` / `.chat` / `.allChats`, the composer sends a
+  project chat's project as `workspace_id` (`ChatProjects`), deletes wait behind Undo.
 - **120 Hz gate** (`BoardPerformanceTests`): 8 runs at 20 tokens/s each into the real `RunStore` with the open
   run streaming; main-thread CPU per frame at the display's max rate (≥120 Hz): best-of-3 p95 < half a frame
   and worst < a frame. It runs alone: `AI_AGENT_PERF_GATE=1 swift test --package-path ui --filter

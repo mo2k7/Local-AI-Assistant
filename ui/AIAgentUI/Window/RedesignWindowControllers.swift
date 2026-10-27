@@ -141,6 +141,28 @@ final class AgentWindowController: NSObject, NSWindowDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         !DesktopTaskPresentation.hasPendingApproval
     }
+
+    /// Projects (Session 4): a chat delete waiting behind Undo goes through when the window closes.
+    func windowWillClose(_ notification: Notification) {
+        Task { await workspace.flushPendingUndo() }
+    }
+}
+
+/// Projects (Session 4): a chat opened from the sidebar, in the same task surface the window
+/// always shows (composer, timeline, approvals), switched to that chat first.
+struct WorkspaceChatSurface: View {
+    let sessionID: String
+    @ObservedObject var appState: AppState
+
+    var body: some View {
+        DesktopTaskSurface(surface: .workspace, appState: appState)
+            .environment(\.nativeWorkspace, true)
+            .task(id: sessionID) {
+                guard appState.activeSessionId != sessionID,
+                      let item = appState.sessions.first(where: { $0.sessionId == sessionID }) else { return }
+                await appState.switchSession(item)
+            }
+    }
 }
 
 /// The workspace hosts the exact task view used by capture, including the shared
@@ -161,6 +183,8 @@ struct AgentWindowView: View {
                         set: { if !$0 { workspace.navigation.destination = .board(workspace.currentWorkspaceID) } }),
                         deepLink: Binding(get: { AppNavigation.shared.inlineSettingsDeepLink },
                                           set: { AppNavigation.shared.inlineSettingsDeepLink = $0 })))
+                }, chat: { sessionID in
+                    AnyView(WorkspaceChatSurface(sessionID: sessionID, appState: appState))
                 })
                 .frame(minWidth: AgentWindowController.minSize.width,
                        minHeight: AgentWindowController.minSize.height)

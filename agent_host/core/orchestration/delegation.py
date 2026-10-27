@@ -54,6 +54,8 @@ class DelegationCaller:
     mode: ExecutionMode
     model: str | None = None
     deep_think: bool = False
+    # The workspace the prompt is bound to (its access mode applies), or None when unbound.
+    workspace_id: str | None = None
 
 
 def _digest(text: str) -> str:
@@ -127,6 +129,11 @@ class DelegationService:
             return _fail(f"budget is invalid: {exc}.")
         if caller.mode is ExecutionMode.PLAN:
             return _fail("Agents can't be started in Plan mode.")
+        if lead_run is None and caller.workspace_id is None:
+            # An unbound prompt never borrows a workspace's looser mode, but an agent is always
+            # bound to one, so it could get more access than its lead.
+            return _fail("This chat isn't in a workspace, so it can't start agents. "
+                         "Do the work yourself.")
         children = self._children.get(lead_key, [])
         live = sum(1 for child in children if not self._ended(child))
         if live >= self._max_live:
@@ -164,7 +171,8 @@ class DelegationService:
     def _child_spec(self, task: str, budget: RunBudget, caller: DelegationCaller,
                     lead_run: RunId | None) -> RunSpec:
         if lead_run is None:
-            return RunSpec(task=task, workspace_id=DEFAULT_WORKSPACE_ID, mode=caller.mode,
+            return RunSpec(task=task, workspace_id=caller.workspace_id or DEFAULT_WORKSPACE_ID,
+                           mode=caller.mode,
                            budget=budget, model=caller.model, deep_think=caller.deep_think,
                            lead_session=caller.session_id)
         lead = self._runs.get(lead_run).spec

@@ -50,11 +50,13 @@ struct PaletteLivePathTests {
         #expect(previews.hasPrefix("//") && previews.contains("#if DEBUG && os(macOS)"))
     }
 
-    @Test func stubsAreMarkedAndRenderAsUnavailable() throws {
+    /// Corrections (`prompt.steer`) and Pause After This Step (`prompt.pause`) are real now: no
+    /// stub is left, and a row the backend can't take still renders as unavailable.
+    @Test func noStubsRemainAndUnsupportedRowsRenderAsUnavailable() throws {
         let catalog = try Self.source("PaletteLiveCatalog.swift")
-        #expect(catalog.contains("STUB(T03)"))
-        #expect(catalog.contains("BACKEND.md R7"))
-        #expect(catalog.contains("unavailableReason"))
+        #expect(!catalog.contains("STUB(T03)"))
+        #expect(catalog.contains("unavailableReason: PaletteCopy.notAvailableYet"))
+        #expect(catalog.contains("unavailableReason: PaletteCopy.correctionsUnavailable"))
     }
 
     @Test func askNeverSendsWhileARunIsActive() throws {

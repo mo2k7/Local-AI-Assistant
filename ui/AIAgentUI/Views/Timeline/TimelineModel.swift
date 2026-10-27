@@ -249,6 +249,9 @@ struct ToolStepPresentation: Equatable, Sendable {
                         call.stringArgument("tool"))
         case "apply_ops":
             return make(.move, "Applied changes", "Applying changes", "Moving files", nil)
+        case "search_past_chats":  // Projects (Session 4): past chats in this chat's own scope
+            return make(.search, "Searched past chats", "Searching past chats", "Searching past chats",
+                        call.stringArgument("query"))
         case "delegate":  // Session 3's Lead + workers: a child agent on the Run Board
             return make(.spark, "Started agent", "Starting agent", "Starting an agent", call.stringArgument("task"))
         case "collect":
@@ -321,8 +324,17 @@ struct TimelineRunRecord: Equatable, Sendable {
     var outcome: TimelineRunOutcome?
     /// Corrections the owner sent while it ran (`prompt.steer`), oldest first.
     var corrections: [TimelineCorrection] = []
+    /// When it paused after a step and went on again (`prompt.pause`), oldest first.
+    var pauseNotes: [TimelinePauseNote] = []
 
     var hasCompletedTool: Bool { tools.contains { $0.call.status.isComplete } }
+}
+
+/// The run paused after a step ("Paused after step 2") or went on ("Continued").
+struct TimelinePauseNote: Equatable, Sendable {
+    let text: String
+    let at: Date
+    let paused: Bool
 }
 
 /// What the recorder looks at, once per change of the live state.
@@ -356,6 +368,14 @@ struct TimelineRunLedger: Equatable, Sendable {
     mutating func noteStopRequested() {
         guard let id = liveRowID else { return }
         records[id]?.stopRequested = true
+    }
+
+    /// A pause or continue of the live run (else of the newest run this session saw).
+    mutating func notePause(_ note: TimelinePauseNote) {
+        let target = liveRowID ?? records.max { $0.value.startedAt < $1.value.startedAt }?.key
+        guard let target, var record = records[target] else { return }
+        record.pauseNotes = Array((record.pauseNotes + [note]).suffix(20))
+        records[target] = record
     }
 
     /// A correction sent to the live run (else to the newest run this session saw).
@@ -480,6 +500,10 @@ final class TimelineRunRecorder: ObservableObject {
 
     func noteCorrection(_ correction: TimelineCorrection) {
         ledger.noteCorrection(correction)
+    }
+
+    func notePause(_ note: TimelinePauseNote) {
+        ledger.notePause(note)
     }
 
     func updateCorrection(_ id: String, _ change: (inout TimelineCorrection) -> Void) {
@@ -689,6 +713,12 @@ enum TimelineBuilder {
                     call: call, presentation: .describe(call),
                     status: call.status == .failed ? .failed : call.status == .success ? .done : .stopped,
                     startedAt: nil, duration: nil, liveDetail: "")))))
+        }
+
+        for (index, note) in (record?.pauseNotes ?? []).enumerated() {
+            timed.append((note.at, TimelineItem(
+                id: runID + "-pause-\(index)",
+                kind: .event(text: note.text, icon: note.paused ? .pause : .play, tone: .idle))))
         }
 
         for correction in record?.corrections ?? [] {

@@ -194,6 +194,29 @@ struct PaletteLiveCatalogTests {
         #expect(!run[1].isEnabled && !run[2].isEnabled)
     }
 
+    @Test func pauseAfterThisStepAsksTheBackendThenTheRowContinues() {
+        var asked: [String] = []
+        var answer = true
+        var a = actions(Recorder())
+        a.pause = { done in asked.append("pause"); done(answer) }
+        a.continueTask = { done in asked.append("continue"); done(answer) }
+        let catalog = PaletteLiveCatalog.build(input(.running), actions: a)
+        let pause = catalog.items.first { $0.id == "pause" }!
+        #expect(pause.isEnabled && pause.title == "Pause After This Step" && pause.subtitle == "Finishes this step, then waits")
+        #expect(run(pause, in: catalog).toast?.text == "Pauses after this step" && asked == ["pause"])
+
+        var paused = input(.running)
+        paused.pauseLabel = "Paused after step 2"
+        let waiting = PaletteLiveCatalog.build(paused, actions: a)
+        let goOn = waiting.items.first { $0.id == "pause" }!
+        #expect(goOn.title == "Continue" && goOn.subtitle == "Paused after step 2" && goOn.isEnabled)
+        #expect(run(goOn, in: waiting).toast?.text == "Continued" && asked == ["pause", "continue"])
+
+        answer = false  // refused: the toast says so
+        #expect(run(pause, in: catalog).toast?.text == "Pause not sent")
+        #expect(run(goOn, in: waiting).toast?.text == "Continue not sent")
+    }
+
     // MARK: Pinned, settings, tools
 
     @Test func modesAndThinkingLevelUseTheRealSetters() {

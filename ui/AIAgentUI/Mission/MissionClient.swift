@@ -66,11 +66,20 @@ final class MissionClient {
 
     func setSpendLimit(_ usd: Double?, current: SpendStatus) async throws -> SpendStatus {
         var params: [String: Any] = ["limit_usd": usd.map { $0 as Any } ?? NSNull()]
-        if Self.isLoosening(usd, current: current.limitUSD) {
+        let loosening = Self.isLoosening(usd, current: current.limitUSD)
+        if loosening {
             try await ownerAuth()
             params["owner_authenticated"] = true
         }
-        return try await call("spend.set_limit", params, as: SpendStatus.self)
+        do {
+            return try await call("spend.set_limit", params, as: SpendStatus.self)
+        } catch let error as IPCRequestError where !loosening && error.reason == "owner_auth_required" {
+            // `current` was stale (another device set or lowered the limit): the backend calls
+            // this a loosening. Ask the owner once, then send it again.
+            try await ownerAuth()
+            params["owner_authenticated"] = true
+            return try await call("spend.set_limit", params, as: SpendStatus.self)
+        }
     }
 
     // MARK: Layouts

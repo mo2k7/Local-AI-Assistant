@@ -161,6 +161,38 @@ that has finished is `not_in_flight`. A note is the owner's own words, framed as
 every gate as before. Audited as `prompt.steer` with the request id, `how` and a SHA-256
 of the text. Reply: `{"steer_id": "steer-…"}`. Statuses arrive as `steer.status` (§3.4).
 
+### 2.12 `run.pause` and `run.continue`
+
+| Param | Type | Meaning |
+|---|---|---|
+| `id` | string | A run that hasn't ended. |
+
+`run.pause` is "pause after this step": the run finishes the step it is on, then waits at
+its next step boundary, right before the next model call. Until then its state stays
+`working` with reason `Pauses after this step`; once it waits, its state is `paused` with
+reason `Paused after step N` (`Paused before the first step` if it hadn't started). Asking
+again changes nothing. `run.continue` lets a paused run go on (state `working`, or
+`needs_you` if a card waits); sent before the boundary, it cancels the pause. `run.stop`
+stops a paused run like any other. Time spent paused doesn't count against `max_seconds`.
+Each emits a `status` event (`Pauses after this step`, `Paused after step N`, `Continued`)
+and is audited as `run.pause` / `run.continue` with the run id. `run.continue` on a run
+that isn't paused or asked to pause is `invalid_params`; either on an ended run is
+`not_in_flight`. Reply: `{"run": RunSnapshot}`.
+
+### 2.13 `prompt.pause` and `prompt.continue` (the owner's chat)
+
+| Param | Type | Meaning |
+|---|---|---|
+| `request_id` | string | The running chat prompt's request id. |
+
+The same pause for the owner's ordinary chat prompt, at the same step boundary. Only the
+connection that sent the prompt may pause or continue it (`not_owner`); a finished prompt is
+`not_in_flight`; `prompt.continue` on a prompt that isn't paused or asked to pause is
+`invalid_params`. Stop (`cancel`) ends a paused prompt. Paused time doesn't count against the
+prompt timeout. Audited as `prompt.pause` / `prompt.continue` with the request id. Reply:
+`{"state": "requested" | "paused" | "running"}`; the states also arrive as `steer.pause`
+(§3.5).
+
 ## 3. Notifications (backend → app)
 
 Every backend→app message uses the system lifecycle-event envelope (Ruling 45), domain
@@ -216,6 +248,13 @@ A system lifecycle message whose envelope `id` is the chat prompt's request id: 
 `steer`, action `status`, payload `{"steer_id", "status", "step"}` with the statuses of §5
 (`step` is null until `applied`). It may arrive before the `prompt.steer` reply. A note
 still waiting when the prompt ends is reported `dropped`.
+
+### 3.5 `steer.pause` (chat prompts)
+
+A system lifecycle message whose envelope `id` is the chat prompt's request id: domain
+`steer`, action `pause`, payload `{"state", "step"}`. `state` is `requested` (it pauses at
+the next step boundary; `step` null), `paused` (it waits; `step` is the step it finished) or
+`running` (it goes on; `step` as when it paused, null if it never did).
 
 ## 4. Objects
 
@@ -353,10 +392,10 @@ Errors are JSON-RPC `error` messages with a stable `error.data.reason`
 
 | Reason | When |
 |---|---|
-| `invalid_params` | A param is missing, has the wrong type or breaks a limit above; `continues` names a run that is still going; `continues_session` names no conversation; `run.resume` on a run that isn't `stopped` or `failed`. |
+| `invalid_params` | A param is missing, has the wrong type or breaks a limit above; `continues` names a run that is still going; `continues_session` names no conversation; `run.resume` on a run that isn't `stopped` or `failed`; `run.continue` / `prompt.continue` on one that isn't paused. |
 | `not_found` | No such run (or it was evicted), checkpoint or open question / choice. `error.data.what` is `run`, `checkpoint` or `question`. |
-| `not_in_flight` | `run.steer`, `run.pin`, `run.unpin`, `run.budget` or `run.answer` on a run that has ended; `prompt.steer` on a prompt that has finished. |
-| `not_owner` | `prompt.steer` on another connection's prompt. |
+| `not_in_flight` | `run.steer`, `run.pin`, `run.unpin`, `run.budget`, `run.answer`, `run.pause` or `run.continue` on a run that has ended; `prompt.steer`, `prompt.pause` or `prompt.continue` on a prompt that has finished. |
+| `not_owner` | `prompt.steer`, `prompt.pause` or `prompt.continue` on another connection's prompt. |
 | `cap` | More than 50 live runs (`queued` + `working` + `needs_you` + `paused`). |
 
 ## 7. Reserved names
@@ -368,5 +407,5 @@ Session 2. This protocol never uses them.
 ## 8. Rate limits
 
 Per connection (Rulings 76h/76i): `run.subscribe` shares the 2,000-per-10 s run-reply
-bucket; `run.stop`, `run.steer`, `run.answer` and `prompt.steer` use the owner-control
-bucket; every other `run.*` method (`run.resume` among them) keeps 30 per 10 s.
+bucket; `run.stop`, `run.steer`, `run.answer`, `run.pause`, `run.continue`, `prompt.steer`,
+`prompt.pause` and `prompt.continue` use the owner-control bucket; every other `run.*` method (`run.resume` among them) keeps 30 per 10 s.

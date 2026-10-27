@@ -33,6 +33,9 @@ struct IPCSessionSummary: Decodable, Identifiable {
     let lastActivity: Double
     let status: String
     let storeVersion: Int?
+    /// Projects (Session 4): the project this chat belongs to; nil for a normal chat or an
+    /// older backend.
+    let projectId: String?
 
     var id: String { sessionId }
 
@@ -45,6 +48,7 @@ struct IPCSessionSummary: Decodable, Identifiable {
         case lastActivity = "last_activity"
         case status
         case storeVersion = "store_version"
+        case projectId = "project_id"
     }
 }
 
@@ -213,6 +217,8 @@ struct IPCSystemEvent {
     let action: String
     let payload: [String: Any]
     let seq: Int?
+    /// The envelope id: the chat prompt a request-scoped event (`steer.*`) belongs to.
+    var requestID: String? = nil
 }
 
 /// Hands a value that is only ever read on the receiving side across the
@@ -241,17 +247,21 @@ final class SystemEventRouter {
     private let runs: RunStore
     /// Chat corrections: `steer`-domain statuses (§3.4), applied synchronously like runs.
     private let corrections: ChatCorrections
+    /// Pause after this step for the chat prompt: `steer.pause` (§3.5).
+    private let pause: ChatPause
     private let recorder: TimelineRunRecorder
 
     init(computer: @escaping @MainActor (IPCSystemEvent) -> Void,
          other: @escaping @MainActor (IPCSystemEvent) async -> Void,
          runs: RunStore = .shared,
          corrections: ChatCorrections = .shared,
+         pause: ChatPause = .shared,
          recorder: TimelineRunRecorder = .shared) {
         self.computer = computer
         self.other = other
         self.runs = runs
         self.corrections = corrections
+        self.pause = pause
         self.recorder = recorder
     }
 
@@ -264,7 +274,9 @@ final class SystemEventRouter {
         if MissionEvents.receive(event) { return }
         // Session 4: access.changed also reaches the workspace pill (not consumed).
         WorkspaceAccessEvents.observe(event)
+        ProjectEvents.observe(event)  // Session 4: project.changed reloads the window's projects
         if runs.receive(event) { return }
+        if pause.receive(event, recorder: recorder) { return }  // before corrections: both are `steer`
         if corrections.receive(event, recorder: recorder) { return }
         pending.append(event)
         guard !draining else { return }
@@ -1520,7 +1532,6 @@ final class IPCClient: ObservableObject {
     }
 
     private func handleSystemMessage(_ response: SystemResponse, requestId: String) {
-        _ = requestId
         guard response.system.event == "lifecycle" else { return }
         guard let domain = response.system.domain?.trimmingCharacters(in: .whitespacesAndNewlines),
               let action = response.system.action?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1534,7 +1545,8 @@ final class IPCClient: ObservableObject {
                 domain: domain,
                 action: action,
                 payload: payload,
-                seq: response.system.seq
+                seq: response.system.seq,
+                requestID: requestId.isEmpty ? nil : requestId
             )
         )
     }
@@ -1811,6 +1823,15 @@ extension IPCClient {
 extension IPCClient {
     /// Session 3 requests for `MissionClient` (Mission/MissionClient.swift); the reply's `result.content`.
     func sendMissionRPC(method: String, params: [String: AnyCodable]) async throws -> String {
+        try await sendRPC(method: method, params: params)
+    }
+}
+
+// MARK: - Projects (Session 4, docs/projects-protocol.md)
+
+extension IPCClient {
+    /// `project.*` and the session project requests for `ProjectsClient`; the reply's `result.content`.
+    func sendProjectsRPC(method: String, params: [String: AnyCodable]) async throws -> String {
         try await sendRPC(method: method, params: params)
     }
 }

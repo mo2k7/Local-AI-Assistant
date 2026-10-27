@@ -130,9 +130,9 @@ final class WorkspaceStore {
 
     /// Adds a project workspace for a folder the owner picked (and granted). Starts at Edit.
     @discardableResult
-    func addFolder(_ path: String) -> Workspace {
+    func addFolder(_ path: String, name preferred: String? = nil) -> Workspace {
         let id = Self.slug(forFolder: path, taken: Set(workspaces.map(\.id)))
-        let name = URL(fileURLWithPath: path).lastPathComponent
+        let name = preferred ?? URL(fileURLWithPath: path).lastPathComponent
         let workspace = Workspace(id: id, name: name.isEmpty ? id : name, folderPath: path,
                                   mode: .edit, lastNonFullMode: .edit)
         workspaces.append(workspace)
