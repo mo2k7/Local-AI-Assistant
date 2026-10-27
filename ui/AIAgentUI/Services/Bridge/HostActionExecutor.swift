@@ -121,7 +121,9 @@ final class HostActionExecutor {
             guard let services else {
                 return .refused("mac: the agent's environment isn't running", code: 127)
             }
-            services.allow(runId: runId, port: port)
+            guard roots != nil, services.allow(runId: runId, port: port) else {
+                return .refused("mac: the command this call belongs to has ended")
+            }
             return BridgeReply(stderr: Data("mac: your Mac's port \(port) is at 127.0.0.1:\(port) here until this command ends\n".utf8),
                                code: 0, forwardPort: port)
         case "screen":

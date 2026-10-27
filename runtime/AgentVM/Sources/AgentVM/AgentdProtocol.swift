@@ -169,6 +169,11 @@ public enum AgentdProtocol {
         mac(secret, Data("agentd-bridge|".utf8) + Data([runId, digest, ticketId].joined(separator: "|").utf8))
     }
 
+    /// agentd's signature over a `mac port` tunnel: the run and the Mac port it may reach.
+    public static func serviceStamp(secret: Data, runId: String, port: Int) -> String {
+        mac(secret, Data("agentd-service|".utf8) + Data("\(runId)|\(port)".utf8))
+    }
+
     static func laneBytes(_ lane: Int) -> Data {
         let value = UInt32(truncatingIfNeeded: lane)
         return Data([UInt8(value >> 24), UInt8((value >> 16) & 0xFF), UInt8((value >> 8) & 0xFF),

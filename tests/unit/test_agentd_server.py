@@ -8,6 +8,7 @@ import base64
 import json
 import os
 import socket
+import threading
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
@@ -61,9 +62,10 @@ class FakeSpawner:
         self.procs: list[FakeProcess] = []
 
     async def start(self, run: proto.RunRequest, lane: int, env: dict[str, str], *,
-                    mac_socket: str | None = None) -> FakeProcess:
+                    mac_socket: str | None = None, netns: int | None = None) -> FakeProcess:
         self.started.append((run, lane, env))
         self.mac_socket = mac_socket
+        self.netns = netns
         proc = self.make()
         self.procs.append(proc)
         return proc
@@ -643,7 +645,7 @@ def test_a_forward_frame_opens_the_runs_mac_port_and_tunnels_it() -> None:
 
         svc = await asyncio.start_server(service, "127.0.0.1", 0)
         svc_port = svc.sockets[0].getsockname()[1]
-        ports = agentd.MacPorts("run-p", lambda: asyncio.open_connection("127.0.0.1", svc_port))
+        ports = agentd.MacPorts("run-p", SECRET, lambda: asyncio.open_connection("127.0.0.1", svc_port))
 
         async def open_host():
             return await asyncio.open_connection("127.0.0.1", host_port)
@@ -655,7 +657,8 @@ def test_a_forward_frame_opens_the_runs_mac_port_and_tunnels_it() -> None:
         writer.write(b"ping")
         await writer.drain()
         assert await asyncio.wait_for(reader.read(100), 3) == b"pong:ping"
-        assert tunnels == [{"type": "svc", "run_id": "run-p", "port": guest_port}]
+        assert tunnels == [{"type": "svc", "run_id": "run-p", "port": guest_port,
+                            "mac": proto.service_stamp(SECRET, "run-p", guest_port)}]
         writer.close()
         ports.close()
         with pytest.raises(OSError):
@@ -679,7 +682,7 @@ def test_a_port_in_use_or_no_forwarder_ends_the_call_with_why() -> None:
         async def open_host():
             return await asyncio.open_connection("127.0.0.1", host_port)
 
-        ports = agentd.MacPorts("run-p", open_host)
+        ports = agentd.MacPorts("run-p", SECRET, open_host)
         replies = await _mac_call(open_host, ["port", str(taken)], ports.open)
         assert replies[-1]["code"] == 1 and "already in use" in replies[-1]["error"]
         replies = await _mac_call(open_host, ["port", str(taken)], None)
@@ -692,7 +695,7 @@ def test_a_port_in_use_or_no_forwarder_ends_the_call_with_why() -> None:
 
 def test_mac_ports_cap_per_run() -> None:
     async def body() -> None:
-        ports = agentd.MacPorts("run-p", lambda: None)
+        ports = agentd.MacPorts("run-p", SECRET, lambda: None)
         opened = []
         for _ in range(agentd.MAX_MAC_PORTS):
             probe = socket.socket()
@@ -705,6 +708,7 @@ def test_mac_ports_cap_per_run() -> None:
         assert "at most" in (await ports.open(1) or "")
         ports.close()
         assert ports.ports == []
+        assert "ended" in (await ports.open(opened[0]) or "")  # never after the run
 
     _go(body)
 
@@ -751,6 +755,102 @@ def test_the_guest_mac_clis_request_is_one_agentd_accepts() -> None:
         writer.close()
         bridge.close()
         server.close()
+
+    _go(body)
+
+
+class FakeNetwork(agentd.RunNetwork):
+    """Records what a run's namespace is asked for; listens on the host's loopback."""
+
+    made: list[FakeNetwork] = []
+
+    def __init__(self, fd: int | None = 77) -> None:
+        super().__init__(fd)
+        self.served: list[int] = []
+        self.servers: list[Any] = []
+        self.closed = False
+        FakeNetwork.made.append(self)
+
+    async def listen(self, port: int) -> socket.socket:
+        self.served.append(port)
+        return agentd._listen_in(None, 0)  # any free port: the test only counts listeners
+
+    async def serve(self, port: int, handler: Any) -> Any:
+        server = await super().serve(port, handler)
+        self.servers.append(server)
+        return server
+
+    def close(self) -> None:
+        self.closed = True
+        self.fd = None
+
+
+def test_each_run_gets_its_own_network_with_its_proxy_inside() -> None:
+    async def body() -> None:
+        FakeNetwork.made.clear()
+
+        async def network() -> agentd.RunNetwork:
+            return FakeNetwork()
+
+        spawner = FakeSpawner(lambda: FakeProcess([]))
+        client, task = await _connect(agentd.AgentServer(SECRET, spawner, network=network), lane=2)
+        await client.handshake(lane=2)
+        await client.send(_run_msg(run_id="net-1", proxy={"user": "u", "password": "p" * 16}))
+        assert (await client.recv())["type"] == "exit"
+        await client.send(_run_msg(run_id="net-2"))
+        assert (await client.recv())["type"] == "exit"
+        first, second = FakeNetwork.made
+        assert first.served == [proto.PROXY_PORT_BASE + 2]  # the lane's proxy, in the run's ns
+        assert second.served == []  # no proxy, no listener: no way out at all
+        assert all(not s.is_serving() for s in first.servers)  # closed with the run
+        assert first.closed and second.closed
+        assert spawner.netns == 77  # the holder joins the run's namespace
+        client.writer.close()
+        await task
+
+    _go(body)
+
+
+def test_no_private_network_means_no_run() -> None:
+    async def body() -> None:
+        async def network() -> agentd.RunNetwork:
+            raise OSError(1, "Operation not permitted")
+
+        spawner = FakeSpawner(lambda: FakeProcess([]))
+        client, task = await _connect(agentd.AgentServer(SECRET, spawner, network=network))
+        await client.handshake()
+        await client.send(_run_msg(run_id="nonet"))
+        error = await client.recv()
+        assert error["type"] == "error" and "network" in error["message"]
+        exit_ = await client.recv()
+        assert exit_["type"] == "exit" and exit_["code"] == 127
+        assert spawner.started == []  # fail closed: never spawned on the shared loopback
+        client.writer.close()
+        await task
+
+    _go(body)
+
+
+def test_fresh_thread_results_nobody_awaits_are_discarded() -> None:
+    async def body() -> None:
+        discarded: list[int] = []
+        gate = threading.Event()
+
+        def slow() -> int:
+            gate.wait(2)
+            return 5
+
+        waiter = asyncio.ensure_future(agentd._on_fresh_thread(slow, discard=discarded.append))
+        await asyncio.sleep(0.05)
+        waiter.cancel()
+        gate.set()
+        for _ in range(100):
+            if discarded:
+                break
+            await asyncio.sleep(0.01)
+        assert discarded == [5]
+        with pytest.raises(ZeroDivisionError):
+            await agentd._on_fresh_thread(lambda: 1 // 0, discard=discarded.append)
 
     _go(body)
 

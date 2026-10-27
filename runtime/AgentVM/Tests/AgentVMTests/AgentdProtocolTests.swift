@@ -160,10 +160,12 @@ func serviceTunnelsReachOnlyWhatTheirRunOpened() throws {
     }
     echo.start()
 
-    func tunnel(_ relay: ServiceRelay, runId: String, port: Int) throws -> String {
+    let secret = AgentdProtocol.randomBytes(32)
+    func tunnel(_ relay: ServiceRelay, runId: String, port: Int, stamp: String? = nil) throws -> String {
         var pair: [Int32] = [0, 0]
         #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
-        let frame = try AgentdProtocol.encode(["type": "svc", "run_id": runId, "port": port])
+        let mac = stamp ?? AgentdProtocol.serviceStamp(secret: secret, runId: runId, port: port)
+        let frame = try AgentdProtocol.encode(["type": "svc", "run_id": runId, "port": port, "mac": mac])
         _ = frame.withUnsafeBytes { write(pair[0], $0.baseAddress, $0.count) }
         _ = write(pair[0], "ping", 4)
         let worker = Thread { relay.serve(guest: pair[1]); close(pair[1]) }
@@ -180,11 +182,27 @@ func serviceTunnelsReachOnlyWhatTheirRunOpened() throws {
     }
 
     let relay = ServiceRelay()
+    relay.setSecret(secret)
     #expect(try tunnel(relay, runId: "r1", port: port) == "")  // nothing opened yet
-    relay.allow(runId: "r1", port: port)
+    #expect(!relay.allow(runId: "r1", port: port))  // the run hasn't started (or has ended)
+    relay.begin(runId: "r1")
+    #expect(relay.allow(runId: "r1", port: port))
     #expect(try tunnel(relay, runId: "r2", port: port) == "")  // another run
+    #expect(try tunnel(relay, runId: "r1", port: port, stamp: String(repeating: "0", count: 64)) == "")  // forged
     #expect(try tunnel(relay, runId: "r1", port: port) == "pong:ping")
     relay.close(runId: "r1")
     #expect(!relay.isAllowed(runId: "r1", port: port))
     #expect(try tunnel(relay, runId: "r1", port: port) == "")
+    #expect(!relay.allow(runId: "r1", port: port))  // a late grant after the run ended
+}
+
+@Test
+func serviceStampsMatchPython() throws {
+    let vectors = try #require(try fixtures()["service"] as? [[String: Any]])
+    #expect(vectors.count == 2)
+    for vector in vectors {
+        let secret = try #require(AgentdProtocol.data(hex: vector["secret"] as! String))
+        #expect(AgentdProtocol.serviceStamp(secret: secret, runId: vector["run_id"] as! String,
+                                            port: (vector["port"] as! NSNumber).intValue) == vector["stamp"] as? String)
+    }
 }

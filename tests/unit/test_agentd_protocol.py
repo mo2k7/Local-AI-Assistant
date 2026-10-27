@@ -118,6 +118,14 @@ def test_frames_match_shared_fixtures() -> None:
                 bytes.fromhex(vector["client_nonce"]), vector["lane"])
         assert proto.auth_mac(*args) == vector["mac"]
         assert proto.server_proof(*args) == vector["proof"]
+    for vector in fixtures["bridge"]:
+        assert proto.argv_digest(vector["argv"]) == vector["digest"]
+        assert proto.bridge_stamp(bytes.fromhex(vector["secret"]), vector["run_id"],
+                                  vector["digest"], vector["ticket_id"]) == vector["stamp"]
+    assert len(fixtures["service"]) == 2
+    for vector in fixtures["service"]:
+        assert proto.service_stamp(bytes.fromhex(vector["secret"]), vector["run_id"],
+                                   vector["port"]) == vector["stamp"]
 
 
 def test_parse_run_accepts_binds() -> None:

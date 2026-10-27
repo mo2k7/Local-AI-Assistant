@@ -3,24 +3,42 @@ import Foundation
 import Virtualization
 
 /// The host end of `mac port N` (vsock 9200). When the owner's mode lets a run reach the
-/// Mac's local service on port N, the app opens (run, N) here and agentd listens on the
-/// guest's 127.0.0.1:N for as long as that run lasts. Each guest connection arrives with a
-/// first frame naming the run and the port; the relay connects it to the Mac's
-/// 127.0.0.1:N only while that pair is open, and closing the run cuts its live tunnels.
-/// A frame naming another run or port reaches nothing it wasn't given.
+/// Mac's local service on port N, the app opens (run, N) here and agentd listens on N
+/// inside that run's own network namespace for as long as the run lasts. Each guest
+/// connection arrives with a first frame naming the run and the port, signed by agentd
+/// with the boot secret (a lane dialing this port itself can't sign); the relay connects
+/// it to the Mac's 127.0.0.1:N only while that pair is open, and closing the run cuts its
+/// live tunnels.
 public final class ServiceRelay: NSObject, VZVirtioSocketListenerDelegate, @unchecked Sendable {
     public static let port: UInt32 = 9200
     static let maxTunnels = 64
 
     private let lock = NSLock()
+    private var secret = Data()
+    private var running: Set<String> = []
     private var allowed: [String: Set<Int>] = [:]
     private var live: [String: Set<Int32>] = [:]
     private var open = 0
 
-    /// Lets `runId`'s tunnels reach the Mac's 127.0.0.1:`port` until `close(runId:)`.
-    public func allow(runId: String, port: Int) {
-        guard (1...65_535).contains(port) else { return }
-        lock.withLock { _ = allowed[runId, default: []].insert(port) }
+    func setSecret(_ value: Data) {
+        lock.withLock { secret = value }
+    }
+
+    /// The run started: it may be granted ports until `close(runId:)`.
+    public func begin(runId: String) {
+        lock.withLock { _ = running.insert(runId) }
+    }
+
+    /// Lets `runId`'s tunnels reach the Mac's 127.0.0.1:`port` until `close(runId:)`. False
+    /// (nothing granted) once the run has ended: a grant never outlives its run.
+    @discardableResult
+    public func allow(runId: String, port: Int) -> Bool {
+        guard (1...65_535).contains(port) else { return false }
+        return lock.withLock {
+            guard running.contains(runId) else { return false }
+            allowed[runId, default: []].insert(port)
+            return true
+        }
     }
 
     public func isAllowed(runId: String, port: Int) -> Bool {
@@ -30,6 +48,7 @@ public final class ServiceRelay: NSObject, VZVirtioSocketListenerDelegate, @unch
     /// Forgets the run's ports and cuts its open tunnels (the run ended or was stopped).
     public func close(runId: String) {
         lock.withLock {
+            running.remove(runId)
             allowed[runId] = nil
             // Shut down under the lock: a tunnel removes its descriptor under the lock
             // before closing it, so these are never a reused number.
@@ -39,6 +58,7 @@ public final class ServiceRelay: NSObject, VZVirtioSocketListenerDelegate, @unch
 
     public func closeAll() {
         lock.withLock {
+            running.removeAll()
             allowed.removeAll()
             for fd in live.values.flatMap({ $0 }) { shutdown(fd, SHUT_RDWR) }
             live.removeAll()
@@ -65,7 +85,8 @@ public final class ServiceRelay: NSObject, VZVirtioSocketListenerDelegate, @unch
 
     /// One tunnel: `guest` is the vsock stream (its first frame names the run and port).
     func serve(guest: Int32) {
-        guard let (runId, port) = Self.readTarget(guest) else { return }
+        let key = lock.withLock { secret }
+        guard let (runId, port) = Self.readTarget(guest, secret: key) else { return }
         let host = socket(AF_INET, SOCK_STREAM, 0)
         guard host >= 0 else { return }
         defer { Darwin.close(host) }
@@ -97,8 +118,10 @@ public final class ServiceRelay: NSObject, VZVirtioSocketListenerDelegate, @unch
         while upstream.isExecuting { usleep(1_000) }
     }
 
-    /// The first frame {"type":"svc","run_id":…,"port":N}, within 5 s.
-    static func readTarget(_ fd: Int32) -> (String, Int)? {
+    /// The first frame {"type":"svc","run_id":…,"port":N,"mac":…}, within 5 s, if agentd's
+    /// stamp checks out.
+    static func readTarget(_ fd: Int32, secret: Data) -> (String, Int)? {
+        guard !secret.isEmpty else { return nil }
         var timeout = timeval(tv_sec: 5, tv_usec: 0)
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         defer {
@@ -111,7 +134,10 @@ public final class ServiceRelay: NSObject, VZVirtioSocketListenerDelegate, @unch
               let frame = try? AgentdProtocol.decodeBody(Data(body)),
               frame["type"] as? String == "svc", let runId = frame["run_id"] as? String,
               !runId.isEmpty, runId.count <= 128,
-              let port = (frame["port"] as? NSNumber)?.intValue, (1...65_535).contains(port) else { return nil }
+              let port = (frame["port"] as? NSNumber)?.intValue, (1...65_535).contains(port),
+              let stamp = frame["mac"] as? String,
+              AgentdProtocol.constantTimeEquals(stamp, AgentdProtocol.serviceStamp(secret: secret, runId: runId,
+                                                                                   port: port)) else { return nil }
         return (runId, port)
     }
 }

@@ -155,7 +155,7 @@ enum SelfTest {
             return BridgeReply(stdout: Data("mac heard \(request.argv.joined(separator: " "))\n".utf8), code: 0)
         }
         defer { machine.bridge.setHandler(nil) }
-        func ticket(_ argv: [String]) throws -> Data {
+        @Sendable func ticket(_ argv: [String]) throws -> Data {
             try AgentdProtocol.canonicalJSON(["ticket_id": UUID().uuidString, "argv_digest": AgentdProtocol.argvDigest(argv)])
         }
         let notify = try await machine.run("mac notify hi", lane: 0, tickets: [try ticket(["notify", "hi"])],
@@ -201,6 +201,28 @@ enum SelfTest {
         let after = try await machine.run("\(reach) 2>/dev/null || echo closed", lane: 0)
         report.check("the Mac port closes with its run", trimmed(after) == "closed"
                      && !services.isAllowed(runId: "bridge-port", port: echoPort), trimmed(after))
+        // Per-run network namespaces: another run (even at the same moment) can't reach this
+        // run's Mac port or its own servers, and can't sign a tunnel itself.
+        async let holder = machine.run("mac port \(echoPort) && sleep 3", lane: 0,
+                                       tickets: [try ticket(["port", String(echoPort)])], runId: "bridge-hold")
+        try await Task.sleep(nanoseconds: 1_200_000_000)
+        let other = try await machine.run("\(reach) 2>/dev/null || echo unreachable", lane: 1)
+        report.check("another run can't reach this run's Mac port", trimmed(other) == "unreachable", trimmed(other))
+        _ = try await holder
+        let forgeTunnel = try await machine.run("""
+            python3 -c "
+            import json, socket, struct
+            try:
+                s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM); s.settimeout(5); s.connect((2, 9200))
+            except OSError:
+                print('REFUSED'); raise SystemExit
+            body = json.dumps({'type': 'svc', 'run_id': 'bridge-hold', 'port': \(echoPort), 'mac': '0' * 64}).encode()
+            s.sendall(struct.pack('>I', len(body)) + body + b'ping')
+            print(s.recv(64).decode() or 'CLOSED')
+            "
+            """, lane: 2)
+        report.check("a lane can't sign a Mac port tunnel", ["CLOSED", "REFUSED"].contains(trimmed(forgeTunnel)),
+                     trimmed(forgeTunnel))
     }
 
     /// A loopback service on the Mac answering "pong:" + what it got (one reply per connection).
@@ -391,6 +413,13 @@ enum SelfTest {
         _ = try await machine.run("echo hi > /tmp/private", lane: 0)
         let tmpCheck = try await machine.run("test -e /tmp/private", lane: 0)
         report.check("each run has a private /tmp", tmpCheck.exitCode != 0, "\(tmpCheck.exitCode)")
+        async let server = machine.run("python3 -c \"import socket,time; s=socket.socket(); s.bind(('127.0.0.1', 8411)); "
+                                       + "s.listen(); time.sleep(3)\"", lane: 2)
+        try await Task.sleep(nanoseconds: 800_000_000)
+        let neighbour = try await machine.run("python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8411), 2); "
+                                              + "print('reached')\" 2>/dev/null || echo isolated", lane: 3)
+        report.check("each run has its own loopback", trimmed(neighbour) == "isolated", trimmed(neighbour))
+        _ = try await server
         let python = try await machine.run("python3 -c 'print(6*7)'", lane: 3)
         report.check("python3 runs", trimmed(python) == "42", trimmed(python))
         let clock = try await machine.run("date +%s", lane: 0)

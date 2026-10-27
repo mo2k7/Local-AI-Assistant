@@ -187,3 +187,18 @@ def test_mac_port_refused_in_read_only(tmp_path) -> None:
     service.register_run("r1", Ctx(), "site")
     ticket = service.tickets.mint(run_id="r1", lane_id="r1", argv=["port", "5432"])
     assert _call(service, "r1", ["port", "5432"], ticket)["ok"] is False
+
+
+def test_a_run_that_ended_while_the_card_was_up_gets_nothing(tmp_path) -> None:
+    service, audits = _service(tmp_path, AccessMode.EDIT)
+
+    class EndsWhileAsking(Ctx):
+        async def request_approval(self, request: Any) -> str:
+            service.unregister_run("r1")  # Stop pressed while the card was showing
+            return "once"
+
+    service.register_run("r1", EndsWhileAsking(), "site")
+    ticket = service.tickets.mint(run_id="r1", lane_id="r1", argv=["port", "5432"])
+    reply = _call(service, "r1", ["port", "5432"], ticket)
+    assert reply["ok"] is False and "ended" in reply["reason"]
+    assert audits[-1][1]["outcome"] == "refused"

@@ -131,6 +131,12 @@ class BridgeService:
             if not await self._ask(run.ctx, argv, owner_auth=verdict is Verdict.TOUCH_ID):
                 self._log(run_id, argv, "denied", decision.decision.reason)
                 return {"ok": False, "reason": "mac: the owner didn't allow this"}
+            with self._lock:
+                still_running = self._runs.get(run_id) is run
+            if not still_running:  # the command ended (or was stopped) while the card was up
+                reason = "mac: the command this call belongs to has ended"
+                self._log(run_id, argv, "refused", reason)
+                return {"ok": False, "reason": reason}
         self._log(run_id, argv, "allowed", decision.decision.reason, route=decision.route.value)
         plan = decision.open_plan
         return {"ok": True, "route": decision.route.value,
@@ -143,8 +149,8 @@ class BridgeService:
         if len(argv) == 2 and argv[0] == "port":
             title = "Let the agent reach a service on your Mac"
             reasons: tuple[str, ...] = (
-                f"Opens your Mac's port {argv[1]} to the agent's environment while this command "
-                "runs; any program there can use it until the command ends",)
+                f"Opens your Mac's port {argv[1]} to this command in the agent's environment "
+                "until it ends (no other command there can reach it)",)
         else:
             title = "Let the agent act on your Mac"
             reasons = ("A command in the agent's environment calls the Mac through the bridge",)

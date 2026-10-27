@@ -654,9 +654,11 @@ and audits `shell.bridge` (the words' digest, never the words) before answering.
   a read-only copy from `~/Library/Caches/com.aiagent.AIAgentApp/view-copies/`) or `reveal`
   (a plain folder, never a bundle, selected in Finder).
 - The app carries out `open`, `clipboard` (write from stdin, or `read`), `notify` and
-  `port N`. `port N` (never the backend's own IPC port) lets the run's guest 127.0.0.1:N
-  reach the Mac's 127.0.0.1:N (agentd listens; tunnels arrive on vsock 9200) until the run
-  ends; while it lasts any program in the environment can use it, and the card says so.
+  `port N`. `port N` (never the backend's own IPC port) lets the run's own 127.0.0.1:N
+  reach the Mac's 127.0.0.1:N until the run ends. Every VM run has its own network
+  namespace (only loopback), so no other run reaches that port (or the run's proxy port);
+  agentd signs each tunnel (`agentd-service|run_id|port`, vsock 9200) and the app connects
+  only (run, port) pairs it granted to a run that is still running.
   Host commands (the Full Access helper), administrator commands and the hidden Mac exit 127
   saying what isn't installed yet; `screen` points to computer use.
 - The app waits up to 150 s for the answer (a card auto-denies at 2:00). If the backend

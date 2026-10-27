@@ -33,6 +33,7 @@ import signal
 import socket
 import struct
 import sys
+import threading
 import time
 import traceback
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
@@ -126,7 +127,9 @@ class AgentServer:
                  sync: Callable[[], None] = os.sync,
                  bridge_dir: str = RUN_DIR + "/mac",
                  open_host: Callable[[], Any] | None = None,
-                 open_service: Callable[[], Any] | None = None) -> None:
+                 open_service: Callable[[], Any] | None = None,
+                 network: Callable[[], Awaitable[Any]] | None = None,
+                 open_tunnel: Callable[[], Any] | None = None) -> None:
         if len(secret) != proto.SECRET_BYTES:
             raise ValueError("the secret must be 32 bytes")
         self.secret = secret
@@ -137,6 +140,10 @@ class AgentServer:
         self.bridge_dir = bridge_dir
         self.open_host = open_host or _open_bridge_host
         self.open_service = open_service or _open_service_host
+        self.open_tunnel = open_tunnel
+        # Each run's own network namespace (only `lo`); elsewhere (tests) the current one.
+        self.network = network or (RunNetwork.create if sys.platform.startswith("linux")
+                                   else SharedNetwork.create)
         self.lanes: dict[int, _Connection] = {}
 
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
@@ -237,17 +244,40 @@ class _Connection:
 
     async def _execute(self, run: proto.RunRequest) -> None:
         env = run_environment(run, self.server.extra_env, self.lane)
-        forwards = MacPorts(run.run_id, self.server.open_service)
-        bridge = await self._bridge_for(run, forwards) if run.tickets else None
         try:
-            await self._execute_with(run, env, bridge)
+            network = await self.server.network()
+        except Exception as exc:  # noqa: BLE001 - no private network, no run (fail closed)
+            await self._refuse_spawn(run, f"agentd: the run's network: {exc}")
+            return
+        forwards = MacPorts(run.run_id, self.server.secret, self.server.open_service, network)
+        proxy = None
+        bridge = None
+        try:
+            if run.proxy is not None:
+                # The run's proxy port, inside its own namespace: only this run reaches it.
+                lane = self.lane
+                proxy = await network.serve(
+                    proto.PROXY_PORT_BASE + lane,
+                    lambda r, w: tunnel(lane, r, w, open_host=self.server.open_tunnel))
+            bridge = await self._bridge_for(run, forwards) if run.tickets else None
+            await self._execute_with(run, env, bridge, network)
+        except Exception as exc:  # noqa: BLE001 - reported to the host, never fatal to agentd
+            await self._refuse_spawn(run, f"{type(exc).__name__}: {exc}")
         finally:
             forwards.close()  # a Mac port lives exactly as long as the run that opened it
+            if proxy is not None:
+                proxy.close()
             if bridge is not None:
                 server, path = bridge
                 server.close()
                 with contextlib.suppress(OSError):
                     os.unlink(path)
+            network.close()
+
+    async def _refuse_spawn(self, run: proto.RunRequest, why: str) -> None:
+        await self._send_error("spawn", why)
+        await self._send({"type": "exit", "run_id": run.run_id, "code": 127,
+                          "signal": None, "timed_out": False})
 
     async def _bridge_for(self, run: proto.RunRequest,
                           forwards: MacPorts) -> tuple[Any, str] | None:
@@ -267,16 +297,16 @@ class _Connection:
         return server, path
 
     async def _execute_with(self, run: proto.RunRequest, env: dict[str, str],
-                            bridge: tuple[Any, str] | None) -> None:
+                            bridge: tuple[Any, str] | None, network: Any) -> None:
+        spawn: dict[str, Any] = {}
+        if bridge is not None:
+            spawn["mac_socket"] = bridge[1]
+        if network.fd is not None:
+            spawn["netns"] = network.fd
         try:
-            if bridge is None:
-                proc = await self.server.spawner.start(run, self.lane, env)
-            else:
-                proc = await self.server.spawner.start(run, self.lane, env, mac_socket=bridge[1])
+            proc = await self.server.spawner.start(run, self.lane, env, **spawn)
         except Exception as exc:  # noqa: BLE001 - reported to the host, never fatal to agentd
-            await self._send_error("spawn", f"{type(exc).__name__}: {exc}")
-            await self._send({"type": "exit", "run_id": run.run_id, "code": 127,
-                              "signal": None, "timed_out": False})
+            await self._refuse_spawn(run, f"{type(exc).__name__}: {exc}")
             return
         self._proc, self._run_id = proc, run.run_id
         pump = asyncio.create_task(self._pump(run.run_id, proc))
@@ -755,16 +785,20 @@ def _child_init(run: proto.RunRequest, lane: int, env: dict[str, str], uid: int,
 def _child_holder(run: proto.RunRequest, lane: int, env: dict[str, str], uid: int,
                   mounts: tuple[Mount, ...], binds: Mapping[str, str], cgroup: str | None,
                   out_w: int, err_w: int, status_w: int, pid_w: int,
-                  mac_socket: str | None = None) -> NoReturn:
-    """Forked from agentd: joins the run's cgroup, unshares the namespaces and forks their
-    PID 1, whose pid it reports to agentd before waiting for it."""
+                  mac_socket: str | None = None, netns: int | None = None) -> NoReturn:
+    """Forked from agentd: joins the run's cgroup and its own network namespace, unshares
+    the other namespaces and forks their PID 1, whose pid it reports to agentd before
+    waiting for it."""
     code = 127
     try:
         signal.set_wakeup_fd(-1)
         for sig in (signal.SIGCHLD, signal.SIGINT, signal.SIGTERM):
             signal.signal(sig, signal.SIG_DFL)
         os.setsid()
-        _close_except({out_w, err_w, status_w, pid_w})
+        _close_except({out_w, err_w, status_w, pid_w} | ({netns} if netns is not None else set()))
+        if netns is not None:  # before anything else: the run never sees agentd's loopback
+            os.setns(netns, os.CLONE_NEWNET)
+            os.close(netns)
         if cgroup is not None:
             with contextlib.suppress(OSError):
                 _write(cgroup + "/cgroup.procs", str(os.getpid()))
@@ -895,7 +929,7 @@ class LinuxSpawner:
         return path
 
     async def start(self, run: proto.RunRequest, lane: int, env: dict[str, str], *,
-                    mac_socket: str | None = None) -> LinuxProcess:
+                    mac_socket: str | None = None, netns: int | None = None) -> LinuxProcess:
         loop = asyncio.get_running_loop()
         binds = resolve_binds(run.binds, self.mounts, self.workspaces)  # refuses before forking
         cgroup = self._cgroup_for(lane, run)
@@ -908,7 +942,7 @@ class LinuxSpawner:
             for fd in (out_r, err_r, status_r, pid_r):
                 os.close(fd)
             _child_holder(run, lane, env, self.lane_uid, self.mounts, binds, cgroup, out_w, err_w,
-                          status_w, pid_w, mac_socket)
+                          status_w, pid_w, mac_socket, netns)
         holder_status = self.reaper.register(holder)
         for fd in (out_w, err_w, status_w, pid_w):
             os.close(fd)
@@ -962,18 +996,125 @@ async def _open_service_host() -> tuple[asyncio.StreamReader, asyncio.StreamWrit
 #: At most this many Mac ports per run.
 MAX_MAC_PORTS = 8
 
+SIOCGIFFLAGS = 0x8913
+SIOCSIFFLAGS = 0x8914
+IFF_UP = 0x1
+_IFREQ = "16sH14x"
+
+
+def _loopback_up() -> None:
+    import fcntl  # Linux only (the guest)
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        current = fcntl.ioctl(sock, SIOCGIFFLAGS, struct.pack(_IFREQ, b"lo", 0))
+        flags = struct.unpack(_IFREQ, current)[1]
+        fcntl.ioctl(sock, SIOCSIFFLAGS, struct.pack(_IFREQ, b"lo", flags | IFF_UP))
+
+
+def _new_netns() -> int:
+    """A fresh network namespace holding only `lo`, brought up; returns a descriptor for it.
+    Runs on a thread of its own that ends right after, so agentd's other threads never
+    change namespace."""
+    os.unshare(os.CLONE_NEWNET)
+    _loopback_up()
+    return os.open("/proc/thread-self/ns/net", os.O_RDONLY | os.O_CLOEXEC)
+
+
+def _listen_in(netns: int | None, port: int) -> socket.socket:
+    """A listening socket on 127.0.0.1:`port` inside `netns` (a socket keeps the namespace
+    it was made in). Also on a thread of its own."""
+    if netns is not None:
+        os.setns(netns, os.CLONE_NEWNET)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", port))
+        sock.listen(64)
+        sock.setblocking(False)
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
+async def _on_fresh_thread(fn: Callable[..., Any], *args: Any,
+                           discard: Callable[[Any], None]) -> Any:
+    """`fn(*args)` on a new thread that exits afterwards (namespace changes die with it).
+    A result nobody waits for any more (cancelled) is discarded, never leaked."""
+    loop = asyncio.get_running_loop()
+    done: asyncio.Future[Any] = loop.create_future()
+
+    def settle(result: Any, error: BaseException | None) -> None:
+        if done.cancelled():
+            if error is None:
+                discard(result)
+        elif error is not None:
+            done.set_exception(error)
+        else:
+            done.set_result(result)
+
+    def body() -> None:
+        try:
+            result = fn(*args)
+        except BaseException as exc:  # noqa: BLE001 - handed to the waiting coroutine
+            loop.call_soon_threadsafe(settle, None, exc)
+        else:
+            loop.call_soon_threadsafe(settle, result, None)
+
+    threading.Thread(target=body, name="agentd-netns", daemon=True).start()
+    return await done
+
+
+class RunNetwork:
+    """A run's own network namespace: only loopback, up. The run's proxy port and its Mac
+    ports listen inside it, so no other run can reach them; the namespace goes away when
+    the run's processes, these listeners and this descriptor are gone."""
+
+    def __init__(self, fd: int | None) -> None:
+        self.fd = fd
+
+    @classmethod
+    async def create(cls) -> RunNetwork:
+        return cls(await _on_fresh_thread(_new_netns, discard=os.close))
+
+    async def listen(self, port: int) -> socket.socket:
+        return await _on_fresh_thread(_listen_in, self.fd, port, discard=lambda s: s.close())
+
+    async def serve(self, port: int, handler: Callable[..., Any]) -> asyncio.base_events.Server:
+        return await asyncio.start_server(handler, sock=await self.listen(port))
+
+    def close(self) -> None:
+        if self.fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(self.fd)
+            self.fd = None
+
+
+class SharedNetwork(RunNetwork):
+    """The current namespace (tests and hosts without namespaces)."""
+
+    @classmethod
+    async def create(cls) -> RunNetwork:
+        return cls(None)
+
+    async def listen(self, port: int) -> socket.socket:
+        return _listen_in(None, port)
+
 
 class MacPorts:
-    """The Mac ports one run opened (`mac port N`, allowed by the host): a guest loopback
-    listener on N whose connections are tunnelled to the host (vsock 9200), which connects
-    them to the Mac's 127.0.0.1:N. The runs share the guest's loopback, so while the run
-    lasts any program in the environment can reach the port; the host refuses a tunnel
-    for a port or run it didn't open, and closes them when the run ends."""
+    """The Mac ports one run opened (`mac port N`, allowed by the host): a listener on the
+    run's own 127.0.0.1:N (in its network namespace, so only this run reaches it) whose
+    connections are tunnelled to the host (vsock 9200) with agentd's stamp; the host
+    connects them to the Mac's 127.0.0.1:N only while the run lasts."""
 
-    def __init__(self, run_id: str, open_service: Callable[[], Any]) -> None:
+    def __init__(self, run_id: str, secret: bytes, open_service: Callable[[], Any],
+                 network: RunNetwork | None = None) -> None:
         self.run_id = run_id
+        self._secret = secret
+        self._network = network or SharedNetwork(None)
         self._open_service = open_service
         self._servers: dict[int, asyncio.base_events.Server] = {}
+        self._closed = False
 
     @property
     def ports(self) -> list[int]:
@@ -981,33 +1122,44 @@ class MacPorts:
 
     async def open(self, port: int) -> str | None:
         """Listens on the guest's 127.0.0.1:`port`; the error text if it can't."""
+        if self._closed:  # the host answered after the run ended: nothing opens
+            return "mac: the command this call belongs to has ended"
         if port in self._servers:
             return None
         if len(self._servers) >= MAX_MAC_PORTS:
             return f"mac: a command can open at most {MAX_MAC_PORTS} Mac ports"
 
         async def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-            await service_tunnel(self.run_id, port, reader, writer, self._open_service)
+            await service_tunnel(self.run_id, port, reader, writer, self._open_service,
+                                 self._secret)
 
         try:
-            self._servers[port] = await asyncio.start_server(accept, "127.0.0.1", port)
+            server = await self._network.serve(port, accept)
         except OSError:
             return f"mac: port {port} is already in use in the agent's environment"
+        if self._closed:  # the run ended while the listener was being made
+            server.close()
+            return "mac: the command this call belongs to has ended"
+        self._servers[port] = server
         return None
 
     def close(self) -> None:
+        self._closed = True
         for server in self._servers.values():
             server.close()
         self._servers.clear()
 
 
 async def service_tunnel(run_id: str, port: int, client_reader: asyncio.StreamReader,
-                         client_writer: asyncio.StreamWriter, open_service: Any) -> None:
+                         client_writer: asyncio.StreamWriter, open_service: Any,
+                         secret: bytes) -> None:
     """One connection to an opened Mac port: a vsock stream to the host whose first frame
-    names the run and the port, then bytes both ways until either side ends."""
+    names the run and the port, signed with the boot secret (a lane dialing the port itself
+    can't sign), then bytes both ways until either side ends."""
     try:
         host_reader, host_writer = await open_service()
-        host_writer.write(proto.encode({"type": "svc", "run_id": run_id, "port": port}))
+        host_writer.write(proto.encode({"type": "svc", "run_id": run_id, "port": port,
+                                        "mac": proto.service_stamp(secret, run_id, port)}))
         await host_writer.drain()
     except OSError:
         client_writer.close()
@@ -1114,19 +1266,6 @@ async def tunnel(lane: int, client_reader: asyncio.StreamReader,
     await asyncio.gather(_pipe(client_reader, host_writer), _pipe(host_reader, client_writer))
 
 
-async def serve_proxies(lanes: int) -> list[asyncio.base_events.Server]:
-    """Each lane's guest-side proxy port (loopback only: there is no other interface)."""
-    servers = []
-    for lane in range(lanes):
-        async def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
-                         lane: int = lane) -> None:
-            await tunnel(lane, reader, writer)
-
-        servers.append(await asyncio.start_server(accept, "127.0.0.1",
-                                                  proto.PROXY_PORT_BASE + lane))
-    return servers
-
-
 async def serve_vsock(server: AgentServer, lanes: int) -> None:
     servers = []
     for lane in range(lanes):
@@ -1143,9 +1282,9 @@ async def serve_vsock(server: AgentServer, lanes: int) -> None:
             await server.serve(reader, writer, lane)
 
         servers.append(await asyncio.start_server(accept, sock=sock))
-    proxies = await serve_proxies(lanes)
+    # Each run's proxy port is made inside its own network namespace (see RunNetwork).
     print(f"agentd: ready on {lanes} lanes", file=sys.stderr, flush=True)
-    await asyncio.gather(*(s.serve_forever() for s in [*servers, *proxies]))
+    await asyncio.gather(*(s.serve_forever() for s in servers))
 
 
 def main() -> None:

@@ -407,6 +407,7 @@ public final class LinuxMachine: @unchecked Sendable {
         readySeconds = Date().timeIntervalSince(started)
         let secret = AgentdProtocol.randomBytes(AgentdProtocol.secretBytes)
         bridge.setSecret(secret)
+        services.setSecret(secret)
         var guestConfig: [String: Any] = [
             "lanes": max(1, configuration.laneCount), "lane_uid": max(1, configuration.laneUID),
             "time": Date().timeIntervalSince1970,
@@ -544,6 +545,7 @@ public final class LinuxMachine: @unchecked Sendable {
         guard lanes.indices.contains(lane) else { throw AgentVMError.laneOutOfRange(lane) }
         // The lane's tunnels reach this run's proxy, and only for the length of the run.
         egress.setTarget(lane: lane, port: proxy?.hostPort)
+        services.begin(runId: runId)
         defer {
             egress.setTarget(lane: lane, port: nil)
             services.close(runId: runId)  // the Mac ports it opened end with it

@@ -140,8 +140,13 @@ func clipboardNotifyAndPortActions() async throws {
     #expect(recorder.notes.last?.1.count == HostActionExecutor.maxNotifyCharacters)
     #expect(await call(["notify"]).code == 2)
     let relay = ServiceRelay()
+    #expect(await call(["port", "5432"], services: relay).code == 126)  // r1 isn't running
+    relay.begin(runId: "r1")
     let port = await call(["port", "5432"], services: relay)
     #expect(port.code == 0 && port.forwardPort == 5432 && relay.isAllowed(runId: "r1", port: 5432))
+    let gone = await run.execute(route: "host", argv: ["port", "6000"], open: nil, stdin: Data(), runId: "r1",
+                                 roots: nil, services: relay)
+    #expect(gone.code == 126 && !relay.isAllowed(runId: "r1", port: 6000))  // the run is gone
     #expect(await call(["port", "5432"]).code == 127)  // no environment running
     #expect(await call(["port", "99999"], services: relay).code == 2)
     #expect(await call(["screen", "read"]).code == 127)

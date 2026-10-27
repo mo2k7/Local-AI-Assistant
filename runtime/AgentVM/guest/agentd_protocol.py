@@ -151,6 +151,15 @@ def bridge_stamp(secret: bytes, run_id: str, digest: str, ticket_id: str) -> str
     return hmac.new(secret, message, hashlib.sha256).hexdigest()
 
 
+SERVICE_DOMAIN = b"agentd-service|"
+
+
+def service_stamp(secret: bytes, run_id: str, port: int) -> str:
+    """agentd's signature over a `mac port` tunnel (the run and the Mac port it may reach)."""
+    message = SERVICE_DOMAIN + f"{run_id}|{port}".encode("utf-8")
+    return hmac.new(secret, message, hashlib.sha256).hexdigest()
+
+
 def parse_nonce(value: Any) -> bytes | None:
     if not isinstance(value, str) or len(value) != NONCE_BYTES * 2 or not _HEX.fullmatch(value):
         return None
