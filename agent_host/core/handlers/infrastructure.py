@@ -1144,6 +1144,13 @@ class InfrastructureHandlers:
             return
         await client.send(ResultMessage.create(request.id, status).to_bytes())
 
+    def steer_live_computer(self, text: str) -> bool:
+        """An agent run's typed note to the live computer-use session (run.steer)."""
+        if self._computer_live is None:
+            return False
+        self._computer_live.controls.steer("type", text=text)
+        return True
+
     async def handle_computer_steer(self, request, client) -> None:
         """``computer.steer{kind, text?, point?, element_id?, ask_id?}`` → the session.
 

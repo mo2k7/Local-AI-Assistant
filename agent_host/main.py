@@ -668,6 +668,7 @@ async def run_server(
             handle_prompt=infra.handle_prompt, handle_cancel=infra.handle_cancel,
             memory=memory_manager, active_tasks=active_prompt_tasks),
         governor=ConcurrencyGovernor(), clock=approval_clock, audit=record_run_audit,
+        computer_steer=infra.steer_live_computer,
     )
     orchestrator.set_run_hooks(run_manager.hooks_for)
 

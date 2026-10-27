@@ -57,6 +57,7 @@ PUBLISH_INTERVAL_MS: Final = 500
 MAX_REQUEUE_DELAY_S: Final = 10.0
 MAX_SUBSCRIBER_BACKLOG: Final = 20_000
 BUDGET_REASON: Final = "Budget reached"
+DAILY_LIMIT_REASON: Final = "Daily limit reached"
 APPROVAL_REASON: Final = "Waiting for your approval"
 _BUDGET_UNITS: Final = {BudgetLimit.TOKENS: "tokens", BudgetLimit.TIME: "seconds"}
 
@@ -74,7 +75,7 @@ def _budget_text(limit: BudgetLimit, used: float, cap: float) -> str:
 @dataclass
 class _Question:
     question_id: str
-    limit: BudgetLimit
+    limit: BudgetLimit | None  # None: the daily spend limit (Session 3's spend gate)
     future: asyncio.Future[str]
     choices: tuple[str, ...] = (QuestionChoice.CONTINUE.value, QuestionChoice.STOP.value)
 
@@ -108,6 +109,7 @@ class _Run:
     requeues: int = 0
     stop_reason: str = ""
     question: _Question | None = None
+    current_tool: str | None = None
     meter_seen: tuple[int, int, int] = (0, 0, 0)
     last_publish: int | None = None
     publish_pending: bool = False
@@ -209,6 +211,10 @@ class RunHandle:
         else:
             self._manager._publish(run, force=True)
 
+    def set_current_tool(self, name: str | None) -> None:
+        """The tool the run is inside right now (steers to computer_use reach the session)."""
+        self._run.current_tool = name
+
     def set_files_touched(self, count: int) -> None:
         if count != self._run.files_touched:
             self._run.files_touched = max(0, count)
@@ -220,9 +226,15 @@ class RunManager:
 
     def __init__(self, *, executor: RunExecutor, governor: ConcurrencyGovernor, clock: Clock,
                  audit: Audit | None = None, max_events: int = 5000, max_ended: int = 50,
-                 max_live: int = 50, requeue_delay_ms: int = 1000) -> None:
+                 max_live: int = 50, requeue_delay_ms: int = 1000,
+                 spend_gate: Any | None = None,
+                 computer_steer: Callable[[str], bool] | None = None) -> None:
         self._executor, self._governor, self._clock, self._audit = (
             executor, governor, clock, audit)
+        # Session 3's daily spend cap: any object whose .check() has .allowed.
+        self._spend_gate = spend_gate
+        # Delivers a note to the live computer-use session (computer.steer{kind:"type"}).
+        self._computer_steer = computer_steer
         self._max_events, self._max_ended, self._max_live = max_events, max_ended, max_live
         self._requeue_delay_s = requeue_delay_ms / 1000
         self._runs: dict[RunId, _Run] = {}
@@ -299,8 +311,14 @@ class RunManager:
 
     async def steer(self, run_id: RunId, text: str, how: SteerHow) -> str:
         run = self._live(run_id)
-        steer_id = run.control.steer(text, how)
-        await self._audit_event("run.steer", {"run_id": run.id, "how": SteerHow(how).value,
+        how = SteerHow(how)
+        if (run.current_tool == "computer_use" and how is not SteerHow.QUEUE
+                and self._computer_steer is not None and self._deliver_to_computer(text)):
+            # One steering path for every tool: on screen, the live session hears it now.
+            steer_id = run.control.record_delivered(text, how)
+        else:
+            steer_id = run.control.steer(text, how)
+        await self._audit_event("run.steer", {"run_id": run.id, "how": how.value,
                                               "text_sha256": _sha256(text)})
         return steer_id
 
@@ -348,9 +366,11 @@ class RunManager:
                 choice not in question.choices):
             raise UnknownQuestionError(question_id)
         if choice == QuestionChoice.CONTINUE.value:
-            self._raise_reached_caps(run)
+            if question.limit is not None:
+                self._raise_reached_caps(run)
         else:
-            run.stop_reason = "Stopped at the budget"
+            run.stop_reason = ("Stopped at the budget" if question.limit is not None
+                               else "Stopped at the daily limit")
         await self._audit_event("run.answer", {"run_id": run.id, "question_id": question_id,
                                                "choice": choice})
         self._resolve(run, choice)
@@ -523,8 +543,44 @@ class RunManager:
             if choice == QuestionChoice.STOP.value or run.stop_reason:
                 await self._stop(run, "Stopped at the budget")
                 raise asyncio.CancelledError("Stopped at the budget")
-            self._set_state(run, RunState.NEEDS_YOU if run.approvals_waiting else RunState.WORKING,
-                            APPROVAL_REASON if run.approvals_waiting else "")
+            self._resume_working(run)
+        while self._spend_gate is not None and not self._spend_allowed():
+            question = _Question(f"q-{uuid.uuid4().hex[:12]}", None,
+                                 asyncio.get_running_loop().create_future())
+            run.question = question
+            self._set_state(run, RunState.NEEDS_YOU, DAILY_LIMIT_REASON)
+            self._emit(run, RunEventKind.QUESTION, {
+                "question_id": question.question_id, "text": f"{DAILY_LIMIT_REASON}.",
+                "choices": list(question.choices)})
+            with exempt_from_prompt_timeout():
+                choice = await question.future
+            if run.question is question:
+                run.question = None
+            if choice == QuestionChoice.STOP.value or run.stop_reason:
+                await self._stop(run, "Stopped at the daily limit")
+                raise asyncio.CancelledError("Stopped at the daily limit")
+            self._resume_working(run)
+
+    def _resume_working(self, run: _Run) -> None:
+        self._set_state(run, RunState.NEEDS_YOU if run.approvals_waiting else RunState.WORKING,
+                        APPROVAL_REASON if run.approvals_waiting else "")
+
+    def _spend_allowed(self) -> bool:
+        gate = self._spend_gate
+        if gate is None:
+            return True
+        try:
+            return bool(getattr(gate.check(), "allowed", True))
+        except Exception as exc:  # a broken ledger must not stop every run
+            logger.warning("spend gate check failed: %s", type(exc).__name__)
+            return True
+
+    def _deliver_to_computer(self, text: str) -> bool:
+        try:
+            return bool(self._computer_steer is not None and self._computer_steer(text))
+        except Exception as exc:  # the session may have just ended: the note waits instead
+            logger.debug("computer steer not delivered: %s", type(exc).__name__)
+            return False
 
     def _resolve(self, run: _Run, choice: str) -> None:
         question, run.question = run.question, None
