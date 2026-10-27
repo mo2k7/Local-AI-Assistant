@@ -14,8 +14,8 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 1024,
-      "pattern": "^[^<>]*$",
-      "description": "When to use the skill. Shown to the model; no XML tags."
+      "pattern": "^[^<>\\x00-\\x1f\\x7f\\u2028\\u2029]*$",
+      "description": "When to use the skill. Shown to the model as one line: the parser NFKC-normalizes it and collapses line breaks; no XML tags or control characters."
     },
     "modes": {
       "type": "array",

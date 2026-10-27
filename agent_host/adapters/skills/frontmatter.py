@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -50,6 +51,8 @@ def parse_skill_md(text: str) -> tuple[SkillFrontmatter, str]:
     except StopIteration:
         raise SkillFormatError("SKILL.md's frontmatter has no closing '---'.") from None
     values = _parse_mapping(lines[1:close])
+    if isinstance(values.get("description"), str):
+        values["description"] = _one_line(values["description"])
     _validate(values)
     modes = tuple(SkillMode(mode) for mode in values.get("modes", []))
     front = SkillFrontmatter(name=values["name"], description=values["description"], modes=modes)
@@ -178,6 +181,19 @@ def _double_quoted(key: str, raw: str) -> str:
         out.append(char)
         index += 1
     raise SkillFormatError(f"'{key}' has an unclosed quote.")
+
+
+def _one_line(text: str) -> str:
+    """The description goes into the system prompt: one line, NFKC-normalized (so look-alike
+    angle brackets become ``<``/``>`` and are refused), with every line break, separator,
+    control and format character turned into a space and runs of spaces collapsed."""
+    normalized = unicodedata.normalize("NFKC", text)
+    spaced = "".join(
+        " " if char.isspace() or unicodedata.category(char) in {"Cc", "Cf", "Zl", "Zp"}
+        else char
+        for char in normalized
+    )
+    return " ".join(spaced.split())
 
 
 def _strip_comment(text: str) -> str:
