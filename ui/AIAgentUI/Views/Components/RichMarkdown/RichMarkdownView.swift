@@ -120,6 +120,13 @@ enum RichMarkdownText {
         }.joined()
     }
 
+    /// What VoiceOver reads for inlines with math (typeset math is an image inside the Text): the
+    /// same words with the math as Unicode. nil when there's no math: the Text reads itself.
+    static func accessibilityLabel(for inlines: [RichInline]) -> String? {
+        guard inlines.contains(where: { if case .markdown = $0 { false } else { true } }) else { return nil }
+        return plain(inlines)
+    }
+
     /// Plain text of the blocks: Markdown markup removed, math as Unicode.
     static func plain(_ blocks: [RichBlock]) -> String {
         blocks.map(plain).joined(separator: "\n")
@@ -189,6 +196,19 @@ struct RichMarkdownView: View {
     }
 }
 
+/// Reads typeset inline math aloud as Unicode (`RichMarkdownText.accessibilityLabel`).
+private struct MathAccessibility: ViewModifier {
+    let inlines: [RichInline]
+
+    func body(content: Content) -> some View {
+        if let label = RichMarkdownText.accessibilityLabel(for: inlines) {
+            content.accessibilityLabel(Text(verbatim: label))
+        } else {
+            content
+        }
+    }
+}
+
 private struct RichBlockView: View, Equatable {
     let block: RichBlock
     let style: RichMarkdownStyle
@@ -199,10 +219,12 @@ private struct RichBlockView: View, Equatable {
             RichMarkdownText.text(for: inlines)
                 .font(level == 1 ? Theme.Fonts.paneTitle : level == 2 ? Theme.Fonts.rowTitle : Theme.Fonts.body)
                 .foregroundStyle(Theme.fg1)
+                .modifier(MathAccessibility(inlines: inlines))
                 .accessibilityAddTraits(.isHeader)
         case .paragraph(let inlines):
             RichMarkdownText.text(for: inlines).font(Theme.Fonts.body).foregroundStyle(Theme.fg1)
                 .fixedSize(horizontal: false, vertical: true)
+                .modifier(MathAccessibility(inlines: inlines))
         case .bullet(let items):
             list(items.map { (marker: "\u{2022}", inlines: $0) })
         case .numbered(let start, let items):
@@ -212,6 +234,7 @@ private struct RichBlockView: View, Equatable {
                 RoundedRectangle(cornerRadius: 1).fill(Theme.fg3).frame(width: 2)
                 RichMarkdownText.text(for: inlines, color: Theme.fg2).font(Theme.Fonts.body)
                     .foregroundStyle(Theme.fg2).fixedSize(horizontal: false, vertical: true)
+                    .modifier(MathAccessibility(inlines: inlines))
             }
         case .code(let language, let text, let closed):
             RichCodeBlockView(language: language, code: text, closed: closed)
@@ -233,6 +256,7 @@ private struct RichBlockView: View, Equatable {
                     Text(verbatim: item.marker).font(Theme.Fonts.body).foregroundStyle(Theme.fg2)
                     RichMarkdownText.text(for: item.inlines).font(Theme.Fonts.body).foregroundStyle(Theme.fg1)
                         .fixedSize(horizontal: false, vertical: true)
+                        .modifier(MathAccessibility(inlines: item.inlines))
                 }
             }
         }
@@ -244,6 +268,7 @@ private struct RichBlockView: View, Equatable {
                 GridRow {
                     ForEach(Array(headers.enumerated()), id: \.offset) { _, cell in
                         RichMarkdownText.text(for: cell).font(Theme.Fonts.rowTitle).foregroundStyle(Theme.fg1)
+                            .modifier(MathAccessibility(inlines: cell))
                     }
                 }
                 Divider()
@@ -251,6 +276,7 @@ private struct RichBlockView: View, Equatable {
                     GridRow {
                         ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
                             RichMarkdownText.text(for: cell).font(Theme.Fonts.body).foregroundStyle(Theme.fg1)
+                                .modifier(MathAccessibility(inlines: cell))
                         }
                     }
                 }

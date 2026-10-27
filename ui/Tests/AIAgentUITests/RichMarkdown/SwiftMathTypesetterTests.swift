@@ -206,6 +206,16 @@ import Testing
         #expect(first.image === again.image)  // color doesn't matter: the image is a template
     }
 
+    /// Typeset math is an image inside the paragraph's Text: VoiceOver gets the same words with the
+    /// math read as Unicode, and text without math reads itself.
+    @Test func textWithMathGetsAnAccessibilityLabelThatReadsTheFormula() {
+        let inlines = RichMarkdownParser.inlines(#"Area is $\pi r^2$, **exactly**."#, streaming: false)
+        #expect(RichMarkdownText.accessibilityLabel(for: inlines)
+                == "Area is " + TeXUnicode.convert(#"\pi r^2"#) + ", exactly.")
+        #expect(RichMarkdownText.accessibilityLabel(for: inlines)?.contains("\u{03C0}") == true)  // π
+        #expect(RichMarkdownText.accessibilityLabel(for: RichMarkdownParser.inlines("No math here.", streaming: false)) == nil)
+    }
+
     @Test func theAppTypesetsMathByDefault() {
         #expect(MathTypesetters.current is SwiftMathTypesetter)
     }
