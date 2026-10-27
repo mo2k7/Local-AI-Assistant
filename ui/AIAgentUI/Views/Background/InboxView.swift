@@ -21,20 +21,8 @@ struct InboxView: View {
 
     static let emptyCopy = "Nothing needs you. Questions, approvals and results from your tasks "
         + "show up here."
-    static let newTaskCapCopy = "Run in Background starts each task with this cap. When a task "
-        + "reaches it, it asks here before spending more."
-    /// How often an open Inbox refreshes the Running group's spend.
-    static let followInterval: Duration = .seconds(5)
 
     static func outcomeLabel(_ outcome: String?) -> String { InboxNotifier.outcomeLabel(outcome) }
-
-    static func runningLabel(_ state: String) -> String {
-        switch state {
-        case "needs_you": return "Needs You"
-        case "queued": return "Waiting to Start"
-        default: return "Working"
-        }
-    }
 
     static func summary(open: Int, running: Int) -> String {
         let needs = open == 0 ? "Nothing needs you" : open == 1 ? "1 needs you" : "\(open) need you"
@@ -63,28 +51,15 @@ struct InboxView: View {
                 }
                 ForEach(model.groups.filter { $0.id != "result" }) { group in itemGroup(group) }
                 if !model.running.isEmpty {
-                    SettingsGroup(title: "Running") {
-                        VStack(alignment: .leading, spacing: Theme.Spacing.m) {
-                            ForEach(model.running) { task in runningRow(task) }
-                        }
-                    }
+                    SettingsGroup(title: "Running") { BackgroundRunningRows(model: model) }
                 }
                 ForEach(model.groups.filter { $0.id == "result" }) { group in itemGroup(group) }
-                SettingsGroup(title: "New Background Tasks") {
-                    SettingsFormRow(label: "Cap for new background tasks", sub: Self.newTaskCapCopy) {
-                        SettingsMenuPicker(title: "Cap for new background tasks", selection: $caps.cap,
-                                           options: BackgroundCap.choices, tag: { $0.usd },
-                                           label: { $0.id })
-                    }
-                }
+                SettingsGroup(title: "New Background Tasks") { BackgroundNewTaskCapRow(caps: caps) }
             }
             .padding(Theme.Spacing.l)
         }
         .background(Theme.panelBackground)
-        .task {
-            await model.reload()
-            await model.followRunning(every: Self.followInterval)
-        }
+        .task { await model.reload() }
     }
 
     private func itemGroup(_ group: InboxModel.Group) -> some View {
@@ -92,45 +67,6 @@ struct InboxView: View {
             VStack(alignment: .leading, spacing: Theme.Spacing.m) {
                 ForEach(group.items) { item in row(item) }
             }
-        }
-    }
-
-    private func runningRow(_ task: InboxRunningWire) -> some View {
-        let needsYou = task.state == "needs_you"
-        return SettingsCard {
-            VStack(alignment: .leading, spacing: Theme.Spacing.m) {
-                HStack(spacing: Theme.Spacing.s) {
-                    Text(task.title)
-                        .font(Theme.Fonts.rowTitle)
-                        .foregroundStyle(Theme.fg1)
-                        .lineLimit(2)
-                    Spacer(minLength: 0)
-                    CapsuleBadge(Self.runningLabel(task.state),
-                                 color: needsYou ? Theme.warning : Theme.info,
-                                 icon: needsYou ? .bell : .clock, size: .small)
-                }
-                HStack(spacing: Theme.Spacing.s) {
-                    Text(BackgroundCap.spend(cost: task.costUSD, cap: task.budget.maxCostUSD))
-                        .font(Theme.Fonts.caption)
-                        .foregroundStyle(Theme.fg2)
-                        .monospacedDigit()
-                    Spacer(minLength: 0)
-                    SettingsMenuPicker(
-                        title: "Cap for \(task.title)",
-                        selection: Binding(
-                            get: { task.budget.maxCostUSD },
-                            set: { usd in Task { await model.setCap(runID: task.runID, usd: usd) } }),
-                        options: BackgroundCap.choices(spent: task.costUSD,
-                                                       current: task.budget.maxCostUSD),
-                        tag: { $0.usd }, label: { $0.id })
-                    Button { Task { await model.stop(runID: task.runID) } } label: {
-                        Label("Stop", systemImage: IconKey.stop.systemName)
-                    }
-                    .buttonStyle(NeutralButtonStyle())
-                    .accessibilityLabel("Stop \(task.title)")
-                }
-            }
-            .padding(Theme.Spacing.m)
         }
     }
 

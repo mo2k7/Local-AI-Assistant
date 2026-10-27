@@ -130,9 +130,9 @@ import Testing
         #expect(model.groups.count == 3)
         #expect(model.running.map(\.title) == ["Find flights to Lisbon in May",
                                                 "Summarise this week's changes"])
-        #expect(InboxView.runningLabel("working") == "Working")
-        #expect(InboxView.runningLabel("needs_you") == "Needs You")
-        #expect(InboxView.runningLabel("queued") == "Waiting to Start")
+        #expect(BackgroundRunningRows.stateLabel("working") == "Working")
+        #expect(BackgroundRunningRows.stateLabel("needs_you") == "Needs You")
+        #expect(BackgroundRunningRows.stateLabel("queued") == "Waiting to Start")
         for dark in [false, true] {
             let png = try await renderOffscreen(InboxView(model: model),
                                                 size: CGSize(width: 620, height: 760), dark: dark)
@@ -140,6 +140,29 @@ import Testing
         }
         #expect(InboxView.outcomeLabel("done") == "Done" && InboxView.outcomeLabel("failed") == "Failed")
         #expect(InboxView.outcomeLabel("stopped") == "Stopped")
+    }
+
+    /// The pieces the workspace sidebar's Inbox hosts, at its 330 pt list column.
+    @Test func runningPiecesRenderInTheWorkspaceListColumn() async throws {
+        let model = InboxModel(transport: PreviewSkillsInboxTransport(), reloadDelay: .zero)
+        await model.reload()
+        let suite = "InboxViewTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let caps = BackgroundCapStore(defaults: defaults)
+        caps.cap = 0.5
+        for dark in [false, true] {
+            let png = try await renderOffscreen(
+                VStack(alignment: .leading, spacing: Theme.Spacing.m) {
+                    BackgroundRunningRows(model: model, followInterval: .seconds(3_600))
+                    BackgroundNewTaskCapRow(caps: caps)
+                }
+                .padding(8)
+                .frame(width: 330),
+                size: CGSize(width: 330, height: 420), dark: dark)
+            #expect(png.count > 5_000)
+        }
+        #expect(BackgroundNewTaskCapRow.title == "Cap for new background tasks")
     }
 }
 

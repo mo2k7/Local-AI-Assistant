@@ -144,18 +144,28 @@ import Testing
                                         running: [Self.task])
         let model = inbox(transport)
         await model.reload()
+        func lists() -> Int { transport.calls.filter { $0 == "inbox.list" }.count }
         let follow = Task { await model.followRunning(every: .milliseconds(20)) }
-        try? await Task.sleep(for: .milliseconds(150))
-        let whileRunning = transport.calls.filter { $0 == "inbox.list" }.count
-        #expect(whileRunning >= 3)
+        // Counts, not wall time: a busy machine slows the loop but can't fake a refresh.
+        #expect(await Self.eventually { lists() >= 4 })          // the reload + 3 follows
         transport.inbox.running = []
         transport.inbox.runningBackground = 0
-        try? await Task.sleep(for: .milliseconds(100))
-        let afterFinish = transport.calls.filter { $0 == "inbox.list" }.count
-        try? await Task.sleep(for: .milliseconds(150))
-        #expect(transport.calls.filter { $0 == "inbox.list" }.count == afterFinish)
+        #expect(await Self.eventually { model.running.isEmpty })  // one refresh saw it end
+        let settled = lists()
+        try? await Task.sleep(for: .milliseconds(200))            // ten more intervals
+        #expect(lists() == settled)                                // nothing runs: no refresh
         follow.cancel()
         await follow.value
+    }
+
+    private static func eventually(within seconds: Double = 10,
+                                   _ condition: @MainActor () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !condition() {
+            if Date() > deadline { return false }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return true
     }
 
     // MARK: Run in Background's own errors say what happened
