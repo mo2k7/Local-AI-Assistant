@@ -595,7 +595,16 @@ def build_agent_runs(*, config: Config, infra: Any, orchestrator: Any, memory_ma
     # Projects (Session 4): past chats in the caller's own scope only (its run's workspace,
     # else its chat's signed project, else general).
     from agent_host.adapters.tools.past_chats.plugin import PastChatsPlugin
-    tool_executor.register(PastChatsPlugin(memory=memory_manager, run_for=blackboard_run,
+    def past_chats_run(request_id: str) -> tuple[str, str | None] | None:
+        if (run_id := run_id_of(request_id)) is None:
+            return None
+        try:
+            spec = run_manager.get(run_id).spec
+        except LookupError:
+            return None
+        return spec.workspace_id, spec.lead_session
+
+    tool_executor.register(PastChatsPlugin(memory=memory_manager, run_for=past_chats_run,
                                            session_for=ipc_bridge.session_for_request))
 
     async def session_exists(session_id: str) -> bool:

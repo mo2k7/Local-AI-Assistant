@@ -90,10 +90,17 @@ class PromptRunExecutor:
             return run.session_id
         # Projects (Session 4): a run in a project's workspace gets a chat in that project, so
         # it reads and writes that project's memory and nothing else.
-        try:
-            project_id = scope_for_workspace(run.spec.workspace_id).project_id
-        except ValueError:
-            project_id = None
+        # An agent delegated from a chat starts in the default workspace (Session 3): it belongs
+        # to its lead chat's (signed) project, so project context never leaks into general.
+        lead = getattr(run.spec, "lead_session", None)
+        lead_record = await asyncio.to_thread(self._memory.get_session, lead) if lead else None
+        if lead_record is not None:
+            project_id = lead_record.project_id
+        else:
+            try:
+                project_id = scope_for_workspace(run.spec.workspace_id).project_id
+            except ValueError:
+                project_id = None
         record = await asyncio.to_thread(
             self._memory.create_session, title=session_title(run.spec.task),
             memory_mode=MemoryMode.ON, project_id=project_id)

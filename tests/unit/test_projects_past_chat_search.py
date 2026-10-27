@@ -84,7 +84,7 @@ def test_more_relevant_chats_rank_first_and_the_limit_holds(memory) -> None:
 
 def _plugin(memory: MemoryManager, *, run_workspace: str | None = None, chat: str | None = None) -> PastChatsPlugin:
     return PastChatsPlugin(memory=memory,
-                           run_for=lambda _request: (run_workspace, "task") if run_workspace else None,
+                           run_for=lambda _request: (run_workspace, None) if run_workspace else None,
                            session_for=lambda _request: chat)
 
 

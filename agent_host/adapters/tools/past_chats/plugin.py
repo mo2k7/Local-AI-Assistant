@@ -20,7 +20,8 @@ MAX_QUERY_CHARS = 500
 MAX_RESULTS = 8
 DEFAULT_RESULTS = 5
 
-RunLookup = Callable[[str], "tuple[str, str] | None"]
+# request id -> (workspace_id, lead chat session id or None) for a live run, else None
+RunLookup = Callable[[str], "tuple[str, str | None] | None"]
 SessionLookup = Callable[[str], "str | None"]
 
 
@@ -35,15 +36,22 @@ class PastChatsPlugin:
     def health_check(self) -> Result:
         return Success({"ok": True})
 
-    def _caller(self) -> tuple[MemoryScope, str | None]:
+    def _caller(self) -> tuple[MemoryScope | None, str | None]:
+        """The caller's scope, or None when it can't be resolved (then nothing is searched)."""
         request_id = str(get_request_context().get("request_id") or "")
         session_id = self._session_for(request_id) if request_id else None
         run = self._run_for(request_id) if request_id else None
         if run is not None:
+            workspace_id, lead = run
+            if lead:
+                # A delegated agent searches its lead chat's (signed) project.
+                if self._memory.get_session(lead) is None:
+                    return None, session_id
+                return self._memory.scope_of_session(lead), session_id
             try:
-                return scope_for_workspace(run[0]), session_id
+                return scope_for_workspace(workspace_id), session_id
             except ValueError:
-                return GENERAL_SCOPE, session_id
+                return None, session_id
         if session_id:
             return self._memory.scope_of_session(session_id), session_id
         return GENERAL_SCOPE, None
@@ -59,6 +67,8 @@ class PastChatsPlugin:
         if type(limit) is not int or not 1 <= limit <= MAX_RESULTS:
             return self._invalid(f"limit must be 1-{MAX_RESULTS}")
         scope, session_id = self._caller()
+        if scope is None:
+            return Success({"ok": True, "scope": "none", "results": []})
         hits = self._memory.search_past_chats(scope=scope, query=query, exclude_session_id=session_id,
                                               limit=limit)
         return Success({

@@ -784,8 +784,11 @@ class MemoryManager:
             flags = assess_text_for_policy_flags(best_text).flags
             snippet = "" if "secret_like" in flags or should_quarantine(flags) \
                 else sanitize_memory_snippet(best_text, max_chars=300)
+            title_flags = assess_text_for_policy_flags(session.title).flags
+            title = "Untitled chat" if "secret_like" in title_flags or should_quarantine(title_flags) \
+                else sanitize_memory_snippet(session.title, max_chars=120)
             scored.append((score, session.last_activity, {
-                "session_id": session.session_id, "title": session.title, "snippet": snippet,
+                "session_id": session.session_id, "title": title, "snippet": snippet,
                 "last_activity": session.last_activity, "score": score,
             }))
         scored.sort(key=lambda row: (row[0], row[1]), reverse=True)
