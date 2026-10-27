@@ -124,8 +124,11 @@ async def test_choose_stops_every_variant_then_lands_the_winner_and_discards_the
     chosen = await best.choose(group.group_id, a, expected_digest="sha256:aa", send=None)
     assert set(runs.stopped) == {b, c}
     assert held.released == [(held_workspace_id(a), a, a, "session-a", "sha256:aa")]
-    assert held.discarded == [held_workspace_id(b), held_workspace_id(c)]
-    assert events == [(group.group_id, (held_workspace_id(b), held_workspace_id(c)))]
+    # Every copy goes: the winner's too, once its changes are in the real folder (the app
+    # would otherwise keep it pinned).
+    every = (held_workspace_id(a), held_workspace_id(b), held_workspace_id(c))
+    assert held.discarded == list(every)
+    assert events == [(group.group_id, every)]
     assert chosen.chosen_run_id == a and chosen.clones_left == 0
     assert chosen.landing == HeldLanding(1, 0, 0, ("land-1",),
                                          "Changes to your folders: 1 landed")

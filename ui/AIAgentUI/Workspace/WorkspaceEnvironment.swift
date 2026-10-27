@@ -483,6 +483,9 @@ final class WorkspaceEnvironment {
         switch note {
         case .layout(let layout):
             (self.layout as? MissionLayoutProvider)?.apply(layout)
+        case .bestOfDiscarded(_, let ids):
+            // Session 3: the backend checks these copies are gone (its clones_left).
+            Task { await AgentVMRunner.shared.discardWorkspaces(ids) }
         case .changed(_, _, let change):
             let next = SpendInfo(spentUSD: change.spentUSD, limitUSD: change.limitUSD, blocked: change.blocked)
             if next != spend { spend = next }

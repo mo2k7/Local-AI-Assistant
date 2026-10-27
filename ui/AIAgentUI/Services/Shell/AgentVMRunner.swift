@@ -48,7 +48,7 @@ actor AgentVMRunner {
     private var editClonesByRun: [String: [VMClone]] = [:]
     private var stoppedRuns: Set<String> = []
     private var startFailure: String?
-    private var workspaces: [String: (roots: [String], workspace: ClonedWorkspace, used: Date)] = [:]
+    private var workspaces: [String: (roots: [String], workspace: ClonedWorkspace, used: Date, held: Bool)] = [:]
     /// The persistent environment (Phase D): what the agent installs survives restarts.
     private let snapshots = EnvironmentSnapshots(disk: AgentVMRunner.assetDirectory.appendingPathComponent("env.img"))
 
@@ -157,7 +157,7 @@ actor AgentVMRunner {
         // Only the workspace's folders get a writable clone; the rest stay read-only.
         let writable = edit.roots.map { wanted in roots.filter { wanted.contains($0) } } ?? roots
         guard !writable.isEmpty,
-              let workspace = prepareWorkspace(edit.workspaceId, roots: writable),
+              let workspace = prepareWorkspace(edit.workspaceId, roots: writable, held: edit.held),
               let machine = await machine(for: roots) else { return nil }
         do {
             for (index, clone) in workspace.clones.enumerated() {
@@ -209,25 +209,66 @@ actor AgentVMRunner {
     /// A running edit run's workspace clones; none for any other run.
     func editClones(forRun runId: String) -> [VMClone] { editClonesByRun[runId] ?? [] }
 
+    enum WorkspacePlan: Equatable {
+        case reuse, refuse
+        case make(discardExisting: Bool)
+    }
+
+    /// Session 3: a held (best-of-N) copy is reused, never re-cloned: re-cloning would lose the
+    /// variant's edits, so a changed folder set refuses the run instead.
+    nonisolated static func workspacePlan(existing: (roots: [String], held: Bool)?, roots: [String],
+                                          held: Bool) -> WorkspacePlan {
+        guard let existing else { return .make(discardExisting: false) }
+        if existing.roots == roots { return .reuse }
+        return existing.held || held ? .refuse : .make(discardExisting: true)
+    }
+
+    /// The least recently used workspace past `max`, never a held one (nil: none may go).
+    nonisolated static func evictionVictim(_ entries: [(id: String, used: Date, held: Bool)],
+                                           max: Int) -> String? {
+        guard entries.count > max else { return nil }
+        return entries.filter { !$0.held }.min(by: { $0.used < $1.used })?.id
+    }
+
     /// The workspace for `id` over exactly these roots (made on first use; recreated when the
-    /// roots changed), or nil when a folder can't be cloned.
-    private func prepareWorkspace(_ id: String, roots: [String]) -> ClonedWorkspace? {
-        if let entry = workspaces[id], entry.roots == roots {
+    /// roots changed, unless it is held), or nil when a folder can't be cloned or a held copy
+    /// would have to be re-cloned.
+    private func prepareWorkspace(_ id: String, roots: [String], held: Bool = false) -> ClonedWorkspace? {
+        let existing = workspaces[id].map { (roots: $0.roots, held: $0.held) }
+        switch Self.workspacePlan(existing: existing, roots: roots, held: held) {
+        case .reuse:
             workspaces[id]?.used = Date()
-            return entry.workspace
+            workspaces[id]?.held = (workspaces[id]?.held ?? false) || held
+            return workspaces[id]?.workspace
+        case .refuse:
+            return nil
+        case .make(let discardExisting):
+            if discardExisting {
+                workspaces[id]?.workspace.discard()
+                workspaces[id] = nil
+            }
         }
-        workspaces[id]?.workspace.discard()
-        workspaces[id] = nil
         guard let workspace = try? ClonedWorkspace(id: id, roots: roots.map { URL(fileURLWithPath: $0) }) else {
             return nil
         }
-        workspaces[id] = (roots, workspace, Date())
-        while workspaces.count > Self.maxWorkspaces,
-              let oldest = workspaces.min(by: { $0.value.used < $1.value.used })?.key {
-            workspaces[oldest]?.workspace.discard()
-            workspaces[oldest] = nil
+        workspaces[id] = (roots, workspace, Date(), held)
+        while let victim = Self.evictionVictim(
+            workspaces.map { (id: $0.key, used: $0.value.used, held: $0.value.held) },
+            max: Self.maxWorkspaces) {
+            workspaces[victim]?.workspace.discard()
+            workspaces[victim] = nil
         }
         return workspace
+    }
+
+    /// Session 3: the copies the backend discarded (`mission.bestof_discarded`): removed now,
+    /// whether or not this run of the app made them.
+    func discardWorkspaces(_ ids: [String]) {
+        for id in ids where ClonedWorkspace.isValidID(id) {
+            workspaces[id]?.workspace.discard()
+            workspaces[id] = nil
+            ClonedWorkspace.discardFolder(id: id)
+        }
     }
 
     /// Owner Stop: INT to the run's process group, then KILL after the grace period.

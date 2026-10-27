@@ -375,9 +375,10 @@ also needs `digest` (from `bestof.diff`: exactly what the owner reviewed; else
 Every variant is stopped, the winner too, so no copy can change; the winner's changes land
 through the shell's lander (its rules, undo tokens, conflicts and `shell.landed` event sent to
 the owner, under the winner's run id) only if the diff still has that digest (else
-`version_conflict`, nothing lands, the group stays open). Then the other copies are
-discarded: `mission.bestof_discarded` `{group_id, workspace_ids}` (ids only) tells the app to
-remove them, and the result's `clones_left` counts any still there after 10 s. The result's
+`version_conflict`, nothing lands, the group stays open). Then every copy is discarded (the
+winner's too, its changes now in the real folder): `mission.bestof_discarded`
+`{group_id, workspace_ids}` (ids only) tells the app to remove them, and the result's
+`clones_left` counts any of the others' still there after 10 s. The result's
 `landing` is `{landed, refused, conflicts, undo_tokens, summary}`. `bestof.cancel` on an edit
 group discards every copy.
 

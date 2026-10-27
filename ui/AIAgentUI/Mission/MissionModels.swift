@@ -281,6 +281,14 @@ enum MissionNotification: Hashable, Sendable {
     case layout(RunLayout)
     /// `mission.changed`: lifecycle domain "mission", action "changed". Numbers only.
     case changed(version: Int, totals: MissionTotals, spend: SpendChange)
+    /// `mission.bestof_discarded`: the copies of a best-of-N group's versions to remove (ids).
+    case bestOfDiscarded(groupID: String, workspaceIDs: [String])
+
+    private struct Discarded: Decodable {
+        let groupID: String
+        let workspaceIDs: [String]
+        enum CodingKeys: String, CodingKey { case groupID = "group_id", workspaceIDs = "workspace_ids" }
+    }
 
     private struct Changed: Decodable {
         let version: Int
@@ -298,6 +306,11 @@ enum MissionNotification: Hashable, Sendable {
             return (try? decoder.decode(Changed.self, from: payload)).map {
                 .changed(version: $0.version, totals: $0.totals, spend: $0.spend)
             }
+        case ("mission", "bestof_discarded"):
+            guard let note = try? decoder.decode(Discarded.self, from: payload),
+                  note.groupID.hasPrefix("bestof-") else { return nil }
+            return .bestOfDiscarded(groupID: note.groupID,
+                                    workspaceIDs: Array(note.workspaceIDs.filter(ClonedWorkspace.isValidID).prefix(8)))
         default:
             return nil
         }

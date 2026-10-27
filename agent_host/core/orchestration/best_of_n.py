@@ -245,7 +245,9 @@ class BestOfN:
                 run_id=run_id, request_id=run_id, session_id=self._runs.session_of(winner.id) or "",
                 send=send, expected_digest=expected_digest)
             group.chosen, group.landing = RunId(run_id), landing
-            clones = await self._discard(group, keep=run_id)
+            # Every copy goes, the winner's too now its changes are in the real folder (the
+            # app would keep a held copy pinned); clones_left counts the others' still there.
+            clones = await self._discard(group, keep=None)
             group.clones_left = len(await self._wait_gone(clones))
             return self._view(group)
 
