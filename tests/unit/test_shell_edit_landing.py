@@ -154,7 +154,8 @@ class EditApp:
 
     async def send_event(self, action: str, payload: dict[str, Any]) -> bool:
         self.runs.append(payload)
-        asyncio.get_running_loop().call_soon(self._answer, payload)
+        if action == "run":
+            asyncio.get_running_loop().call_soon(self._answer, payload)
         return True
 
     async def send_control(self, action: str, payload: dict[str, Any]) -> bool:
@@ -220,6 +221,13 @@ async def _edit(ph: dict[str, Any], command: str) -> dict[str, Any]:
 async def test_approved_edit_runs_in_the_vm_and_lands(ph) -> None:
     ph["app"].edit = ("notes.txt", "changed in the VM\n")
     result = await _edit(ph, "sed -i s/hello/bye/ notes.txt")
+    landed = [p for p in ph["app"].runs if p.get("landed") is not None]
+    assert len(landed) == 1  # shell.landed: the owner's undo controls get each change's token
+    event = landed[0]
+    assert event["session_id"] == "chat-1" and event["summary"].startswith("Changes to your folders")
+    assert [(c["relative"], c["action"]) for c in event["landed"]] == [("notes.txt", "replaced")]
+    assert event["landed"][0]["undo_token"].startswith("land-")
+    assert event["refused"] == [] and event["conflicts"] == [] and event["more"] is False
     run = ph["app"].runs[0]
     assert run["vm"] == "edit" and run["vm_workspace"]["id"].startswith("req-")
     assert run["vm_workspace"]["refresh"] == []
@@ -419,6 +427,8 @@ class HoldingApp(EditApp):
         self.go = asyncio.Event()
 
     async def send_event(self, action: str, payload: dict[str, Any]) -> bool:
+        if action != "run":
+            return True
         self.runs.append(payload)
 
         async def later() -> None:

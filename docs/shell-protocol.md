@@ -334,6 +334,16 @@ at most `floor(limit)` VM lanes run at once (at least one) and sets the VM's mem
 balloon to the same share of its memory (never below 1 GiB). Running commands finish; only
 the next ones wait. The app applies the last limit to every VM it starts.
 
+### 2.5 `shell.landed` (agent environment, B5)
+
+After a VM edit run lands (§2.1 `vm_workspace`), for the owner's controls:
+`{run_id, session_id, workspace_id, summary, landed: [{root, relative, action, undo_token}],
+refused: [{root, relative, reason}], conflicts: [{root, relative, clone}], more}` (at most
+200 of each; `more` says some were left out). The app shows "N changes landed · View
+Changes · Undo" (each `undo_token` through `shell.landing_undo`, newest first) and a card
+per conflict: Keep Yours (Esc) / Take Agent's, through `shell.conflict_resolve`
+`{workspace_id, root, relative, clone, keep: yours|agent}`. Both RPCs are UI-only.
+
 ## 3. App → backend RPCs
 
 These are ordinary JSON-RPC requests. The backend always answers

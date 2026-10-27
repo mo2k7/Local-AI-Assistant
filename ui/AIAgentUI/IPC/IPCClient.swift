@@ -1023,6 +1023,19 @@ final class IPCClient: ObservableObject {
         try await sendRPC(method: "bridge.redeem", params: Self.anyCodable(params))
     }
 
+    /// The agent environment's owner controls (access modes, landing undo, conflicts): UI-only
+    /// RPCs, named here so nothing else can be sent through this door.
+    static let agentEnvironmentMethods: Set<String> = [
+        "access.list", "access.get", "access.set", "shell.landing_undo", "shell.conflict_resolve",
+    ]
+
+    func sendAgentEnvironmentRPC(method: String, params: [String: AnyCodable]) async throws -> String {
+        guard Self.agentEnvironmentMethods.contains(method) else {
+            throw IPCRequestError.invalidPayload("\(method) isn't an agent environment control")
+        }
+        return try await sendRPC(method: method, params: params)
+    }
+
     /// `shell.stop {run_id}`: the owner pressed Stop in the drawer.
     func sendShellStop(runId: String) async throws {
         _ = try await sendRPC(method: "shell.stop", params: Self.anyCodable(ShellWire.stopParams(runId: runId)))

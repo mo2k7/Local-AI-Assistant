@@ -83,7 +83,7 @@ from agent_host.adapters.tools.shell.vm_egress import (
 )
 from agent_host.adapters.tools.shell.lander import Lander, LandingUndo
 from agent_host.adapters.tools.shell.workspaces import (
-    WorkspaceRegistry, journal_entries, landing_text,
+    WorkspaceRegistry, journal_entries, landing_event, landing_text,
 )
 from agent_host.adapters.tools.shell.session_client import (
     DISCONNECTED_TEXT,
@@ -926,7 +926,7 @@ class ShellPlugin:
         self._audit_done(command, outcome)
         landing_note: str | None = None
         if vm_mode == "edit" and outcome.vm_changes is not None:
-            landing_note = await self._land(workspace_id, outcome, run_id=run_id)
+            landing_note = await self._land(workspace_id, outcome, run_id=run_id, ctx=ctx)
         result = self._result(outcome, self._assessment_filter(assessment),
                               background=background, command=command, session=session)
         if landing_note is not None:
@@ -1039,7 +1039,8 @@ class ShellPlugin:
         return sorted({os.path.realpath(r) for r in self._roots
                        if vm_mount_point_ok(os.path.realpath(r))})
 
-    async def _land(self, workspace_id: str, outcome: RunOutcome, *, run_id: str) -> str:
+    async def _land(self, workspace_id: str, outcome: RunOutcome, *, run_id: str,
+                    ctx: Any = None) -> str:
         task = current_task()
         task_id = task.task_id if task is not None else workspace_id
         changes = outcome.vm_changes or ()
@@ -1061,7 +1062,15 @@ class ShellPlugin:
                     "refused": sum(len(r.refused) for _, r in reports),
                     "conflicts": sum(len(r.conflicts) for _, r in reports),
                 })
-        return landing_text(reports, overflow=outcome.vm_changes_overflow)
+        text = landing_text(reports, overflow=outcome.vm_changes_overflow)
+        send = getattr(ctx, "send_event", None)
+        if callable(send) and reports:
+            # The owner's controls: undo per change, Keep Yours / Take Agent's per conflict.
+            with contextlib.suppress(Exception):
+                await send("landed", landing_event(
+                    reports, run_id=run_id, session_id=str(getattr(ctx, "session_id", "")),
+                    workspace_id=workspace_id, clones=outcome.vm_clones, summary=text))
+        return text
 
     # ------------------------------------------------------------------ planning
 

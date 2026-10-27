@@ -42,8 +42,9 @@ struct SettingsSurfaceTests {
 
     @Test func sidebarMatchesVariantA() {
         #expect(SettingsPane.sidebarGroups.map(\.title) == [nil, "Permissions", nil])
+        // Agent environment plan D3/G1 adds Agent Environment under Permissions, after Folders.
         #expect(SettingsPane.sidebarGroups.flatMap(\.panes) ==
-                [.general, .model, .toolPermissions, .withoutAsking, .folders, .privacy])
+                [.general, .model, .toolPermissions, .withoutAsking, .folders, .agentEnvironment, .privacy])
         #expect(SettingsPane.withoutAsking.title == "Allowed Without Asking")
         #expect(SettingsPane.withoutAsking.label == "Without Asking")
     }

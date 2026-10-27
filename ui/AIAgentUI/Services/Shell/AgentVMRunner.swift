@@ -282,6 +282,69 @@ actor AgentVMRunner {
         return next
     }
 
+    /// What Settings › Agent Environment shows (D3).
+    struct EnvironmentReport: Equatable, Sendable {
+        struct Snapshot: Equatable, Sendable, Identifiable {
+            let url: URL
+            let date: Date?
+            let bytes: UInt64
+            var id: String { url.lastPathComponent }
+        }
+
+        var imageInstalled: Bool
+        var running: Bool
+        var diskBytes: UInt64
+        var snapshots: [Snapshot]
+        var governorLimit: Double?
+        var lanes: Int?
+    }
+
+    func environmentReport() -> EnvironmentReport {
+        let fm = FileManager.default
+        let image = fm.isReadableFile(atPath: Self.assetDirectory.appendingPathComponent("Image").path)
+            && fm.isReadableFile(atPath: Self.assetDirectory.appendingPathComponent("agent-rootfs.cpio.gz").path)
+        let snapshots = snapshots.list().map { url in
+            EnvironmentReport.Snapshot(url: url, date: Self.snapshotDate(url.lastPathComponent),
+                                       bytes: Self.allocatedBytes(url))
+        }
+        return EnvironmentReport(imageInstalled: image, running: machine != nil,
+                                 diskBytes: Self.allocatedBytes(snapshotsDisk),
+                                 snapshots: snapshots, governorLimit: governorLimit,
+                                 lanes: machine.map { $0.laneCount })
+    }
+
+    private var snapshotsDisk: URL { Self.assetDirectory.appendingPathComponent("env.img") }
+
+    /// Puts the environment back as it was at `snapshot` (stops the VM first; it starts again
+    /// on the next command). Refused while commands are running in it.
+    func rollback(to snapshot: URL) async throws {
+        guard snapshots.list().contains(snapshot) else { throw AgentVMError.startFailed("no such restore point") }
+        guard lanesByRun.isEmpty else { throw AgentVMError.startFailed("commands are running in the agent's environment") }
+        if let current = machine {
+            await current.shutdown()
+            machine = nil
+        }
+        try snapshots.rollback(to: snapshot)
+    }
+
+    /// Space a file really takes (the disks are sparse).
+    nonisolated static func allocatedBytes(_ url: URL) -> UInt64 {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return 0 }
+        return UInt64(info.st_blocks) * 512
+    }
+
+    /// `env-2026-10-27T01-02-03Z[-n].img` (ISO 8601, ':' as '-') → its date.
+    nonisolated static func snapshotDate(_ name: String) -> Date? {
+        guard name.hasPrefix("env-") else { return nil }
+        let stamp = String(name.dropFirst(4).prefix(20))
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyy-MM-dd'T'HH-mm-ss'Z'"
+        return formatter.date(from: stamp)
+    }
+
     /// `shell.governor`: the backend's concurrency limit sets how many VM commands run at
     /// once and how much memory the VM keeps (agent environment, I3).
     func applyGovernor(limit: Double) async {

@@ -157,6 +157,28 @@ class WorkspaceRegistry:
             self._states.pop(workspace_id, None)
 
 
+#: At most this many items of each kind in one `shell.landed` event.
+MAX_EVENT_ITEMS = 200
+
+
+def landing_event(reports: Sequence[tuple[str, LandingReport]], *, run_id: str, session_id: str,
+                  workspace_id: str, clones: Sequence[Mapping[str, Any]], summary: str) -> dict[str, Any]:
+    """`shell.landed` for the app: what landed (with each change's undo token), what didn't,
+    and each conflict with the clone the owner's answer resolves it from."""
+    clone_of = {c.get("root"): c.get("clone") for c in clones
+                if isinstance(c.get("root"), str) and isinstance(c.get("clone"), str)}
+    landed = [{"root": root, "relative": item.relative, "action": item.action,
+               "undo_token": item.undo_token} for root, r in reports for item in r.landed]
+    refused = [{"root": root, "relative": item.relative, "reason": item.reason}
+               for root, r in reports for item in r.refused]
+    conflicts = [{"root": root, "relative": item.relative, "clone": clone_of.get(root)}
+                 for root, r in reports for item in r.conflicts if clone_of.get(root)]
+    return {"run_id": run_id, "session_id": session_id, "workspace_id": workspace_id,
+            "summary": summary, "landed": landed[:MAX_EVENT_ITEMS],
+            "refused": refused[:MAX_EVENT_ITEMS], "conflicts": conflicts[:MAX_EVENT_ITEMS],
+            "more": max(len(landed), len(refused), len(conflicts)) > MAX_EVENT_ITEMS}
+
+
 def landing_text(reports: Sequence[tuple[str, LandingReport]], *, overflow: bool = False) -> str:
     """What the model reads about a run's landing (paths relative to their folder)."""
     landed = sum(len(r.landed) for _, r in reports)

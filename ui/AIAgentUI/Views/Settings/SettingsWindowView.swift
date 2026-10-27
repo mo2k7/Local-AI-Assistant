@@ -463,6 +463,12 @@ struct SettingsWindowView: View {
             WithoutAskingPane(store: permissions, capabilities: capabilities, actions: actions, flashCounts: flashCounts)
         case .folders:
             FoldersPane(store: permissions, gate: toolModel.gate, capabilities: capabilities, actions: actions)
+        case .agentEnvironment:
+            #if os(macOS)
+            AgentEnvironmentPane()
+            #else
+            EmptyView()
+            #endif
         case .privacy:
             PrivacySettingsPane(appState: appState, actions: actions)
         }
