@@ -56,6 +56,11 @@ class RunManagerPort(Protocol):
         """Raises ``RunNotFoundError``."""
         ...
 
+    def session_of(self, run_id: RunId) -> str | None:
+        """The conversation session a run's prompts are kept in; None for an unknown run, or
+        one that hasn't started a prompt yet. Never raises."""
+        ...
+
     def subscribe(self, run_id: RunId, *, from_seq: int = 0) -> AsyncIterator[RunEvent]:
         """Replay this run's events after ``from_seq``, then follow it live.
 

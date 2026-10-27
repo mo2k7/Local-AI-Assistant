@@ -89,9 +89,11 @@ def run_all(
     latency: Latency | None = None,
 ) -> tuple[dict[str, Any], dict[str, dict[str, Run]]]:
     latency = latency or Latency()
-    # CPU seconds, like host_ms_per_turn: the benchmark's own cost, not a loaded machine's
-    # scheduler waits (3.8 s CPU here against 8.8 s wall).
-    started = time.process_time()
+    # CPU seconds of this thread, like host_ms_per_turn: the benchmark runs its event loop here,
+    # so its own cost counts and neither a loaded machine's scheduler waits nor other threads in
+    # the test process do (process-wide CPU doubled a turn mid-suite). Only the session's small
+    # offloaded checkpoint writes aren't counted.
+    started = time.thread_time()
     runs: dict[str, dict[str, Run]] = {}
     rows = []
     after_mode, before_mode = modes
@@ -126,7 +128,7 @@ def run_all(
     report = {
         "benchmark": "computer-use replay benchmark (Tasks A11 and A12)",
         "deterministic": True,
-        "host_seconds_to_run": round(time.process_time() - started, 2),
+        "host_seconds_to_run": round(time.thread_time() - started, 2),
         "latency_model": latency.describe(),
         "fixed_prompt_bytes_per_call": FIXED_PROMPT_BYTES,
         "modes": {mode.name: mode.describe() for mode in modes},

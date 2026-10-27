@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
-from agent_host.contracts.types.mission import SpendCheck
+from agent_host.contracts.types.mission import HelperCaps, SpendCheck
 
 
 @dataclass(frozen=True)
@@ -37,3 +37,13 @@ class SpendStorePort(Protocol):
 
 class SpendGatePort(Protocol):
     def check(self) -> SpendCheck: ...
+
+
+class HelperCapsStorePort(Protocol):
+    def load(self) -> HelperCaps | None:
+        """None when nothing is stored. Raises ``AdapterError`` on unreadable data."""
+        ...
+
+    def save(self, caps: HelperCaps) -> None: ...
+
+    def quarantine(self) -> None: ...

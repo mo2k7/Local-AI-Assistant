@@ -101,3 +101,50 @@ async def test_children_cannot_delegate_end_to_end(monkeypatch, tmp_path):
             "Answers: Child saw: Agents started by another agent can't start agents of their "
             "own. Do this part yourself.")
         assert len(h.run_manager.list()) == 1          # no grandchild was started
+
+
+def overspending_helper(model_call: ModelCall) -> dict:
+    """The helper spends $1.00 on its first call (100k output tokens of gemini-2.5-pro at
+    $10/M), past its default $0.50 cap; its second call never happens."""
+    from agent_host.contracts.types.usage import ModelCallUsage, report_model_usage
+
+    task = request_of(model_call)
+    if task.startswith("Research hugo"):
+        if not model_call.function_responses():
+            report_model_usage(ModelCallUsage("gemini-2.5-pro", 0, 100_000, 0))
+            return call("collect", ids=[])
+        return text("Hugo: the helper should have been stopped before this.")
+    responses = model_call.function_responses()
+    started = [r["run_id"] for r in responses if r.get("ok") and "run_id" in r]
+    if not started:
+        return call("delegate", task="Research hugo")
+    if not any("results" in r for r in responses):
+        return call("collect", ids=started, timeout_s=60)
+    collected = responses[-1]
+    child, = collected["results"]
+    return text(f"{child['state']} / {child.get('cut_short')} / {collected.get('note', '')}")
+
+
+@pytest.mark.asyncio
+async def test_a_helper_over_its_default_cap_stops_and_comes_back_cut_short(monkeypatch,
+                                                                              tmp_path):
+    async with RunHarness(monkeypatch, tmp_path, overspending_helper) as h:
+        await h.prompt("lead-3", "Use an agent to research hugo", workspace_id="general")
+        await h.wait_for(lambda: h.completed("lead-3"), timeout=30)
+        result, = h.sent_for("lead-3", "result")
+        assert result["result"]["content"] == (
+            "stopped / budget / An agent marked cut_short reached its budget and was stopped: "
+            "its answer is partial. Say so when you use it.")
+        child, = h.run_manager.list()
+        assert child.state is RunState.STOPPED and child.spec.budget.max_cost_usd == 0.5
+        assert child.reason == "Stopped at the budget"
+        helper_calls = [c for c in h.model_calls if request_of(c).startswith("Research hugo")]
+        assert len(helper_calls) == 1                  # stopped before its second model call
+        cards = [m["tool"] for m in h.sent_for("lead-3", "tool_call")
+                 if m["tool"]["name"] in {"delegate", "collect"}
+                 and m["tool"].get("status") == "success"]
+        started, collected = cards
+        assert started["arguments"]["cap_usd"] == 0.5
+        assert started["result"] == "Started agent: Research hugo"
+        assert collected["result"] == "Collected 1 agent, 1 cut short by its budget"
+        assert collected["arguments"]["cut_short"] == [child.id]

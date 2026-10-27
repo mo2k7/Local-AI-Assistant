@@ -773,7 +773,7 @@ class PromptOrchestrator:
         """Run ``delegate``/``collect``. The chat shows each as a step: "Started agent:
         <task>" (its card carries the child's ``run_id`` for the Run Board link) or
         "Collected N agents". Returns the model's function response and the card summary."""
-        from agent_host.core.orchestration.delegation import DelegationCaller
+        from agent_host.core.orchestration.delegation import DelegationCaller, collect_card
 
         arguments = dict(tool_call.arguments or {})
         if show_tool_call_card:
@@ -804,12 +804,10 @@ class PromptOrchestrator:
             summary = str(result.get("error", "failed"))[:200]
         elif tool_call.name == "delegate":
             summary = f"Started agent: {result.get('task', '')}"[:200]
-            card_arguments = {**arguments, "run_id": result.get("run_id")}
+            card_arguments = {**arguments, "run_id": result.get("run_id"),
+                              "cap_usd": result.get("cap_usd")}
         else:
-            results = result.get("results") or []
-            summary = (f"Collected {len(results)} agent{'s' if len(results) != 1 else ''}"
-                       + (f", {result.get('pending')} still working or waiting"
-                          if result.get("pending") else ""))
+            summary, card_arguments = collect_card(arguments, result)
         if show_tool_call_card:
             await self._ipc_bridge.send_request_message(
                 client=client, request_id=request_id,
