@@ -18,13 +18,14 @@ import asyncio
 import logging
 import threading
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Any, Final, Literal
 
 from agent_host.contracts.ports.clock import Clock
 from agent_host.contracts.ports.usage_store import UsageStorePort
 from agent_host.contracts.types.errors import AdapterError
 from agent_host.contracts.types.usage import ModelCallUsage, current_usage_attribution
+from agent_host.contracts.types.runs import run_id_of
 from agent_host.contracts.types.usage_ledger import UsageDay, UsageLedgerState, UsageTotals
 from agent_host.core.mission.pricing import CACHED_PRICES_AS_OF, PRICES_AS_OF, call_cost
 from agent_host.core.mission.spend import local_day_of
@@ -72,9 +73,57 @@ class UsageLedger:
         # Session 7 (M1, ADR-0003): the per-call journal is this ledger's second view, fed by
         # the same reports and priced by the same catalog; None keeps the aggregates alone.
         self._journal: Any = None
+        # Session 7: delegated agents (helpers) roll up into their lead chat. A helper thread's
+        # lead is resolved once (cached, "" for none); the totals themselves stay per thread.
+        self._lead_source: Callable[[str], str | None] | None = None
+        self._helpers_source: Callable[[str], Iterable[str]] | None = None
+        self._lead_of: OrderedDict[str, str] = OrderedDict()      # thread → lead chat ("")
+        self._helpers: dict[str, set[str]] = {}                   # lead chat → helper threads
 
     def attach_journal(self, journal: Any) -> None:
         self._journal = journal
+
+    def set_helper_sources(self, *, lead_of: Callable[[str], str | None],
+                           helpers_of: Callable[[str], Iterable[str]]) -> None:
+        """``lead_of(run_id)``: the chat a helper run works for; ``helpers_of(session_id)``:
+        the threads of a chat's helpers (after a restart, before they report again)."""
+        self._lead_source, self._helpers_source = lead_of, helpers_of
+
+    def _lead_for(self, chat: str, request: str) -> str:
+        """The lead chat of the thread making this call, or "". Never raises, never blocks."""
+        if self._lead_source is None or not chat:
+            return ""
+        with self._lock:
+            known = self._lead_of.get(chat)
+        if known is not None:
+            return known
+        run_id = run_id_of(request)
+        lead = ""
+        if run_id is not None:
+            try:
+                lead = _key(str(self._lead_source(run_id) or ""))
+            except Exception:
+                return ""                       # unknown now; asked again on the next call
+        if lead == chat:
+            lead = ""
+        with self._lock:
+            self._lead_of[chat] = lead
+            while len(self._lead_of) > MAX_CHATS:
+                self._lead_of.popitem(last=False)
+            if lead:
+                self._helpers.setdefault(lead, set()).add(chat)
+        return lead
+
+    def _helpers_locked(self, lead: str) -> tuple[UsageTotals, int]:
+        total, count = UsageTotals(), 0
+        for thread in self._helpers.get(lead, ()):
+            spent = self._chats.get(thread, UsageTotals())
+            for chat, partial in self._inflight.values():
+                if chat == thread:
+                    spent = spent.plus(partial)
+            if spent.calls:
+                total, count = total.plus(spent), count + 1
+        return total, count
 
     # -- lifecycle -----------------------------------------------------------------------
 
@@ -124,6 +173,7 @@ class UsageLedger:
         chat = _key(attribution.session_id) if attribution else OTHER
         request = attribution.request_id if attribution else ""
         totals = _totals(call)
+        lead = self._lead_for(chat, request)
         with self._lock:
             by_model, by_chat = self._today_locked()
             by_model[call.model] = by_model.get(call.model, UsageTotals()).plus(totals)
@@ -144,6 +194,8 @@ class UsageLedger:
                     self._requests.popitem(last=False)
                 self._inflight.pop(request, None)
                 self._changed[chat] = request
+            if lead:
+                self._changed.setdefault(lead, "")     # its header, never its reply meter
             self._dirty = True
         journal = self._journal
         if journal is not None:
@@ -162,9 +214,12 @@ class UsageLedger:
         if attribution is None or not attribution.request_id:
             return
         chat = _key(attribution.session_id)
+        lead = self._lead_for(chat, attribution.request_id)
         with self._lock:
             self._inflight[attribution.request_id] = (chat, _totals(call))
             self._changed[chat] = attribution.request_id
+            if lead:
+                self._changed.setdefault(lead, "")
 
     # -- reading -------------------------------------------------------------------------
 
@@ -213,12 +268,26 @@ class UsageLedger:
                 "cached_prices_as_of": CACHED_PRICES_AS_OF}
 
     def chat(self, session_id: str) -> dict[str, Any]:
+        found: list[str] = []
+        if session_id and self._helpers_source is not None:
+            try:                                 # after a restart: the stored helper threads
+                found = [_key(str(t)) for t in self._helpers_source(session_id)]
+            except Exception:
+                found = []
         with self._lock:
             total = self._chats.get(_key(session_id), UsageTotals()) if session_id else UsageTotals()
             inflight = [partial for chat, partial in self._inflight.values() if chat == session_id]
+            for thread in found:
+                if thread and thread != session_id:
+                    self._helpers.setdefault(session_id, set()).add(thread)
+                    self._lead_of[thread] = session_id
+            helpers, count = self._helpers_locked(session_id) if session_id else (UsageTotals(), 0)
         for partial in inflight:
             total = total.plus(partial)
-        return {"session_id": session_id, "total": total.to_wire()}
+        reply: dict[str, Any] = {"session_id": session_id, "total": total.to_wire()}
+        if count:
+            reply["helpers"], reply["helper_count"] = helpers.to_wire(), count
+        return reply
 
     def request(self, request_id: str) -> UsageTotals | None:
         with self._lock:
@@ -250,9 +319,14 @@ class UsageLedger:
             req = self._requests.get(request, UsageTotals())
             if request in self._inflight:
                 req = req.plus(self._inflight[request][1])
-            events.append({"session_id": chat, "request_id": request, "request": req.to_wire(),
-                           "chat": chat_total.to_wire(),
-                           "today": today_total.plus(inflight_total).to_wire()})
+            event: dict[str, Any] = {
+                "session_id": chat, "request_id": request, "request": req.to_wire(),
+                "chat": chat_total.to_wire(),
+                "today": today_total.plus(inflight_total).to_wire()}
+            helpers, count = self._helpers_locked(chat)
+            if count:                            # Session 7: its delegated agents, rolled up
+                event["helpers"], event["helper_count"] = helpers.to_wire(), count
+            events.append(event)
         self._changed.clear()
         return events
 

@@ -1219,6 +1219,11 @@ def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any,
 
         services.usage_journal = UsageJournal(store, DEFAULT_CATALOG)
         ledger.attach_journal(services.usage_journal)
+    # A chat's usage includes its delegated agents (Session 3's lead + workers), rolled up.
+    if callable(getattr(ledger, "set_helper_sources", None)) and \
+            callable(getattr(runs, "lead_session_of", None)):
+        ledger.set_helper_sources(lead_of=runs.lead_session_of,
+                                  helpers_of=runs.helper_sessions_of)
 
     def fresh_window(session_id: str) -> bool:
         """Compact Now on an idle chat: its next window starts after its latest exchange."""

@@ -46,10 +46,25 @@ struct UsageChangedEvent: Decodable, Equatable, Sendable {
     let request: UsageTotals
     let chat: UsageTotals
     let today: UsageTotals
+    /// Session 7: the chat's delegated agents, rolled up (absent when it has none).
+    var helpers: UsageTotals? = nil
+    var helperCount: Int? = nil
 
     enum CodingKeys: String, CodingKey {
-        case request, chat, today
-        case sessionID = "session_id", requestID = "request_id"
+        case request, chat, today, helpers
+        case sessionID = "session_id", requestID = "request_id", helperCount = "helper_count"
+    }
+}
+
+/// `usage.chat` (§2.2): the chat's own total and, when it delegated, its helpers'.
+struct ChatUsageReply: Decodable, Equatable, Sendable {
+    let total: UsageTotals
+    var helpers: UsageTotals? = nil
+    var helperCount: Int? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case total, helpers
+        case helperCount = "helper_count"
     }
 }
 
@@ -130,6 +145,24 @@ enum UsageFormat {
         return parts.joined(separator: " · ")
     }
 
+    /// A chat's header: its own spend plus its helpers', "15.1K tokens · $0.42 · with 2 helpers".
+    static func chatLabel(_ own: UsageTotals, helpers: UsageTotals?, count: Int) -> String {
+        let all = helpers.map { own + $0 } ?? own
+        let text = "\(tokens(all.tokensIn + all.tokensOut + all.tokensThinking)) tokens · "
+            + cost(all.costUSD, estimated: all.estimated)
+        guard helpers != nil, count > 0 else { return text }
+        return text + " · with \(count) \(count == 1 ? "helper" : "helpers")"
+    }
+
+    /// The header's tooltip: the chat's own line, then its helpers'.
+    static func chatHelp(_ own: UsageTotals, helpers: UsageTotals?, count: Int) -> String {
+        var text = "This chat so far: " + line(own)
+        if let helpers, count > 0 {
+            text += "\nIts \(count == 1 ? "helper" : "\(count) helpers"): " + line(helpers)
+        }
+        return text
+    }
+
     /// VoiceOver: whole words, no symbols.
     static func spoken(_ totals: UsageTotals) -> String {
         let cached = totals.tokensCached > 0 ? ", \(totals.tokensCached) of them cached" : ""
@@ -143,6 +176,16 @@ enum UsageFormat {
 @MainActor @Observable
 final class UsageMeterEntry {
     fileprivate(set) var totals: UsageTotals?
+    /// Session 7: a chat's delegated agents, rolled up; nil when it has none.
+    fileprivate(set) var helpers: UsageTotals?
+    fileprivate(set) var helperCount = 0
+
+    fileprivate func setHelpers(_ helpers: UsageTotals?, count: Int?) {
+        let kept = (count ?? 0) > 0 ? helpers : nil
+        if self.helpers != kept { self.helpers = kept }
+        let number = kept == nil ? 0 : count ?? 0
+        if helperCount != number { helperCount = number }
+    }
 }
 
 /// The live meters: per prompt (request id), per chat (session id) and per agent run (its
@@ -170,9 +213,11 @@ final class UsageMeterStore {
     func run(_ runID: String) -> UsageMeterEntry { entry(runID, in: &runs) }
 
     /// A chat's lifetime total from `usage.chat` (opening a chat before any event).
-    func setChatTotal(_ sessionID: String, _ totals: UsageTotals) {
+    func setChatTotal(_ sessionID: String, _ totals: UsageTotals,
+                      helpers: UsageTotals? = nil, helperCount: Int? = nil) {
         let entry = chat(sessionID)
         if entry.totals != totals { entry.totals = totals }
+        entry.setHelpers(helpers, count: helperCount)
     }
 
     /// The run a prompt id belongs to: `run-<32 hex>` or `run-<32 hex>.<n>` (runs-protocol §1).
@@ -210,6 +255,7 @@ final class UsageMeterStore {
         if !change.sessionID.isEmpty {
             let entry = chat(change.sessionID)
             if entry.totals != change.chat { entry.totals = change.chat }
+            entry.setHelpers(change.helpers, count: change.helperCount)
         }
         if today != change.today { today = change.today }
         revision &+= 1

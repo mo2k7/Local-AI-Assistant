@@ -35,10 +35,14 @@ struct UsageClient {
     }
 
     func chatTotal(sessionID: String) async throws -> UsageTotals {
-        struct Reply: Decodable { let total: UsageTotals }
+        try await chatUsage(sessionID: sessionID).total
+    }
+
+    /// The chat's own total and its helpers' (Session 7).
+    func chatUsage(sessionID: String) async throws -> ChatUsageReply {
         let content = try await transport.sendUsageRPC(method: "usage.chat",
                                                        params: ["session_id": AnyCodable(sessionID)])
-        return try JSONDecoder().decode(Reply.self, from: Data(content.utf8)).total
+        return try JSONDecoder().decode(ChatUsageReply.self, from: Data(content.utf8))
     }
 }
 
@@ -74,19 +78,22 @@ struct UsageTotalLabel: View {
     let entry: UsageMeterEntry
 
     var body: some View {
-        if let totals = entry.totals, totals.calls > 0 {
+        if let totals = entry.totals, totals.calls > 0 || entry.helperCount > 0 {
+            // Session 7: a chat's helpers (delegated agents) are part of what it cost.
+            let helpers = entry.helpers
+            let all = helpers.map { totals + $0 } ?? totals
             Label {
-                Text(verbatim: "\(UsageFormat.tokens(totals.tokensIn + totals.tokensOut + totals.tokensThinking)) tokens · "
-                     + UsageFormat.cost(totals.costUSD, estimated: totals.estimated))
+                Text(verbatim: UsageFormat.chatLabel(totals, helpers: helpers, count: entry.helperCount))
                     .monospacedDigit()
             } icon: {
                 Image(systemName: "gauge.with.dots.needle.33percent")
             }
             .font(Theme.Fonts.caption)
             .foregroundStyle(Theme.fg2)
-            .help(Text(verbatim: "This chat so far: " + UsageFormat.line(totals)))
+            .help(Text(verbatim: UsageFormat.chatHelp(totals, helpers: helpers, count: entry.helperCount)))
             .accessibilityLabel(Text("Chat usage"))
-            .accessibilityValue(Text(verbatim: UsageFormat.spoken(totals)))
+            .accessibilityValue(Text(verbatim: UsageFormat.spoken(all)
+                + (entry.helperCount > 0 ? ", including \(entry.helperCount) helper agents" : "")))
         }
     }
 }

@@ -5252,8 +5252,9 @@ extension AppState {
         guard !sessionId.isEmpty, supportsBackendFeature("usage.live") else { return }
         let client = UsageClient(transport: ipcClient)
         Task { @MainActor in
-            guard let total = try? await client.chatTotal(sessionID: sessionId) else { return }
-            UsageMeterStore.shared.setChatTotal(sessionId, total)
+            guard let reply = try? await client.chatUsage(sessionID: sessionId) else { return }
+            UsageMeterStore.shared.setChatTotal(sessionId, reply.total, helpers: reply.helpers,
+                                                helperCount: reply.helperCount)
         }
     }
 
