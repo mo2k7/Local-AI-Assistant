@@ -1267,6 +1267,10 @@ final class IPCClient: ObservableObject {
     }
     
     private func handleToolCall(_ toolCall: ToolCall, requestId: String) {
+        // Agent runs: a run's approval card goes to the Run board, not the chat stream.
+        if toolCall.status == .pending, RunStore.shared.receiveApproval(toolCall, requestID: requestId) {
+            return
+        }
         guard let activeRequestId = currentRequestId, requestId == activeRequestId else { return }
         guard cancellationPendingRequestId != requestId else { return }
         
