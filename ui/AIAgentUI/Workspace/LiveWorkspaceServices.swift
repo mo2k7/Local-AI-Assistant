@@ -54,6 +54,14 @@ extension WorkspaceEnvironment {
             },
             mission: missionClient)
         MissionEvents.sink = { [weak env] note in env?.receiveMission(note) }
+        // The panel (⌥Space) and the window both read availability, so it follows the
+        // connection itself rather than whichever window opened first.
+        env.connectionWatch = ConnectionState.shared.$isConnected
+            .removeDuplicates()
+            .sink { [weak env] connected in
+                guard connected else { return }
+                Task { @MainActor in await env?.connect() }
+            }
         env.approvalResponder = appState.approvalResponder
         env.legacySessions = appState.sessions
         return env

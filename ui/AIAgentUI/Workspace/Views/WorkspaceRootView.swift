@@ -229,7 +229,10 @@ struct WorkspaceRootView: View {
             },
             onOpenRun: { env.openRun($0) },
             onRetry: { runID in Task { await env.retry(runID) } },
-            onDismiss: { env.inbox.resolved($0.id) })
+            onDismiss: { env.inbox.resolved($0.id) },
+            onConfirm: { row, approved in
+                Task { await env.confirm(approvalID: row.id, approved: approved); env.inbox.resolved(row.id) }
+            })
     }
 
     // MARK: Keyboard

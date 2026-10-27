@@ -6,7 +6,7 @@ import Testing
 struct InboxListModelTests {
     private func row(_ id: String, _ kind: InboxRowKind, at ms: Int) -> InboxRow {
         InboxRow(id: id, kind: kind, runID: "run-\(id)", workspaceID: "general", title: id, from: "Run \(id)",
-                 createdMs: ms, choices: [], questionID: nil, approval: nil, outcome: nil, sentence: nil)
+                 createdMs: ms, choices: [], questionID: nil, approvalCard: nil, approvalNote: nil, outcome: nil, sentence: nil)
     }
 
     @Test func groupsInFixedOrderNewestFirst() {

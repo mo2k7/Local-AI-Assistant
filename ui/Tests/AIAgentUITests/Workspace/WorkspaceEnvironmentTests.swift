@@ -69,6 +69,13 @@ struct WorkspaceEnvironmentTests {
         #expect(client.rewound == ["ckpt-2"])
     }
 
+    @Test func legacyConfirmGoesThroughConfirmRunApproval() async {
+        let client = PreviewRunsClient()
+        let env = environment(client: client)
+        await env.confirm(approvalID: "approval-7", approved: false)
+        #expect(client.answers == ["approval-7: denied"])
+    }
+
     @Test func retryStartsTheSameTaskWithRetryOf() async {
         let store = RunStore()
         store.upsert(snap("r9", .failed, ws: "ledger-app", task: "Update dependencies"))

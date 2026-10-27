@@ -15,6 +15,8 @@ struct InboxActions {
     var onOpenRun: @MainActor (String) -> Void = { _ in }
     var onRetry: @MainActor (String) -> Void = { _ in }
     var onDismiss: @MainActor (InboxRow) -> Void = { _ in }
+    /// A legacy `request_permission` note: plain Allow (true) / Deny (false).
+    var onConfirm: @MainActor (InboxRow, Bool) -> Void = { _, _ in }
 }
 
 enum InboxCopy {
@@ -131,9 +133,9 @@ struct WorkspaceInboxView: View {
         switch row.kind {
         case .question: return ("questionmark.bubble", Theme.accent)
         case .approval:
-            switch row.approval?.risk {
-            case .high?: return ("touchid", Theme.danger)
-            case .low?: return ("lock.shield", Theme.accent)
+            switch row.approvalCard?.risk.rawValue ?? row.approvalNote?.risk {
+            case "high"?: return ("touchid", Theme.danger)
+            case "low"?: return ("lock.shield", Theme.accent)
             default: return ("exclamationmark.triangle", Theme.warning)
             }
         case .result:
@@ -197,24 +199,48 @@ struct WorkspaceInboxView: View {
         }
     }
 
+    /// Each approval answers on its own path: an approval-port card on the approval card
+    /// (owner auth, Esc = Deny, host-owned 2:00 deny); a `request_permission` note with plain
+    /// equal Deny / Allow; anything else (a computer-use task) on its own panel.
     @ViewBuilder private func approval(_ row: InboxRow) -> some View {
-        if let request = row.approval {
+        if let card = row.approvalCard {
             if let responder, !staticRendering {
-                ApprovalCardHost(request: ApprovalCardModel.Request(approval: request), responder: responder, style: .inline)
-                    .id(request.id)
+                ApprovalCardHost(request: card, responder: responder, style: .inline)
+                    .id(card.approvalId)
             } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    WorkspaceChip(request.risk.rawValue.uppercased(), color: Self.badge(row).color, symbol: Self.badge(row).symbol)
-                    Text(verbatim: request.title).font(Theme.Fonts.rowTitle).foregroundStyle(Theme.fg1)
-                    Text(verbatim: request.verbatim).font(Theme.Fonts.mono).foregroundStyle(Theme.fg1)
-                        .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Theme.insetFill, in: RoundedRectangle(cornerRadius: Theme.Radius.field))
-                }
-                .padding(12)
-                .modifier(WorkspaceCardSurface())
+                approvalSummary(title: card.title, detail: card.detail, risk: card.risk.rawValue, row: row)
             }
-            openRun(row)
+        } else if let note = row.approvalNote {
+            approvalSummary(title: note.title, detail: note.detail, risk: note.risk, row: row)
+            if note.boardCanAnswer {
+                HStack(spacing: 8) {
+                    Button("Deny") { actions.onConfirm(row, false) }
+                        .buttonStyle(WorkspaceButtonStyle(small: false))
+                    Button("Allow") { actions.onConfirm(row, true) }
+                        .buttonStyle(WorkspaceButtonStyle(small: false))
+                }
+            } else {
+                Text("Answer it on its approval card.")
+                    .font(Theme.Fonts.caption)
+                    .foregroundStyle(Theme.fg2)
+            }
         }
+        openRun(row)
+    }
+
+    private func approvalSummary(title: String, detail: String, risk: String, row: InboxRow) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            WorkspaceChip(risk.uppercased(), color: Self.badge(row).color, symbol: Self.badge(row).symbol)
+            Text(verbatim: ApprovalDisplayText.visible(title)).font(Theme.Fonts.rowTitle).foregroundStyle(Theme.fg1)
+            if !detail.isEmpty {
+                Text(verbatim: ApprovalDisplayText.visible(detail)).font(Theme.Fonts.mono).foregroundStyle(Theme.fg1)
+                    .lineLimit(6)
+                    .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.insetFill, in: RoundedRectangle(cornerRadius: Theme.Radius.field))
+            }
+        }
+        .padding(12)
+        .modifier(WorkspaceCardSurface())
     }
 
     private func result(_ row: InboxRow) -> some View {

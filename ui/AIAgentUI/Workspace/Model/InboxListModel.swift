@@ -34,7 +34,10 @@ struct InboxRow: Identifiable, Equatable, Sendable {
     /// A question's answers, each its own equal button.
     let choices: [String]
     let questionID: String?
-    let approval: ApprovalRequest?
+    /// An approval-port card (answered on the card, owner auth as the chat does).
+    let approvalCard: ApprovalCardModel.Request?
+    /// A legacy confirm note (plain Allow / Deny only for `request_permission`).
+    let approvalNote: RunApprovalNote?
     /// A result's outcome: done | failed | stopped | partial.
     let outcome: String?
     /// The journal-built receipt sentence (never model-written).

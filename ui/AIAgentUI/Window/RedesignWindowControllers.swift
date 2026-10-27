@@ -135,7 +135,6 @@ struct AgentWindowView: View {
     @ObservedObject var model: AgentWindowModel
     @ObservedObject var appState: AppState
     @ObservedObject var chatState: ChatState = .shared
-    @ObservedObject private var connection: ConnectionState = .shared
     /// Session 4's Workspaces → Runs window; the single-task view stays until `run.*` answers.
     let workspace: WorkspaceEnvironment
 
@@ -155,10 +154,6 @@ struct AgentWindowView: View {
             } else {
                 legacy
             }
-        }
-        .task(id: connection.isConnected) {
-            guard connection.isConnected else { return }
-            await workspace.connect()
         }
         .onChange(of: appState.sessions) { _, sessions in workspace.legacySessions = sessions }
     }

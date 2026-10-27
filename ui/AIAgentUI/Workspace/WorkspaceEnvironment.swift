@@ -11,6 +11,7 @@
 //  per-workspace access enforcement (Session 5) through `WorkspaceStore` only.
 //
 
+import Combine
 import Foundation
 import Observation
 
@@ -67,6 +68,8 @@ final class WorkspaceEnvironment {
     /// The live `tool.confirm` path for approval cards (nil in previews).
     @ObservationIgnored var approvalResponder: (any ApprovalResponding)?
 
+    /// Re-probes `run.*` whenever the backend connects (set by the live composition).
+    @ObservationIgnored var connectionWatch: AnyCancellable?
     @ObservationIgnored let client: RunsClient
     @ObservationIgnored let sender: RunsSteeringSender
     @ObservationIgnored private let grantFolder: @MainActor (String) async throws -> Void
@@ -249,6 +252,11 @@ final class WorkspaceEnvironment {
             self.store.upsert(result.run)
             self.toast = result.undone == 1 ? "Rewound: 1 file change put back." : "Rewound: \(result.undone) file changes put back."
         }
+    }
+
+    /// A legacy `request_permission` note: `tool.confirm` by approval id (Session 1).
+    func confirm(approvalID: String, approved: Bool) async {
+        await perform { try await self.client.confirmRunApproval(approvalID, approved: approved) }
     }
 
     func unpin(_ id: RunID, ruleID: String) async {

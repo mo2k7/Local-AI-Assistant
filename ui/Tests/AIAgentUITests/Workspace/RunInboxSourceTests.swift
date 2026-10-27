@@ -45,26 +45,48 @@ struct RunInboxSourceTests {
         #expect(rows[0].from == "Summarize Q3")
     }
 
-    @Test func approvalRowUntilResolved() {
-        let s = store([snap("r1", .needsYou, approvals: 1)])
-        s.apply(event: ev("r1", 1, .approval, approvalPayload))
-        #expect(RunInboxSource.rows(store: s).map(\.kind) == [.approval])
-        s.apply(event: ev("r1", 2, .approvalResolved, ["approval_id": .string("approval-1"), "decision": .string("approved")]))
-        #expect(RunInboxSource.rows(store: s).isEmpty)
+    private let runID = "run-" + String(repeating: "b", count: 32)
+
+    @Test func approvalCardRowsComeFromTheRunsCards() {
+        let s = store([snap(runID, .needsYou, task: "Clean up Downloads", approvals: 1)])
+        let call = ToolCall(name: "files", arguments: [
+            "approval_id": .string("approval-1"), "title": .string("Move 48 files"), "detail": .string("files apply"),
+            "risk": .string("high"), "reasons": .array([]), "offers_always": .bool(false), "requires_owner_auth": .bool(true),
+        ], status: .pending)
+        #expect(s.receiveApproval(call, requestID: runID))
+        let rows = RunInboxSource.rows(store: s)
+        #expect(rows.map(\.kind) == [.approval])
+        #expect(rows.first?.approvalCard?.approvalId == "approval-1")
+        #expect(rows.first?.approvalNote == nil)
+        #expect(rows.first?.from == "Clean up Downloads")
+        s.apply(event: ev(runID, 2, .approvalResolved, ["approval_id": .string("approval-1"), "decision": .string("approved")]))
+        #expect(RunInboxSource.rows(store: s).allSatisfy { $0.kind != .approval })
     }
 
-    @Test func approvalRequestMapping() throws {
-        let s = store([snap("r1", .needsYou, task: "Clean up Downloads", approvals: 1)])
-        s.apply(event: ev("r1", 1, .approval, approvalPayload))
-        let request = try #require(RunInboxSource.rows(store: s).first?.approval)
-        #expect(request.id == "approval-1")
-        #expect(request.risk == .high)
-        #expect(request.requiresOwnerAuth)
-        #expect(request.title == "Move 48 files")
-        #expect(request.verbatim == "files apply plan-7f3c")
-        #expect(request.askedBy == "Clean up Downloads")
-        #expect(request.deadline == Date(timeIntervalSince1970: 2_000))
-        #expect(!request.offersAlways)
+    @Test func legacyConfirmNotesAreRowsUntilResolved() {
+        let s = store([snap("r1", .needsYou, approvals: 1)])
+        var payload = approvalPayload
+        payload["tool"] = .string("request_permission")
+        s.apply(event: ev("r1", 1, .approval, payload))
+        let row = RunInboxSource.rows(store: s).first { $0.kind == .approval }
+        #expect(row?.approvalNote?.approvalID == "approval-1")
+        #expect(row?.approvalNote?.boardCanAnswer == true)
+        #expect(row?.approvalCard == nil)
+        s.apply(event: ev("r1", 2, .approvalResolved, ["approval_id": .string("approval-1"), "decision": .string("denied")]))
+        #expect(RunInboxSource.rows(store: s).allSatisfy { $0.kind != .approval })
+    }
+
+    @Test func aCardWinsOverItsOwnNote() {
+        let s = store([snap(runID, .needsYou, approvals: 1)])
+        s.apply(event: ev(runID, 1, .approval, approvalPayload))
+        let call = ToolCall(name: "files", arguments: [
+            "approval_id": .string("approval-1"), "title": .string("Move 48 files"), "detail": .string("x"),
+            "risk": .string("high"), "reasons": .array([]), "offers_always": .bool(false), "requires_owner_auth": .bool(true),
+        ], status: .pending)
+        _ = s.receiveApproval(call, requestID: runID)
+        let approvals = RunInboxSource.rows(store: s).filter { $0.kind == .approval }
+        #expect(approvals.count == 1)
+        #expect(approvals.first?.approvalCard != nil)
     }
 
     @Test func resultRowsForEndedRuns() {
