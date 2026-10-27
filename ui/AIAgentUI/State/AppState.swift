@@ -2306,6 +2306,17 @@ final class AppState: ObservableObject {
         }
         #endif
 
+        // Session 6: fetch the chat's newest page first, then switch everything in one main-actor
+        // turn (one render, not two). The newest click wins if the owner clicks on meanwhile.
+        let switchToken = UUID()
+        latestSwitchToken = switchToken
+        var prefetched: IPCSessionHistoryPage?
+        if parkedChats[targetSessionId] == nil, isConnected {
+            prefetched = try? await ipcClient.sessionHistoryPage(
+                sessionId: targetSessionId, direction: "latest", limit: initialHistoryPageSize)
+            guard latestSwitchToken == switchToken, session.sessionId != activeSessionId else { return }
+        }
+
         // Session 6: a chat that is answering keeps answering off screen (parallel chats).
         parkVisibleChatIfAnswering()
         invalidateInFlightResponseState(resetStatus: true)
@@ -2320,7 +2331,7 @@ final class AppState: ObservableObject {
             return
         }
         clearConversationRows()
-        await loadSessionMessages(for: targetSessionId)
+        await loadSessionMessages(for: targetSessionId, prefetched: prefetched)
         guard activeSessionId == targetSessionId else { return }
         currentToolCall = nil
         if isNotesPanelVisible { loadNotes() }
@@ -2853,6 +2864,8 @@ final class AppState: ObservableObject {
 
     /// Session 6: chats the owner switched away from while they were answering, by session id.
     var parkedChats: [String: ParkedChat] = [:]
+    /// Session 6: the newest chat switch (an older one still fetching gives way to it).
+    var latestSwitchToken: UUID?
 
     /// Every tool-call update as the host sent it, after `AppState` handled it (plan review,
     /// receipts). Display wiring only: it can't change or answer anything.
@@ -3692,7 +3705,8 @@ final class AppState: ObservableObject {
         }
     }
 
-    private func loadSessionMessages(for sessionId: String) async {
+    private func loadSessionMessages(for sessionId: String,
+                                      prefetched: IPCSessionHistoryPage? = nil) async {
         #if os(iOS)
         if connectionMode == .standalone {
             await loadLocalSessionMessages(for: sessionId)
@@ -3713,11 +3727,16 @@ final class AppState: ObservableObject {
             }
         }
         do {
-            let page = try await ipcClient.sessionHistoryPage(
-                sessionId: sessionId,
-                direction: "latest",
-                limit: initialHistoryPageSize
-            )
+            let page: IPCSessionHistoryPage
+            if let prefetched {
+                page = prefetched  // Session 6: fetched before the switch, applied in one turn
+            } else {
+                page = try await ipcClient.sessionHistoryPage(
+                    sessionId: sessionId,
+                    direction: "latest",
+                    limit: initialHistoryPageSize
+                )
+            }
             guard pendingHistoryLoadToken == loadToken, activeSessionId == sessionId else {
                 return
             }
@@ -4039,9 +4058,31 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Session 6: a chat switch used to flush three times in one turn (each ending in a main-thread
+    /// `UserDefaults` write); one flush at the end of the turn persists the same, newest state.
+    private var bootstrapFlushScheduled = false
+
     private func flushSessionBootstrapPersistence() {
         bootstrapPersistTask?.cancel()
         bootstrapPersistTask = nil
+        bootstrapPersistDirty = true
+        // Removed chats lose their cached conversation at once (privacy); only the write waits.
+        let retained = Self.retainedConversationWindows(
+            Array(cachedConversationWindows.values), sessionIDs: Set(sessions.map(\.sessionId)))
+        if retained.count != cachedConversationWindows.count {
+            cachedConversationWindows = Dictionary(
+                retained.map { ($0.sessionId, $0) }, uniquingKeysWith: { _, new in new })
+        }
+        guard !bootstrapFlushScheduled else { return }
+        bootstrapFlushScheduled = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.bootstrapFlushScheduled = false
+            self.performSessionBootstrapFlush()
+        }
+    }
+
+    private func performSessionBootstrapFlush() {
         guard bootstrapPersistDirty || !cachedConversationWindows.isEmpty || !sessions.isEmpty else { return }
         bootstrapPersistDirty = false
         let retainedWindows = Self.retainedConversationWindows(

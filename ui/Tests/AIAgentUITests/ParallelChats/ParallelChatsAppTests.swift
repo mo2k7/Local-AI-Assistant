@@ -117,6 +117,26 @@ struct ParallelChatsAppTests {
         #expect(client.prompts.isEmpty)
     }
 
+    /// Always on: a long chat stays bounded. A hundred turns sent and answered in one chat
+    /// leave at most 50 rendered rows and no prompt tracks behind.
+    @Test func aLongChatStaysBounded() async throws {
+        let fixture = try await ChatPerfFixture.make()
+        defer { fixture.close() }
+        await fixture.open("chat-6")
+        for turn in 0..<100 {
+            let before = fixture.backend.requests("prompt").count
+            #expect(await fixture.app.sendPrompt(text: "Turn \(turn)", extraInputPaths: []))
+            #expect(await eventually(5) { fixture.backend.requests("prompt").count > before })
+            let id = try #require(fixture.backend.requests("prompt").last?.id)
+            fixture.ingest(["jsonrpc": "2.0", "id": id, "type": "stream", "delta": "Answer \(turn)", "done": false])
+            fixture.ingest(["jsonrpc": "2.0", "id": id, "type": "result", "result": ["content": "Answer \(turn)"]])
+            #expect(await eventually(5) { fixture.app.status.canSubmit && fixture.client.inFlightRequestIds.isEmpty })
+        }
+        #expect(fixture.app.messageRows.count <= 50)
+        #expect(fixture.app.messageRows.last?.content == "Answer 99")
+        #expect(fixture.client.prompts.isEmpty)
+    }
+
     @Test func anApprovalCardStaysInItsOwnChat() async throws {
         let backend = try FakeChatBackend(rpcContent: ChatFixtures.rpc)
         let app = AppState.shared

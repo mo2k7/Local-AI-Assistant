@@ -125,7 +125,8 @@ final class FakeChatBackend: @unchecked Sendable {
         let content: String
         if method == "auth.hello" {
             let hello: [String: Any] = ["authenticated": true, "protocol_version": "2.0.0",
-                                        "features": FakeShellBackend.features + ["result.usage"],
+                                        "features": FakeShellBackend.features
+                                            + ["result.usage", "prompt.steer", "usage.live"],
                                         "rotation_token": NSNull()]
             content = String(decoding: (try? JSONSerialization.data(withJSONObject: hello)) ?? Data(), as: UTF8.self)
         } else {

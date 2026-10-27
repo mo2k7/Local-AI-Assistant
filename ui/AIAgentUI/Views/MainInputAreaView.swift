@@ -18,6 +18,8 @@ import UIKit
 struct MainInputAreaView: View {
     @ObservedObject var appState: AppState
     @ObservedObject var chatState: ChatState = .shared
+    /// Session 6: the draft has its own observable (typing redraws the composer only).
+    @ObservedObject private var draft: ComposerDraft = .shared
     @ObservedObject var recorder: TimelineRunRecorder
     /// Session 2: the chat's skill-mode pill.
     @ObservedObject private var skillModes: SkillModeStore = .shared
@@ -28,7 +30,7 @@ struct MainInputAreaView: View {
 
     var body: some View {
         ComposerView(
-            text: $chatState.currentInput,
+            text: $draft.text,
             state: agentState,
             mode: appState.executionMode,
             deepThink: appState.deepThinkEnabled,
