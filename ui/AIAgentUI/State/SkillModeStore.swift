@@ -23,16 +23,22 @@ final class SkillModeStore: ObservableObject {
 
     private static func key(_ sessionID: String) -> String { "skillMode.\(sessionID)" }
 
+    /// Session 6: the composer reads this in its body (every keystroke and chat switch);
+    /// remembered after the first read instead of asking `UserDefaults` each time.
+    private var cache: [String: SkillMode] = [:]
+
     func mode(for sessionID: String?) -> SkillMode {
-        guard let sessionID, !sessionID.isEmpty,
-              let raw = defaults.string(forKey: Self.key(sessionID)),
-              let mode = SkillMode(rawValue: raw) else { return .assistant }
+        guard let sessionID, !sessionID.isEmpty else { return .assistant }
+        if let cached = cache[sessionID] { return cached }
+        let mode = defaults.string(forKey: Self.key(sessionID)).flatMap(SkillMode.init(rawValue:)) ?? .assistant
+        cache[sessionID] = mode
         return mode
     }
 
     func set(_ mode: SkillMode, for sessionID: String?) {
         guard let sessionID, !sessionID.isEmpty else { return }
         defaults.set(mode.rawValue, forKey: Self.key(sessionID))
+        cache[sessionID] = mode
         revision += 1
     }
 }

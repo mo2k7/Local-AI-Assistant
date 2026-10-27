@@ -189,7 +189,10 @@ struct ShellRemoteRuleTests {
 struct ShellBackgroundJobReportTests {
     @Test func aJobThatExitsAtOnceIsReportedWithItsCodeAndLogTail() async throws {
         let fx = try ShellFixture(); defer { fx.cleanup() }
-        let s = fx.session()
+        // The app's 200 ms early-exit window is too short for bash to start and fail on a loaded
+        // machine; 20 s here (it ends the moment the job exits), so the test checks the report,
+        // not the scheduler.
+        let s = fx.session(backgroundSettleSteps: 400)
         let (r, _) = await s.exec("nonexistent-program-82f --serve", background: true)
         #expect(r.backgroundPid == nil && r.backgroundExited, "\(r)")
         #expect(r.exitCode == 127, "\(String(describing: r.exitCode))")
@@ -206,7 +209,9 @@ struct ShellBackgroundJobReportTests {
     /// file reaches the model, and the fixed "replaced" text is shown instead.
     @Test func aLogReplacedByAHardLinkToASecretIsNeverRead() async throws {
         let fx = try ShellFixture(); defer { fx.cleanup() }
-        let s = fx.session()
+        // The jobs below exit at once; a 20 s early-exit window (it ends at the exit) makes sure
+        // they're reported as exited on a loaded machine too, so the strict checks see real output.
+        let s = fx.session(backgroundSettleSteps: 400)
         // A private file the job can name (inside the roots, so the sandbox allows the link).
         let secret = fx.home.appendingPathComponent("private/secret.txt")
         try FileManager.default.createDirectory(at: secret.deletingLastPathComponent(), withIntermediateDirectories: true)

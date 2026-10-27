@@ -46,7 +46,12 @@ def reader(tmp_path, fixtures):
         ("sample.png", "READER"),
     ],
 )
-def test_reads_each_document_type(reader, fixtures, filename, expected):
+def test_reads_each_document_type(reader, fixtures, filename, expected, monkeypatch):
+    # The PNG's cold Vision compile can outrun the worker's 90 s budget on a loaded machine (the
+    # read then came back empty); this test is about each format's text, not that budget.
+    from tests.unit.test_files_ocr_cold_start import patient_workers
+
+    patient_workers(monkeypatch)
     result = read(reader, fixtures / filename)
     assert expected.casefold() in result["text"].casefold()
     assert result["kind"] and isinstance(result["truncated"], bool)

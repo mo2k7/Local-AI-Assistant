@@ -234,7 +234,7 @@ def test_forty_finds_on_a_hung_folder_listing_keep_at_most_eight_threads(
     release = threading.Event()
 
     def hung_lstat(path):
-        release.wait(10)
+        release.wait(60)          # hung until the test lets go: a stale SMB/NFS mount
         return os.lstat(path)
 
     scanner = FileScanner([root], lstat=hung_lstat, deadline_seconds=0.3)
@@ -256,10 +256,14 @@ def test_forty_finds_on_a_hung_folder_listing_keep_at_most_eight_threads(
         result = plugin.execute({"action": "find", "query": "file00001"}).unwrap()
         return time.monotonic() - started, result["notes"]
 
+    callers = ThreadPoolExecutor(max_workers=8)
     try:
-        with ThreadPoolExecutor(max_workers=8) as callers:
-            outcomes = list(callers.map(one_find, range(40)))
-        assert max(elapsed for elapsed, _notes in outcomes) < 0.3 + 0.4
+        futures = [callers.submit(one_find, index) for index in range(40)]
+        # Every find returns while the listing is still hung (its 0.3 s scan deadline), never by
+        # waiting for it: the hang lasts until `release` below. A condition, not a wall-clock
+        # bound, so a loaded machine can't fail it; a find that waited would time out here.
+        outcomes = [future.result(timeout=20) for future in futures]
+        assert not release.is_set()
         assert peak[0] <= scan_module.MAX_SCAN_THREADS == 8, peak[0]
         skipped = [notes for _elapsed, notes in outcomes
                    if any("folder scan skipped" in note.lower() for note in notes)]
@@ -267,7 +271,8 @@ def test_forty_finds_on_a_hung_folder_listing_keep_at_most_eight_threads(
     finally:
         release.set()
         stop_sampling.set()
-    deadline = time.monotonic() + 5
+        callers.shutdown(wait=True)
+    deadline = time.monotonic() + 20
     while (_scan_threads() or scan_module._live_scan_count()) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert _scan_threads() == 0 and scan_module._live_scan_count() == 0

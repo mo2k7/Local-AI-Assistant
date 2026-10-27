@@ -38,34 +38,53 @@ final class ChatPause {
         static func paused(after step: Int) -> String { "Paused after step \(step)" }
     }
 
-    private(set) var requestID: String?
-    private(set) var phase: ChatPausePhase?
-    private(set) var pausedAfter: Int?
+    /// Where a pause note for a prompt goes (Session 6, parallel chats): the chat on screen's
+    /// live run, the run of a chat answering off screen (its own timeline), or nowhere.
+    enum NotePlace: Equatable {
+        case live
+        case row(UUID)
+        case nowhere
+    }
+
+    /// Prompts that are pausing or paused, one state each (parallel chats), oldest first.
+    private struct Entry: Equatable {
+        var phase: ChatPausePhase
+        var pausedAfter: Int?
+    }
+    private var entries: [String: Entry] = [:]
+    @ObservationIgnored private var order: [String] = []
+    /// More than the backend's prompts in flight (17); only prompts that ended are evicted.
+    static let capacity = 64
+
+    /// Where a prompt's pause note goes (the app sets it; alone, every note is the live run's).
+    @ObservationIgnored var place: @MainActor (String) -> NotePlace = { _ in .live }
+    /// Whether a prompt is still in flight (the app sets it from its client).
+    @ObservationIgnored var isInFlight: @MainActor (String) -> Bool = { _ in true }
 
     init() {}
 
     /// The pause phase of `requestID` (nil: it runs, or it's another prompt).
     func phase(for requestID: String?) -> ChatPausePhase? {
-        guard let requestID, requestID == self.requestID else { return nil }
-        return phase
+        guard let requestID else { return nil }
+        return entries[requestID]?.phase
     }
 
     func label(for requestID: String?) -> String? {
-        switch phase(for: requestID) {
-        case .requested?: return Copy.pausing
-        case .paused?: return Self.pausedLabel(pausedAfter)
-        case nil: return nil
+        guard let requestID, let entry = entries[requestID] else { return nil }
+        switch entry.phase {
+        case .requested: return Copy.pausing
+        case .paused: return Self.pausedLabel(entry.pausedAfter)
         }
     }
 
     func pause(requestID: String, client: PromptPausing) async throws {
         let state = try await client.pausePrompt(requestId: requestID)
-        apply(state: state, step: pausedAfter, requestID: requestID, recorder: nil)
+        apply(state: state, step: entries[requestID]?.pausedAfter, requestID: requestID, recorder: nil)
     }
 
     func resume(requestID: String, client: PromptPausing) async throws {
         let state = try await client.continuePrompt(requestId: requestID)
-        apply(state: state, step: pausedAfter, requestID: requestID, recorder: nil)
+        apply(state: state, step: entries[requestID]?.pausedAfter, requestID: requestID, recorder: nil)
     }
 
     /// ⌘⌥P: a running prompt pauses after this step; one that waits, or is about to, goes on.
@@ -87,32 +106,47 @@ final class ChatPause {
         return true
     }
 
-    /// The prompt ended (done, stopped or failed): nothing is paused any more.
-    func promptEnded(_ requestID: String?) {
-        guard requestID == nil || requestID == self.requestID else { return }
-        self.requestID = nil
-        phase = nil
-        pausedAfter = nil
+    /// That prompt ended (done, stopped, failed or its connection lost): it isn't paused any
+    /// more. Only a real end clears it; switching chats never does.
+    func promptEnded(_ requestID: String) {
+        entries.removeValue(forKey: requestID)
+        order.removeAll { $0 == requestID }
     }
 
     private func apply(state: String, step: Int?, requestID: String, recorder: TimelineRunRecorder?) {
         let was = phase(for: requestID)
         switch state {
         case "requested":
-            self.requestID = requestID
-            if was != .paused { phase = .requested }
+            if was != .paused { set(requestID, Entry(phase: .requested, pausedAfter: entries[requestID]?.pausedAfter)) }
         case "paused":
-            self.requestID = requestID
-            phase = .paused
-            pausedAfter = step
+            set(requestID, Entry(phase: .paused, pausedAfter: step))
             if was != .paused {
-                recorder?.notePause(TimelinePauseNote(text: Self.pausedLabel(step), at: Date(), paused: true))
+                note(TimelinePauseNote(text: Self.pausedLabel(step), at: Date(), paused: true), requestID, recorder)
             }
         case "running":
-            if was == .paused { recorder?.notePause(TimelinePauseNote(text: Copy.continued, at: Date(), paused: false)) }
-            if requestID == self.requestID { promptEnded(requestID) }
+            if was == .paused { note(TimelinePauseNote(text: Copy.continued, at: Date(), paused: false), requestID, recorder) }
+            promptEnded(requestID)
         default:
             break
+        }
+    }
+
+    private func set(_ requestID: String, _ entry: Entry) {
+        guard isInFlight(requestID) else { return }  // a late event of a prompt that ended
+        if entries.updateValue(entry, forKey: requestID) == nil { order.append(requestID) }
+        guard order.count > Self.capacity else { return }
+        for ended in order.filter({ !isInFlight($0) }).prefix(order.count - Self.capacity) {
+            promptEnded(ended)
+        }
+    }
+
+    /// Into that prompt's own chat: never onto the chat on screen when it's another's.
+    private func note(_ note: TimelinePauseNote, _ requestID: String, _ recorder: TimelineRunRecorder?) {
+        guard let recorder else { return }
+        switch place(requestID) {
+        case .live: recorder.notePause(note)
+        case .row(let row): recorder.notePause(note, rowID: row)
+        case .nowhere: break
         }
     }
 

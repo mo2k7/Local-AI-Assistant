@@ -143,6 +143,10 @@ struct RunInspectorView: View {
             }
             ChipFlow(spacing: 6) {
                 WorkspaceChip(RunCardFacts.stateTitle(snapshot.state), color: RunStateStyle.color(snapshot.state))
+                // Session 6: the chat's total, worded exactly as its card (one price table).
+                let facts = RunCardFacts.make(snapshot, nowMs: snapshot.startedMs)
+                WorkspaceChip("\(facts.tokens) · \(facts.cost)", color: Theme.fg2,
+                              symbol: "gauge.with.dots.needle.33percent")
                 if RunPresentation.isLive(snapshot.state) {
                     WorkspaceChip(RunPresentation.stepLabel(snapshot), color: Theme.fg2)
                 }
@@ -240,7 +244,7 @@ private struct RunTimelineEvents: View {
 
     var body: some View {
         RunTimelinePanel(items: RunPresentation.timeline(events: entry.events, isLive: runIsLive),
-                         runIsLive: runIsLive, actions: actions)
+                         runIsLive: runIsLive, actions: actions, usage: UsageMeterStore.shared.run(entry.id))
     }
 }
 

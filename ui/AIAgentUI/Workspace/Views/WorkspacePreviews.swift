@@ -685,4 +685,94 @@ enum PreviewWorkspace {
         .preferredColorScheme(.light).forceReducedMotion()
 }
 
+#Preview("ProjectPageView · Light") {
+    ProjectPageView(env: PreviewWorkspace.environment(), projectID: "ledger-app").frame(width: 760, height: 560)
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.light)
+}
+
+#Preview("ProjectPageView · Dark") {
+    ProjectPageView(env: PreviewWorkspace.environment(), projectID: "ledger-app").frame(width: 760, height: 560)
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.dark)
+}
+
+#Preview("ProjectPageView · Reduce Motion") {
+    ProjectPageView(env: PreviewWorkspace.environment(), projectID: "ledger-app").frame(width: 760, height: 560)
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.light).forceReducedMotion()
+}
+
+#Preview("AllChatsView · Light") {
+    AllChatsView(env: PreviewWorkspace.environment(), projectID: nil).frame(width: 760, height: 420)
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.light)
+}
+
+#Preview("AllChatsView · Dark") {
+    AllChatsView(env: PreviewWorkspace.environment(), projectID: nil).frame(width: 760, height: 420)
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.dark)
+}
+
+#Preview("AllChatsView · Reduce Motion") {
+    AllChatsView(env: PreviewWorkspace.environment(), projectID: nil).frame(width: 760, height: 420)
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.light).forceReducedMotion()
+}
+
+#Preview("ChatListRow · Light") {
+    ChatListRow(chat: SidebarChat(id: "chat-1", title: "Plan the Q3 review", projectID: "ledger-app", lastActivity: 1_793_000_000), env: PreviewWorkspace.environment()).frame(width: 420).padding()
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.light)
+}
+
+#Preview("ChatListRow · Dark") {
+    ChatListRow(chat: SidebarChat(id: "chat-1", title: "Plan the Q3 review", projectID: "ledger-app", lastActivity: 1_793_000_000), env: PreviewWorkspace.environment()).frame(width: 420).padding()
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.dark)
+}
+
+#Preview("ChatListRow · Reduce Motion") {
+    ChatListRow(chat: SidebarChat(id: "chat-1", title: "Plan the Q3 review", projectID: "ledger-app", lastActivity: 1_793_000_000), env: PreviewWorkspace.environment()).frame(width: 420).padding()
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.light).forceReducedMotion()
+}
+
+#Preview("ChatActionsMenu · Light") {
+    Menu("Chat") { ChatActionsMenu(chat: SidebarChat(id: "chat-1", title: "Plan the Q3 review", projectID: "ledger-app", lastActivity: 1_793_000_000), env: PreviewWorkspace.environment(), renaming: .constant(false), newTitle: .constant("")) }.padding()
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.light)
+}
+
+#Preview("ChatActionsMenu · Dark") {
+    Menu("Chat") { ChatActionsMenu(chat: SidebarChat(id: "chat-1", title: "Plan the Q3 review", projectID: "ledger-app", lastActivity: 1_793_000_000), env: PreviewWorkspace.environment(), renaming: .constant(false), newTitle: .constant("")) }.padding()
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.dark)
+}
+
+#Preview("ChatActionsMenu · Reduce Motion") {
+    Menu("Chat") { ChatActionsMenu(chat: SidebarChat(id: "chat-1", title: "Plan the Q3 review", projectID: "ledger-app", lastActivity: 1_793_000_000), env: PreviewWorkspace.environment(), renaming: .constant(false), newTitle: .constant("")) }.padding()
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.light).forceReducedMotion()
+}
+
+#Preview("SidebarChatRow · Light") {
+    SidebarChatRow(chat: SidebarChat(id: "chat-1", title: "Plan the Q3 review", projectID: "ledger-app", lastActivity: 1_793_000_000), env: PreviewWorkspace.environment(), indent: true).frame(width: 240).padding()
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.light)
+}
+
+#Preview("SidebarChatRow · Dark") {
+    SidebarChatRow(chat: SidebarChat(id: "chat-1", title: "Plan the Q3 review", projectID: "ledger-app", lastActivity: 1_793_000_000), env: PreviewWorkspace.environment(), indent: true).frame(width: 240).padding()
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.dark)
+}
+
+#Preview("SidebarChatRow · Reduce Motion") {
+    SidebarChatRow(chat: SidebarChat(id: "chat-1", title: "Plan the Q3 review", projectID: "ledger-app", lastActivity: 1_793_000_000), env: PreviewWorkspace.environment(), indent: true).frame(width: 240).padding()
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.light).forceReducedMotion()
+}
+
 #endif

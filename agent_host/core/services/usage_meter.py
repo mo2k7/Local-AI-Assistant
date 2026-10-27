@@ -18,7 +18,7 @@ class UsageMeter:
         self._lock = threading.Lock()
         self._models: list[str] = []
         self._calls = self._reported = 0
-        self._counts: list[int | None] = [None, None, None]
+        self._counts: list[int | None] = [None, None, None, None]  # in, out, thinking, cached
         self._frozen: Usage | None = None
 
     def record(self, call: ModelCallUsage) -> None:
@@ -29,14 +29,16 @@ class UsageMeter:
             if call.model not in self._models and len(self._models) < MAX_MODELS:
                 self._models.append(call.model)
             self._reported += int(call.reported)
-            for i, count in enumerate((call.prompt_tokens, call.candidates_tokens, call.thoughts_tokens)):
+            for i, count in enumerate((call.prompt_tokens, call.candidates_tokens,
+                                       call.thoughts_tokens, call.cached_tokens)):
                 if count is not None:
                     self._counts[i] = (self._counts[i] or 0) + count
 
     def _snapshot(self) -> Usage:
         return Usage(self._calls, self._reported, tuple(self._models),
                      self._counts[0], self._counts[1], self._counts[2],
-                     max(0, self._clock() - self._started), self._mode, self._deep_think)
+                     max(0, self._clock() - self._started), self._mode, self._deep_think,
+                     tokens_cached=self._counts[3])
 
     def snapshot(self) -> Usage:
         with self._lock:

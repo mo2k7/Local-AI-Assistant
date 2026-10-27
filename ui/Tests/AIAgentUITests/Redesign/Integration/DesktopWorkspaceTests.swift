@@ -104,17 +104,17 @@ struct DesktopWorkspaceTests {
         }
     }
 
-    @Test func sessionNavigationWaitsForCurrentTaskAndHistory() {
-        #expect(DesktopWorkspacePolicy.canChangeSession(isBusy: false, sending: false,
-            loadingHistory: false, pendingDecision: false))
-        #expect(!DesktopWorkspacePolicy.canChangeSession(isBusy: true, sending: false,
-            loadingHistory: false, pendingDecision: false))
-        #expect(!DesktopWorkspacePolicy.canChangeSession(isBusy: false, sending: true,
-            loadingHistory: false, pendingDecision: false))
-        #expect(!DesktopWorkspacePolicy.canChangeSession(isBusy: false, sending: false,
-            loadingHistory: true, pendingDecision: false))
-        #expect(!DesktopWorkspacePolicy.canChangeSession(isBusy: false, sending: false,
-            loadingHistory: false, pendingDecision: true))
+    /// Session 6: a chat that is answering no longer blocks switching (it keeps answering off
+    /// screen); sending, loading history and a visible decision still do.
+    @Test func sessionNavigationWaitsForSendingHistoryAndDecisionsOnly() {
+        #expect(DesktopWorkspacePolicy.canChangeSession(sending: false, loadingHistory: false,
+                                                        pendingDecision: false))
+        #expect(!DesktopWorkspacePolicy.canChangeSession(sending: true, loadingHistory: false,
+                                                         pendingDecision: false))
+        #expect(!DesktopWorkspacePolicy.canChangeSession(sending: false, loadingHistory: true,
+                                                         pendingDecision: false))
+        #expect(!DesktopWorkspacePolicy.canChangeSession(sending: false, loadingHistory: false,
+                                                         pendingDecision: true))
     }
 
     @Test func sessionSidebarIsBoundedAndSearchesRealTitles() {

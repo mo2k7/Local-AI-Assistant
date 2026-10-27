@@ -270,6 +270,8 @@ struct SessionListItem: Identifiable, Equatable {
     let memoryMode: SessionMemoryMode
     let updatedAt: Double
     let status: String
+    /// Projects (Session 4): nil for a normal chat (Recents).
+    var projectID: String? = nil
 
     var id: String { sessionId }
 
@@ -286,6 +288,7 @@ struct SessionListItem: Identifiable, Equatable {
         self.memoryMode = SessionMemoryMode(rawValue: payload.memoryMode) ?? .on
         self.updatedAt = payload.updatedAt
         self.status = payload.status
+        self.projectID = payload.projectId
     }
 
     init(from payload: IPCCreatedSession) {
@@ -595,6 +598,7 @@ final class AppState: ObservableObject {
     /// Available sessions retrieved from backend storage
     @Published var sessions: [SessionListItem] = [] {
         didSet {
+            ChatProjects.shared.update(sessions)  // Session 4: a project chat's prompts run in its project
             let removedIDs = Set(oldValue.map(\.sessionId)).subtracting(sessions.map(\.sessionId))
             guard !removedIDs.isEmpty else { return }
             // Initial restore has no prior IDs. Confirmed deletions and realtime
@@ -1001,6 +1005,15 @@ final class AppState: ObservableObject {
         ipcClient.onStreamUpdate = { [weak self] delta, text, isDone in
             guard let self, let rowID = self.resolveStreamingRow()?.id else { return }
             self.runEventStream?.ingest(.stream(delta: delta, done: isDone))
+            // Session 6 (time to first token): a reply's first words go on screen at once;
+            // only what follows coalesces per frame (each later snapshot is longer, so the
+            // coordinator never puts an older one back).
+            if !isDone, !text.isEmpty, let row = self.resolveStreamingRow(expectedID: rowID),
+               row.content.isEmpty {
+                if text.utf8.count >= self.streamingText.utf8.count { self.streamingText = text }
+                self.applyStreamingUpdate(rowID: rowID, delta: delta, finalText: text, finalize: false)
+                return
+            }
             Task { @MainActor [weak self] in
                 guard let self, self.resolveStreamingRow(expectedID: rowID) != nil else { return }
                 if text.utf8.count >= self.streamingText.utf8.count { self.streamingText = text }
@@ -1035,9 +1048,11 @@ final class AppState: ObservableObject {
             self?.runEventStream?.ingest(.result(content: content))
             self?.isCancellationInFlight = false
             self?.handleComplete(content: content)
+            self?.foregroundPromptEnded()
         }
         
         ipcClient.onError = { [weak self] error in
+            self?.foregroundPromptEnded()
             self?.preserveReceivedPartialAnswer()
             self?.runEventStream?.ingest(.failure(message: error))
             if self?.isCancellationMessage(error) == true {
@@ -1060,7 +1075,15 @@ final class AppState: ObservableObject {
 
         ipcClient.onCancelled = { [weak self] in
             self?.handleCancellationCompletion()
+            self?.foregroundPromptEnded()
         }
+
+        // Session 6: chats off screen keep answering; their events feed the sidebar dots.
+        ipcClient.onBackgroundPrompt = { [weak self] requestId, sessionId, event in
+            self?.handleBackgroundPrompt(requestId: requestId, sessionId: sessionId, event: event)
+        }
+        installChatPause()
+        ParallelChats.shared.stop = { [weak self] sessionId in await self?.stopChat(sessionId) }
 
         ipcClient.onRequestTimeout = { [weak self] payload in
             self?.requestTimeoutNotice = RequestTimeoutNotice(
@@ -1734,6 +1757,10 @@ final class AppState: ObservableObject {
             deepThink: deepThinkForRequest,
             correlationId: correlationId
         )
+        if let requestId {
+            ParallelChats.shared.began(sessionForRequest)
+            UsageMeterStore.shared.foregroundRequestID = requestId
+        }
         if requestId == nil {
             activePromptExecutionMode = nil
             if fromComposer, currentInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -2246,6 +2273,9 @@ final class AppState: ObservableObject {
             let item = SessionListItem(from: created)
             let previousSessionId = activeSessionId
             upsertSession(item)
+            // Session 6: the chat on screen keeps answering off screen.
+            parkVisibleChatIfAnswering()
+            invalidateInFlightResponseState(resetStatus: true)
             applyActiveSession(id: item.sessionId, title: item.title, memoryMode: item.memoryMode)
             clearMessages()
             if previousSessionId != item.sessionId {
@@ -2291,14 +2321,32 @@ final class AppState: ObservableObject {
         }
         #endif
 
-        await ipcClient.cancel()
+        // Session 6: fetch the chat's newest page first, then switch everything in one main-actor
+        // turn (one render, not two). The newest click wins if the owner clicks on meanwhile.
+        let switchToken = UUID()
+        latestSwitchToken = switchToken
+        var prefetched: IPCSessionHistoryPage?
+        if parkedChats[targetSessionId] == nil, isConnected {
+            prefetched = try? await ipcClient.sessionHistoryPage(
+                sessionId: targetSessionId, direction: "latest", limit: initialHistoryPageSize)
+            guard latestSwitchToken == switchToken, session.sessionId != activeSessionId else { return }
+        }
+
+        // Session 6: a chat that is answering keeps answering off screen (parallel chats).
+        parkVisibleChatIfAnswering()
         invalidateInFlightResponseState(resetStatus: true)
         applyActiveSession(id: targetSessionId, title: session.title, memoryMode: session.memoryMode)
-        clearConversationRows()
+        ParallelChats.shared.opened(targetSessionId)
+        refreshChatUsage(targetSessionId)
         notes.removeAll()
         lastError = nil
         status = .idle
-        await loadSessionMessages(for: targetSessionId)
+        if restoreParkedChat(targetSessionId) {
+            if isNotesPanelVisible { loadNotes() }
+            return
+        }
+        clearConversationRows()
+        await loadSessionMessages(for: targetSessionId, prefetched: prefetched)
         guard activeSessionId == targetSessionId else { return }
         currentToolCall = nil
         if isNotesPanelVisible { loadNotes() }
@@ -2829,6 +2877,11 @@ final class AppState: ObservableObject {
     /// Redesign run events (T01). Nil until the app's run-event router attaches one.
     var runEventStream: RunEventStream?
 
+    /// Session 6: chats the owner switched away from while they were answering, by session id.
+    var parkedChats: [String: ParkedChat] = [:]
+    /// Session 6: the newest chat switch (an older one still fetching gives way to it).
+    var latestSwitchToken: UUID?
+
     /// Every tool-call update as the host sent it, after `AppState` handled it (plan review,
     /// receipts). Display wiring only: it can't change or answer anything.
     var onToolCallObserved: (@MainActor (ToolCall) -> Void)?
@@ -3316,6 +3369,7 @@ final class AppState: ObservableObject {
                 notes.removeAll()
                 clearMessages()
             }
+            if event.action == "deleted", let eventSessionId { discardParkedChat(eventSessionId) }
             scheduleRealtimeRefresh(includeNotes: false)
         case "notes":
             let eventSessionId = sessionIdFromSystemPayload(event.payload)
@@ -3668,7 +3722,8 @@ final class AppState: ObservableObject {
         }
     }
 
-    private func loadSessionMessages(for sessionId: String) async {
+    private func loadSessionMessages(for sessionId: String,
+                                      prefetched: IPCSessionHistoryPage? = nil) async {
         #if os(iOS)
         if connectionMode == .standalone {
             await loadLocalSessionMessages(for: sessionId)
@@ -3689,11 +3744,16 @@ final class AppState: ObservableObject {
             }
         }
         do {
-            let page = try await ipcClient.sessionHistoryPage(
-                sessionId: sessionId,
-                direction: "latest",
-                limit: initialHistoryPageSize
-            )
+            let page: IPCSessionHistoryPage
+            if let prefetched {
+                page = prefetched  // Session 6: fetched before the switch, applied in one turn
+            } else {
+                page = try await ipcClient.sessionHistoryPage(
+                    sessionId: sessionId,
+                    direction: "latest",
+                    limit: initialHistoryPageSize
+                )
+            }
             guard pendingHistoryLoadToken == loadToken, activeSessionId == sessionId else {
                 return
             }
@@ -4015,9 +4075,31 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Session 6: a chat switch used to flush three times in one turn (each ending in a main-thread
+    /// `UserDefaults` write); one flush at the end of the turn persists the same, newest state.
+    private var bootstrapFlushScheduled = false
+
     private func flushSessionBootstrapPersistence() {
         bootstrapPersistTask?.cancel()
         bootstrapPersistTask = nil
+        bootstrapPersistDirty = true
+        // Removed chats lose their cached conversation at once (privacy); only the write waits.
+        let retained = Self.retainedConversationWindows(
+            Array(cachedConversationWindows.values), sessionIDs: Set(sessions.map(\.sessionId)))
+        if retained.count != cachedConversationWindows.count {
+            cachedConversationWindows = Dictionary(
+                retained.map { ($0.sessionId, $0) }, uniquingKeysWith: { _, new in new })
+        }
+        guard !bootstrapFlushScheduled else { return }
+        bootstrapFlushScheduled = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.bootstrapFlushScheduled = false
+            self.performSessionBootstrapFlush()
+        }
+    }
+
+    private func performSessionBootstrapFlush() {
         guard bootstrapPersistDirty || !cachedConversationWindows.isEmpty || !sessions.isEmpty else { return }
         bootstrapPersistDirty = false
         let retainedWindows = Self.retainedConversationWindows(
@@ -5054,6 +5136,180 @@ extension AppState {
     }
 }
 #endif
+
+// MARK: - Session 6: parallel chats (appended)
+
+/// A chat the owner switched away from while it was answering: its rows as they were on
+/// screen and the in-flight state the live handlers need to carry on with it. What the prompt
+/// receives meanwhile waits in `IPCClient`'s track and is replayed when the chat opens again.
+struct ParkedChat {
+    let requestId: String
+    let rows: [MessageRowModel]
+    let hasOlder: Bool
+    let hasNewer: Bool
+    let oldestTurnIndex: Int?
+    let newestTurnIndex: Int?
+    let streamingMessageId: UUID?
+    let streamingText: String
+    let executionMode: ExecutionMode?
+    let currentToolCall: ToolCall?
+    let interruptedToolCall: ToolCall?
+    let pendingDestructiveToolCall: ToolCall?
+    let browsePolicyNotice: BrowsePolicyNotice?
+    let status: AgentStatus
+    let statusDetail: String
+    let lastResultUsage: ResultUsage?
+    let runEventMapper: RunEventMapper?
+}
+
+extension AppState {
+    /// Leaving the chat on screen while it answers: keep it running and remember it.
+    func parkVisibleChatIfAnswering() {
+        let sessionId = activeSessionId
+        guard !sessionId.isEmpty, let requestId = ipcClient.currentRequestId,
+              ipcClient.prompts[requestId]?.isInFlight == true else { return }
+        // A terminal event can be queued for the next frame; keep what was received.
+        preserveReceivedPartialAnswer()
+        parkedChats[sessionId] = ParkedChat(
+            requestId: requestId, rows: messageRows, hasOlder: hasOlderMessages,
+            hasNewer: hasNewerMessages, oldestTurnIndex: loadedOldestTurnIndex,
+            newestTurnIndex: loadedNewestTurnIndex, streamingMessageId: streamingMessageId,
+            streamingText: streamingText, executionMode: activePromptExecutionMode,
+            currentToolCall: currentToolCall, interruptedToolCall: toolCallInterruptedByApproval,
+            pendingDestructiveToolCall: pendingDestructiveToolCall,
+            browsePolicyNotice: activeBrowsePolicyNotice, status: status, statusDetail: statusDetail,
+            lastResultUsage: ChatState.shared.lastResultUsage,
+            runEventMapper: runEventStream?.swapMapper(RunEventMapper()))
+        TimelineRunRecorder.shared.park(streamingMessageId)  // its run stays open, not ended
+        ipcClient.focus(requestId: nil)
+        UsageMeterStore.shared.foregroundRequestID = nil
+    }
+
+    /// Opening a chat that was answering off screen: put it back exactly as it was left, then
+    /// replay what it received meanwhile through the live handlers. False: nothing parked.
+    func restoreParkedChat(_ sessionId: String) -> Bool {
+        guard let parked = parkedChats.removeValue(forKey: sessionId) else { return false }
+        TimelineRunRecorder.shared.resume(parked.streamingMessageId)
+        setConversationRows(parked.rows, hasOlder: parked.hasOlder, hasNewer: parked.hasNewer,
+                            oldestTurnIndex: parked.oldestTurnIndex, newestTurnIndex: parked.newestTurnIndex)
+        streamingMessageId = parked.streamingMessageId
+        streamingMessageIndex = nil
+        streamingText = parked.streamingText
+        activePromptExecutionMode = parked.executionMode
+        currentToolCall = parked.currentToolCall
+        toolCallInterruptedByApproval = parked.interruptedToolCall
+        pendingDestructiveToolCall = parked.pendingDestructiveToolCall
+        activeBrowsePolicyNotice = parked.browsePolicyNotice
+        status = parked.status
+        statusDetail = parked.statusDetail
+        ChatState.shared.lastResultUsage = parked.lastResultUsage
+        if let mapper = parked.runEventMapper { _ = runEventStream?.swapMapper(mapper) }
+        guard ipcClient.prompts[parked.requestId] != nil else {
+            // The connection dropped while it was off screen: keep every word it received.
+            finalizeStreamingMessage(removeIfEmpty: true)
+            activePromptExecutionMode = nil
+            currentToolCall = nil
+            pendingDestructiveToolCall = nil
+            status = .idle
+            statusDetail = ""
+            return true
+        }
+        UsageMeterStore.shared.foregroundRequestID = parked.requestId
+        ipcClient.focus(requestId: parked.requestId)
+        return true
+    }
+
+    /// A deleted chat: stop its prompt if it still runs, and forget it.
+    func discardParkedChat(_ sessionId: String) {
+        ParallelChats.shared.forget(sessionId)
+        guard let parked = parkedChats.removeValue(forKey: sessionId) else { return }
+        if ipcClient.prompts[parked.requestId]?.isInFlight == true {
+            Task { await ipcClient.cancel(requestId: parked.requestId) }
+            TimelineRunRecorder.shared.endParked(parked.streamingMessageId, outcome: .stoppedByYou, usage: nil)
+        }
+        ipcClient.forget(parked.requestId)
+        ChatPause.shared.promptEnded(parked.requestId)
+    }
+
+    /// Stop a chat's answer from the sidebar, on screen or not (parallel chats).
+    func stopChat(_ sessionId: String) async {
+        if sessionId == activeSessionId {
+            await ipcClient.cancel()
+        } else if let parked = parkedChats[sessionId] {
+            await ipcClient.cancel(requestId: parked.requestId)
+        }
+    }
+
+    /// The chat on screen ended its prompt.
+    func foregroundPromptEnded() {
+        UsageMeterStore.shared.foregroundRequestID = nil
+        guard !activeSessionId.isEmpty else { return }
+        ParallelChats.shared.foregroundEnded(activeSessionId)
+    }
+
+    /// The chat on screen's usage total (its header), from the usage ledger.
+    func refreshChatUsage(_ sessionId: String) {
+        guard !sessionId.isEmpty, supportsBackendFeature("usage.live") else { return }
+        let client = UsageClient(transport: ipcClient)
+        Task { @MainActor in
+            guard let total = try? await client.chatTotal(sessionID: sessionId) else { return }
+            UsageMeterStore.shared.setChatTotal(sessionId, total)
+        }
+    }
+
+    /// An event of a chat off screen: its dot, and a notification when it ends or needs you.
+    /// When its prompt ends, its run in the timeline ends with it.
+    func handleBackgroundPrompt(requestId: String, sessionId: String?, event: BackgroundPromptEvent) {
+        ParallelChats.shared.receive(sessionId, event)
+        guard case .finished(let terminal) = event, let sessionId,
+              let parked = parkedChats[sessionId], parked.requestId == requestId else { return }
+        let outcome: TimelineRunOutcome
+        switch terminal {
+        case .completed: outcome = .finished
+        case .cancelled: outcome = .stoppedByYou
+        case .failed(let message, _, _): outcome = .failed(message: message, connectionLost: !ipcClient.isConnected)
+        }
+        TimelineRunRecorder.shared.endParked(parked.streamingMessageId, outcome: outcome,
+                                             usage: ipcClient.prompts[requestId]?.usage)
+    }
+
+    /// Pause after this step, per chat (Session 1's `ChatPause`): a prompt's pause ends only
+    /// when that prompt does, and its notes go into its own chat's timeline, never another's.
+    func installChatPause(_ pause: ChatPause = .shared) {
+        ipcClient.onPromptEnded = { [weak pause] requestId in pause?.promptEnded(requestId) }
+        pause.isInFlight = { [weak self] requestId in self?.ipcClient.prompts[requestId]?.isInFlight == true }
+        pause.place = { [weak self] requestId in
+            guard let self else { return .nowhere }
+            if requestId == self.ipcClient.currentRequestId { return .live }
+            let parked = self.parkedChats.values.first { $0.requestId == requestId }
+            return parked?.streamingMessageId.map { .row($0) } ?? .nowhere
+        }
+    }
+
+    /// Typing warms the provider connection (`model.warm`), when the backend offers it.
+    func installModelWarmup(_ warmup: ModelWarmup = .shared, prep: SpeculativePrep = .shared) {
+        warmup.send = { [weak self] in
+            guard let self, self.supportsBackendFeature("model.warm") else { return }
+            _ = try? await self.ipcClient.sendRunRPC(method: "model.warm", params: [:])
+        }
+        // Recall prepared while the owner types (their Privacy setting decides; on by default).
+        prep.sessionID = { [weak self] in self?.activeSessionId ?? "" }
+        prep.send = { [weak self] text, sessionID in
+            guard let self, self.supportsBackendFeature("prompt.prepare") else { return }
+            _ = try? await self.ipcClient.sendRunRPC(
+                method: "prompt.prepare",
+                params: ["text": AnyCodable(text), "session_id": AnyCodable(sessionID)])
+        }
+    }
+
+    /// Notifications for chats off screen, titled with the owner's own chat title.
+    func installChatNotifications(_ notifier: ChatNotifier) {
+        ParallelChats.shared.notify = { [weak self] notice in
+            let title = self?.sessions.first { $0.sessionId == notice.sessionId }?.title ?? ""
+            Task { await notifier.notify(notice, chatTitle: title) }
+        }
+    }
+}
 
 // MARK: - Session 4 workspace window (appended)
 

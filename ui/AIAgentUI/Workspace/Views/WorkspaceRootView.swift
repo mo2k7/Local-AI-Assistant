@@ -17,6 +17,8 @@ struct WorkspaceRootView: View {
     @Bindable var env: WorkspaceEnvironment
     /// The existing inline Settings (needs the app state, so the window passes it in).
     var settings: (() -> AnyView)?
+    /// Projects (Session 4): the existing chat surface for a chat (the window passes it in).
+    var chat: ((String) -> AnyView)?
 
     @Environment(\.staticSnapshotRendering) private var staticRendering
     @ReducedMotion private var reduceMotion
@@ -106,6 +108,10 @@ struct WorkspaceRootView: View {
         case .board(let id), .history(let id): return env.workspaceName(id)
         case .skills: return "Skills"
         case .settings: return "Settings"
+        case .project(let id): return env.projectName(id)
+        case .chat(let id): return env.sidebarChats.first { $0.id == id }?.title ?? "Chat"
+        case .allChats(let id): return id.map { env.projectName($0) } ?? "Recents"
+        case .usage: return "Usage"
         }
     }
 
@@ -167,6 +173,16 @@ struct WorkspaceRootView: View {
                 }
             case .settings:
                 if let settings { settings() } else { Text("Settings").foregroundStyle(Theme.fg2) }
+            case .project(let id):
+                ProjectPageView(env: env, projectID: id)
+            case .chat(let id):
+                if let chat { chat(id) } else { Text("This chat opens in the chat window.").foregroundStyle(Theme.fg2) }
+            case .allChats(let id):
+                AllChatsView(env: env, projectID: id)
+            case .usage:
+                UsagePageView(model: env.usage, chatTitle: { id in
+                    env.legacySessions.first { $0.sessionId == id }?.title
+                })
             }
         }
     }
@@ -272,7 +288,20 @@ struct WorkspaceRootView: View {
     }
 
     @ViewBuilder private var toastView: some View {
-        if let toast = env.toast {
+        if let undo = env.undo {
+            HStack(spacing: 12) {
+                Text(verbatim: undo.message).font(Theme.Fonts.toast).foregroundStyle(Theme.fg1)
+                Button("Undo") { env.undoLast() }
+                    .buttonStyle(WorkspaceButtonStyle(fill: false))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(Theme.inputBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.toast))
+            .shadow(color: Theme.palette(for: .light).depthFloatingShadow.color.color, radius: 8, y: 4)
+            .padding(.bottom, 96)
+            .transition(reduceMotion ? .opacity : .offset(y: 8).combined(with: .opacity))
+            .accessibilityElement(children: .contain)
+        } else if let toast = env.toast {
             Text(verbatim: toast)
                 .font(Theme.Fonts.toast)
                 .foregroundStyle(Theme.fg1)

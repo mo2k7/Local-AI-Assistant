@@ -27,11 +27,12 @@ struct ShellFixture {
     }
 
     func session(graceSeconds: TimeInterval = 2, outputCap: Int = ShellSession.modelOutputBudget,
-                 privilegedProgram: String = "/usr/bin/sudo") -> ShellSession {
+                 privilegedProgram: String = "/usr/bin/sudo",
+                 backgroundSettleSteps: Int = ShellSession.backgroundSettleSteps) -> ShellSession {
         ShellSession(sessionId: "test-\(UUID().uuidString.prefix(8))", allowedRoots: [home], home: home,
                      path: Self.path, tempRoot: tempRoot, graceSeconds: graceSeconds, outputCap: outputCap,
                      modelCaptureCap: outputCap,
-                     privilegedProgram: privilegedProgram)
+                     privilegedProgram: privilegedProgram, backgroundSettleSteps: backgroundSettleSteps)
     }
 
     func cleanup() { try? FileManager.default.removeItem(at: base) }
