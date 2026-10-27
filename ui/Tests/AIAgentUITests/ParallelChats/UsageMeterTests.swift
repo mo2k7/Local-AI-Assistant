@@ -212,59 +212,95 @@ struct ModelWarmupTests {
 #endif
 
 #if os(macOS)
+/// A pause the test ends by hand: deterministic under any machine load.
+final class ManualPause: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func sleep(_: Duration) async {
+        await withCheckedContinuation { continuation in lock.withLock { waiting.append(continuation) } }
+    }
+
+    var sleepers: Int { lock.withLock { waiting.count } }
+
+    /// Every pause started so far ends now.
+    func end() {
+        let all = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            defer { waiting.removeAll() }
+            return waiting
+        }
+        all.forEach { $0.resume() }
+    }
+}
+
 /// Recall prepared while the owner types: nothing leaves the Mac until they pause, never with
 /// the setting off, never twice for the same draft.
 @MainActor
 @Suite("Prepare while typing")
 struct SpeculativePrepTests {
-    private func prep(enabled: Bool = true) -> (SpeculativePrep, UserDefaults) {
+    private func prep(enabled: Bool = true) -> (SpeculativePrep, UserDefaults, ManualPause) {
         let defaults = UserDefaults(suiteName: "speculative-prep-\(UUID().uuidString)")!
-        let prep = SpeculativePrep(defaults: defaults, pause: .milliseconds(80))
+        let pause = ManualPause()
+        let prep = SpeculativePrep(defaults: defaults, pause: .seconds(1), sleep: { await pause.sleep($0) })
         prep.isEnabled = enabled
-        return (prep, defaults)
+        return (prep, defaults, pause)
+    }
+
+    private func settle(_ pause: ManualPause, sleepers: Int) async {
+        for _ in 0..<200 where pause.sleepers < sleepers { await Task.yield() }
     }
 
     @Test func fastTypingSendsNothingUntilThePause() async {
-        let (prep, _) = prep()
+        let (prep, _, pause) = prep()
         var sent: [String] = []
         prep.send = { text, _ in sent.append(text) }
-        for draft in ["When do", "When do we", "When do we fly", "When do we fly to", "When do we fly to Lisbon?"] {
-            prep.draftChanged(draft)
-            try? await Task.sleep(for: .milliseconds(20))
-            #expect(sent.isEmpty, "a draft left before the pause")
-        }
-        #expect(await eventually(2) { sent == ["When do we fly to Lisbon?"] })
+        let drafts = ["When do", "When do we", "When do we fly", "When do we fly to", "When do we fly to Lisbon?"]
+        for draft in drafts { prep.draftChanged(draft) }
+        await settle(pause, sleepers: drafts.count - 1)  // "When do" is too short to start one
+        #expect(sent.isEmpty, "a draft left before the pause ended")
+        pause.end()
+        #expect(await eventually(2) { sent == ["When do we fly to Lisbon?"] }, "only the newest draft")
+        for _ in 0..<20 { await Task.yield() }
+        #expect(sent.count == 1)
     }
 
     @Test func theSettingOffSendsNothing() async {
-        let (prep, defaults) = prep(enabled: false)
+        let (prep, defaults, pause) = prep(enabled: false)
         var sent = 0
         prep.send = { _, _ in sent += 1 }
         prep.draftChanged("When do we fly to Lisbon?")
-        try? await Task.sleep(for: .milliseconds(200))
+        for _ in 0..<20 { await Task.yield() }
+        #expect(pause.sleepers == 0, "nothing even waits to be sent")
+        pause.end()
+        for _ in 0..<20 { await Task.yield() }
         #expect(sent == 0)
         #expect(defaults.bool(forKey: SpeculativePrep.defaultsKey) == false, "the choice is remembered")
     }
 
     @Test func turningTheSettingOffCancelsADraftWaitingForThePause() async {
-        let (prep, _) = prep()
+        let (prep, _, pause) = prep()
         var sent = 0
         prep.send = { _, _ in sent += 1 }
         prep.draftChanged("When do we fly to Lisbon?")
+        await settle(pause, sleepers: 1)
         prep.isEnabled = false
-        try? await Task.sleep(for: .milliseconds(200))
+        pause.end()
+        for _ in 0..<20 { await Task.yield() }
         #expect(sent == 0)
     }
 
     @Test func anUnchangedOrShortDraftIsNotSentAgain() async {
-        let (prep, _) = prep()
+        let (prep, _, pause) = prep()
         var sent: [String] = []
         prep.send = { text, _ in sent.append(text) }
         prep.draftChanged("  When do we fly to Lisbon?  ")
+        await settle(pause, sleepers: 1)
+        pause.end()
         #expect(await eventually(2) { sent.count == 1 })
         prep.draftChanged("When do we fly to Lisbon?")
         prep.draftChanged("hi")
-        try? await Task.sleep(for: .milliseconds(200))
+        for _ in 0..<20 { await Task.yield() }
+        #expect(pause.sleepers == 0, "an unchanged or short draft doesn't even wait")
         #expect(sent == ["When do we fly to Lisbon?"])
     }
 

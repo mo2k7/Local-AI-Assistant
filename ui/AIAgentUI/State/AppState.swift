@@ -999,13 +999,13 @@ final class AppState: ObservableObject {
         }
         
         ipcClient.onStreamUpdate = { [weak self] delta, text, isDone in
-            guard let self, let row = self.resolveStreamingRow() else { return }
-            let rowID = row.id
+            guard let self, let rowID = self.resolveStreamingRow()?.id else { return }
             self.runEventStream?.ingest(.stream(delta: delta, done: isDone))
             // Session 6 (time to first token): a reply's first words go on screen at once;
             // only what follows coalesces per frame (each later snapshot is longer, so the
             // coordinator never puts an older one back).
-            if !isDone, row.content.isEmpty, !text.isEmpty {
+            if !isDone, !text.isEmpty, let row = self.resolveStreamingRow(expectedID: rowID),
+               row.content.isEmpty {
                 if text.utf8.count >= self.streamingText.utf8.count { self.streamingText = text }
                 self.applyStreamingUpdate(rowID: rowID, delta: delta, finalText: text, finalize: false)
                 return
