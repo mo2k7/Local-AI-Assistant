@@ -15,6 +15,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from agent_host.contracts.types.domain import MemoryMode
+from agent_host.contracts.types.projects import scope_for_workspace
 from agent_host.contracts.types.ipc_messages import IncomingRequest
 from agent_host.contracts.types.runs import RunState
 from agent_host.core.runs.executor import RunOutcome
@@ -87,8 +88,14 @@ class PromptRunExecutor:
             if await asyncio.to_thread(self._memory.get_session, run.session_id) is None:
                 raise LookupError(run.session_id)
             return run.session_id
+        # Projects (Session 4): a run in a project's workspace gets a chat in that project, so
+        # it reads and writes that project's memory and nothing else.
+        try:
+            project_id = scope_for_workspace(run.spec.workspace_id).project_id
+        except ValueError:
+            project_id = None
         record = await asyncio.to_thread(
             self._memory.create_session, title=session_title(run.spec.task),
-            memory_mode=MemoryMode.ON)
+            memory_mode=MemoryMode.ON, project_id=project_id)
         run.session_id = str(record.session_id)
         return run.session_id
