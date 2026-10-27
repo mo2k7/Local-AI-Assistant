@@ -85,7 +85,7 @@ struct WorkspaceChip: View {
     var body: some View {
         HStack(spacing: 4) {
             if spinning {
-                ProgressView().controlSize(.mini).scaleEffect(0.7).frame(width: 10, height: 10)
+                WorkspaceSpinner(size: 10)
             } else if let symbol {
                 Image(systemName: symbol).font(.system(size: 9, weight: .semibold))
             }
@@ -95,6 +95,24 @@ struct WorkspaceChip: View {
         .padding(.horizontal, 7)
         .frame(height: 18)
         .background(color.opacity(0.14), in: Capsule())
+    }
+}
+
+/// A small activity spinner; a still symbol in snapshot renders (ImageRenderer can't draw
+/// AppKit progress indicators).
+struct WorkspaceSpinner: View {
+    var size: CGFloat = 16
+    @Environment(\.staticSnapshotRendering) private var staticRendering
+
+    var body: some View {
+        if staticRendering {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: size * 0.75, weight: .semibold))
+                .foregroundStyle(Theme.accent)
+                .frame(width: size, height: size)
+        } else {
+            ProgressView().controlSize(.mini).frame(width: size, height: size)
+        }
     }
 }
 
