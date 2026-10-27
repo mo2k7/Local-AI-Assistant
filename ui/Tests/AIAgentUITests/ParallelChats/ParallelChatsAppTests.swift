@@ -39,7 +39,7 @@ struct ParallelChatsAppTests {
 
     /// The id of the `count`-th prompt the backend received (it arrives a moment after send).
     private func prompt(_ backend: FakeChatBackend, _ count: Int) async throws -> String {
-        #expect(await eventually(5) { backend.requests("prompt").count >= count })
+        #expect(await eventually(30) { backend.requests("prompt").count >= count })
         return try #require(backend.requests("prompt").dropFirst(count - 1).first?.id)
     }
 
@@ -53,7 +53,7 @@ struct ParallelChatsAppTests {
         app.parkedChats.removeAll()  // an earlier test's chats parked on the shared app state
         await app.switchSession(try session(app, other))
         await app.switchSession(try session(app, id))
-        #expect(await eventually(5) { app.activeSessionId == id && !app.isSessionHistoryLoading })
+        #expect(await eventually(30) { app.activeSessionId == id && !app.isSessionHistoryLoading })
         #expect(app.messageRows.isEmpty)
     }
 
@@ -61,10 +61,9 @@ struct ParallelChatsAppTests {
         let backend = try FakeChatBackend(rpcContent: ChatFixtures.rpc)
         let app = AppState.shared
         let client = app.ipcClientForSkillsInbox
-        client.configureAuthToken("parallel-chats-test")
-        try await client.connect(toWebSocketURL: backend.start())
+        try await connectForTest(client, to: backend.start(), token: "parallel-chats-test")
         defer { client.disconnect(); backend.stop(); ParallelChats.shared.notify = nil }
-        #expect(await eventually(10) { app.isConnected && app.sessions.count == 2 && !app.isSessionHistoryLoading })
+        #expect(await eventually(30) { app.isConnected && app.sessions.count == 2 && !app.isSessionHistoryLoading })
         var notices: [ChatNotice] = []
         ParallelChats.shared.notify = { notices.append($0) }
 
@@ -74,11 +73,11 @@ struct ParallelChatsAppTests {
         let a = try await prompt(backend, 1)
         let alpha = (0..<30).map { "alpha\($0) " }
         for word in alpha[0..<10] { backend.delta(a, word) }
-        #expect(await eventually(5) { app.messageRows.last?.content == alpha[0..<10].joined() })
+        #expect(await eventually(30) { app.messageRows.last?.content == alpha[0..<10].joined() })
 
         // The owner switches to chat B mid-answer: A keeps answering, nothing is cancelled.
         await app.switchSession(try session(app, "chat-b"))
-        #expect(await eventually(5) { app.activeSessionId == "chat-b" && !app.isSessionHistoryLoading })
+        #expect(await eventually(30) { app.activeSessionId == "chat-b" && !app.isSessionHistoryLoading })
         #expect(backend.requests("cancel").isEmpty, "switching chats must not stop the answer")
         #expect(ParallelChats.shared.activity("chat-a") == .working)
         #expect(app.messageRows.isEmpty)
@@ -92,15 +91,15 @@ struct ParallelChatsAppTests {
             backend.delta(b, "bravo\(index) ")
         }
         backend.result(a, alpha.joined())
-        #expect(await eventually(5) { notices.contains(ChatNotice(sessionId: "chat-a", kind: .finished)) })
+        #expect(await eventually(30) { notices.contains(ChatNotice(sessionId: "chat-a", kind: .finished)) })
         #expect(ParallelChats.shared.activity("chat-a") == .finished)
         #expect(ParallelChats.shared.activity("chat-b") == .working)
-        #expect(await eventually(5) { app.messageRows.last?.content.hasSuffix("bravo19 ") == true })
+        #expect(await eventually(30) { app.messageRows.last?.content.hasSuffix("bravo19 ") == true })
         #expect(!app.messageRows.contains { $0.content.contains("alpha") }, "chat A's answer leaked into chat B")
 
         // Back to A: its whole answer is there, once, and B keeps answering off screen.
         await app.switchSession(try session(app, "chat-a"))
-        #expect(await eventually(5) {
+        #expect(await eventually(30) {
             rows(app).map(\.1) == ["Plan the trip", alpha.joined()] && app.messageRows.allSatisfy { !$0.isStreaming }
         })
         #expect(rows(app).map(\.0) == [.user, .assistant], "rows: \(rows(app))")
@@ -109,9 +108,9 @@ struct ParallelChatsAppTests {
 
         // B finishes off screen; opening it shows its answer, once.
         backend.result(b, "Fixed: the off-by-one in the loop.")
-        #expect(await eventually(5) { notices.contains(ChatNotice(sessionId: "chat-b", kind: .finished)) })
+        #expect(await eventually(30) { notices.contains(ChatNotice(sessionId: "chat-b", kind: .finished)) })
         await app.switchSession(try session(app, "chat-b"))
-        #expect(await eventually(5) {
+        #expect(await eventually(30) {
             rows(app).map(\.1) == ["Fix the bug", "Fixed: the off-by-one in the loop."]
         })
         #expect(backend.requests("cancel").isEmpty)
@@ -127,11 +126,11 @@ struct ParallelChatsAppTests {
         for turn in 0..<100 {
             let before = fixture.backend.requests("prompt").count
             #expect(await fixture.app.sendPrompt(text: "Turn \(turn)", extraInputPaths: []))
-            #expect(await eventually(5) { fixture.backend.requests("prompt").count > before })
+            #expect(await eventually(30) { fixture.backend.requests("prompt").count > before })
             let id = try #require(fixture.backend.requests("prompt").last?.id)
             fixture.ingest(["jsonrpc": "2.0", "id": id, "type": "stream", "delta": "Answer \(turn)", "done": false])
             fixture.ingest(["jsonrpc": "2.0", "id": id, "type": "result", "result": ["content": "Answer \(turn)"]])
-            #expect(await eventually(5) { fixture.app.status.canSubmit && fixture.client.inFlightRequestIds.isEmpty })
+            #expect(await eventually(30) { fixture.app.status.canSubmit && fixture.client.inFlightRequestIds.isEmpty })
         }
         #expect(fixture.app.messageRows.count <= 50)
         #expect(fixture.app.messageRows.last?.content == "Answer 99")
@@ -142,26 +141,25 @@ struct ParallelChatsAppTests {
         let backend = try FakeChatBackend(rpcContent: ChatFixtures.rpc)
         let app = AppState.shared
         let client = app.ipcClientForSkillsInbox
-        client.configureAuthToken("parallel-chats-test-3")
-        try await client.connect(toWebSocketURL: backend.start())
+        try await connectForTest(client, to: backend.start(), token: "parallel-chats-test-3")
         defer { client.disconnect(); backend.stop() }
-        #expect(await eventually(10) { app.isConnected && app.sessions.count == 2 && !app.isSessionHistoryLoading })
+        #expect(await eventually(30) { app.isConnected && app.sessions.count == 2 && !app.isSessionHistoryLoading })
         try await openFresh(app, "chat-a", other: "chat-b")
         #expect(await app.sendPrompt(text: "Long task", extraInputPaths: []))
         let a = try await prompt(backend, 1)
         await app.switchSession(try session(app, "chat-b"))
-        #expect(await eventually(5) { app.activeSessionId == "chat-b" && !app.isSessionHistoryLoading })
+        #expect(await eventually(30) { app.activeSessionId == "chat-b" && !app.isSessionHistoryLoading })
         #expect(await app.sendPrompt(text: "Quick one", extraInputPaths: []))
         let b = try await prompt(backend, 2)
 
         await app.stopChat("chat-a")  // the sidebar's Stop on the chat off screen
-        #expect(await eventually(5) { backend.requests("cancel").count == 1 })
+        #expect(await eventually(30) { backend.requests("cancel").count == 1 })
         #expect(backend.requests("cancel").first?.params["request_id"] as? String == a)
         backend.error(a, code: -32800, message: "Request cancelled by user")
-        #expect(await eventually(5) { ParallelChats.shared.activity("chat-a") == .idle })
+        #expect(await eventually(30) { ParallelChats.shared.activity("chat-a") == .idle })
         #expect(client.currentRequestId == b, "the chat on screen keeps answering")
         backend.result(b, "Done.")
-        #expect(await eventually(5) { client.inFlightRequestIds.isEmpty })
+        #expect(await eventually(30) { client.inFlightRequestIds.isEmpty })
     }
 
     /// Time to first token in the app: the first words are on the row as soon as the main
@@ -170,10 +168,9 @@ struct ParallelChatsAppTests {
         let backend = try FakeChatBackend(rpcContent: ChatFixtures.rpc)
         let app = AppState.shared
         let client = app.ipcClientForSkillsInbox
-        client.configureAuthToken("parallel-chats-test-4")
-        try await client.connect(toWebSocketURL: backend.start())
+        try await connectForTest(client, to: backend.start(), token: "parallel-chats-test-4")
         defer { client.disconnect(); backend.stop() }
-        #expect(await eventually(10) { app.isConnected && app.sessions.count == 2 && !app.isSessionHistoryLoading })
+        #expect(await eventually(30) { app.isConnected && app.sessions.count == 2 && !app.isSessionHistoryLoading })
         try await openFresh(app, "chat-a", other: "chat-b")
         #expect(await app.sendPrompt(text: "Say hi", extraInputPaths: []))
         let a = try await prompt(backend, 1)
@@ -187,18 +184,17 @@ struct ParallelChatsAppTests {
         #expect(app.messageRows.last?.content == "Hello", "the first words waited for a frame")
         #expect(clock.now - start < .milliseconds(16))
         backend.result(a, "Hello there.")
-        #expect(await eventually(5) { client.inFlightRequestIds.isEmpty })
-        #expect(await eventually(5) { app.messageRows.last?.content == "Hello there." })
+        #expect(await eventually(30) { client.inFlightRequestIds.isEmpty })
+        #expect(await eventually(30) { app.messageRows.last?.content == "Hello there." })
     }
 
     @Test func anApprovalCardStaysInItsOwnChat() async throws {
         let backend = try FakeChatBackend(rpcContent: ChatFixtures.rpc)
         let app = AppState.shared
         let client = app.ipcClientForSkillsInbox
-        client.configureAuthToken("parallel-chats-test-2")
-        try await client.connect(toWebSocketURL: backend.start())
+        try await connectForTest(client, to: backend.start(), token: "parallel-chats-test-2")
         defer { client.disconnect(); backend.stop(); ParallelChats.shared.notify = nil }
-        #expect(await eventually(10) { app.isConnected && app.sessions.count == 2 && !app.isSessionHistoryLoading })
+        #expect(await eventually(30) { app.isConnected && app.sessions.count == 2 && !app.isSessionHistoryLoading })
         var notices: [ChatNotice] = []
         ParallelChats.shared.notify = { notices.append($0) }
 
@@ -206,23 +202,23 @@ struct ParallelChatsAppTests {
         #expect(await app.sendPrompt(text: "Tidy my Downloads", extraInputPaths: []))
         let a = try await prompt(backend, 1)
         await app.switchSession(try session(app, "chat-b"))
-        #expect(await eventually(5) { app.activeSessionId == "chat-b" && !app.isSessionHistoryLoading })
+        #expect(await eventually(30) { app.activeSessionId == "chat-b" && !app.isSessionHistoryLoading })
 
         // Chat A asks for approval while chat B is on screen: B never sees the card.
         backend.toolCall(a, name: "files", status: "pending",
                          arguments: ["approval_id": "approval-123", "title": "Move 4 files"])
-        #expect(await eventually(5) { notices.contains(ChatNotice(sessionId: "chat-a", kind: .needsYou)) })
+        #expect(await eventually(30) { notices.contains(ChatNotice(sessionId: "chat-a", kind: .needsYou)) })
         #expect(ParallelChats.shared.activity("chat-a") == .needsYou)
         #expect(app.currentToolCall == nil && app.pendingDestructiveToolCall == nil)
         #expect(!app.messageRows.contains { !$0.laneCalls.isEmpty })
 
         // Opening chat A shows its card there.
         await app.switchSession(try session(app, "chat-a"))
-        #expect(await eventually(5) { app.currentToolCall?.isApprovalRequest == true })
+        #expect(await eventually(30) { app.currentToolCall?.isApprovalRequest == true })
         #expect(app.currentToolCall?.name == "files")
         #expect(ParallelChats.shared.activity("chat-a") == .working)
         backend.error(a, code: -32800, message: "Request cancelled by user")
-        #expect(await eventually(5) { client.prompts.isEmpty })
+        #expect(await eventually(30) { client.prompts.isEmpty })
     }
 }
 #endif

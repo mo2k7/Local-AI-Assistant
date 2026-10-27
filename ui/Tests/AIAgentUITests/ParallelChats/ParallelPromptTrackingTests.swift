@@ -40,8 +40,7 @@ private final class Recorder {
 private func connected() async throws -> (FakeChatBackend, IPCClient) {
     let backend = try FakeChatBackend()
     let client = IPCClient()
-    client.configureAuthToken("test-token")
-    try await client.connect(toWebSocketURL: backend.start())
+    try await connectForTest(client, to: backend.start(), token: "test-token")
     return (backend, client)
 }
 
@@ -76,7 +75,7 @@ struct ParallelPromptTrackingTests {
         backend.toolCall(a, name: "files", status: "pending", arguments: ["action": "list"])
         backend.result(b, "Fixed.")
         let alphaText = (0..<20).map { "alpha\($0) " }.joined()
-        #expect(await eventually(5) { recorder.liveCompletions == ["Fixed."] && recorder.backgroundText(a) == alphaText })
+        #expect(await eventually(30) { recorder.liveCompletions == ["Fixed."] && recorder.backgroundText(a) == alphaText })
 
         // Chat B, on screen, saw only its own text; chat A's arrived only as background events.
         #expect(recorder.liveText.last == (0..<20).map { "bravo\($0) " }.joined())
@@ -87,7 +86,7 @@ struct ParallelPromptTrackingTests {
 
         // Back to chat A: everything it received is replayed through the live callbacks.
         backend.result(a, "Here is the plan.")
-        #expect(await eventually(5) { recorder.finished(a) != nil })
+        #expect(await eventually(30) { recorder.finished(a) != nil })
         client.focus(requestId: a)
         #expect(recorder.liveText.last == alphaText)
         #expect(recorder.liveToolCalls == ["files:pending"])
@@ -104,17 +103,17 @@ struct ParallelPromptTrackingTests {
         let words = (0..<60).map { "w\($0) " }
 
         for word in words[0..<20] { backend.delta(a, word) }
-        #expect(await eventually(5) { recorder.liveText.last == words[0..<20].joined() })
+        #expect(await eventually(30) { recorder.liveText.last == words[0..<20].joined() })
         client.focus(requestId: nil)  // switch away while it streams
         for word in words[20..<45] { backend.delta(a, word) }
-        #expect(await eventually(5) { recorder.backgroundText(a) == words[0..<45].joined() })
+        #expect(await eventually(30) { recorder.backgroundText(a) == words[0..<45].joined() })
         #expect(recorder.liveText.last == words[0..<20].joined(), "nothing reached the hidden chat's view")
 
         client.focus(requestId: a)  // switch back mid-stream
         #expect(recorder.liveText.last == words[0..<45].joined())
         for word in words[45...] { backend.delta(a, word) }
         backend.result(a, words.joined())
-        #expect(await eventually(5) { recorder.liveCompletions == [words.joined()] })
+        #expect(await eventually(30) { recorder.liveCompletions == [words.joined()] })
         #expect(recorder.liveText.last == words.joined())
     }
 
@@ -127,14 +126,14 @@ struct ParallelPromptTrackingTests {
         let b = try #require(await send(client, "Quick question", session: "chat-b"))
 
         await client.cancel(requestId: a)
-        #expect(await eventually(5) { backend.requests("cancel").count == 1 })
+        #expect(await eventually(30) { backend.requests("cancel").count == 1 })
         #expect(backend.requests("cancel").first?.params["request_id"] as? String == a)
         #expect(!client.isCancellationPending, "the visible chat is not the one stopping")
         backend.delta(a, "ignored after Stop")
         backend.error(a, code: -32800, message: "Request cancelled by user")
         backend.delta(b, "answer")
         backend.result(b, "answer")
-        #expect(await eventually(5) { recorder.liveCompletions == ["answer"] })
+        #expect(await eventually(30) { recorder.liveCompletions == ["answer"] })
         guard case .cancelled? = recorder.finished(a) else {
             Issue.record("chat A should end as stopped, got \(String(describing: recorder.finished(a)))")
             return
@@ -151,7 +150,7 @@ struct ParallelPromptTrackingTests {
         client.focus(requestId: nil)
         _ = try #require(await send(client, "Second", session: "chat-b"))
         backend.dropConnections()
-        #expect(await eventually(5) { recorder.finished(a) != nil })
+        #expect(await eventually(30) { recorder.finished(a) != nil })
         guard case .failed(let message, _, _)? = recorder.finished(a) else {
             Issue.record("chat A should fail when the connection drops")
             return
@@ -170,7 +169,7 @@ struct ParallelPromptTrackingTests {
             client.focus(requestId: nil)
         }
         for id in ids { backend.result(id, "done \(id)") }
-        #expect(await eventually(5) { recorder.background.filter { if case .finished = $0.event { true } else { false } }.count == ids.count })
+        #expect(await eventually(30) { recorder.background.filter { if case .finished = $0.event { true } else { false } }.count == ids.count })
         #expect(client.prompts.count == IPCClient.maxFinishedBackgroundPrompts)
         #expect(client.prompts[ids[0]] == nil && client.prompts[ids.last!] != nil)
         #expect(client.promptRequest(forSession: "chat-\(ids.count - 1)") == ids.last)

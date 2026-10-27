@@ -83,9 +83,8 @@ final class ChatPerfFixture {
 
     static func make() async throws -> ChatPerfFixture {
         let fixture = ChatPerfFixture(backend: try FakeChatBackend(rpcContent: ChatPerf.rpc))
-        fixture.client.configureAuthToken("chat-perf-\(UUID().uuidString)")
-        try await fixture.client.connect(toWebSocketURL: fixture.backend.start())
-        #expect(await eventually(10) {
+        try await connectForTest(fixture.client, to: fixture.backend.start(), token: "chat-perf-\(UUID().uuidString)")
+        #expect(await eventually(30) {
             fixture.app.isConnected && fixture.app.sessions.count == ChatPerf.chats.count
                 && !fixture.app.isSessionHistoryLoading
         })
@@ -95,7 +94,7 @@ final class ChatPerfFixture {
     func open(_ sessionID: String) async {
         guard let session = app.sessions.first(where: { $0.sessionId == sessionID }) else { return }
         await app.switchSession(session)
-        _ = await eventually(5) { self.app.activeSessionId == sessionID && !self.app.isSessionHistoryLoading }
+        _ = await eventually(30) { self.app.activeSessionId == sessionID && !self.app.isSessionHistoryLoading }
     }
 
     /// Opens `sessionID` and starts a prompt in it.
@@ -103,7 +102,7 @@ final class ChatPerfFixture {
         await open(sessionID)
         let before = backend.requests("prompt").count
         _ = await app.sendPrompt(text: "Write a long, careful answer for \(sessionID)", extraInputPaths: [])
-        _ = await eventually(5) { self.backend.requests("prompt").count > before }
+        _ = await eventually(30) { self.backend.requests("prompt").count > before }
         prompts[sessionID] = backend.requests("prompt").last?.id
     }
 

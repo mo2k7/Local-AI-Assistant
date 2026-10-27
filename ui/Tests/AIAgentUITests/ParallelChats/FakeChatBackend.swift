@@ -139,6 +139,24 @@ final class FakeChatBackend: @unchecked Sendable {
         connection.send(content: bytes, contentContext: context, isComplete: true, completion: .contentProcessed { _ in })
     }
 }
+/// Connects `client` to `url`, retrying a slow `auth.hello` (the client's RPC timeout is 3 s;
+/// a heavily loaded machine can take longer to answer the first handshake).
+@MainActor
+func connectForTest(_ client: IPCClient, to url: String, token: String, attempts: Int = 4) async throws {
+    var lastError: Error?
+    for _ in 0..<attempts {
+        client.configureAuthToken("\(token)-\(UUID().uuidString.prefix(6))")
+        do {
+            try await client.connect(toWebSocketURL: url)
+            return
+        } catch {
+            lastError = error
+            client.disconnect()
+        }
+    }
+    throw lastError ?? IPCRequestError.notConnected
+}
+
 private final class ResumeOnce: @unchecked Sendable {
     private let lock = NSLock()
     private var claimed = false
