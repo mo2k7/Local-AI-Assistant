@@ -17,6 +17,7 @@ struct RichCodeBlockView: View {
     let closed: Bool
     @State private var copied = false
     @State private var started = false
+    @State private var confirmingRun = false
     @ReducedMotion private var reduceMotion
 
     var body: some View {
@@ -27,7 +28,7 @@ struct RichCodeBlockView: View {
                 Spacer(minLength: 0)
                 if closed {
                     if CodeBlockActions.canRun(language: language) {
-                        Button { run() } label: {
+                        Button { confirmingRun = true } label: {
                             Label(started ? "Started" : "Run", systemImage: IconKey.play.systemName)
                         }
                         .buttonStyle(SmallNeutralButtonStyle())
@@ -50,6 +51,13 @@ struct RichCodeBlockView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.insetFill, in: RoundedRectangle(cornerRadius: Theme.Radius.group, style: .continuous))
         .animation(reduceMotion ? nil : Motion.hover, value: copied)
+        .confirmationDialog("Start an agent run with this command?", isPresented: $confirmingRun) {
+            Button("Start Run") { run() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            // Shown exactly, invisible characters made visible (the model wrote this text).
+            Text(verbatim: ApprovalDisplayText.visible(CodeBlockActions.command(language: language, code: code)))
+        }
     }
 
     private func copy() {
@@ -73,11 +81,15 @@ struct RichCodeBlockView: View {
     }
 }
 
-/// A Mermaid diagram (drawn natively from Task 16 on); its source until then.
+/// A Mermaid flowchart drawn natively; anything else Mermaid can draw shows as its source.
 struct RichDiagramView: View {
     let source: String
 
     var body: some View {
-        RichCodeBlockView(language: "mermaid", code: source, closed: true)
+        if let graph = MermaidFlowchart.parse(source) {
+            MermaidView(graph: graph)
+        } else {
+            RichCodeBlockView(language: "mermaid", code: source, closed: true)
+        }
     }
 }
