@@ -284,7 +284,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | M8 | Reusable procedures | tested | e2b2f781 | test_procedures, test_artifact_tool |
 | M9 | Scheduler and concurrency | in progress | scheduler + reservations tested, not wired | test_scheduler, test_reservations |
 | M10 | UI, migration, rollout | planned | | |
-| M11 | Quality and cost release gate | planned | | |
+| M11 | Quality and cost release gate | ready, awaiting the owner's supervised run ($15 authorized) | feat/memory-arch-m11 | test_m11_budget, test_m11_budget_client, test_m11_runner_report, test_m11_dry_run; full dry run 27/27 runs |
 
 ### §23 Required test matrix
 | ID | Area | Status | Test files |
@@ -303,13 +303,13 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 ### §24 Evaluation and release criteria
 | ID | Requirement | Status | Evidence |
 |---|---|---|---|
-| 24.1 | 8 task families evaluated separately | planned | M11 |
-| 24.2 | Same model/effort baseline vs optimized; 13 measures | planned | M11 |
-| 24.3 | Paired tasks, repeated trials; deterministic/human-verifiable outcomes; no model judge alone | planned | M11 |
-| 24.4 | No allowed quality drop; report uncertainty | planned | M11 |
-| 24.5 | Semantic optimization disabled per class without evidence | planned | flags per task class |
-| 24.6 | Cost reporting rules (measured vs modeled, A/B/C, cold/warm, amortization, reuse/fallback, 1k/5k/10k with assumptions, per model config, no "all models") | planned | M11 |
-| 24.7 | Mock/replay offline; live needs credentials + authorized budget; never silent | blocked (live part) | No benchmark budget authorized; offline replay runs |
+| 24.1 | 8 task families evaluated separately | ready (offline) | `core/evaluation/cases.py`: 9 cases over the 8 families; coding is read-only (edits need cards) |
+| 24.2 | Same model/effort baseline vs optimized; 13 measures | ready (offline) | arms A/B/C on one model; report: completion, coverage, artifact checks, cost per completed task, failed-task spend, latency p50/p95, tokens, cold vs warm, CPU and store size |
+| 24.3 | Paired tasks, repeated trials; deterministic/human-verifiable outcomes; no model judge alone | ready (offline) | deterministic graders only; one backend per (trial, arm), arms rotated per trial; paired C/B ratios |
+| 24.4 | No allowed quality drop; report uncertainty | ready (offline) | C vs B compared only where every B and C trial passed; ratio median and range |
+| 24.5 | Semantic optimization disabled per class without evidence | ready (offline) | report lists qualified classes; semantic_reuse stays off until the owner approves per class |
+| 24.6 | Cost reporting rules (measured vs modeled, A/B/C, cold/warm, amortization, reuse/fallback, 1k/5k/10k with assumptions, per model config, no "all models") | ready (offline) | `core/evaluation/report.py`; dry-run reports are marked DRY RUN with simulated costs |
+| 24.7 | Mock/replay offline; live needs credentials + authorized budget; never silent | ready, awaiting the owner's supervised run ($15 authorized) | dry run on recorded mock responses through the real backend; live only at a terminal, with the owner's key and a typed RUN; HardBudget + BudgetedClient enforce the cap (runbook §7) |
 
 ### §25 Rollout and failure behavior
 | ID | Requirement | Status | Evidence |
@@ -334,8 +334,8 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | 8 | Dependency invalidation and reuse | disabled pending evidence | `core/execution/{dependencies,semantic_results}.py` (reuse flag off) |
 | 9 | Initial bounded procedure support | tested | `core/execution/procedures.py` |
 | 10 | Native UI integration | planned | |
-| 11 | Evaluation fixtures and benchmark runner | planned | |
-| 12 | Cost/quality report with honest labels | planned | |
+| 11 | Evaluation fixtures and benchmark runner | completed | `core/evaluation/`, `tests/benchmarks/m11/` (`python -m tests.benchmarks.m11`) |
+| 12 | Cost/quality report with honest labels | ready, awaiting the owner's supervised run | the report generator is tested; the measured report comes from the owner's run |
 | 13 | Operational runbook (recovery, disabling features) | completed | `docs/memory-architecture/runbook.md` |
 | 14 | System-prompt routing entries for new tools | tested | `artifact` entry in `system_prompt.py` |
 | 15 | Final status: completed / tested / disabled pending evidence / blocked | planned | this file, final section |
@@ -391,3 +391,8 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
   context notes route per prompt (parallel chats). 713 passed incl. Session 6's recall-at-Send gate.
   Seam test added. Found for M3: the legacy extractor stores a preference and a conversation memory
   quoting it, and both are recalled; retrieval should collapse subsumed records.
+- 2026-10-27: Owner authorized the M11 live benchmark at up to $15, run only under his supervision.
+  Prepared offline on feat/memory-arch-m11: cases, A/B/C runner, report, HardBudget (fail-closed,
+  reserves worst case incl. in-flight) and BudgetedClient (every billed google-genai method;
+  anything unreviewed refused), backend isolation (throwaway HOME, scrubbed AI_AGENT_*, in-memory
+  key, temp Trash), the single command and a dry run through the real backend. Runbook §7.
