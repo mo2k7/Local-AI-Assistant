@@ -82,13 +82,25 @@ Shared rules are in each prompt and in `docs/superpowers/plans/2026-10-26-agent-
 - **Audit:** every steer is audited (text hashed, never stored, per the audit rules).
 - **Existing pieces to build on:** computer use already has steering priority; the timeline shows corrections as blue "You" nodes. Unify them so all tools use `run.steer`.
 
+**Targeting and delivery (the UX contract Session 4 builds on):**
+- Every steer is aimed at one run. How the owner picks it is a pick ("How you pick the agent to steer"):
+  - *Click the agent* (recommended): click its card, pane, timeline row or on-screen cursor; ⌘1–9 picks by number; Esc lets go.
+  - *@mention in one composer*: `@` opens a picker of running agents.
+  - *A steer box on every agent*: a one-line field on each card and pane.
+- The composer always names its target ("Steer “Compare M4 laptop prices”"), and the target shows a blue ring.
+- `run.steer` returns `{steer_id}`. The backend then emits `run.steer.status{steer_id, status, step}`, where `status` is one of `sent`, `applied` (at step N), `queued`, `interrupted` or `dropped` (the run ended first; the UI offers a follow-up run). The agent's card shows this status, so the owner sees the note land.
+- Every action has a visible button as well as its shortcut.
+- *Steer all* (extra): `run.steer_all{text, how}` sends one note to every working run, each with its own status.
+
 **Tests:**
 - `test_steer_injected_at_next_tool_boundary_not_mid_stream`
 - `test_interrupt_cancels_current_tool_then_injects`
 - `test_queue_waits_for_turn_end`
 - `test_pinned_rule_present_in_every_following_model_call`
 - `test_rewind_restores_files_and_truncates_history`
-- Swift: `SteeringComposerModelTests` (Return = steer, ⌥Return = queue, ⌘. = interrupt)
+- `test_steer_status_sent_then_applied_at_boundary`
+- `test_steer_after_run_end_reports_dropped`
+- Swift: `SteeringComposerModelTests` (Return = steer, ⌥Return = queue, ⌘. = interrupt) and `SteerTargetModelTests` (click or ⌘1–9 selects the target, Esc clears it, the target survives list reordering)
 
 ### 1C. Rich chat: Markdown + LaTeX (feature: Rich chat)
 

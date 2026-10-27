@@ -66,6 +66,8 @@ header p{color:var(--fg-2);margin:0;max-width:720px}
 .opt .desc{display:block;font:500 12.5px/1.45 var(--sans);color:var(--fg-2)}
 .opt .rec{position:absolute;top:-10px;right:10px}
 .opt.skip .lbl{color:var(--fg-2)}
+.sub{margin-top:18px;color:var(--fg-3)}
+.opts.also{grid-template-columns:repeat(3,minmax(0,1fr));margin-top:12px}
 .radio{width:15px;height:15px;border-radius:50%;border:1.5px solid var(--fg-3);flex:none;display:grid;place-items:center;transition:border-color .2s ease}
 .radio::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--blue);transform:scale(0);transition:transform .25s cubic-bezier(.3,1.6,.5,1)}
 .opt.on .radio{border-color:var(--blue)}
@@ -115,6 +117,9 @@ section.block>p{color:var(--fg-2);margin:0 0 12px}
 .col h4 i{width:7px;height:7px;border-radius:50%}
 .col h4 .n{margin-left:auto;color:var(--fg-3)}
 .ag{background:var(--input);border:.5px solid var(--stroke-2);border-radius:9px;padding:8px 9px;box-shadow:var(--shadow);transition:border-color .25s ease,box-shadow .25s ease;flex:none}
+.ag:not([data-state=done]){cursor:pointer}
+.ag:not([data-state=done]):hover{border-color:color-mix(in srgb,var(--blue) 45%,var(--stroke-2))}
+.ag:focus-visible{outline:none;box-shadow:0 0 0 3px color-mix(in srgb,var(--blue) 35%,transparent)}
 .ag-top{display:flex;gap:6px;align-items:center;font:700 12px/1.25 var(--sans)}
 .ag-top span:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ag .dot{width:7px;height:7px;border-radius:50%;background:var(--idle);flex:none}
@@ -136,12 +141,21 @@ section.block>p{color:var(--fg-2);margin:0 0 12px}
 .ag-ask .btns{display:flex;gap:6px;margin-top:6px}
 .ag-ask .btns span{flex:1;text-align:center;padding:4px 0;border-radius:6px;background:var(--input);border:.5px solid var(--stroke-2);font:600 11px/1 var(--sans);transition:background .2s ease,color .2s ease}
 .ag-ask .btns span.press{background:var(--blue);color:#fff;animation:press .55s ease}
-.ag-you{background:color-mix(in srgb,var(--blue) 12%,transparent);color:color-mix(in srgb,var(--blue) 75%,var(--fg-1));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ag-you{display:flex;gap:4px;background:color-mix(in srgb,var(--blue) 12%,transparent);color:color-mix(in srgb,var(--blue) 75%,var(--fg-1));white-space:nowrap}
+.ag-you .msg{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:500}
+.ag-you em{flex:none;font-style:normal;font-weight:700;opacity:.75}
+.ag-you.k-queue{background:var(--neutral);color:var(--fg-2)}
+.ag-you.k-interrupt{background:color-mix(in srgb,var(--red) 12%,transparent);color:color-mix(in srgb,var(--red) 75%,var(--fg-1))}
 .demo-steer{display:flex;align-items:center;gap:8px;margin:0 12px 10px;padding:8px 10px;border-radius:9px;border:1px solid var(--stroke-2);background:var(--input);font:500 12px/1.2 var(--sans);color:var(--fg-3);white-space:nowrap;overflow:hidden;transition:border-color .2s ease,box-shadow .2s ease}
-.demo-steer .to{font-weight:700;color:var(--fg-2);flex:none}
-.demo-steer .txt{overflow:hidden;text-overflow:ellipsis}
-.demo-steer.typing{border-color:var(--blue);box-shadow:0 0 0 3px color-mix(in srgb,var(--blue) 22%,transparent);color:var(--fg-1)}
-.demo-steer.typing .txt::after{content:"";display:inline-block;width:1.5px;height:13px;margin-left:1px;vertical-align:-2px;background:var(--blue);animation:blink .9s steps(1) infinite}
+.demo-steer .to{font-weight:700;color:var(--fg-2);flex:0 1 auto;min-width:0;max-width:45%;overflow:hidden;text-overflow:ellipsis}
+.demo-steer input{flex:1;min-width:0;border:0;padding:0;background:transparent;font:inherit;color:var(--fg-1);outline:none;text-overflow:ellipsis}
+.demo-steer input::placeholder{color:var(--fg-3)}
+.demo-steer input[readonly]{cursor:default}
+.demo-steer .acts{display:flex;gap:6px;flex:none}
+.demo-steer .acts button{appearance:none;border:0;height:24px;padding:0 9px;border-radius:6px;font:600 11.5px/1 var(--sans);background:var(--neutral);color:var(--fg-1);cursor:pointer}
+.demo-steer .acts button:first-child{background:var(--blue);color:#fff}
+.demo-steer kbd{font:600 10px/1 var(--sans);opacity:.8}
+.demo-steer.typing,.demo-steer.active{border-color:var(--blue);box-shadow:0 0 0 3px color-mix(in srgb,var(--blue) 22%,transparent);color:var(--fg-1)}
 .legend{display:flex;flex-wrap:wrap;gap:6px;padding:0 12px 10px}
 .legend span{font:600 11.5px/1.2 var(--sans);padding:6px 9px;border-radius:8px;background:var(--neutral);color:var(--fg-2);transition:background .3s ease,color .3s ease}
 .legend span.on{background:var(--blue);color:#fff}
@@ -153,8 +167,9 @@ section.block>p{color:var(--fg-2);margin:0 0 12px}
 @keyframes popIn{from{opacity:0;transform:scale(.96)}to{opacity:1;transform:none}}
 @keyframes press{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--blue) 55%,transparent)}30%{transform:scale(.94)}100%{box-shadow:0 0 0 10px transparent;transform:none}}
 @media (max-width:900px){.opts{grid-template-columns:repeat(2,minmax(0,1fr))}.sessions{grid-template-columns:1fr 1fr}}
-@media (max-width:560px){.opts,.sessions{grid-template-columns:1fr}.fhead .meta{display:none}.opt .rec{top:-9px}
-  .demo-head{flex-wrap:wrap;row-gap:6px}.demo-head .live{font-size:0;gap:0}.demo-head .lanes{margin-left:auto}.demo-sum{order:9;flex:1 1 100%}}
+@media (max-width:560px){.opts,.opts.also,.sessions{grid-template-columns:1fr}.fhead .meta{display:none}.opt .rec{top:-9px}
+  .demo-head{flex-wrap:wrap;row-gap:6px}.demo-head .live{font-size:0;gap:0}.demo-head .lanes{margin-left:auto}.demo-sum{order:9;flex:1 1 100%}
+  .demo-steer{flex-wrap:wrap;row-gap:6px}.demo-steer .to{max-width:100%;flex-basis:100%}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -216,8 +231,12 @@ section.block>p{color:var(--fg-2);margin:0 0 12px}
       {id:'blackboard', label:'Shared blackboard', desc:'agents post findings to one shared notes page'},
       {id:'budgets', label:'Budget caps', desc:'per-agent token / time limits'}]},
     {id:'steer', title:'Live steering', session:1,
-     what:'Change an agent’s direction while it works, without starting over.',
+     what:'Change an agent’s direction while it works, without starting over: pick the agent, say what to change, and see it land (Sent → Applied).',
      builds:'Builds on: corrections in the timeline, computer-use steering priority, Stop.',
+     also:{id:'steerTarget', title:'How you pick the agent to steer', options:[
+      {id:'click', rec:true, label:'Click the agent', desc:'Click any agent (its card, pane, timeline row or on-screen cursor) and the composer becomes its steer box, named so you always know who hears you. ⌘1–9 picks by number; Esc lets go.'},
+      {id:'mention', label:'@mention in one composer', desc:'One composer for everything. Type @ and pick an agent from the list of running ones to send it a correction.'},
+      {id:'inline', label:'A steer box on every agent', desc:'Each card and pane has its own small steer field. Type straight into the one you mean.'}]},
      options:[
       {id:'next', rec:true, label:'Steer at next step + Interrupt', desc:'What you type is injected at the agent’s next step (it adjusts course). ⌘. interrupts the current step immediately.'},
       {id:'queue', label:'Queue only', desc:'What you type waits until the agent finishes its current turn, then runs as the next instruction.'},
@@ -225,7 +244,8 @@ section.block>p{color:var(--fg-2);margin:0 0 12px}
      extras:[
       {id:'rewind', label:'Rewind', desc:'jump back to a checkpoint and redo from there'},
       {id:'pins', label:'Pinned rules', desc:'add a constraint mid-run (“don’t touch tests”) that holds for the rest of the task'},
-      {id:'voice', label:'Steer by voice', desc:'hold fn and speak a correction'}]},
+      {id:'voice', label:'Steer by voice', desc:'hold fn and speak a correction'},
+      {id:'all', label:'Steer all', desc:'one note to every running agent'}]},
     {id:'chat', title:'Rich chat: Markdown + LaTeX', session:1,
      what:'Answers render as formatted Markdown (headings, tables, code, lists) with real math typesetting, smooth while streaming, so studying in chat gets proper maths.',
      builds:'Builds on: the chat bubble’s basic Markdown and the notes renderer.',
@@ -288,7 +308,10 @@ section.block>p{color:var(--fg-2);margin:0 0 12px}
   var picks = {}, extras = {};
   function defaults(){
     picks = {}; extras = {};
-    FEATURES.forEach(function(f){ picks[f.id] = f.options.filter(function(o){ return o.rec; })[0].id; extras[f.id] = []; });
+    FEATURES.forEach(function(f){
+      picks[f.id] = f.options.filter(function(o){ return o.rec; })[0].id; extras[f.id] = [];
+      if(f.also) picks[f.also.id] = f.also.options.filter(function(o){ return o.rec; })[0].id;
+    });
   }
   function save(){ try{ localStorage.setItem('pf-picks', JSON.stringify({picks:picks, extras:extras})); }catch(e){} }
   function load(){
@@ -299,6 +322,10 @@ section.block>p{color:var(--fg-2);margin:0 0 12px}
       FEATURES.forEach(function(f){
         var p = d.picks && d.picks[f.id];
         if(p === 'skip' || f.options.some(function(o){ return o.id === p; })) picks[f.id] = p;
+        if(f.also){
+          var q = d.picks && d.picks[f.also.id];
+          if(f.also.options.some(function(o){ return o.id === q; })) picks[f.also.id] = q;
+        }
         if(d.extras && Array.isArray(d.extras[f.id])){
           extras[f.id] = d.extras[f.id].filter(function(x){ return f.extras.some(function(e){ return e.id === x; }); });
         }
@@ -341,6 +368,31 @@ section.block>p{color:var(--fg-2);margin:0 0 12px}
       });
       card.appendChild(opts);
 
+      if(f.also){
+        var head = document.createElement('div');
+        head.className = 'sub caps';
+        head.textContent = f.also.title;
+        card.appendChild(head);
+        var al = document.createElement('div');
+        al.className = 'opts also';
+        al.setAttribute('role', 'radiogroup');
+        al.setAttribute('aria-label', f.also.title);
+        f.also.options.forEach(function(o){
+          var b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'opt';
+          b.setAttribute('role', 'radio');
+          b.dataset.feature = f.id;
+          b.dataset.group = f.also.id;
+          b.dataset.option = o.id;
+          b.innerHTML = (o.rec ? '<span class="tag blue rec">Recommended</span>' : '') +
+            '<span class="lbl"><span class="radio"></span>' + esc(o.label) + '</span><span class="desc">' + esc(o.desc) + '</span>';
+          b.addEventListener('click', function(){ picks[f.also.id] = o.id; save(); update(); });
+          al.appendChild(b);
+        });
+        card.appendChild(al);
+      }
+
       var ex = document.createElement('div');
       ex.className = 'extras';
       ex.innerHTML = '<span class="caps" style="color:var(--fg-3);margin-right:2px">Extras</span>';
@@ -374,7 +426,7 @@ section.block>p{color:var(--fg-2);margin:0 0 12px}
       var card = document.getElementById('feature-' + f.id);
       card.classList.toggle('skipped', picks[f.id] === 'skip');
       card.querySelectorAll('.opt').forEach(function(b){
-        var on = b.dataset.option === picks[f.id];
+        var on = b.dataset.option === picks[b.dataset.group || f.id];
         b.classList.toggle('on', on);
         b.setAttribute('aria-checked', on ? 'true' : 'false');
       });
@@ -397,11 +449,41 @@ section.block>p{color:var(--fg-2);margin:0 0 12px}
     var o = chosen(f);
     if(!o) return f.title + ': SKIPPED';
     var ex = extraLabels(f);
-    return f.title + ': ' + o.label + ' — ' + o.desc + (ex.length ? ' Extras: ' + ex.join('; ') + '.' : '');
+    var al = f.also ? f.also.options.filter(function(x){ return x.id === picks[f.also.id]; })[0] : null;
+    return f.title + ': ' + o.label + ' — ' + o.desc + (al ? ' ' + f.also.title + ': ' + al.label + ' — ' + al.desc : '') +
+      (ex.length ? ' Extras: ' + ex.join('; ') + '.' : '');
   }
   function picksText(session){
     return FEATURES.filter(function(f){ return !session || f.session === session; })
       .map(function(f){ return '- ' + pickLine(f); }).join('\n');
+  }
+
+  // Steering copy for the plan and the prompts, built from the Live steering picks.
+  var TARGET = {
+    click:['clicking the agent', 'Click any agent (its board card, pane, timeline row, or its on-screen cursor in computer use) to make it the steer target; ⌘1…⌘9 also select by number and Esc lets go. The target gets a blue ring and the composer turns into its steer box, labelled "Steer <agent name>", so it is always obvious who receives the message.'],
+    mention:['@mention', 'One composer for everything: typing @ opens a picker of running agents (name, state, current step). The chosen agent shows as a token in the composer and gets a blue ring while you type.'],
+    inline:['a steer box on each agent', 'Every board card and pane has its own one-line steer field that expands on focus; typing in it steers exactly that agent, and its card gets a blue ring while you type.']
+  };
+  function steerHow(){
+    return picks.steer === 'queue' ? 'queue after the turn' : picks.steer === 'plan' ? 'an editable live plan' : 'steer at next step, interrupt and queue';
+  }
+  function steerScope(){
+    return 'Steering protocol aimed at one agent (by ' + TARGET[picks.steerTarget][0] + '): ' + steerHow() +
+      ', a visible Sent → Applied status, pinned rules, checkpoints';
+  }
+  function steerUI(){
+    if(picks.steer === 'skip') return '3. Live steering was skipped: keep Stop and the existing corrections only.';
+    var keys = picks.steer === 'queue' ? 'Return queues the note to run after the current turn.' :
+      picks.steer === 'plan' ? 'Return steers at the next step; when the run has a plan, it is an editable checklist (reorder, delete, insert) the agent follows.' :
+      'Return steers at the next step, ⌥Return queues it for after the turn, ⌘. interrupts the current step.';
+    var more = [];
+    if(extras.steer.indexOf('pins') >= 0) more.push('pinned rules show as chips on the agent');
+    if(extras.steer.indexOf('voice') >= 0) more.push('hold fn to speak a correction to the selected agent');
+    if(extras.steer.indexOf('rewind') >= 0) more.push('Rewind to any checkpoint from the run’s timeline');
+    if(extras.steer.indexOf('all') >= 0) more.push('Steer All sends one note to every running agent');
+    return '3. Live steering, made obvious. ' + TARGET[picks.steerTarget][1] + ' ' + keys +
+      ' Each action also has a visible button, not only a shortcut. Every steer shows its delivery on the agent (Sent → Applied at step N, Queued, Interrupted) and lands in that run’s timeline as a blue "You" node.' +
+      (more.length ? ' Also: ' + more.join('; ') + '.' : '');
   }
 
   var SESSIONS = [
@@ -409,7 +491,7 @@ section.block>p{color:var(--fg-2);margin:0 0 12px}
       return [
         {f:'teams', text:'Agent runs as first-class objects: many concurrent runs, each with its own workspace, scheduler and lanes'},
         {f:'teams', text:'Run APIs: list, stream, stop, budget (feeds the board/panes)'},
-        {f:'steer', text:'Steering protocol: steer at next step, interrupt, queue, pinned rules, checkpoints'},
+        {f:'steer', text:steerScope()},
         {f:'chat', text:'Streaming Markdown + LaTeX renderer in chat, notes and documents'}]; }},
     {n:2, title:'Skills and background agents', est:'~0.5–1 session', items:function(){
       return [
@@ -425,7 +507,7 @@ section.block>p{color:var(--fg-2);margin:0 0 12px}
     {n:4, title:'Desktop UI redesign for multi-agent use', est:'UI session (prompt below)', items:function(){
       return [
         {f:null, text:'Rebuild sessions as Workspaces → Runs; board / panes / lead view'},
-        {f:null, text:'Steering composer, Inbox, Mission control, Skills library'},
+        {f:null, text:(picks.steer === 'skip' ? '' : 'Steering by ' + TARGET[picks.steerTarget][0] + ', ') + 'Inbox, Mission control, Skills library'},
         {f:null, text:'Adaptive layouts with signature motion; light/dark; Reduce Motion'}]; }}
   ];
 
@@ -474,7 +556,7 @@ section.block>p{color:var(--fg-2);margin:0 0 12px}
 'What to build (the new information architecture):',
 '1. Workspaces → Runs instead of a flat chat list. Sidebar: Inbox (everything that needs me), Workspaces (projects), each holding many agent Runs and their history; Skills; Settings. A Run is an agent working on one task, with its own timeline, terminal, files, receipt and cost.',
 '2. The multi-agent view chosen by the owner (see picks) as the primary canvas for a workspace, with ⌘1…⌘9 to jump between runs, a "new run" sheet (task, skills, budget, mode), and smooth live updates for 8+ concurrent streaming runs at 60 fps (no full-list re-renders; per-run observable state).',
-'3. Live steering composer per run: steer at next step (Return), interrupt (⌘.), queue (⌥Return), pinned rules chip row, voice (hold fn), and the plan as an editable checklist when the run has one. Corrections appear as blue "You" nodes in the timeline.',
+steerUI(),
 '4. Chat renders streaming Markdown + LaTeX natively (inline and display math, tables, code blocks with highlight/Copy/Run, diagrams if picked), selectable text, no flicker while streaming.',
 '5. Adaptive workspace: the run’s layout morphs by task type (code: diff + terminal; research: sources; documents: PDF + notes; data: table/chart panels; computer use: live screen) with matched-geometry transitions, Pin and Undo layout, and Reduce Motion fallbacks (cross-fade).',
 '6. Mission control: every run’s step, tokens/cost, files touched, approvals waiting; replay scrubber; spend limits. Inbox merges questions, approvals and finished results across runs.',
@@ -592,7 +674,7 @@ picksText(0)
     var reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
     var COLS = [['queued', 'Queued', 'var(--idle)'], ['working', 'Working', 'var(--blue)'], ['ask', 'Needs you', 'var(--orange)'], ['done', 'Done', 'var(--green)']];
     var LEGEND = ['Tasks wait in Queued until a lane is free', 'Each agent works live in its own workspace',
-      'Questions and approvals jump to Needs you', 'Type to steer any agent while it works', 'Done keeps a receipt with Undo'];
+      'Questions and approvals jump to Needs you', 'Click any agent, then type to steer it', 'Done keeps a receipt with Undo'];
     var fig = document.createElement('figure');
     fig.className = 'demo';
     fig.setAttribute('aria-label', 'Animated preview of the Run board');
@@ -602,15 +684,15 @@ picksText(0)
       '<div class="board-scroll"><div class="board">' + COLS.map(function(c){
         return '<div class="col" data-col="' + c[0] + '"><h4><i style="background:' + c[2] + '"></i>' + c[1] + '<span class="n">0</span></h4></div>';
       }).join('') + '</div></div>' +
-      '<div class="demo-steer"><span class="to">Steer</span><span class="txt"></span></div>' +
+      '<div class="demo-steer"><span class="to">Steer</span><input class="txt" type="text" aria-label="Steer message" readonly><span class="acts"></span></div>' +
       '<div class="legend">' + LEGEND.map(function(t, i){ return '<span>' + (i + 1) + '. ' + t + '</span>'; }).join('') + '</div>' +
-      '<figcaption>Simulated example of option 1, Run board: four agents share three lanes.</figcaption>';
+      '<figcaption>Simulated example of option 1, Run board: four agents share three lanes. <strong>Try it:</strong> click a working agent and tell it what to change.</figcaption>';
     host.querySelector('.fhead').after(fig);
 
     var board = fig.querySelector('.board'), sum = fig.querySelector('.demo-sum'), laneEls = fig.querySelectorAll('.lanes i');
     var steerBox = fig.querySelector('.demo-steer'), steerTo = steerBox.querySelector('.to'), steerTxt = steerBox.querySelector('.txt');
     var legendEls = fig.querySelectorAll('.legend span'), playBtn = fig.querySelector('#demoPlay');
-    var STEER_HINT = 'Type to steer an agent…';
+    var STEER_HINT = 'Click an agent above to steer it';
     var col = {};
     COLS.forEach(function(c){ col[c[0]] = board.querySelector('[data-col="' + c[0] + '"]'); });
 
@@ -629,6 +711,69 @@ picksText(0)
       a.tEl = el.querySelector('.t'); a.cEl = el.querySelector('.c'); a.lEl = el.querySelector('.l');
     });
     var T = AGENTS[0], P = AGENTS[1], M = AGENTS[2], R = AGENTS[3];
+
+    // Click an agent to steer it: the bar becomes that agent's steer box and the board holds still while you type.
+    var target = null, steering = false, scriptSteering = false, acts = steerBox.querySelector('.acts'), hintTimer;
+    var HOWS = {next_step:['Steer', 'Got your note · applies at the next step', 'Sent'], queue:['Queue', '', 'Queued'],
+      interrupt:['Interrupt', 'Stopped the current step · following your note', 'Interrupted']};
+    function howsForPick(){ return picks.steer === 'queue' ? ['queue'] : picks.steer === 'next' ? ['next_step', 'interrupt'] : ['next_step']; }
+    function hint(text){
+      steerTxt.placeholder = text;
+      clearTimeout(hintTimer);
+      hintTimer = setTimeout(function(){ if(!target) steerTxt.placeholder = STEER_HINT; }, 2500);
+    }
+    function pickTarget(a){
+      if(scriptSteering) return;
+      if(picks.steer === 'skip') return hint('Live steering is skipped in your picks');
+      if(a.state === 'done') return hint('That agent is done — start a follow-up run instead');
+      if(target) target.el.classList.remove('target');
+      target = a; steering = true;
+      a.el.classList.add('target');
+      steerBox.classList.add('active');
+      steerTo.textContent = 'Steer “' + a.title + '”';
+      steerTxt.readOnly = false;
+      steerTxt.placeholder = 'Tell this agent what to change';
+      acts.innerHTML = howsForPick().map(function(h, i){
+        return '<button type="button" data-how="' + h + '">' + HOWS[h][0] + (i === 0 ? ' <kbd>↩</kbd>' : '') + '</button>';
+      }).join('');
+      sum.textContent += ' · holding still while you steer';
+      steerTxt.focus();
+    }
+    function clearTarget(){
+      if(target) target.el.classList.remove('target');
+      target = null; steering = false;
+      steerBox.classList.remove('active');
+      steerTo.textContent = 'Steer'; steerTxt.value = ''; steerTxt.readOnly = true; steerTxt.placeholder = STEER_HINT; acts.innerHTML = '';
+    }
+    function send(how){
+      var a = target, text = steerTxt.value.trim();
+      if(!a) return;
+      if(!text){ steerTxt.focus(); return; }
+      flip(function(){ a.extra.innerHTML = noteHTML(text, how, HOWS[how][2]); });
+      if(HOWS[how][1]) step(a, HOWS[how][1], a.pct || 0);
+      clearTarget();
+      if(how === 'queue') return;
+      var note = a.extra.firstChild;
+      setTimeout(function(){
+        if(!note.isConnected) return;
+        note.querySelector('em').textContent = 'Applied';
+        if(how === 'next_step') step(a, 'Following your note', a.pct || 0);
+      }, 1300);
+    }
+    AGENTS.forEach(function(a){
+      a.el.tabIndex = 0;
+      a.el.setAttribute('role', 'button');
+      a.el.setAttribute('aria-label', 'Steer ' + a.title);
+      a.el.addEventListener('click', function(e){ e.stopPropagation(); pickTarget(a); });
+      a.el.addEventListener('keydown', function(e){ if(e.key === 'Enter' || e.key === ' '){ e.preventDefault(); pickTarget(a); } });
+    });
+    acts.addEventListener('click', function(e){ var b = e.target.closest('button'); if(b) send(b.dataset.how); });
+    steerTxt.addEventListener('keydown', function(e){
+      if(e.key === 'Enter' && target){ e.preventDefault(); send(howsForPick()[0]); }
+      else if(e.key === 'Escape'){ e.preventDefault(); clearTarget(); counts(); }
+    });
+    steerBox.addEventListener('click', function(e){ e.stopPropagation(); });
+    document.addEventListener('click', function(){ if(target){ clearTarget(); counts(); } });
 
     function renderMeta(a){
       var s = Math.floor(a.secs);
@@ -663,11 +808,15 @@ picksText(0)
     function moveTo(a, state){ flip(function(){ a.state = state; col[state].appendChild(a.el); render(a); }); }
     function step(a, text, pct){
       a.stepEl.textContent = text;
+      a.pct = pct;
       a.barEl.style.width = pct + '%';
       a.el.classList.remove('tick'); void a.el.offsetWidth; a.el.classList.add('tick');
     }
     function askHTML(a){ return '<div class="ag-ask">' + esc(a.ask) + '<div class="btns"><span class="ok">Approve</span><span>Deny</span></div></div>'; }
-    function youHTML(text){ return '<div class="ag-you">You: ' + esc(text) + '</div>'; }
+    function noteHTML(text, how, status){
+      return '<div class="ag-you k-' + how + '"><span>You:</span><span class="msg">' + esc(text) + '</span><em>' + status + '</em></div>';
+    }
+    function youHTML(text){ return noteHTML(text, 'next_step', 'Applied'); }
     function legend(i){ legendEls.forEach(function(s, k){ s.classList.toggle('on', k === i); }); }
     function done(a){ flip(function(){ a.state = 'done'; a.extra.innerHTML = ''; col.done.appendChild(a.el); a.stepEl.textContent = '✓ ' + a.done; render(a); }); }
     function reset(){
@@ -677,7 +826,7 @@ picksText(0)
         a.el.style.transition = ''; a.el.style.transform = ''; a.el.classList.remove('target', 'tick');
         col.queued.appendChild(a.el); render(a);
       });
-      steerTo.textContent = 'Steer'; steerTxt.textContent = STEER_HINT; steerBox.classList.remove('typing');
+      clearTarget(); steerBox.classList.remove('typing');
       legend(-1); counts();
     }
     // Reduce Motion: a still frame that shows every state at once.
@@ -692,7 +841,7 @@ picksText(0)
 
     // Clock + waits that only advance while playing.
     var userPlay = !reduce, visible = true, clock = 0, last = 0, acc = 0, waiters = [];
-    function playing(){ return userPlay && visible && !document.hidden; }
+    function playing(){ return userPlay && !steering && visible && !document.hidden; }
     function wait(ms){ return new Promise(function(r){ waiters.push({t: clock + ms, r: r}); }); }
     function frame(now){
       var dt = last ? Math.min(now - last, 100) : 0;
@@ -718,13 +867,15 @@ picksText(0)
     }
 
     async function steer(a, text){
+      scriptSteering = true;
       a.el.classList.add('target');
-      steerBox.classList.add('typing'); steerTo.textContent = 'Steer “' + a.title + '”'; steerTxt.textContent = '';
-      for(var i = 1; i <= text.length; i++){ steerTxt.textContent = text.slice(0, i); await wait(38); }
+      steerBox.classList.add('typing'); steerTo.textContent = 'Steer “' + a.title + '”'; steerTxt.value = '';
+      for(var i = 1; i <= text.length; i++){ steerTxt.value = text.slice(0, i); await wait(38); }
       await wait(380);
-      steerBox.classList.remove('typing'); steerTo.textContent = 'Steer'; steerTxt.textContent = STEER_HINT;
+      steerBox.classList.remove('typing'); steerTo.textContent = 'Steer'; steerTxt.value = '';
       flip(function(){ a.extra.innerHTML = youHTML(text); });
       a.el.classList.remove('target');
+      scriptSteering = false;
     }
     var needsReset = reduce;
     async function scene(){
