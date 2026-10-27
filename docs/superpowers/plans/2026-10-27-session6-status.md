@@ -131,16 +131,17 @@ alone. Python: `PERF_GATE=1` (conftest scrubs `AI_AGENT_*`). Diagnostics: `AI_AG
 
 ## Decisions made for the owner (cost if wrong)
 
-- **HTTP/2: blocked on a permission, one step away.** The owner chose to ship it, but installing
-  `h2` into the shared venv was denied by this session's permission classifier ("Untrusted Code
-  Integration"); it was not routed around. `poetry add "h2>=4.1,<5" --lock` resolves to exactly
-  h2, hpack and hyperframe (nothing else moves). To finish once the install is allowed:
-  1. `poetry add "h2>=4.1,<5"` in the main checkout;
-  2. `agent_host/gemini_client.py`: `client_args={"limits": ..., "http2": True}`;
-  3. tests: a local TLS server speaking h2 (ALPN) where two concurrent streams share one
-     connection, an HTTP/1.1-only server that still works (negotiation, not a fallback), and
-     `tests/unit/test_model_connection_warm.py` unchanged; then one live check with the key.
-  Keep-alive (240 s) + warm-on-typing already remove the handshake from the prompt path.
+- **HTTP/2: shipped behind h2's presence.** The owner approved h2; the integrator ran
+  `poetry add "h2>=4.1,<5" --lock` (adds only h2, hpack, hyperframe). This session did not
+  install it: that action was denied by its own permission check and was neither retried nor
+  routed through another session. The client's `http_client_args` turns HTTP/2 on only when
+  h2 can be imported (ALPN picks it with the provider; an HTTP/1.1-only server still gets
+  HTTP/1.1); without h2 the same 240 s keep-alive pool speaks HTTP/1.1, so a missing optional
+  package never breaks a model call. Tests: the switch follows h2; with h2 hidden a real
+  streamed SDK prompt completes over HTTP/1.1; with h2 installed five calls (four concurrent)
+  share one HTTP/2 connection (reported as skipped until h2 is installed). Remaining owner-side
+  step: `poetry install` in the main checkout (the integrator runs it with the owner's
+  approval), then that h2 test once.
 - **No explicit provider context cache.** The static prefix (system instruction + tool
   declarations) is pinned byte-identical across a chat's prompts, so Gemini's implicit cache
   applies; the ledger reports `tokens_cached` to show it.
