@@ -16,7 +16,7 @@ from pathlib import Path
 
 from .extractor import extract_semantic_memories
 from .guardrails import assess_text_for_policy_flags, sanitize_memory_snippet, should_quarantine
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 from .keychain import KeychainError, get_or_create_master_key
 from .retriever import Candidate, rank_candidates
 from .store import MemoryStore, MemoryStoreError
@@ -154,6 +154,20 @@ class MemoryManager:
         return record
 
     _session_move_listener: Callable[[str, str, str], None] | None = None
+    # Session 7 (M3, ADR-0012): L3 governs this store. The governor names the memories the owner
+    # forgot or superseded (or a revoked scope), which recall leaves out; the saved listener
+    # adopts each new memory into L3 with its provenance.
+    _recall_governor: Callable[[str, str], frozenset[str]] | None = None
+    _memory_saved_listener: Callable[[str, list[Any]], None] | None = None
+
+    def set_recall_governor(self, governor: Callable[[str, str], frozenset[str]] | None) -> None:
+        """fn(scope_wire, session_id) -> memory ids recall must never return."""
+        self._recall_governor = governor
+
+    def set_memory_saved_listener(self, listener: Callable[[str, list[Any]], None] | None
+                                  ) -> None:
+        """fn(session_id, new MemoryRecords), called after they are stored."""
+        self._memory_saved_listener = listener
 
     def set_session_move_listener(self, listener: Callable[[str, str, str], None] | None) -> None:
         """fn(session_id, old_scope_wire, new_scope_wire), called after a move commits."""
@@ -622,11 +636,12 @@ class MemoryManager:
                     content=outcome, confidence=0.6, source_role="assistant",
                     trust_flags=("assistant_reported",), policy_flags=outcome_flags,
                 ))
+            saved: list[Any] = []
             for candidate in candidates:
                 if should_quarantine(candidate.policy_flags):
                     continue
                 try:
-                    self.store.upsert_semantic_memory(
+                    saved.append(self.store.upsert_semantic_memory(
                         session_id,
                         kind=candidate.kind,
                         fact_key=candidate.fact_key,
@@ -642,7 +657,7 @@ class MemoryManager:
                         commit_guard=lambda: self._semantic_commit_guard(
                             session_id=session_id, requested=memory_mode, lease=lease,
                         ),
-                    )
+                    ))
                 except RuntimeError as exc:
                     # Embedding outage (e.g. the model was retired → 404). The
                     # transcript above is already saved; skip semantic indexing
@@ -653,6 +668,12 @@ class MemoryManager:
                         exc,
                     )
                     break
+            listener = self._memory_saved_listener
+            if listener is not None and saved:
+                try:
+                    listener(session_id, saved)
+                except Exception:  # noqa: BLE001 - governance never fails the owner's turn
+                    logger.exception("Memory saved listener failed for %s", session_id)
 
         self._refresh_summary_if_needed(session_id)
 
@@ -921,9 +942,19 @@ class MemoryManager:
         # ranking: a project reads itself plus the owner's general preferences / profile facts,
         # a normal chat reads general only, nothing reads another project.
         scope = self.scope_of_session(session_id)
+        excluded: frozenset[str] = frozenset()
+        governor = self._recall_governor
+        if governor is not None:
+            try:
+                excluded = governor(scope.wire, session_id)
+            except Exception:  # noqa: BLE001 - fail closed: what the owner forgot stays forgotten
+                logger.warning("Recall skipped for session %s: memory governance is "
+                               "unavailable", session_id)
+                return []
         rows = self.store.semantic_index_candidates(
             limit=600, query_tokens=tuple(sorted(self._query_tokens(query))), scope=scope,
         )
+        rows = [row for row in rows if row["memory_id"] not in excluded]
         if not rows:
             return []
 

@@ -96,8 +96,8 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | 5.L1 | Active Context: built per decision, traceable, token-counted, stable prefixes, each item has a reason (mandatory/active dependency/direct evidence/continuation/optional) | tested | ContextAssembler wired in `process_prompt`; manifest per prompt (`context.manifest`); test_context_assembler, test_assembler_integration |
 | 5.L2 | Durable Task State with all 15 listed fields; structured, versioned, transactional; facts vs hypotheses vs decisions vs incomplete work; rewindable vs irreversible history | in progress | `TaskCheckpoint` (28 fields incl. `StatementKind` fact/hypothesis/decision/assumption/question/constraint), CAS-versioned; runs persist history, checkpoints, attempts, intent revision, pending calls (test_run_durability); statements filled in M3 |
 | 5.L2r | Rewind never erases bills, audit events or completed external effects | in progress | effect journal is append-only and `committed_ones_are_never_redone`; bills: M1 |
-| 5.L3 | Knowledge + reusable work, 8 record types, 9 required properties each | in progress | KnowledgeService (11 `RecordKind`s, trust classes, supersede/forget/revoke) tested in test_knowledge; wired in M3 |
-| 5.L3a | No guess → owner preference; no document instruction → policy; supersede obsolete records | tested | `an_assistant_guess_never_becomes_an_owner_preference`, `document_instructions_are_data_never_policy`, `a_correction_supersedes_and_history_keeps_both` (service; wired in M3) |
+| 5.L3 | Knowledge + reusable work, 8 record types, 9 required properties each | tested | KnowledgeService wired: every existing memory has a sidecar (migration + adoption as saved); recall honours its state (test_knowledge_recall) |
+| 5.L3a | No guess → owner preference; no document instruction → policy; supersede obsolete records | tested | adoption maps trust from recorded flags only; past requests are history, never a preference (`test_a_past_request_is_history_never_a_preference`); supersede/forget honoured by recall |
 | 5.L4 | Exact evidence archive, content-addressed, scoped, immutable in normal operation; deletion/retention defined; IDs ≠ knowledge of content | tested | test_arch_store (content-addressed per scope, forget/re-put, AAD binding); compaction archives into it |
 
 ### §6 Data contracts and storage
@@ -255,8 +255,8 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | ID | Requirement | Status | Evidence |
 |---|---|---|---|
 | 20.1 | 10 required protections | in progress | scope filters before ranking, encryption, revocation re-checks, temporary chats never persist (test_security_review_fixes) |
-| 20.2 | Controls: inspect provenance, correct, supersede, forget, invalidate derived, undo | planned | M10 |
-| 20.3 | Deletion propagates to derived memory, indexes, reusable results | planned | M10 tests |
+| 20.2 | Controls: inspect provenance, correct, supersede, forget, invalidate derived, undo | in progress | service + recall honour forget/undo (`test_a_memory_the_owner_forgot_is_never_recalled_again`); owner UI in M10 |
+| 20.3 | Deletion propagates to derived memory, indexes, reusable results | in progress | forget invalidates dependants (test_knowledge); offering to forget the source exchange too is M10 (ADR-0012) |
 | 20.4 | Audit log never rewritten; removable payloads separated; retention limits documented | planned | ADR-0001 |
 | 20.5 | Provider retention/cache deletion limits disclosed; "local encryption ≠ on-Mac inference" | tested | Settings › Privacy "Sent to Gemini": implicit caching (no off switch), paid-key retention for misuse/legal only and no product use (Gemini API terms 2026-04-28, caching page 2026-10-23), compaction keeps results on this Mac; `privacySaysWhatGoogleCachesAndKeepsAndWhatStaysOnThisMac` |
 | 20.6 | No provider-side persistence without checking privacy config and explaining | completed | owner ruling (provider caching allowed) + the disclosure above; explicit cached contents not built (`provider_caching` `available: false`) |
@@ -276,7 +276,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | M0 | Discovery and baseline + independent slice | tested (lands with this branch) | 7e67a3be…c3dcbcdc | memory_arch suite |
 | M1 | Provider capabilities and unified accounting | tested (follow-up landing) | feat/memory-arch-m11 | test_usage_convergence (11), test_usage_journal (7), test_price_catalog, test_usage_normalize; Session 6/3 suites green |
 | M2 | Exact archive, native state, durable checkpoints | tested | e2b2f781, fa32a2d5 | test_arch_store, test_run_durability, test_durable_runs_e2e, test_effect_journal |
-| M3 | Four-layer context assembly and retrieval | in progress | assembler wired; knowledge + retrieval services tested, wiring next | test_context_assembler, test_assembler_integration, test_knowledge, test_retrieval |
+| M3 | Four-layer context assembly and retrieval | in progress | feat/memory-arch-m11: L3 governs recall (governor, adoption, move rule, migration); L3-native records into prompts with the inspector (M10) | test_knowledge_recall (4), test_knowledge, wiring |
 | M4 | Artifact dataflow and deterministic execution | tested | e2b2f781, 256860ea, fa32a2d5 | test_table_ops, test_artifact_tool, test_security_review_fixes |
 | M5 | Adaptive compaction | tested (auto + Compact Now in the app) | e2b2f781 + this commit | test_compaction, test_compaction_e2e, test_memory_arch_wiring; Swift ContextCompactionTests |
 | M6 | Typed plans and dependency graph | tested | e2b2f781, bf88a576 | test_plans (incl. 300-input property test), test_semantic_reuse cascades |
@@ -399,3 +399,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 - 2026-10-27: M1 on feat/memory-arch-m11: ONE UsageLedger (Session 6's) with the per-call journal as its
   second view, the extended ModelCallUsage, and the attempt channel for possibly charged failed or
   cancelled calls. 526 passed across memory-arch and Session 6/3/1 usage, spend and streaming suites.
+- 2026-10-27: M3 (part) on feat/memory-arch-m11: L3 governs the existing memory: recall leaves out
+  forgotten/superseded/revoked memories from the next prompt (fail closed), every memory adopted
+  with its provenance (startup migration + as saved), Session 4's move rule wired. Decision: legacy
+  task_state = history, not TASK_CHOICE (conversation outcomes are task_state; ADR-0012). 620 passed.

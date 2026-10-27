@@ -815,6 +815,8 @@ class MemoryArchServices:
         self.skips: dict[str, str] = {}              # why an asked-for compaction stored nothing
         self.runs: Any = None
         self.usage_journal: Any = None
+        self.knowledge: Any = None
+        self.migration: Any = None           # the background L3 adoption of existing memories
         self.cache_ratio: dict[str, float] = {}      # measured cached share per model
         self.finished_steps: list[int] = []          # model calls of finished runs (forecast)
 
@@ -827,6 +829,10 @@ class MemoryArchServices:
         if pump is not None:
             pump.cancel()
             await asyncio.gather(pump, return_exceptions=True)
+        migration, self.migration = self.migration, None
+        if migration is not None:              # resumable: whatever is left runs next start
+            migration.cancel()
+            await asyncio.gather(migration, return_exceptions=True)
         if self.durable is not None:
             try:
                 await self.durable.flush()
@@ -1011,6 +1017,61 @@ class MemoryArchServices:
         return result.history, result.decision
 
 
+def govern_recall(memory: Any, knowledge: Any) -> None:
+    """M3 (ADR-0012): L3 governs the existing long-term memory. Recall leaves out what the owner
+    forgot or superseded (or a revoked scope), from the next prompt on (cached per scope until a
+    knowledge write); each new memory is adopted with its provenance; a chat moved into or out of
+    a project takes what it taught along (Session 4's move listener)."""
+    import threading
+
+    cache: dict[str, tuple[int, frozenset[str]]] = {}
+    lock = threading.Lock()
+
+    def excluded(scope: str, _session_id: str) -> frozenset[str]:
+        revision = knowledge.revision
+        with lock:
+            hit = cache.get(scope)
+            if hit is not None and hit[0] == revision:
+                return hit[1]
+        ids = knowledge.inactive_legacy_ids(scope=scope)
+        with lock:
+            cache[scope] = (revision, ids)
+        return ids
+
+    def adopt(session_id: str, records: list[Any]) -> None:
+        scope = memory.scope_of_session(session_id).wire
+        for record in records:
+            _adopt_one(knowledge, record, scope)
+
+    memory.set_recall_governor(excluded)
+    memory.set_memory_saved_listener(adopt)
+    memory.set_session_move_listener(knowledge.on_session_moved)
+
+
+def _adopt_one(knowledge: Any, record: Any, scope: str) -> bool:
+    if knowledge.is_adopted(record.memory_id, scope=scope):
+        return False
+    knowledge.adopt_legacy(
+        memory_id=record.memory_id, scope=scope,
+        legacy_kind=str(getattr(record.kind, "value", record.kind)),
+        session_id=record.session_id, message_id=record.source_message_id,
+        trust_flags=record.trust_flags, created_ms=int(record.created_at * 1000),
+        fact_key=record.fact_key)
+    return True
+
+
+def adopt_legacy_memories(memory: Any, knowledge: Any) -> int:
+    """The M3 migration: a governance sidecar for every existing memory, with exactly its
+    recorded provenance. Idempotent and resumable (each one is checked first); returns how many
+    were new."""
+    adopted = 0
+    for session in memory.store.list_sessions(limit=None):
+        scope = memory.scope_of_session(session.session_id).wire
+        for record in memory.store.list_session_memories(session.session_id, limit=10_000):
+            adopted += int(_adopt_one(knowledge, record, scope))
+    return adopted
+
+
 def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any, gemini: Any,
                               server: Any, tools: Any = None, runs: Any = None,
                               usage: Any = None) -> MemoryArchServices:
@@ -1040,6 +1101,8 @@ def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any,
     if store is not None and runs is not None and services.flags.enabled("durable_runs"):
         _wire_durable_runs(services, store=store, runs=runs, gemini=gemini)
     services.runs = runs
+    if store is not None and hasattr(memory, "set_recall_governor"):
+        _wire_knowledge(services, store=store, memory=memory)
     ledger: Any = getattr(usage, "ledger", None)
     if store is not None and callable(getattr(ledger, "attach_journal", None)):
         # M1 (ADR-0003): ONE usage ledger, two views. Session 6's totals and this per-call
@@ -1078,6 +1141,31 @@ def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any,
     for name, handler in use_cases.handlers().items():
         server.register_handler(name, handler)
     return services
+
+
+def _wire_knowledge(services: MemoryArchServices, *, store: Any, memory: Any) -> None:
+    """M3: L3 over the existing memory store (recall governance, adoption, the move rule), and
+    the one-time migration of what the store already holds, in the background."""
+    import asyncio
+
+    from agent_host.core.knowledge.knowledge import KnowledgeService
+
+    services.knowledge = KnowledgeService(store, store, legacy=memory)
+    govern_recall(memory, services.knowledge)
+
+    async def migrate() -> None:
+        try:
+            adopted = await asyncio.to_thread(adopt_legacy_memories, memory, services.knowledge)
+            if adopted:
+                logger.info("memory governance: adopted %d existing memories", adopted)
+        except Exception:
+            logger.warning("memory governance migration paused; it resumes next start",
+                           exc_info=True)
+
+    try:
+        services.migration = asyncio.get_running_loop().create_task(migrate())
+    except RuntimeError:          # no loop (tests building the services directly)
+        services.migration = None
 
 
 def _wire_durable_runs(services: MemoryArchServices, *, store: Any, runs: Any,

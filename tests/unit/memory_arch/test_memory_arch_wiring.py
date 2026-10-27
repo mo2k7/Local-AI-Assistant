@@ -315,3 +315,18 @@ def test_the_composition_root_makes_one_ledger_with_the_journal_as_its_second_vi
         gemini=SimpleNamespace(model_name="m"))
     assert isinstance(services.usage_journal, UsageJournal)
     assert ledger._journal is services.usage_journal          # one ledger, one intake
+
+
+def test_the_composition_root_puts_the_existing_memory_under_l3_governance(manager, tmp_path):
+    from agent_host.core.knowledge.knowledge import KnowledgeService
+
+    server = SimpleNamespace(register_handler=lambda *_a: None)
+    config = Config(gemini_api_key="test-key", memory_root=manager.root_dir)
+    services = build_memory_architecture(
+        config=config, memory=manager, server=server,
+        orchestrator=SimpleNamespace(set_memory_arch=lambda s: None),
+        gemini=SimpleNamespace(model_name="m"))
+    assert isinstance(services.knowledge, KnowledgeService)
+    assert manager._recall_governor is not None and manager._memory_saved_listener is not None
+    assert manager._session_move_listener == services.knowledge.on_session_moved
+    assert manager._recall_governor("general", "s") == frozenset()   # nothing forgotten yet

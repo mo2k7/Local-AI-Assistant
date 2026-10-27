@@ -52,13 +52,37 @@ class RecordView:
     current: bool
 
 
+class _Revised:
+    """The knowledge store, counting writes (``KnowledgeService.revision``)."""
+
+    def __init__(self, store: KnowledgeStorePort) -> None:
+        self._inner = store
+        self.revision = 0
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def put_record(self, *args: Any, **kwargs: Any) -> Any:
+        self.revision += 1
+        return self._inner.put_record(*args, **kwargs)
+
+    def update_record(self, *args: Any, **kwargs: Any) -> Any:
+        self.revision += 1
+        return self._inner.update_record(*args, **kwargs)
+
+    def delete_payload(self, *args: Any, **kwargs: Any) -> Any:
+        self.revision += 1
+        return self._inner.delete_payload(*args, **kwargs)
+
+
 class KnowledgeService:
     def __init__(self, store: KnowledgeStorePort, deps: DependencyStorePort, *,
                  clock_ms: Callable[[], int] = lambda: time.time_ns() // 1_000_000,
                  legacy: LegacyMemoryPort | None = None,
                  invalidate: Invalidate | None = None,
                  undo_window_ms: int = UNDO_WINDOW_MS) -> None:
-        self._store, self._deps, self._clock = store, deps, clock_ms
+        self._store: Any = _Revised(store)
+        self._deps, self._clock = deps, clock_ms
         self._legacy, self._invalidate = legacy, invalidate
         self._undo_ms = undo_window_ms
 
@@ -121,7 +145,9 @@ class KnowledgeService:
                 else RecordKind.INFERRED_NOTE,
                 "profile_fact": RecordKind.PROJECT_FACT if trust in PREFERENCE_TRUST
                 else RecordKind.INFERRED_NOTE,
-                "task_state": RecordKind.TASK_CHOICE,
+                # Past requests and conversation outcomes: history, never a preference or a
+                # task choice (they stay recallable as before, labelled as reported).
+                "task_state": RecordKind.INFERRED_NOTE,
                 "artifact_reference": RecordKind.SOURCE_CLAIM}.get(legacy_kind,
                                                                     RecordKind.INFERRED_NOTE)
         record = KnowledgeRecord(
@@ -296,13 +322,15 @@ class KnowledgeService:
                 ids.add(record.record_id[len(LEGACY_PREFIX):])
         return frozenset(ids)
 
-    def task_choice_legacy_ids(self, *, scope: str, session_id: str) -> frozenset[str]:
-        """Legacy task memories that belong to another chat (never read across chats)."""
-        return frozenset(
-            r.record_id[len(LEGACY_PREFIX):]
-            for r in self._store.list_records(scopes=readable_scopes(scope),
-                                              kinds=(RecordKind.TASK_CHOICE.value,), limit=10_000)
-            if r.record_id.startswith(LEGACY_PREFIX) and r.provenance.session_id != session_id)
+    def is_adopted(self, memory_id: str, *, scope: str) -> bool:
+        return self._store.get_record(LEGACY_PREFIX + memory_id,
+                                      scopes=readable_scopes(scope)) is not None
+
+    @property
+    def revision(self) -> int:
+        """Bumped by every write, so a cache of what retrieval must leave out is never
+        stale (forgetting takes effect from the next prompt)."""
+        return int(self._store.revision)
 
     # -- internals -------------------------------------------------------------------
 
