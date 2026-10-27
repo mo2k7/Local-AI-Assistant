@@ -19,9 +19,12 @@ protocol RunsClient: AnyObject {
     func pinRule(_ id: RunID, rule: String) async throws -> String
     func unpinRule(_ id: RunID, ruleID: String) async throws
     func rewindRun(_ id: RunID, checkpoint: String) async throws -> (run: RunSnapshot, undone: Int)
+    /// A stopped or failed run goes on from where it ended, with its whole history (§2.10).
+    func resumeRun(_ id: RunID) async throws -> RunSnapshot
     func setRunBudget(_ id: RunID, _ budget: RunBudget) async throws -> RunSnapshot
     func answerRun(_ id: RunID, questionID: String, choice: String) async throws
-    /// A run's legacy confirm card (permission, computer-use task): `tool.confirm` by run id.
+    /// A run's legacy confirm card (permission, computer-use task): `tool.confirm` by its
+    /// prompt id (the card's approval id).
     func confirmRunApproval(_ id: String, approved: Bool) async throws
 }
 
@@ -85,6 +88,10 @@ extension IPCClient: RunsClient {
         let reply = try await runRPC("run.rewind", ["id": AnyCodable(id), "checkpoint": AnyCodable(checkpoint)],
                                      as: RewindReply.self)
         return (reply.run, reply.undone)
+    }
+
+    func resumeRun(_ id: RunID) async throws -> RunSnapshot {
+        try await runRPC("run.resume", ["id": AnyCodable(id)], as: RunReply.self).run
     }
 
     func setRunBudget(_ id: RunID, _ budget: RunBudget) async throws -> RunSnapshot {
