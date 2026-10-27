@@ -52,7 +52,8 @@ if args.count >= 3, args[1] == "mac-boot" {
                 }
                 try await Task.sleep(nanoseconds: 2_000_000_000)
             }
-            print("running (state \(String(describing: machine.state))), no guest agent yet: finish setup in the guest")
+            let state = machine.state == .running ? "running" : "state \(machine.state.map { String($0.rawValue) } ?? "gone")"
+            print("\(state), no guest agent yet: finish setup in the guest")
             await machine.stop()
             return 2
         } catch {
