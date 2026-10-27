@@ -351,12 +351,17 @@ actor ShellSession {
             stopRequested = false
             defer { activeRunId = nil; vmRunId = nil }
             let timeout = r.timeout.isFinite ? min(max(r.timeout, 0.1), Self.maxTimeout) : Self.maxTimeout
+            let sink = VMRunOutput(cap: outputCap, forward: onOutput)
             if let output = await AgentVMRunner.shared.run(runId: r.runId, command: r.command, cwd: cwd,
-                                                           allowedRoots: allowedRoots, timeout: timeout) {
-                let notice = [pendingNotice, cwdNotice].compactMap { $0 }.first
+                                                           allowedRoots: allowedRoots, timeout: timeout,
+                                                           onOutput: { sink.ingest($0) }) {
+                let notice = [pendingNotice, cwdNotice, output.notice].compactMap { $0 }.first
                 pendingNotice = nil
-                return vmResult(output, cwd: cwd, notice: notice, started: started, onOutput: onOutput)
+                return vmResult(output, sink: sink, cwd: cwd, notice: notice, started: started)
             }
+            // The VM declined (no VM, or the cwd isn't in a granted folder): the host run below
+            // must still say the old working directory is gone (resolving it moved lastCwd).
+            if pendingNotice == nil { pendingNotice = cwdNotice }
         }
         activeRunId = r.runId
         stopRequested = false
@@ -509,25 +514,20 @@ actor ShellSession {
     /// Ruling 78h: the fixed, model-visible warning.
     static let rebaseExecWarning = "A rebase or cherry-pick is in progress with commands that will run when you continue."
 
-    /// A VM run's result: the raw output goes through a RunCollector exactly like a host
-    /// run's (Ruling 62h: one redaction pass over the raw capture, the cap applied).
-    private func vmResult(_ output: AgentVMRunner.Output, cwd: String, notice: String?, started: Date,
-                          onOutput: @escaping @Sendable (String) -> Void) -> ShellRunResult {
-        let queue = DispatchQueue(label: "com.aiagent.shell.vm-collect")
-        let collector = RunCollector(cap: outputCap, forward: onOutput, capture: false, detectPrompts: false,
-                                     queue: queue, completion: { _ in })
+    /// A VM run's result: the raw output streamed through one RunCollector exactly like a
+    /// host run's (Ruling 62h: one redaction pass over the raw capture, the cap applied).
+    private func vmResult(_ output: AgentVMRunner.Output, sink: VMRunOutput, cwd: String, notice: String?,
+                          started: Date) -> ShellRunResult {
         let end: RunCollector.End = output.timedOut ? .timeout : output.stopped ? .stopped : .exited
-        queue.sync {
-            collector.ingest(ArraySlice(Array(output.output.utf8)))
-            collector.finish(end)
-        }
+        sink.finish(end)
+        let collector = sink.collector
         return ShellRunResult(exitCode: end == .exited ? output.exitCode : nil,
                               durationMs: Self.ms(since: started), cwd: cwd, timedOut: output.timedOut,
                               stopped: output.stopped, refused: nil, truncatedBytes: collector.truncated,
                               notice: notice, modelOutput: collector.modelOutput,
                               modelOutputTruncatedBytes: collector.modelOutputTruncatedBytes,
                               modelOutputHasGaps: collector.modelOutputHasGaps,
-                              modelOutputOmittedBytes: collector.modelOutputOmittedBytes)
+                              modelOutputOmittedBytes: collector.modelOutputOmittedBytes, signal: output.signal)
     }
 
     /// Ruling 78h: the exec lines (redacted, at most 20) of a rebase or cherry-pick in

@@ -7,6 +7,9 @@ public enum AgentVMError: Error, CustomStringConvertible {
     case notRunning
     case timedOut(lane: Int, seconds: Double, tail: String = "")
     case laneOutOfRange(Int)
+    case laneClosed(lane: Int)
+    case authenticationFailed(lane: Int, why: String)
+    case agentRefused(code: String, message: String)
 
     public var description: String {
         switch self {
@@ -16,17 +19,93 @@ public enum AgentVMError: Error, CustomStringConvertible {
         case .timedOut(let lane, let s, let tail):
             return "Lane \(lane) timed out after \(s) s." + (tail.isEmpty ? "" : " Last output: \(tail.debugDescription)")
         case .laneOutOfRange(let lane): return "No lane \(lane)."
+        case .laneClosed(let lane): return "Lane \(lane)'s connection to the agent closed."
+        case .authenticationFailed(let lane, let why): return "Lane \(lane) failed to authenticate: \(why)."
+        case .agentRefused(let code, let message): return "The agent refused the command (\(code)): \(message)"
         }
     }
 }
 
-/// One serial channel to a shell in the guest. Commands on a lane run one at a time;
-/// different lanes run at the same time.
+/// The result of one command run in a lane.
+public struct CommandResult: Equatable, Sendable {
+    /// The exit code, or 128 + the signal that ended the command.
+    public let exitCode: Int32
+    /// stdout and stderr in arrival order, decoded as UTF-8.
+    public let output: String
+    public let seconds: Double
+    public var signal: Int32? = nil
+    public var timedOut: Bool = false
+    /// The raw bytes behind `output` (for one redaction pass over the exact capture).
+    public var outputData: Data = Data()
+
+    public init(exitCode: Int32, output: String, seconds: Double, signal: Int32? = nil,
+                timedOut: Bool = false, outputData: Data = Data()) {
+        self.exitCode = exitCode
+        self.output = output
+        self.seconds = seconds
+        self.signal = signal
+        self.timedOut = timedOut
+        self.outputData = outputData
+    }
+}
+
+/// The host's end of the boot console (hvc0): kernel and agent-init messages arrive here,
+/// and the boot secret and guest config go out once.
+final class BootConsole: @unchecked Sendable {
+    let toGuest = Pipe()
+    let fromGuest = Pipe()
+    private let lock = NSLock()
+    private var text = ""
+
+    init() {
+        fromGuest.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty, let self else { return }
+            self.lock.lock()
+            self.text += String(decoding: data, as: UTF8.self)
+            if self.text.count > 200_000 { self.text = String(self.text.suffix(64_000)) }
+            self.lock.unlock()
+        }
+    }
+
+    var log: String {
+        lock.lock(); defer { lock.unlock() }
+        return text
+    }
+
+    /// Waits until `marker` appears; throws as soon as agent-init reports a failure.
+    func waitFor(_ marker: String, timeout: Double) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let current = log
+            if current.contains(marker) { return }
+            if let failed = current.range(of: "AGENT-INIT-FAILED") {
+                let line = current[failed.lowerBound...].prefix { $0 != "\n" }
+                throw AgentVMError.startFailed(String(line))
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        throw AgentVMError.startFailed("no \(marker) from the guest within \(timeout) s; console: "
+                                       + String(log.suffix(600)).debugDescription)
+    }
+
+    func write(_ text: String) {
+        toGuest.fileHandleForWriting.write(Data(text.utf8))
+    }
+
+    func stopReading() {
+        fromGuest.fileHandleForReading.readabilityHandler = nil
+    }
+}
+
+/// One serial channel to a shell in the guest (console mode: the image builder only).
+/// Commands on a lane run one at a time; different lanes run at the same time.
 final class LaneChannel: @unchecked Sendable {
     let toGuest = Pipe()
     let fromGuest = Pipe()
     private let lock = NSLock()
     private var buffer = ""
+    private var rawTail = ""  // everything the guest printed, last 4 KB (diagnostics)
     private var waiter: (nonce: String, resume: (String, Int32) -> Void)?
 
     init() {
@@ -37,8 +116,23 @@ final class LaneChannel: @unchecked Sendable {
         }
     }
 
+    var recentOutput: String {
+        lock.lock(); defer { lock.unlock() }
+        return rawTail
+    }
+
     private func receive(_ text: String) {
+        // Busybox's line editor asks the terminal where the cursor is (ESC [ 6 n) and reads
+        // the next input as the answer, swallowing our probes; answer it so it goes on.
+        // The query may arrive split across reads: look at the last 3 characters seen too.
         lock.lock()
+        let window = String(rawTail.suffix(3)) + text
+        lock.unlock()
+        for _ in window.components(separatedBy: "\u{1B}[6n").dropFirst() {
+            toGuest.fileHandleForWriting.write(Data("\u{1B}[1;1R".utf8))
+        }
+        lock.lock()
+        rawTail = String((rawTail + text).suffix(4096))
         buffer += text
         var finished: ((String, Int32) -> Void, String, Int32)?
         if let waiter, let result = LaneProtocol.parse(buffer, nonce: waiter.nonce) {
@@ -86,13 +180,38 @@ final class LaneChannel: @unchecked Sendable {
 }
 
 /// The agent's Linux machine: one VM, one kernel, `laneCount` independent lanes.
+///
+/// `.agent` mode (the app): the image's agent-init takes a fresh boot secret and the guest
+/// config over hvc0, then agentd serves each lane over an authenticated vsock connection.
+/// `.console` mode (the image builder only): a stock initramfs with a shell on each console.
 public final class LinuxMachine: @unchecked Sendable {
+    public enum BootMode: Sendable { case agent, console }
+
+    /// A host folder shared with the guest (VirtioFS) and where lanes see it.
+    public struct Share: Sendable, Equatable {
+        public var tag: String
+        public var hostURL: URL
+        public var guestPath: String
+        public var readOnly: Bool
+
+        public init(tag: String, hostURL: URL, guestPath: String, readOnly: Bool) {
+            self.tag = tag
+            self.hostURL = hostURL
+            self.guestPath = guestPath
+            self.readOnly = readOnly
+        }
+    }
+
     public struct Configuration: Sendable {
         public var kernel: URL
         public var initialRamdisk: URL
+        public var bootMode: BootMode = .agent
         public var cpuCount: Int = 2
         public var memoryBytes: UInt64 = 1 << 30
         public var laneCount: Int = 4
+        /// Agent mode: the shares, each at its own guest path. When empty, derived from
+        /// `sharedFolders` (`mountAtHostPaths` and `readOnlyShares` apply).
+        public var shares: [Share] = []
         public var sharedFolders: [String: URL] = [:]  // tag -> host folder (VirtioFS)
         public var readOnlyShares: Bool = true
         /// NAT networking. Used to build the guest image; lanes get no network by default.
@@ -107,25 +226,64 @@ public final class LinuxMachine: @unchecked Sendable {
             self.kernel = kernel
             self.initialRamdisk = initialRamdisk
         }
+
+        /// The shares lanes see, validated (tags and guest paths).
+        public func resolvedShares() throws -> [Share] {
+            let list = shares.isEmpty
+                ? sharedFolders.sorted { $0.key < $1.key }.map { tag, url in
+                    Share(tag: tag, hostURL: url,
+                          guestPath: mountAtHostPaths ? LaneProtocol.realPath(url.path) : "/mac/\(tag)",
+                          readOnly: readOnlyShares)
+                }
+                : shares
+            for share in list {
+                guard LaneProtocol.isValidShareTag(share.tag) else {
+                    throw AgentVMError.invalidConfiguration("invalid share tag \(share.tag)")
+                }
+                guard LaneProtocol.isValidMountPoint(share.guestPath) else {
+                    throw AgentVMError.invalidConfiguration("invalid guest path \(share.guestPath)")
+                }
+            }
+            guard Set(list.map(\.tag)).count == list.count, Set(list.map(\.guestPath)).count == list.count else {
+                throw AgentVMError.invalidConfiguration("duplicate share tag or guest path")
+            }
+            return list
+        }
     }
 
     public let configuration: Configuration
     private var vm: VZVirtualMachine?
-    private var lanes: [LaneChannel] = []
+    private var consoleLanes: [LaneChannel] = []
+    private var lanes: [VsockLane] = []
+    private var bootConsole: BootConsole?
     private let queue = DispatchQueue(label: "agentvm.machine")
     private let pool = LanePool()
+    private var timeoutForPhases: Double = 20
     public private(set) var bootSeconds: Double = 0
+    /// Seconds from start until agent-init asked for the boot data (agent mode).
+    public private(set) var readySeconds: Double = 0
+    /// Boot phases and when each ended, in seconds from start (diagnostics).
+    public private(set) var bootPhases: [(String, Double)] = []
+    private let phaseLock = NSLock()
+
+    func phase(_ name: String, since started: Date) {
+        phaseLock.lock()
+        bootPhases.append((name, Date().timeIntervalSince(started)))
+        phaseLock.unlock()
+    }
 
     public init(_ configuration: Configuration) {
         self.configuration = configuration
     }
 
-    public var laneCount: Int { lanes.count }
+    public var laneCount: Int { configuration.bootMode == .agent ? lanes.count : consoleLanes.count }
 
-    func makeConfiguration() throws -> VZVirtualMachineConfiguration {
+    /// What the kernel, agent-init and agentd printed on the boot console (diagnostics).
+    public var bootLog: String { bootConsole?.log ?? "" }
+
+    func makeConfiguration(shares: [Share]) throws -> VZVirtualMachineConfiguration {
         let boot = VZLinuxBootLoader(kernelURL: configuration.kernel)
         boot.initialRamdiskURL = configuration.initialRamdisk
-        boot.commandLine = "console=hvc0 rdinit=/bin/sh quiet"
         let config = VZVirtualMachineConfiguration()
         config.bootLoader = boot
         config.cpuCount = max(1, min(configuration.cpuCount,
@@ -139,31 +297,50 @@ public final class LinuxMachine: @unchecked Sendable {
             nic.attachment = VZNATNetworkDeviceAttachment()
             config.networkDevices = [nic]
         }
-        lanes = (0..<max(1, configuration.laneCount)).map { _ in LaneChannel() }
-        config.serialPorts = lanes.map { lane in
-            let port = VZVirtioConsoleDeviceSerialPortConfiguration()
-            port.attachment = VZFileHandleSerialPortAttachment(
-                fileHandleForReading: lane.toGuest.fileHandleForReading,
-                fileHandleForWriting: lane.fromGuest.fileHandleForWriting)
-            return port
+        switch configuration.bootMode {
+        case .console:
+            boot.commandLine = "console=hvc0 rdinit=/bin/sh quiet"
+            consoleLanes = (0..<max(1, configuration.laneCount)).map { _ in LaneChannel() }
+            config.serialPorts = consoleLanes.map { serialPort(reading: $0.toGuest, writing: $0.fromGuest) }
+        case .agent:
+            boot.commandLine = "console=hvc0 rdinit=/sbin/agent-init quiet"
+            let console = BootConsole()
+            bootConsole = console
+            config.serialPorts = [serialPort(reading: console.toGuest, writing: console.fromGuest)]
+            config.socketDevices = [VZVirtioSocketDeviceConfiguration()]
         }
-        config.directorySharingDevices = configuration.sharedFolders.sorted { $0.key < $1.key }
-            .map { tag, url in
-                let device = VZVirtioFileSystemDeviceConfiguration(tag: tag)
-                device.share = VZSingleDirectoryShare(directory: VZSharedDirectory(
-                    url: url, readOnly: configuration.readOnlyShares))
-                return device
-            }
+        config.directorySharingDevices = shares.map { share in
+            let device = VZVirtioFileSystemDeviceConfiguration(tag: share.tag)
+            device.share = VZSingleDirectoryShare(directory: VZSharedDirectory(
+                url: share.hostURL, readOnly: share.readOnly))
+            return device
+        }
         do { try config.validate() } catch {
             throw AgentVMError.invalidConfiguration(String(describing: error))
         }
         return config
     }
 
+    private func serialPort(reading: Pipe, writing: Pipe) -> VZVirtioConsoleDeviceSerialPortConfiguration {
+        let port = VZVirtioConsoleDeviceSerialPortConfiguration()
+        port.attachment = VZFileHandleSerialPortAttachment(
+            fileHandleForReading: reading.fileHandleForReading,
+            fileHandleForWriting: writing.fileHandleForWriting)
+        return port
+    }
+
     /// Boots the VM and opens every lane. Returns once all lanes answer.
     public func start(timeout: Double = 20) async throws {
         let started = Date()
-        let config = try makeConfiguration()
+        timeoutForPhases = timeout
+        let shares: [Share]
+        switch configuration.bootMode {
+        case .console: shares = configuration.sharedFolders.sorted { $0.key < $1.key }.map {
+            Share(tag: $0.key, hostURL: $0.value, guestPath: "/mac/\($0.key)", readOnly: configuration.readOnlyShares)
+        }
+        case .agent: shares = try configuration.resolvedShares()
+        }
+        let config = try makeConfiguration(shares: shares)
         let machine: VZVirtualMachine = queue.sync { VZVirtualMachine(configuration: config, queue: queue) }
         vm = machine
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
@@ -177,64 +354,164 @@ public final class LinuxMachine: @unchecked Sendable {
                 }
             }
         }
+        do {
+            switch configuration.bootMode {
+            case .console: try await openConsoleLanes(started: started, timeout: timeout)
+            case .agent: try await openAgentLanes(shares: shares, started: started, timeout: timeout)
+            }
+        } catch {
+            await stop()
+            throw error
+        }
+        bootSeconds = Date().timeIntervalSince(started)
+    }
+
+    private func openAgentLanes(shares: [Share], started: Date, timeout: Double) async throws {
+        guard let console = bootConsole else { throw AgentVMError.notRunning }
+        try await console.waitFor("AGENT-INIT-READY", timeout: timeout)
+        readySeconds = Date().timeIntervalSince(started)
+        let secret = AgentdProtocol.randomBytes(AgentdProtocol.secretBytes)
+        let guestConfig: [String: Any] = [
+            "lanes": max(1, configuration.laneCount), "lane_uid": max(1, configuration.laneUID),
+            "time": Date().timeIntervalSince1970,
+            "mounts": shares.map { ["tag": $0.tag, "path": $0.guestPath, "ro": $0.readOnly] as [String: Any] },
+        ]
+        let configLine = String(decoding: try AgentdProtocol.canonicalJSON(guestConfig), as: UTF8.self)
+        console.write(AgentdProtocol.hex(secret) + "\n" + configLine + "\n")
+        let deadline = started.addingTimeInterval(timeout)
+        phase("boot data sent", since: started)
+        // Connecting before agentd listens can hang for seconds; agentd says when it does.
+        try? await console.waitFor("agentd: ready on", timeout: max(0.5, deadline.timeIntervalSinceNow))
+        phase("agentd ready", since: started)
+        lanes = try await withThrowingTaskGroup(of: VsockLane.self) { group in
+            for index in 0..<max(1, configuration.laneCount) {
+                group.addTask { try await self.openLane(index, secret: secret, deadline: deadline) }
+            }
+            var opened: [VsockLane] = []
+            for try await lane in group { opened.append(lane) }
+            return opened.sorted { $0.index < $1.index }
+        }
+        await pool.reset(count: lanes.count)
+    }
+
+    private func openLane(_ index: Int, secret: Data, deadline: Date) async throws -> VsockLane {
+        let port = AgentdProtocol.lanePortBase + UInt32(index)
+        var lastError: Error = AgentVMError.startFailed("agentd never listened on port \(port)")
+        while Date() < deadline {
+            do {
+                let connection = try await connect(port: port)
+                phase("lane \(index) connected", since: deadline.addingTimeInterval(-timeoutForPhases))
+                let lane = VsockLane(index: index, connection: connection)
+                try await Task.detached {
+                    try lane.authenticate(secret: secret, timeout: max(1, deadline.timeIntervalSinceNow))
+                }.value
+                lane.startReading()
+                phase("lane \(index) authenticated", since: deadline.addingTimeInterval(-timeoutForPhases))
+                return lane
+            } catch let error as AgentVMError {
+                throw error  // reached agentd but it refused us: never retry blindly
+            } catch {
+                phase("lane \(index) connect failed: \(error)", since: deadline.addingTimeInterval(-timeoutForPhases))
+                lastError = error  // agentd isn't listening yet
+                try await Task.sleep(nanoseconds: 30_000_000)
+            }
+        }
+        throw AgentVMError.startFailed("lane \(index): \(lastError); console: "
+                                       + String(bootLog.suffix(600)).debugDescription)
+    }
+
+    private func connect(port: UInt32) async throws -> VZVirtioSocketConnection {
+        try await withCheckedThrowingContinuation { cont in
+            queue.async { [weak self] in
+                guard let device = self?.vm?.socketDevices.first as? VZVirtioSocketDevice else {
+                    cont.resume(throwing: AgentVMError.notRunning)
+                    return
+                }
+                device.connect(toPort: port) { result in cont.resume(with: result) }
+            }
+        }
+    }
+
+    private func openConsoleLanes(started: Date, timeout: Double) async throws {
         // Lane 0's shell appears once the kernel hands over: probe (idempotent) until it
         // answers, then bootstrap exactly once (twice would start two shells on a port).
         let probeNonce = LaneProtocol.newNonce()
         var answered = false
         while !answered, Date().timeIntervalSince(started) < timeout {
-            answered = (try? await lanes[0].exchange(
+            answered = (try? await consoleLanes[0].exchange(
                 LaneProtocol.probe(nonce: probeNonce), nonce: probeNonce, timeout: 0.5)) != nil
         }
-        guard answered else { throw AgentVMError.timedOut(lane: 0, seconds: timeout) }
+        guard answered else {
+            throw AgentVMError.timedOut(lane: 0, seconds: timeout,
+                                        tail: String(consoleLanes[0].recentOutput.suffix(600)))
+        }
         let nonce = LaneProtocol.newNonce()
-        _ = try await lanes[0].exchange(
-            LaneProtocol.bootstrap(lanes: lanes.count, nonce: nonce,
-                                   shares: mountPoints(),
+        _ = try await consoleLanes[0].exchange(
+            LaneProtocol.bootstrap(lanes: consoleLanes.count, nonce: nonce,
+                                   shares: Dictionary(uniqueKeysWithValues: configuration.sharedFolders.keys.map {
+                                       ($0, "/mac/\($0)")
+                                   }),
                                    readOnlyShares: configuration.readOnlyShares,
                                    network: configuration.networkEnabled,
                                    laneUID: configuration.laneUID),
             nonce: nonce,
             timeout: max(1, timeout - Date().timeIntervalSince(started)))
-        for index in 1..<lanes.count {
+        for index in 1..<consoleLanes.count {
             var ready = false
             while !ready, Date().timeIntervalSince(started) < timeout {
-                ready = (try? await run("true", lane: index, timeout: 0.75, isolate: false)) != nil
+                ready = (try? await runConsole("true", lane: index, timeout: 0.75, isolate: false)) != nil
             }
             guard ready else { throw AgentVMError.timedOut(lane: index, seconds: timeout) }
         }
-        await pool.reset(count: lanes.count)
-        bootSeconds = Date().timeIntervalSince(started)
-    }
-
-    func mountPoints() -> [String: String] {
-        Dictionary(uniqueKeysWithValues: configuration.sharedFolders.map { tag, url in
-            (tag, configuration.mountAtHostPaths ? LaneProtocol.realPath(url.path) : "/mac/\(tag)")
-        })
+        await pool.reset(count: consoleLanes.count)
     }
 
     /// A free lane, waiting for one if all are busy. Pair with `releaseLane`.
     public func acquireLane() async -> Int { await pool.acquire() }
     public func releaseLane(_ lane: Int) async { await pool.release(lane) }
 
-    /// Ctrl-C to the lane's foreground command (owner Stop, or a timed-out command).
-    public func interrupt(lane: Int) {
-        guard lanes.indices.contains(lane) else { return }
-        lanes[lane].toGuest.fileHandleForWriting.write(Data([0x03]))
+    /// Runs `command` in `lane` through agentd (agent mode). Output streams to `onOutput`
+    /// as it arrives; a timeout returns the result with `timedOut` set.
+    public func run(_ command: String, lane: Int, cwd: String = "/", env: [String: String] = [:],
+                    user: LaneUser = .lane, timeout: Double = 60, tickets: [Data] = [],
+                    runId: String = UUID().uuidString.lowercased(),
+                    onOutput: (@Sendable (LaneStream, Data) -> Void)? = nil) async throws -> CommandResult {
+        guard vm != nil, configuration.bootMode == .agent else { throw AgentVMError.notRunning }
+        guard lanes.indices.contains(lane) else { throw AgentVMError.laneOutOfRange(lane) }
+        return try await lanes[lane].run(command, cwd: cwd, env: env, user: user, timeout: timeout,
+                                         tickets: tickets, runId: runId, onOutput: onOutput)
     }
 
-    /// Runs `command` in `lane` (root inside the guest, isolated namespaces by default).
-    public func run(_ command: String, lane: Int, timeout: Double = 60,
-                    isolate: Bool = true, privileged: Bool = false) async throws -> CommandResult {
-        guard vm != nil else { throw AgentVMError.notRunning }
-        guard lanes.indices.contains(lane) else { throw AgentVMError.laneOutOfRange(lane) }
+    /// INT/TERM to the lane's running command; KILL ends its namespace (agent mode).
+    public func signal(lane: Int, _ sig: LaneSignal) {
+        guard lanes.indices.contains(lane) else { return }
+        lanes[lane].signal(sig)
+    }
+
+    /// Ctrl-C to the lane's foreground command (owner Stop, or a timed-out command).
+    public func interrupt(lane: Int) {
+        if configuration.bootMode == .agent {
+            signal(lane: lane, .int)
+        } else if consoleLanes.indices.contains(lane) {
+            consoleLanes[lane].toGuest.fileHandleForWriting.write(Data([0x03]))
+        }
+    }
+
+    /// Whether every lane's connection is still open (agent mode).
+    public var isHealthy: Bool { vm != nil && !lanes.isEmpty && lanes.allSatisfy { !$0.isClosed } }
+
+    /// Runs `command` on a console lane (console mode: the image builder).
+    public func runConsole(_ command: String, lane: Int, timeout: Double = 60,
+                           isolate: Bool = true, privileged: Bool = false) async throws -> CommandResult {
+        guard vm != nil, configuration.bootMode == .console else { throw AgentVMError.notRunning }
+        guard consoleLanes.indices.contains(lane) else { throw AgentVMError.laneOutOfRange(lane) }
         let nonce = LaneProtocol.newNonce()
         let started = Date()
         do {
-            let (output, code) = try await lanes[lane].exchange(
+            let (output, code) = try await consoleLanes[lane].exchange(
                 LaneProtocol.frame(command, nonce: nonce, isolate: isolate, privileged: privileged),
                 nonce: nonce, timeout: timeout)
-            return CommandResult(exitCode: code, output: output,
-                                 seconds: Date().timeIntervalSince(started))
+            return CommandResult(exitCode: code, output: output, seconds: Date().timeIntervalSince(started))
         } catch AgentVMError.timedOut(_, _, let tail) {
             interrupt(lane: lane)  // free the lane for the next command
             throw AgentVMError.timedOut(lane: lane, seconds: timeout, tail: tail)
@@ -243,6 +520,8 @@ public final class LinuxMachine: @unchecked Sendable {
 
     /// Stops the VM at once (the kill switch path).
     public func stop() async {
+        for lane in lanes { lane.close() }
+        bootConsole?.stopReading()
         guard let machine = vm else { return }
         vm = nil
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in

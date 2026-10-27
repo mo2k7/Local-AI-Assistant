@@ -1,14 +1,8 @@
 import Darwin
 import Foundation
 
-/// The result of one command run in a lane.
-public struct CommandResult: Equatable, Sendable {
-    public let exitCode: Int32
-    public let output: String
-    public let seconds: Double
-}
-
-/// How a command travels over a lane's console and how its result is found again.
+/// How a command travels over a console lane (the image builder's console mode) and how its
+/// result is found again; also the share-path rules agent mode uses.
 ///
 /// The console echoes what we type, so the markers are printed with `printf` from two
 /// pieces: the echoed input contains `'__AIA_' 'END_<nonce>'`, never the joined marker.

@@ -1,0 +1,187 @@
+"""agentd wire protocol: length-prefixed JSON frames, the lane authentication MACs and run
+request validation.
+
+Standard library only and no Linux-only imports: it runs on the guest's Python 3.12 and in
+the host's unit tests. The Swift host mirrors it in AgentVM/AgentdProtocol.swift; both are
+checked against fixtures/frames.json byte for byte.
+
+Frame: a 4-byte big-endian length, then that many bytes of UTF-8 JSON (an object with a
+string "type"). JSON is written compact with sorted keys and integral floats as integers,
+which is exactly what Swift's JSONSerialization writes with .sortedKeys.
+
+Handshake (per lane connection, host = client):
+  client -> hello{lane, client_nonce}      agent -> challenge{server_nonce}
+  client -> auth{mac}                      agent -> ready{lane, mac}
+  mac   = HMAC-SHA256(secret, b"agentd-v1|" + server_nonce + client_nonce + lane(4, BE))
+  ready.mac = HMAC-SHA256(secret, b"agentd-v1-server|" + client_nonce + server_nonce + lane)
+The second proves the agent knows the secret too, so a lane process that binds a lane's
+port after agentd died can't impersonate it and forge results.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import re
+import struct
+from dataclasses import dataclass, field
+from typing import Any
+
+MAX_FRAME = 1 << 20
+MAX_OUT_CHUNK = 64 * 1024
+NONCE_BYTES = 16
+SECRET_BYTES = 32
+LANE_PORT_BASE = 10000
+AUTH_DOMAIN = b"agentd-v1|"
+SERVER_DOMAIN = b"agentd-v1-server|"
+
+USERS = ("lane", "privileged")
+SIGNALS = ("INT", "TERM", "KILL")
+MAX_TIMEOUT_S = 24 * 3600
+MAX_COMMAND = 256 * 1024
+MAX_ENV = 256
+MAX_TICKETS = 64
+
+_RUN_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+_ENV_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
+_HEX = re.compile(r"[0-9a-f]+")
+
+
+class ProtocolError(Exception):
+    """A frame or message that breaks the protocol."""
+
+
+class FrameTooLarge(ProtocolError):
+    """A frame longer than MAX_FRAME (the connection is closed)."""
+
+
+def _normalize(value: Any) -> Any:
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, dict):
+        return {k: _normalize(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_normalize(v) for v in value]
+    return value
+
+
+def _reject_constant(name: str) -> Any:
+    raise ProtocolError(f"invalid JSON constant {name}")
+
+
+def encode(msg: dict[str, Any]) -> bytes:
+    body = json.dumps(_normalize(msg), separators=(",", ":"), sort_keys=True,
+                      ensure_ascii=False, allow_nan=False).encode("utf-8")
+    if len(body) > MAX_FRAME:
+        raise FrameTooLarge(f"frame of {len(body)} bytes")
+    return struct.pack(">I", len(body)) + body
+
+
+class FrameReader:
+    """Accumulates bytes and returns every complete frame; a partial frame waits."""
+
+    def __init__(self, max_frame: int = MAX_FRAME) -> None:
+        self._buffer = bytearray()
+        self._max = max_frame
+
+    def feed(self, data: bytes) -> list[dict[str, Any]]:
+        self._buffer += data
+        frames: list[dict[str, Any]] = []
+        while len(self._buffer) >= 4:
+            (length,) = struct.unpack_from(">I", self._buffer)
+            if length > self._max:
+                raise FrameTooLarge(f"frame of {length} bytes")
+            if len(self._buffer) < 4 + length:
+                break
+            body = bytes(self._buffer[4:4 + length])
+            del self._buffer[:4 + length]
+            frames.append(decode_body(body))
+        return frames
+
+
+def decode_body(body: bytes) -> dict[str, Any]:
+    try:
+        msg = json.loads(body.decode("utf-8"), parse_constant=_reject_constant)
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ProtocolError(f"invalid JSON: {exc}") from exc
+    if not isinstance(msg, dict) or not isinstance(msg.get("type"), str):
+        raise ProtocolError("a frame must be an object with a string type")
+    return msg
+
+
+def _lane_bytes(lane: int) -> bytes:
+    return lane.to_bytes(4, "big")
+
+
+def auth_mac(secret: bytes, server_nonce: bytes, client_nonce: bytes, lane: int) -> str:
+    return hmac.new(secret, AUTH_DOMAIN + server_nonce + client_nonce + _lane_bytes(lane),
+                    hashlib.sha256).hexdigest()
+
+
+def server_proof(secret: bytes, server_nonce: bytes, client_nonce: bytes, lane: int) -> str:
+    return hmac.new(secret, SERVER_DOMAIN + client_nonce + server_nonce + _lane_bytes(lane),
+                    hashlib.sha256).hexdigest()
+
+
+def parse_nonce(value: Any) -> bytes | None:
+    if not isinstance(value, str) or len(value) != NONCE_BYTES * 2 or not _HEX.fullmatch(value):
+        return None
+    return bytes.fromhex(value)
+
+
+def is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+@dataclass(frozen=True)
+class RunRequest:
+    run_id: str
+    command: str
+    cwd: str
+    env: dict[str, str] = field(default_factory=dict)
+    user: str = "lane"
+    timeout_s: float = 60.0
+    tickets: tuple[dict[str, Any], ...] = ()
+    memory_max: int | None = None
+    cpu_weight: int | None = None
+
+
+def parse_run(msg: dict[str, Any]) -> RunRequest:
+    """A validated run request, else ProtocolError (the connection stays open)."""
+    run_id, command, cwd = msg.get("run_id"), msg.get("command"), msg.get("cwd")
+    if not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id):
+        raise ProtocolError("run_id must be 1-128 of [A-Za-z0-9._:-]")
+    if not isinstance(command, str) or not command or len(command) > MAX_COMMAND \
+            or "\x00" in command:
+        raise ProtocolError("command must be a non-empty string without NUL")
+    if not isinstance(cwd, str) or not cwd.startswith("/") or "\x00" in cwd or len(cwd) > 4096:
+        raise ProtocolError("cwd must be an absolute path")
+    user = msg.get("user", "lane")
+    if user not in USERS:
+        raise ProtocolError("user must be lane or privileged")
+    timeout = msg.get("timeout_s")
+    if isinstance(timeout, bool) or not isinstance(timeout, int | float) \
+            or not 0 < timeout <= MAX_TIMEOUT_S:
+        raise ProtocolError("timeout_s must be a number in (0, 86400]")
+    env = msg.get("env", {})
+    if not isinstance(env, dict) or len(env) > MAX_ENV:
+        raise ProtocolError("env must be an object")
+    for key, value in env.items():
+        if not _ENV_KEY.fullmatch(key) or not isinstance(value, str) or "\x00" in value:
+            raise ProtocolError(f"invalid env entry {key!r}")
+    tickets = msg.get("tickets", [])
+    if not isinstance(tickets, list) or len(tickets) > MAX_TICKETS \
+            or not all(isinstance(t, dict) for t in tickets):
+        raise ProtocolError("tickets must be a list of objects")
+    cgroup = msg.get("cgroup", {}) or {}
+    if not isinstance(cgroup, dict):
+        raise ProtocolError("cgroup must be an object")
+    memory_max, cpu_weight = cgroup.get("memory_max"), cgroup.get("cpu_weight")
+    if memory_max is not None and (not is_int(memory_max) or memory_max <= 0):
+        raise ProtocolError("cgroup.memory_max must be a positive integer")
+    if cpu_weight is not None and (not is_int(cpu_weight) or not 1 <= cpu_weight <= 10000):
+        raise ProtocolError("cgroup.cpu_weight must be 1-10000")
+    return RunRequest(run_id=run_id, command=command, cwd=cwd, env=dict(env), user=user,
+                      timeout_s=float(timeout), tickets=tuple(tickets),
+                      memory_max=memory_max, cpu_weight=cpu_weight)
