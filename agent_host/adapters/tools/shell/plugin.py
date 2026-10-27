@@ -1608,6 +1608,10 @@ class ShellPlugin:
 
 _RECEIPT_DECISIONS: frozenset[str] = frozenset(get_args(CommandDecision))
 _NOT_RUN_DECISIONS = frozenset({"refused", "plan_mode_blocked", "no_engine", "classifier_error"})
+# Runs that started in the background, until their end is recorded (bounded: a start without
+# an end never grows it past the cap).
+_BACKGROUND_RUNS: dict[str, None] = {}
+_BACKGROUND_RUNS_CAP = 256
 
 
 def _receipt_recorder() -> tuple[str, Any] | None:
@@ -1631,6 +1635,10 @@ def _record_command(command: str, decision: str, *, run_id: str, background: boo
     if (found := _receipt_recorder()) is None:
         return
     task_id, recorder = found
+    if background:
+        _BACKGROUND_RUNS[run_id] = None
+        while len(_BACKGROUND_RUNS) > _BACKGROUND_RUNS_CAP:
+            _BACKGROUND_RUNS.pop(next(iter(_BACKGROUND_RUNS)))
     mapped = _receipt_decision(decision)
     status: CommandStatus = ("denied" if mapped == "deny" else "notRun" if mapped in _NOT_RUN_DECISIONS
                              else "running")
@@ -1644,13 +1652,17 @@ def _record_command(command: str, decision: str, *, run_id: str, background: boo
 
 
 def _finish_command(outcome: RunOutcome, name: str) -> None:
-    """How it ended, in host words only: the app's own refused or error text is never kept."""
+    """How it ended, in host words only: the app's own refused or error text is never kept.
+    Only a completed run with exit 0, or a background start, reads ok: a cancel, a missing exit
+    code or an ending this code doesn't know never does (security review)."""
+    background = outcome.run_id in _BACKGROUND_RUNS
+    _BACKGROUND_RUNS.pop(outcome.run_id, None)
     if (found := _receipt_recorder()) is None:
         return
     task_id, recorder = found
     status: CommandStatus
     note: str | None = None
-    if name == "background":
+    if name == "completed" and background and outcome.exit_code is None:
         status, note = "ok", "Started in the background"
     elif name == "refused":
         status, note = "notRun", "The app refused to run it"
@@ -1662,8 +1674,10 @@ def _finish_command(outcome: RunOutcome, name: str) -> None:
         status = "stopped"
     elif name == "disconnected":
         status, note = "stopped", "The app disconnected"
-    else:
-        status = "ok" if outcome.exit_code in (0, None) else "fail"
+    elif name == "completed":
+        status = "ok" if outcome.exit_code == 0 else "fail"
+    else:  # "cancelled", or an ending added later: stopped, never ok
+        status = "stopped"
     try:
         recorder.finish_command(task_id, outcome.run_id, CommandUpdate(
             status=status, exit_code=outcome.exit_code, duration_ms=int(outcome.duration_ms or 0),

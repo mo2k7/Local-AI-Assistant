@@ -74,7 +74,7 @@ def test_how_a_run_ended_reads_from_host_templates(task) -> None:
     plugin._audit_done("make", RunOutcome("stopped", stopped=True, duration_ms=5))
     plugin._audit_done("make", RunOutcome("refused", refused="the app's own words", duration_ms=5))
     plugin._audit_done("make", RunOutcome("error", error="the app's own error", duration_ms=5))
-    plugin._audit_done("make", RunOutcome("bg", exit_code=None, duration_ms=5), outcome_name="background")
+    plugin._audit_done("make", RunOutcome("bg", exit_code=None, duration_ms=5))  # a background start
     rows = {c.run_id: (c.status, c.note, c.timed_out) for c in _commands(journal, task_id)}
     assert rows == {
         "ok": ("ok", None, False), "timeout": ("fail", "Timed out", True),
@@ -89,3 +89,16 @@ def test_an_unaudited_decision_records_nothing(task, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(plugin, "_log", lambda event: False)  # the audit write failed: nothing runs
     plugin._audit_decision(_CTX, "ls", None, "once", None, run_id="run-9")
     assert _commands(journal, task_id) == ()
+
+
+def test_a_cancelled_or_unknown_ending_is_never_ok(task) -> None:
+    """Security review: only a completed run with exit 0 (or a background start) reads ok; a
+    cancel, a run that completed without an exit code, or an unknown ending never does."""
+    plugin, journal, task_id = task
+    for run_id in ("cancelled", "no-exit", "unknown"):
+        plugin._audit_decision(_CTX, "make", None, "once", None, run_id=run_id)
+    plugin._audit_done("make", RunOutcome("cancelled", duration_ms=5), outcome_name="cancelled")
+    plugin._audit_done("make", RunOutcome("no-exit", exit_code=None, duration_ms=5))
+    plugin._audit_done("make", RunOutcome("unknown", exit_code=0, duration_ms=5), outcome_name="something-new")
+    rows = {c.run_id: c.status for c in _commands(journal, task_id)}
+    assert rows == {"cancelled": "stopped", "no-exit": "fail", "unknown": "stopped"}
