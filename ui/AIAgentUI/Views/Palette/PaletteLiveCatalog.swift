@@ -23,7 +23,24 @@ import Foundation
 // MARK: - Live input
 
 /// A snapshot of the live state the palette lists. Built by `PaletteLiveHost`.
+/// Session 4: a live agent run for the palette's Agents group.
+struct PaletteAgentRun {
+    let id: String
+    /// Its ⌘ number while live.
+    let number: Int?
+    let title: String
+    /// "Step 3 · Opening the listing" (the card's step line).
+    let detail: String
+    let workspace: String
+    let open: @MainActor () -> Void
+}
+
 struct PaletteLiveInput {
+    /// Session 4: live agent runs (Agents group) and skill names (Skills group).
+    var agentRuns: [PaletteAgentRun] = []
+    var skillNames: [String] = []
+    var openSkills: (@MainActor () -> Void)?
+
     struct RunningTask {
         /// The owner's prompt for the running task (escaped, one line).
         var title: String
@@ -266,6 +283,9 @@ enum PaletteLiveCatalog {
         var items: [PaletteItem] = []
         var menus: [String: PaletteMenu] = [:]
 
+        // Agents and Skills (Session 4 workspace window).
+        items += workspaceItems(input)
+
         // Current Task (only while a task runs).
         if busy {
             items += runItems(input, actions: actions)
@@ -319,6 +339,32 @@ enum PaletteLiveCatalog {
     // MARK: Current Task
 
     @MainActor
+    private static func workspaceItems(_ input: PaletteLiveInput) -> [PaletteItem] {
+        var items: [PaletteItem] = []
+        for agent in input.agentRuns {
+            let open = agent.open
+            let action: PaletteRun = { _ in
+                open()
+                return .close
+            }
+            items.append(PaletteItem(id: "agent-\(agent.id)", group: .agents, icon: .cpu, title: agent.title,
+                                     subtitle: "\(agent.workspace) · \(agent.detail)", keywords: agent.workspace,
+                                     shortcut: agent.number.map { "⌘\($0)" }, verb: "Open Run", run: action))
+        }
+        var openSkills: PaletteRun?
+        if let open = input.openSkills {
+            openSkills = { _ in
+                open()
+                return .close
+            }
+        }
+        for name in input.skillNames {
+            items.append(PaletteItem(id: "skill-\(name)", group: .skills, icon: .spark, title: name, subtitle: "Skill",
+                                     verb: "Open Skills", run: openSkills))
+        }
+        return items
+    }
+
     private static func runItems(_ input: PaletteLiveInput, actions: PaletteActions) -> [PaletteItem] {
         let task = input.runningTask
         let step = task?.stepLabel ?? ""
