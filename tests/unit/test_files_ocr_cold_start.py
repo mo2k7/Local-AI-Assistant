@@ -95,10 +95,93 @@ def test_image_initialization_budget_keeps_other_parser_and_output_limits(
         return b'{"text": "fixture parsed text"}'
 
     monkeypatch.setattr(read, "run_bounded", bounded)
+    monkeypatch.setattr(read, "_WARMED", set())
     assert read.read_file(path, {})["text"] == "fixture parsed text"
+    if kind in ("png", "jpeg"):
+        # The one-time model compile runs first, under its own bound, never the image's.
+        warm, _ = calls.pop(0)
+        assert warm[-1] == "--warm"
+    assert len(calls) == 1
     command, limits = calls[0]
     assert command[-1] == kind
     assert limits["timeout"] == wall_limit
     assert limits["max_output"] == 4 * 1024**2
     assert limits["memory_mb"] == 512
     assert limits["isolate"] is True
+
+
+def _fake_reader(monkeypatch, *, warm=b'{"warmed": true}', image=b'{"text": "fixture text"}'):
+    """run_bounded stand-in: records each worker call; `warm`/`image` are its reply or raise."""
+    from agent_host.adapters.tools.files import read
+
+    calls: list[tuple[list[str], dict]] = []
+
+    def bounded(command, **limits):
+        calls.append((list(command), limits))
+        reply = warm if "--warm" in command else image
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(read, "run_bounded", bounded)
+    monkeypatch.setattr(read, "_WARMED", set())
+    return read, calls
+
+
+def test_a_timed_out_image_says_so_in_plain_words(tmp_path, monkeypatch):
+    from agent_host.contracts.types.errors import AdapterError
+
+    read, _ = _fake_reader(monkeypatch,
+                           image=AdapterError("Reader time limit exceeded", source="files"))
+    photo = tmp_path / "photo.png"
+    photo.write_bytes(b"fixture image")
+    result = read.read_file(photo, {})
+    assert result["message"] == "Text recognition timed out on this image."
+    assert result["text"] == ""
+    report = tmp_path / "report.pdf"     # other parsers keep their own wording
+    report.write_bytes(b"fixture document")
+    assert read.read_file(report, {})["message"] == \
+        "Can't read this document within the parser limits."
+
+
+def test_the_one_time_compile_never_counts_against_an_image_budget(tmp_path, monkeypatch):
+    read, calls = _fake_reader(monkeypatch)
+    for name in ("one.png", "two.jpeg"):
+        image = tmp_path / name
+        image.write_bytes(b"fixture image")
+        assert read.read_file(image, {})["text"] == "fixture text"
+    warms = [limits for command, limits in calls if "--warm" in command]
+    reads = [limits for command, limits in calls if "--warm" not in command]
+    assert len(warms) == 1                                   # once per native home
+    assert warms[0]["timeout"] == read.OCR_WARM_UP_TIMEOUT_S == 600
+    assert [limits["timeout"] for limits in reads] == [90, 90]   # recognition keeps its budget
+    assert calls[0][0][-1] == "--warm"                         # and it runs first
+
+
+def test_a_failed_warm_up_never_blocks_the_read(tmp_path, monkeypatch):
+    from agent_host.contracts.types.errors import AdapterError
+
+    read, calls = _fake_reader(monkeypatch,
+                               warm=AdapterError("Reader time limit exceeded", source="files"))
+    image = tmp_path / "photo.png"
+    image.write_bytes(b"fixture image")
+    assert read.read_file(image, {})["text"] == "fixture text"
+    assert read.read_file(image, {})["text"] == "fixture text"
+    assert sum("--warm" in command for command, _ in calls) == 1   # not retried on every read
+
+
+def test_a_cold_compile_longer_than_the_image_budget_still_reads(tmp_path, monkeypatch):
+    """Real Vision, a cold native home, and an image budget (20 s) below a cold compile (about
+    45 s idle, more under load): the compile happens in the warm-up, under its own bound."""
+    from agent_host.adapters.tools.files import read
+
+    native_home = Path(os.environ["CFFIXED_USER_HOME"])
+    assert not (native_home / "Library").exists(), "The compile must start from a cold home"
+    monkeypatch.setattr(read, "_WARMED", set())
+    monkeypatch.setattr(read, "OCR_IMAGE_TIMEOUT_S", 20)
+    fixture = tmp_path / FIXTURE.name
+    shutil.copyfile(FIXTURE, fixture)
+    plugin = FilesPlugin(plan_store=InMemoryPlanStore(), allowed_roots=[tmp_path])
+    result = plugin.execute({"action": "read", "path": str(fixture)})
+    assert isinstance(result, Success)
+    assert result.value["text"].strip() == "READER SAMPLE", result.value

@@ -144,7 +144,8 @@ struct WorkspaceRootView: View {
                                        bestOfGroups: env.bestOfGroups,
                                        bestOfActions: BestOfActions(
                                            onReview: { group in Task { await env.reviewBestOf(group) } },
-                                           onCancel: { group in Task { await env.cancelBestOf(group) } }))
+                                           onCancel: { group in Task { await env.cancelBestOf(group) } },
+                                           onExport: { group, pdf in Task { await exportGroupReport(group.groupID, pdf: pdf) } }))
                         .task {
                             while !Task.isCancelled {
                                 await env.refreshBestOf()
@@ -236,6 +237,16 @@ struct WorkspaceRootView: View {
     /// Saves the run's report (journal-built Markdown, or Session 3's PDF of it).
     private func exportReport(_ id: RunID, pdf: Bool) async {
         guard let document = await env.report(id) else { return }
+        save(document, pdf: pdf)
+    }
+
+    /// Session 3: a best-of-N group as one report.
+    private func exportGroupReport(_ group: String, pdf: Bool) async {
+        guard let document = await env.groupReport(group) else { return }
+        save(document, pdf: pdf)
+    }
+
+    private func save(_ document: RunReportDocument, pdf: Bool) {
         #if os(macOS)
         let panel = NSSavePanel()
         let base = (document.filename as NSString).deletingPathExtension

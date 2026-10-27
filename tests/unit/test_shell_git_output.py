@@ -290,11 +290,13 @@ def _one_mb(sensitive_every: int) -> str:
 
 
 def _median_ms(text: str) -> float:
+    # The filter's own CPU time (it runs on this thread): a loaded machine's scheduler waits
+    # don't count, so the budgets hold on any machine. Median of 5, as before.
     times = []
     for _ in range(5):
-        start = time.perf_counter()
+        start = time.thread_time()
         filter_git_output(text)
-        times.append(time.perf_counter() - start)
+        times.append(time.thread_time() - start)
     return sorted(times)[2] * 1000
 
 
@@ -307,16 +309,22 @@ def test_filter_1mb_without_sensitive_files() -> None:
 @perf
 def test_filter_1mb_with_many_sensitive_files_is_linear() -> None:
     # Worst case: a sensitive file in every 7th section, each section read.
-    assert _median_ms(_one_mb(7)) < _budget(130)  # measured ~42 ms
+    whole = _one_mb(7)
+    full = _median_ms(whole)
+    assert full < _budget(130)  # measured ~42 ms
+    # Linear: twice the input costs about twice the CPU (quadratic work would be about 4x).
+    assert full / _median_ms(whole[: len(whole) // 2]) < 3.0
 
 
 @perf
 def test_filter_is_linear_on_a_pathological_header() -> None:
     # One 1 MB header with 500k separators: quadratic work would take minutes.
     header = "diff --git a/" + "x " * 500_000 + "b/y\n"
-    start = time.perf_counter()
-    filter_git_output(header + "+data\n")
-    assert time.perf_counter() - start < _budget(150) / 1000  # measured ~52 ms
+    full = _median_ms(header + "+data\n")
+    assert full < _budget(150)  # measured ~52 ms
+    # Linear: half the separators cost about half the CPU (quadratic would be about a quarter).
+    half = "diff --git a/" + "x " * 250_000 + "b/y\n"
+    assert full / _median_ms(half + "+data\n") < 3.0
 
 
 @perf

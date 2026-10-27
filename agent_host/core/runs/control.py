@@ -117,6 +117,10 @@ class RunControl:
         self._resuming = False
         self._scope: _StepScope | None = None
         self._step = 0
+        # Session 7: the intent revision every dispatch is fenced by (steer, pin, unpin,
+        # rewind, resume, pause, continue each move it), and the resume note's text.
+        self._intent_revision = 0
+        self._resume_text = RESUME_TEXT
 
     # -- owner actions ---------------------------------------------------------------
 
@@ -125,6 +129,7 @@ class RunControl:
             raise ValueError(f"A note must be 1-{MAX_STEER_CHARS} characters")
         steer = _Steer(f"steer-{uuid.uuid4().hex[:12]}", text, SteerHow(how))
         self._pending.append(steer)
+        self._intent_revision += 1
         self._emit(RunEventKind.STEER, {"steer_id": steer.steer_id, "text": text,
                                         "how": steer.how.value})
         self._status(steer, SteerStatus.SENT)
@@ -140,6 +145,7 @@ class RunControl:
         if not isinstance(text, str) or not text.strip() or len(text) > MAX_STEER_CHARS:
             raise ValueError(f"A note must be 1-{MAX_STEER_CHARS} characters")
         steer = _Steer(f"steer-{uuid.uuid4().hex[:12]}", text, SteerHow(how))
+        self._intent_revision += 1
         self._emit(RunEventKind.STEER, {"steer_id": steer.steer_id, "text": text,
                                         "how": steer.how.value})
         self._status(steer, SteerStatus.SENT)
@@ -151,6 +157,7 @@ class RunControl:
             raise ValueError(f"A run can have at most {MAX_PINNED_RULES} pinned rules")
         rule = PinnedRule(f"rule-{uuid.uuid4().hex[:8]}", text)
         self._rules.append(rule)
+        self._intent_revision += 1
         self._emit(RunEventKind.PIN, {"rule_id": rule.rule_id, "text": rule.text, "pinned": True})
         return rule
 
@@ -158,6 +165,7 @@ class RunControl:
         for index, rule in enumerate(self._rules):
             if rule.rule_id == rule_id:
                 del self._rules[index]
+                self._intent_revision += 1
                 self._emit(RunEventKind.PIN, {"rule_id": rule.rule_id, "text": rule.text,
                                               "pinned": False})
                 return True
@@ -176,6 +184,7 @@ class RunControl:
             raise KeyError(checkpoint)
         history_len = self._checkpoints[index][1]
         del self._checkpoints[index + 1:]
+        self._intent_revision += 1
         if resumed_history is not None:
             self._initial = resumed_history
             self._rewind_len = None
@@ -188,6 +197,31 @@ class RunControl:
         if self._history is not None:
             self._initial = list(self._history)
         self._resuming = True
+        self._intent_revision += 1
+
+    # -- Session 7: durable runs (additive) -----------------------------------------------
+
+    @property
+    def intent_revision(self) -> int:
+        return self._intent_revision
+
+    def bump_intent(self) -> None:
+        """The task's direction changed (pause / continue)."""
+        self._intent_revision += 1
+
+    def restore(self, history: list[Any], checkpoints: list[tuple[CheckpointRef, int]], *,
+                intent_revision: int = 0, resume_text: str | None = None) -> None:
+        """A run brought back after the app closed: its exact conversation and checkpoints,
+        so both Resume and rewind-to-checkpoint work. ``resume_text`` replaces the resume
+        note once (it says what may have happened while the app was closed)."""
+        self._history = list(history)
+        self._checkpoints = list(checkpoints)[-MAX_CHECKPOINTS:]
+        numbers = [int(ref.checkpoint.rsplit("-", 1)[-1]) for ref, _ in self._checkpoints
+                   if ref.checkpoint.rsplit("-", 1)[-1].isdigit()]
+        self._checkpoint_counter = max(numbers, default=0)
+        self._intent_revision = max(self._intent_revision, intent_revision)
+        if resume_text:
+            self._resume_text = resume_text
 
     def interrupt_step(self) -> bool:
         """Cancel the step that is running (a rewind replaces it)."""
@@ -240,7 +274,8 @@ class RunControl:
         notes = [STEER_PREFIX + steer.text for steer in ready]
         if self._resuming:  # the owner pressed Resume: the model is told, once
             self._resuming = False
-            notes.insert(0, STEER_PREFIX + RESUME_TEXT)
+            notes.insert(0, STEER_PREFIX + self._resume_text)
+            self._resume_text = RESUME_TEXT
         return notes
 
     def pinned_block(self) -> str:

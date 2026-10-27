@@ -550,7 +550,8 @@ async def run_server(
 
     # --- Session 3: daily spend cap (docs/mission-protocol.md §5). Built before the run
     # manager, which asks it before every model call (RunManager(spend_gate=spend_ledger)).
-    from agent_host.composition import build_mission_control, build_session6, build_spend_ledger
+    from agent_host.composition import (build_memory_architecture, build_mission_control,
+                                        build_session6, build_spend_ledger)
     spend_ledger = build_spend_ledger(config.memory_root.parent / "mission", approval_clock)
 
     orchestrator = PromptOrchestrator(
@@ -677,7 +678,7 @@ async def run_server(
         spend=spend_ledger, state_dir=config.memory_root.parent / "mission", server=server,
         ipc_bridge=ipc_bridge, audit_logger=audit_logger, gemini_client=gemini_client,
         clock=approval_clock, owner_auth=build_owner_auth_verifier(),
-        run_manager=session3_run_manager,
+        run_manager=session3_run_manager, memory_store=memory_manager.store,
         # Lead + workers: the chat agent's delegate/collect tools.
         orchestrator=orchestrator, permission_classifier=permission_classifier,
     )
@@ -685,6 +686,9 @@ async def run_server(
     usage_meter = build_session6(config=config, server=server, ipc_bridge=ipc_bridge,  # Session 6
                                  clock=approval_clock, gemini_client=gemini_client,
                                  memory_manager=memory_manager)
+    memory_arch = build_memory_architecture(config=config, memory=memory_manager, server=server,
+                                            runs=run_manager, orchestrator=orchestrator,
+                                            gemini=gemini_client, tools=tool_executor)
 
     # ------------------------------------------------------------------
     # Use case instances (session / memory / notes / models handlers)
@@ -1000,6 +1004,9 @@ async def run_server(
 
     # Start server
     try:
+        # Before any await: a Plan Mode prompt always finds the warm-up to wait for.
+        plan_mode_nlp_preload_task = asyncio.create_task(_plan_mode_nlp_preload_worker())
+        infra.set_nlp_preload_task(plan_mode_nlp_preload_task)
         await mission_services.start()
         await usage_meter.start()
         await background.start()
@@ -1016,8 +1023,6 @@ async def run_server(
                 "error_message": None,
             },
         )
-        plan_mode_nlp_preload_task = asyncio.create_task(_plan_mode_nlp_preload_worker())
-        infra.set_nlp_preload_task(plan_mode_nlp_preload_task)
         self_check_task = asyncio.create_task(_runtime_self_check_reporter())
         if db_metrics_enabled:
             db_metrics_task = asyncio.create_task(_db_metrics_reporter())
@@ -1066,6 +1071,7 @@ async def run_server(
         await server.stop()
         await mission_services.stop()
         await usage_meter.stop()
+        await memory_arch.stop()
         await background.stop()
         try:
             # Disconnect/finished callbacks can still own durable lifecycle work.

@@ -48,6 +48,9 @@ struct ComposerActions {
     /// Session 1, ⌘⌥P: the running task pauses after this step, or a paused (or pausing) one
     /// goes on; nil when the backend can't pause.
     var togglePause: (@MainActor () -> Void)?
+    /// Session 7: Compact Now (`context.compact`); calls back with whether the backend took it
+    /// and the note to show. Nil when the backend can't.
+    var compactNow: (@MainActor (_ done: @escaping @MainActor (Bool, String) -> Void) -> Void)?
 }
 
 enum ComposerPalette {
@@ -429,6 +432,8 @@ struct ComposerView: View {
             actions.noteFromReply { title in
                 flash(.ok(title.isEmpty ? ComposerCopy.savedToNotes : "\(ComposerCopy.savedToNotes) · “\(title)”"))
             }
+        case .compactNow:
+            actions.compactNow? { scheduled, note in flash(scheduled ? .ok(note) : .muted(note)) }
         case .unavailable:
             break
         }

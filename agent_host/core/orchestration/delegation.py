@@ -17,18 +17,20 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
 from agent_host.contracts.ports.clock import Clock
 from agent_host.contracts.ports.runs import (
-    RunManagerPort, RunNotFoundError, TooManyRunsError,
+    RunEndedError, RunManagerPort, RunNotFoundError, TooManyRunsError, UnknownQuestionError,
 )
 from agent_host.contracts.ports.spend import SpendGatePort
 from agent_host.contracts.types.domain import ExecutionMode
+from agent_host.contracts.types.mission import HelperCaps
 from agent_host.contracts.types.runs import (
-    DEFAULT_WORKSPACE_ID, MAX_TASK_CHARS, RunBudget, RunId, RunSpec, is_run_id,
+    DEFAULT_WORKSPACE_ID, MAX_TASK_CHARS, RunBudget, RunEventKind, RunId, RunSpec, is_run_id,
 )
 from agent_host.core.mission.facts import RunFactsBook
 from agent_host.core.reliability import exempt_from_prompt_timeout
@@ -36,6 +38,8 @@ from agent_host.core.reliability import exempt_from_prompt_timeout
 DELEGATION_TOOLS: Final = frozenset({"delegate", "collect"})
 MAX_LIVE_CHILDREN: Final = 6
 MAX_TOTAL_CHILDREN: Final = 24
+# Per-request agent budget totals kept (a request older than the last 512 has long ended).
+MAX_TRACKED_REQUESTS: Final = 512
 DEFAULT_COLLECT_S: Final = 600
 MAX_COLLECT_S: Final = 1_800
 ANSWER_CHARS: Final = 8_000
@@ -72,13 +76,18 @@ class DelegationService:
                  audit: Callable[[str, dict[str, Any]], None] | None = None,
                  max_live: int = MAX_LIVE_CHILDREN, max_total: int = MAX_TOTAL_CHILDREN,
                  answer_chars: int = ANSWER_CHARS,
-                 total_answer_chars: int = TOTAL_ANSWER_CHARS) -> None:
+                 total_answer_chars: int = TOTAL_ANSWER_CHARS,
+                 caps: Callable[[], HelperCaps] | None = None) -> None:
         self._runs, self._run_id_of, self._spend = runs, run_id_of, spend
-        self._clock, self._audit = clock, audit
+        self._clock, self._audit, self._caps = clock, audit, caps
         self._max_live, self._max_total = max_live, max_total
         self._answer_chars, self._total_chars = answer_chars, total_answer_chars
         self._children: dict[str, list[RunId]] = {}
         self._lead_of: dict[str, str] = {}
+        # Chat request id -> caps granted ($), for the most recent requests only.
+        self._granted: OrderedDict[str, float] = OrderedDict()
+        self._cut_short: set[str] = set()             # agents stopped at their budget
+        self._watchers: set[asyncio.Task[None]] = set()
 
     # -- reading ----------------------------------------------------------------------------
 
@@ -146,6 +155,11 @@ class DelegationService:
             if bounded is None:
                 return _fail("This run's budget is used up, so it can't start more agents.")
             budget = bounded
+        else:
+            capped = self._within_chat_caps(budget, caller.request_id)
+            if isinstance(capped, dict):
+                return capped
+            budget = capped
         if self._spend is not None:
             check = self._spend.check()
             if not check.allowed:
@@ -161,12 +175,65 @@ class DelegationService:
             return _fail(f"{exc}. Collect some agents first.")
         self._children.setdefault(lead_key, []).append(run_id)
         self._lead_of[run_id] = lead_key
+        if lead_run is None and budget.max_cost_usd is not None:
+            self._granted[caller.request_id] = (self._granted.pop(caller.request_id, 0.0)
+                                                + budget.max_cost_usd)
+            while len(self._granted) > MAX_TRACKED_REQUESTS:
+                self._granted.popitem(last=False)
+        self._watch_budget(run_id)
         self._record("mission.delegate", {
             "lead": "chat" if lead_run is None else "run", "lead_run_id": lead_run,
             "run_id": run_id, "task_digest": _digest(task)})
         return {"ok": True, "run_id": run_id, "task": task[:200], "state": "queued",
+                "cap_usd": budget.max_cost_usd,
                 "note": "The agent is working on its own. Call collect with its id to get "
                         "its answer."}
+
+    def _within_chat_caps(self, requested: RunBudget,
+                          request_id: str) -> RunBudget | dict[str, Any]:
+        """A chat's agent spends at most the per-agent cap, and all the agents of one chat
+        request together at most the per-request cap; a requested cap only tightens."""
+        caps = self._caps() if self._caps is not None else None
+        if caps is None:
+            return requested
+        bounds = [b for b in (requested.max_cost_usd, caps.per_helper_usd) if b is not None]
+        if caps.per_request_usd is not None:
+            left = round(caps.per_request_usd - self._granted.get(request_id, 0.0), 6)
+            if left <= 0:
+                return _fail(f"This request's agents already have its whole "
+                             f"${caps.per_request_usd:.2f} budget. Collect them, or do the rest "
+                             "yourself.")
+            bounds.append(left)
+        cost = round(min(bounds), 6) if bounds else None
+        return RunBudget(max_tokens=requested.max_tokens, max_seconds=requested.max_seconds,
+                         max_cost_usd=cost)
+
+    def _watch_budget(self, run_id: RunId) -> None:
+        """An agent that reaches its budget stops cleanly; collect reports it as cut short."""
+        async def watch() -> None:
+            capped = False
+            async for event in self._runs.subscribe(run_id):
+                if event.kind is RunEventKind.BUDGET:
+                    capped = True
+                elif event.kind is RunEventKind.QUESTION and capped:
+                    capped = False
+                    self._cut_short.add(run_id)       # before Stop lands, so collect sees it
+                    try:
+                        await self._runs.answer(run_id, str(event.payload.get("question_id")),
+                                                "Stop")
+                    except UnknownQuestionError:      # the owner answered it first
+                        self._cut_short.discard(run_id)
+                    except (RunNotFoundError, RunEndedError):
+                        return
+        task = asyncio.ensure_future(watch())
+        self._watchers.add(task)
+        task.add_done_callback(self._watchers.discard)
+
+    async def close(self) -> None:
+        pending = [task for task in self._watchers if not task.done()]
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
 
     def _child_spec(self, task: str, budget: RunBudget, caller: DelegationCaller,
                     lead_run: RunId | None) -> RunSpec:
@@ -239,6 +306,9 @@ class DelegationService:
         results = [self._result(run_id, books[run_id], per_child) for run_id in unique]
         pending = sum(1 for r in results if r["state"] not in {"done", "failed", "stopped"})
         reply: dict[str, Any] = {"ok": True, "results": results, "pending": pending}
+        if any(r.get("cut_short") for r in results):
+            reply["note"] = ("An agent marked cut_short reached its budget and was stopped: its "
+                             "answer is partial. Say so when you use it.")
         if pending:
             reply["note"] = ("Some agents are still working or waiting for the owner (needs_you "
                              "means an approval card is waiting). Tell the owner, or call "
@@ -262,10 +332,14 @@ class DelegationService:
                     "error": None}
         facts = book.get(run_id)
         answer = "" if facts is None else facts.answer.strip()
-        return {"run_id": run_id, "task": snap.spec.task[:200], "state": snap.state.value,
-                "answer": answer[:chars],
-                "answer_truncated": len(answer) > chars or bool(facts and facts.answer_truncated),
-                "reason": snap.reason, "error": snap.error}
+        result = {"run_id": run_id, "task": snap.spec.task[:200], "state": snap.state.value,
+                  "answer": answer[:chars],
+                  "answer_truncated": len(answer) > chars
+                  or bool(facts and facts.answer_truncated),
+                  "reason": snap.reason, "error": snap.error}
+        if run_id in self._cut_short:
+            result["cut_short"] = "budget"
+        return result
 
     # -- internals --------------------------------------------------------------------------
 
@@ -283,3 +357,19 @@ class DelegationService:
         except Exception:
             _log.warning("audit write failed for %s", event)
 
+
+
+def collect_card(arguments: Mapping[str, Any],
+                 result: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The chat step for a successful ``collect``: its summary, and its card arguments with the
+    ids of the agents stopped at their budget (the timeline labels those)."""
+    results = list(result.get("results") or [])
+    cut_short = [r.get("run_id") for r in results if r.get("cut_short")]
+    summary = f"Collected {len(results)} agent{'s' if len(results) != 1 else ''}"
+    if len(cut_short) == 1:
+        summary += ", 1 cut short by its budget"
+    elif cut_short:
+        summary += f", {len(cut_short)} cut short by their budgets"
+    if result.get("pending"):
+        summary += f", {result.get('pending')} still working or waiting"
+    return summary, {**arguments, "cut_short": cut_short}

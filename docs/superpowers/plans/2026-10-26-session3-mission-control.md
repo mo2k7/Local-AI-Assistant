@@ -446,3 +446,39 @@ One chat prompt with a scripted model: 3 × `delegate`, then `collect`, then a f
 - `docs/mission-protocol.md` gets a Lead + workers section.
 - `CLAUDE.md` invariants line.
 - Brief status; land through the lock.
+
+---
+
+## Addendum 2 (2026-10-27): Landing 1 of the integrator's "do all five" (as owner)
+
+### Task 20: Layout rules for the new tools (item 5)
+In `core/workspace/classifier.py`:
+- Shell install commands (`apk|apt|apt-get|pip|pip3|npm|pnpm|yarn|brew|cargo install|gem install`) vote code 2.
+- `mac open …` or `mac … screen/app` votes computer 2; any other `mac …` votes code 2.
+- At run start, `RunSpec.skill_mode` votes code or research 1.
+- The `skill` tool itself casts no vote.
+
+Tests: `test_install_commands_vote_code`, `test_mac_open_votes_computer_else_code`, `test_skill_mode_votes_at_start`, `test_skill_tool_alone_never_flips_the_layout`.
+
+### Task 21: Default caps for chat-led helpers (item 4)
+- **State.** `HelperCaps(per_helper_usd=0.50, per_request_usd=2.00)`, both default ON and both editable (null = off). It is persisted in `mission/helper_caps.json` (`JsonHelperCapsStore`). Loosening (raising or clearing) needs owner auth; lowering is instant. Audited as `mission.helper_caps`.
+- **RPCs.** `spend.helper_caps` returns them; `spend.set_helper_caps{per_helper_usd?, per_request_usd?}` changes them.
+- **Delegation (chat leads).** A child gets `max_cost_usd = min(requested, per_helper, per_request − caps already granted to that lead request's children)`. When that is ≤ 0 the delegate is refused. The `delegate` result and its card carry `cap_usd`.
+- **A helper at its cap.** On the `budget` → `question` events, the service answers Stop through `RunManagerPort.answer`. `collect` reports `cut_short: "budget"` and returns the partial answer, labelled.
+
+Tests: `test_chat_helpers_get_the_default_caps`, `test_per_request_total_is_shared_and_refuses_when_spent`, `test_raising_helper_caps_needs_owner_auth`, `test_helper_at_its_cap_stops_and_reports_cut_short`, `test_caps_off_means_daily_cap_only`.
+
+### Task 22: Helpers in Mission Control and reports (item 3)
+- **MissionRow.** Gains `parent` and `lead_session` (wire, fixtures, Swift).
+- **Run report.** Takes `helpers` and renders a "## Agents" section (task, state, cost, answer excerpt).
+- **Group report.** `bestof.report{group_id}` returns Markdown: each variant's label, state, cost and answer, plus the winner. The Swift client gets `bestOfReport`.
+- **Swift.** `MissionControlView` groups helpers under their lead and has an "Export group report" action. `TimelineDelegation` shows the cap and "cut short by its budget". `WorkspaceToolbar` shows the helper caps next to the daily limit.
+
+Tests: `test_mission_rows_carry_parent_and_lead_session`, `test_lead_report_includes_its_agents`, `test_best_of_group_report`, plus Swift decode and grouping tests.
+
+### Task 23: Reports and compare survive restarts (item 1)
+- **Index.** `RunArchive` is a port over `mission/runs.json` with at most 2,000 entries and no text. Each entry holds `run_id`, `session_id`, `state`, `started_ms`, `ended_ms`, `tokens`, `cost_usd`, `model`, `workspace_id`, `parent`, `lead_session`. It is saved when a run ends; the session id comes from Session 1's `RunManagerPort.session_of`.
+- **Reader.** `RunConversationPort.read(session_id)` returns `(title, answer, steps)`. It reads the encrypted store: the last assistant message (capped at 64k characters, at most 200 messages) and the `tool:N` progress events (at most 200, tool names in order).
+- **Fallback.** `run.report` and `run.compare` use the live snapshot and facts first, then the archive plus the reader.
+
+Tests: `test_report_survives_a_backend_restart_with_exact_answer_and_steps`, `test_report_for_a_run_older_than_the_facts_window`, `test_compare_across_restart`, `test_archive_holds_no_text`.

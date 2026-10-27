@@ -109,6 +109,9 @@ struct PaletteActions {
     /// with whether the backend took it. nil when the backend can't.
     var pause: (@MainActor (_ done: @escaping @MainActor (Bool) -> Void) -> Void)?
     var continueTask: (@MainActor (_ done: @escaping @MainActor (Bool) -> Void) -> Void)?
+    /// Session 7: Compact Now (`context.compact`); calls back with whether the backend took it
+    /// and the note to show. nil when the backend can't.
+    var compactNow: (@MainActor (_ done: @escaping @MainActor (Bool, String) -> Void) -> Void)?
 
     init(ask: (@MainActor (String, ExecutionMode?) -> Void)? = nil,
          stop: (@MainActor () -> Void)? = nil,
@@ -558,7 +561,23 @@ enum PaletteLiveCatalog {
         } else {
             terminal.unavailableReason = PaletteCopy.notAvailableYet
         }
-        return [mode, deep, note, terminal]
+        // Session 7: Compact Now. A running task stores the results it has finished with at its
+        // next step (it can read them back); an idle chat starts a fresh context.
+        var compact = PaletteItem(
+            id: "compact", group: .pinned, icon: .summary, title: ContextCompactionCopy.compactNow,
+            subtitle: PaletteCopy.notAvailableYet, keywords: ContextCompactionCopy.keywords,
+            verb: ContextCompactionCopy.verb,
+            preview: PalettePreview(desc: ContextCompactionCopy.paletteDetail),
+            run: nil, unavailableReason: PaletteCopy.notAvailableYet)
+        if let compactNow = actions.compactNow {
+            compact.subtitle = busy ? ContextCompactionCopy.runningSub : ContextCompactionCopy.chatSub
+            compact.unavailableReason = nil
+            compact.run = { context in
+                compactNow { _, note in context.showToast(note) }
+                return .close
+            }
+        }
+        return [mode, deep, note, terminal, compact]
     }
 
     // MARK: Sessions and notes

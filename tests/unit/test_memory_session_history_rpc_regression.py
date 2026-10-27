@@ -206,7 +206,9 @@ async def _wait_for_request_complete(
         ):
             return
         await asyncio.sleep(0.01)
-    raise TimeoutError(f"Request did not complete in time: {request_id}")
+    errors = [message.get("error") for message in client.sent
+              if message.get("id") == request_id and message.get("type") == "error"]
+    raise TimeoutError(f"Request did not complete in time: {request_id} (errors: {errors})")
 
 
 async def _create_test_session(fake_server: _FakeServer, client: _DummyClient) -> str:
@@ -1683,13 +1685,32 @@ async def test_prompt_validates_input_paths_and_plan_mode_statuses(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("slow_startup", [False, True], ids=["plain", "slow_startup"])
 async def test_prompt_plan_mode_discovery_allowed_after_planner_bootstrap(
     monkeypatch,
     tmp_path: Path,
+    slow_startup: bool,
 ) -> None:
     """Verify that discovery tools succeed in Plan Mode because the planner
     bootstrap (which runs before the tool chain loop) marks the planner as
-    already used.  No discovery budget enforcement should fire."""
+    already used.  No discovery budget enforcement should fire.
+
+    slow_startup: the backend is still starting its services (the Inbox's load is slow, as on
+    a busy Mac) when the first Plan Mode prompt arrives. The classifier warm-up was only
+    created after them, so the prompt was refused at once ("NLP classifier startup failed")
+    and never completed (load ~140)."""
+    if slow_startup:
+        import time as _time
+
+        from agent_host.adapters.background.inbox_store import JsonInboxStore
+
+        load = JsonInboxStore.load
+
+        def slow_load(self):  # type: ignore[no-untyped-def]
+            _time.sleep(1.0)  # in its worker thread, as the real load runs
+            return load(self)
+
+        monkeypatch.setattr(JsonInboxStore, "load", slow_load)
     monkeypatch.setenv(
         "AI_AGENT_MEMORY_MASTER_KEY_B64",
         base64.b64encode(b"q" * 32).decode("ascii"),

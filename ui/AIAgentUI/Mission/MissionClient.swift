@@ -8,7 +8,8 @@
 //
 //  Raising or clearing the daily limit loosens the cap: the client runs owner authentication
 //  (Touch ID, injected as `ownerAuth`) first and only then sends `owner_authenticated: true`.
-//  Lowering it, or setting the first limit, needs no authentication.
+//  Lowering it, or setting the first limit, needs no authentication. The budgets for a chat's
+//  agents (`spend.helper_caps`) follow the same rule.
 //
 
 import Foundation
@@ -58,7 +59,7 @@ final class MissionClient {
     }
 
     /// Raising the limit or turning it off (nil) loosens the cap.
-    static func isLoosening(_ new: Double?, current: Double?) -> Bool {
+    nonisolated static func isLoosening(_ new: Double?, current: Double?) -> Bool {
         guard let current else { return false }
         guard let new else { return true }
         return new > current
@@ -79,6 +80,30 @@ final class MissionClient {
             try await ownerAuth()
             params["owner_authenticated"] = true
             return try await call("spend.set_limit", params, as: SpendStatus.self)
+        }
+    }
+
+    /// The budgets for the agents a chat starts.
+    func helperCaps() async throws -> HelperCaps {
+        try await call("spend.helper_caps", as: HelperCaps.self)
+    }
+
+    /// Lowering applies at once; raising either budget or turning one off asks the owner first.
+    func setHelperCaps(_ caps: HelperCaps, current: HelperCaps) async throws -> HelperCaps {
+        var params: [String: Any] = ["per_helper_usd": caps.perHelperUSD.map { $0 as Any } ?? NSNull(),
+                                     "per_request_usd": caps.perRequestUSD.map { $0 as Any } ?? NSNull()]
+        let loosening = caps.loosens(current)
+        if loosening {
+            try await ownerAuth()
+            params["owner_authenticated"] = true
+        }
+        do {
+            return try await call("spend.set_helper_caps", params, as: HelperCaps.self)
+        } catch let error as IPCRequestError where !loosening && error.reason == "owner_auth_required" {
+            // `current` was stale: ask the owner once, then send it again.
+            try await ownerAuth()
+            params["owner_authenticated"] = true
+            return try await call("spend.set_helper_caps", params, as: HelperCaps.self)
         }
     }
 
@@ -147,6 +172,11 @@ final class MissionClient {
 
     func bestOfCompare(_ group: String) async throws -> [RunComparison] {
         try await call("bestof.compare", ["group_id": group], as: ComparisonsReply.self).comparisons
+    }
+
+    /// The whole group as one report: every variant's answer and which one was chosen.
+    func bestOfReport(_ group: String) async throws -> RunReportDocument {
+        try await call("bestof.report", ["group_id": group], as: RunReportDocument.self)
     }
 }
 

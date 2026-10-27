@@ -204,6 +204,8 @@ enum ComposerAction: Equatable, Sendable {
     case repeatLastTask
     case openTerminal
     case noteFromReply
+    /// Session 7: store finished results (a running task) or start a fresh context (a chat).
+    case compactNow
     /// No app path exists yet; listed so the menu matches the design, never runs.
     case unavailable
 }
@@ -232,6 +234,8 @@ struct ComposerContext: Equatable, Sendable {
     /// First line of the clipboard text, if any.
     var clipboardPreview: String?
     var hasReplyToSave = false
+    /// Session 7: the backend takes `context.compact`.
+    var canCompact = false
 }
 
 enum ComposerMenus {
@@ -334,6 +338,13 @@ enum ComposerMenus {
             ComposerMenuItem(icon: .note, title: "/note", sub: ComposerCopy.newNoteFromReply, kbd: "⌘⇧N",
                              tone: nil, isMonospaced: true,
                              action: c.hasReplyToSave ? .noteFromReply : .unavailable),
+            ComposerMenuItem(icon: .summary, title: "/compact",
+                             sub: c.canCompact
+                                ? (c.agentState.isBusy ? ContextCompactionCopy.runningSub
+                                                       : ContextCompactionCopy.chatSub)
+                                : ContextCompactionCopy.slashSub,
+                             kbd: "", tone: nil, isMonospaced: true,
+                             action: c.canCompact ? .compactNow : .unavailable),
         ]
     }
 

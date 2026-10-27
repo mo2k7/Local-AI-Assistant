@@ -261,6 +261,18 @@ async def test_answer_rejects_unknown_questions_and_choices():
 
 
 @pytest.mark.asyncio
+async def test_an_ended_run_still_takes_the_background_flag():
+    """Background pressed as the run's last step lands: the Inbox files its ending (Session 2;
+    tests/unit/fake_run_manager.py mirrors this)."""
+    manager = _manager(_Executor())
+    run_id = await manager.start(RunSpec(task="Quick"))
+    await _settle(manager, run_id, RunState.DONE)
+    snapshot = await manager.set_background(run_id, True)
+    assert snapshot.background is True and snapshot.state is RunState.DONE
+    assert manager.get(run_id).background is True
+
+
+@pytest.mark.asyncio
 async def test_steer_after_run_end_reports_dropped():
     release = asyncio.Event()
     manager = _manager(_Executor(_gate(release)))
