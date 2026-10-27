@@ -346,7 +346,10 @@ Result: `BestOfGroup` (§4.5).
   ],
   "chosen_run_id": null,
   "follow_up_run_id": null,
-  "created_ms": 1793059269000
+  "created_ms": 1793059269000,
+  "edits": true,
+  "landing": null,
+  "clones_left": 0
 }
 ```
 
