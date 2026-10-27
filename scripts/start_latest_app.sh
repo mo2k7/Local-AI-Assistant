@@ -553,17 +553,38 @@ _products_dir() {
   printf '%s' "${PRODUCTS_DIR}"
 }
 
+# The Full Access helper (agent environment, Phase G): its own SwiftPM package, built next
+# to the app (release), bundled at Contents/MacOS/AIAgentHelper with its LaunchDaemon plist.
+_helper_binary() {
+  local scratch="${AI_AGENT_SWIFT_BUILD_DIR}/helper"
+  # Incremental: a no-op build takes a second or two.
+  ( cd "${PROJECT_ROOT}" \
+    && swift build --package-path runtime/AIAgentHelper -c release --product AIAgentHelper \
+         --scratch-path "${scratch}" >>"${BUILD_LOG:-/dev/null}" 2>&1 ) \
+    || _die frontend "the Full Access helper didn't build (see ${BUILD_LOG:-the build log})"
+  [[ -x "${scratch}/release/AIAgentHelper" ]] || _die frontend "the Full Access helper binary is missing"
+  printf '%s' "${scratch}/release/AIAgentHelper"
+}
+
 # ──────────────────────────────────────────────────────────────
 # App bundle: assemble, sign, verify (a real .app via LaunchServices so TCC applies)
 # ──────────────────────────────────────────────────────────────
 _assemble_bundle() {
-  local products binary src_plist app_plist min_macos res nb bn key
+  local products binary src_plist app_plist min_macos res nb bn key helper
   products="$(_products_dir)"
   binary="${products}/AIAgentApp"
   [[ -x "${binary}" ]] || _die frontend "built binary not found at ${binary}"
   rm -rf "${APP_BUNDLE}"
   mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
   cp "${binary}" "${APP_BUNDLE}/Contents/MacOS/AIAgentApp"
+  # The Full Access helper and its daemon plist (SMAppService.daemon finds it there).
+  helper="$(_helper_binary)" || exit 1
+  cp "${helper}" "${APP_BUNDLE}/Contents/MacOS/AIAgentHelper"
+  mkdir -p "${APP_BUNDLE}/Contents/Library/LaunchDaemons"
+  cp "${PROJECT_ROOT}/ui/AIAgentUI/App/LaunchDaemons/com.aiagent.helper.plist" \
+     "${APP_BUNDLE}/Contents/Library/LaunchDaemons/com.aiagent.helper.plist"
+  plutil -lint "${APP_BUNDLE}/Contents/Library/LaunchDaemons/com.aiagent.helper.plist" >/dev/null \
+    || _die frontend "the helper's LaunchDaemon plist is malformed"
   # SwiftPM resource bundles go in Contents/Resources: the generated Bundle.module has no
   # build-dir fallback, so anywhere else traps the app on first use.
   for res in "${products}"/*.bundle; do
@@ -627,6 +648,12 @@ _sign_and_verify_bundle() {
     [[ -d "${nb}" ]] || continue
     codesign --force --sign "${identity}" "${nb}" >>"${LOG_FILE}" 2>&1 || sign_ok=0
   done
+  # The helper is nested code: signed (same identity, hardened runtime) before the app seals
+  # it. It serves only an app of the same team, so an ad-hoc identity never reaches here.
+  if [[ -e "${APP_BUNDLE}/Contents/MacOS/AIAgentHelper" ]]; then
+    codesign --force --identifier com.aiagent.helper --options runtime --sign "${identity}" \
+      "${APP_BUNDLE}/Contents/MacOS/AIAgentHelper" >>"${LOG_FILE}" 2>&1 || sign_ok=0
+  fi
   if codesign --force --identifier "${SIGN_BUNDLE_ID}" --sign "${identity}" \
       --entitlements "${entitlements}" "${APP_BUNDLE}" >>"${LOG_FILE}" 2>&1 && [[ "${sign_ok}" -eq 1 ]]; then
     echo "[frontend] Signed app bundle with '${identity}' (id=${SIGN_BUNDLE_ID})"

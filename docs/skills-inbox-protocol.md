@@ -82,6 +82,10 @@ the normal shell rules and approvals.
 An invalid value is refused with `invalid_request`, e.g. `Invalid skill_mode: chat (expected:
 code, research, assistant)`.
 
+`workspace_id` also binds the prompt to that workspace's access mode (agent environment E2,
+Session 5): the chat sends `general`, and a run passes its `RunSpec.workspace_id`. A prompt
+without `workspace_id` is unbound and keeps today's cards.
+
 ### 1.4 Requests (app → backend)
 
 | Method | Params | Reply |

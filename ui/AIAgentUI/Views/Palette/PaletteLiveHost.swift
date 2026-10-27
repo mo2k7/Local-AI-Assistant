@@ -78,6 +78,9 @@ enum PaletteLiveSource {
         input.selectedModelId = appState.selectedModelId
         input.sessions = appState.sessions
         input.activeSessionId = appState.activeSessionId
+        #if os(macOS)
+        Self.addWorkspace(to: &input)
+        #endif
         input.notes = appState.notes
         input.now = now
 
@@ -202,6 +205,33 @@ enum PaletteLiveSource {
             chatState.currentInput = draft
         }
         // Not sent with no draft: the sentence stays in the field so nothing is lost.
+    }
+}
+#endif
+
+#if os(macOS)
+extension PaletteLiveSource {
+    /// Session 4: the workspace window's live agents (by ⌘ number) and skills.
+    @MainActor
+    static func addWorkspace(to input: inout PaletteLiveInput) {
+        let env = AgentWindowController.shared.workspace
+        guard env.availability.isAvailable else { return }
+        input.agentRuns = env.index.missionOrder.compactMap { id -> PaletteAgentRun? in
+            guard let entry = env.store.entry(id), !entry.snapshot.state.isTerminal else { return nil }
+            let snapshot = entry.snapshot
+            return PaletteAgentRun(id: id, number: env.navigation.numbering.number(for: id), title: snapshot.spec.task,
+                                   detail: RunCardFacts.stepLine(snapshot),
+                                   workspace: env.workspaceName(snapshot.spec.workspaceID),
+                                   open: {
+                                       AgentWindowController.shared.show(tab: .timeline)
+                                       env.openRun(id)
+                                   })
+        }
+        input.skillNames = env.skills.rows.map(\.name)
+        input.openSkills = {
+            AgentWindowController.shared.show(tab: .timeline)
+            env.navigation.destination = .skills
+        }
     }
 }
 #endif

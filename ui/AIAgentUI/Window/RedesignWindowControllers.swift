@@ -82,10 +82,13 @@ final class AgentWindowModel: ObservableObject {
 @MainActor
 final class AgentWindowController: NSObject, NSWindowDelegate {
     static let shared = AgentWindowController()
-    static let size = CGSize(width: 1100, height: 720)
+    /// Room for the run board's four columns beside the run inspector (Session 4).
+    static let size = CGSize(width: 1440, height: 900)
     static let minSize = CGSize(width: 720, height: 480)
 
     let model = AgentWindowModel()
+    /// Session 4: the Workspaces → Runs window, shown once the backend speaks `run.*`.
+    private(set) lazy var workspace = WorkspaceEnvironment.live(appState: .shared)
     private var window: NSWindow?
     var isVisible: Bool { window?.isVisible == true }
 
@@ -100,7 +103,7 @@ final class AgentWindowController: NSObject, NSWindowDelegate {
         if window == nil {
             let made = RedesignWindow.make(
                 title: "AI Agent", size: Self.size, minSize: Self.minSize,
-                nativeChrome: true, content: AgentWindowView(model: model, appState: appState))
+                nativeChrome: true, content: AgentWindowView(model: model, appState: appState, workspace: workspace))
             made.delegate = self
             window = made
         }
@@ -119,6 +122,20 @@ final class AgentWindowController: NSObject, NSWindowDelegate {
         if let window { RedesignWindow.bringForward(window) }
     }
 
+    /// Session 4: the chat's Open in Run Board for a delegated agent.
+    func revealRun(_ id: RunID) async -> Bool {
+        guard await workspace.reveal(id) else { return false }
+        show(tab: .timeline)
+        return true
+    }
+
+    /// Session 4: Inbox and Skills open in the workspace window's sidebar when it's up.
+    func openWorkspaceDestination(_ destination: WorkspaceDestination) -> Bool {
+        guard workspace.open(destination) else { return false }
+        show(tab: .timeline)
+        return true
+    }
+
     func hideForPanel() { window?.orderOut(nil) }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -132,8 +149,30 @@ struct AgentWindowView: View {
     @ObservedObject var model: AgentWindowModel
     @ObservedObject var appState: AppState
     @ObservedObject var chatState: ChatState = .shared
+    /// Session 4's Workspaces → Runs window; the single-task view stays until `run.*` answers.
+    let workspace: WorkspaceEnvironment
 
     var body: some View {
+        Group {
+            if workspace.availability.isAvailable {
+                WorkspaceRootView(env: workspace, settings: {
+                    AnyView(InlineSettingsView(appState: appState, isPresented: Binding(
+                        get: { true },
+                        set: { if !$0 { workspace.navigation.destination = .board(workspace.currentWorkspaceID) } }),
+                        deepLink: Binding(get: { AppNavigation.shared.inlineSettingsDeepLink },
+                                          set: { AppNavigation.shared.inlineSettingsDeepLink = $0 })))
+                })
+                .frame(minWidth: AgentWindowController.minSize.width,
+                       minHeight: AgentWindowController.minSize.height)
+                .background(Color(nsColor: .windowBackgroundColor))
+            } else {
+                legacy
+            }
+        }
+        .onChange(of: appState.sessions) { _, sessions in workspace.legacySessions = sessions }
+    }
+
+    private var legacy: some View {
         DesktopWorkspaceView(model: model, appState: appState)
             .frame(minWidth: AgentWindowController.minSize.width,
                    minHeight: AgentWindowController.minSize.height)

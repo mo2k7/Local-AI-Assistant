@@ -16,9 +16,10 @@ struct WorkspaceChange: Codable, Equatable, Sendable {
     let executable: Bool
     let size: Int64
 
-    var wire: [String: Any] {
-        ["root": root, "relative": relative, "kind": kind.rawValue, "is_dir": isDirectory,
-         "is_symlink": isSymlink, "executable": executable, "size": size]
+    /// The `shell.done.vm_changes` entry, `root` being the real folder's path.
+    func wire(rootPath: String) -> [String: Any] {
+        ["root": rootPath, "relative": relative, "kind": kind.rawValue, "is_dir": isDirectory,
+         "is_symlink": isSymlink, "executable": executable, "size": Int(size)]
     }
 }
 

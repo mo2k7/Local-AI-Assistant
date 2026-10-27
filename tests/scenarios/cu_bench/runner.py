@@ -69,7 +69,8 @@ class OwnerPrompt:
         self.asked: list[GuardVerdict] = []
         self.answers: list[str] = []
 
-    async def ask(self, verdict: GuardVerdict, frame: Any, action: Any = None) -> str:
+    async def ask(self, verdict: GuardVerdict, frame: Any, action: Any = None, *,
+                  owner_auth: bool = False) -> str:
         self.asked.append(verdict)
         await asyncio.sleep(self.latency.owner_card_s)
         answer = self.decide(verdict)

@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import importlib
 import logging
 import os
@@ -43,6 +44,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from agent_host.adapters.tools.shell.allow_store import _normalize
 from agent_host.contracts.types.audit import audit_digest
@@ -74,7 +76,15 @@ from agent_host.adapters.tools.shell.output import DEFAULT_OUTPUT_LIMIT, cap_out
 from agent_host.adapters.tools.shell.program_paths import programs_from_writable_dirs
 from agent_host.adapters.tools.shell.redact import redact
 from agent_host.adapters.tools.shell.result_parsers import parse_tool_output
-from agent_host.adapters.tools.shell.egress_proxy import EgressProxy
+from agent_host.adapters.tools.shell.bridge import BridgeService
+from agent_host.adapters.tools.shell.egress_proxy import EgressProxy, ProxyHandle
+from agent_host.adapters.tools.shell.vm_egress import (
+    TaskHostMemory, VmEgressPolicy, VmEgressProxy,
+)
+from agent_host.adapters.tools.shell.lander import Lander, LandingUndo
+from agent_host.adapters.tools.shell.workspaces import (
+    WorkspaceRegistry, journal_entries, landing_event, landing_text,
+)
 from agent_host.adapters.tools.shell.session_client import (
     DISCONNECTED_TEXT,
     MAX_JOBS_PER_SESSION,
@@ -92,6 +102,11 @@ from agent_host.contracts.types.computer_shell import (
 from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.errors import AgentError, ErrorCode
 from agent_host.contracts.types.result import Failure, Result, Success
+from agent_host.contracts.types.task_context import current_task
+from agent_host.contracts.ports.access import AccessModes, current_workspace, inside_any
+from agent_host.contracts.types.agent_environment import AccessMode, HarmGuard
+from agent_host.core.access_policy import classify_command_harm
+from agent_host.core.mac_bridge import DynamicMacCall, TicketBook
 
 logger = logging.getLogger(__name__)
 
@@ -256,6 +271,20 @@ class ShellPlugin:
         self._output_filters: Mapping[str, Callable[[str], tuple[str, int]]] | None = None
         # Ruling 76c: per prompt (request id), the exact commands the owner denied.
         self._denied: OrderedDict[str, set[str]] = OrderedDict()
+        # Clone-and-land: per-task baselines and the lander (made once wired).
+        self._workspaces: WorkspaceRegistry | None = None
+        # Phase E: the owner's access mode per workspace (None: today's cards everywhere).
+        self._access: AccessModes | None = None
+        # Phase C: hosts the owner allowed or refused for the VM, per task.
+        self._hosts = TaskHostMemory()
+        self._edit_locks: dict[str, asyncio.Lock] = {}
+        self._install_lock = asyncio.Lock()
+        # Phase F: one-time tickets for the agent's literal `mac` calls, and the host side.
+        self._tickets = TicketBook()
+        self.bridge = BridgeService(
+            tickets=self._tickets, roots=lambda: list(self._roots), access=lambda: self._access,
+            is_read_only=self._bridge_read_only,
+            audit=lambda event, data: self._audit(event, data) if self._audit else None)
 
     # ------------------------------------------------------------------ plugin protocol
 
@@ -302,6 +331,7 @@ class ShellPlugin:
         audit: Any = _UNSET,
         classify_fn: Any = _UNSET,
         output_filters: Any = _UNSET,
+        access: Any = _UNSET,
     ) -> None:
         """Wire the plugin (composition root); any subset may be given."""
         if client is not self._UNSET:
@@ -320,6 +350,8 @@ class ShellPlugin:
             self._classify = classify_fn
         if output_filters is not self._UNSET:
             self._output_filters = output_filters
+        if access is not self._UNSET:
+            self._access = access
 
     def _wired(self) -> bool:
         return self._client is not None and self._home is not None and bool(self._roots)
@@ -603,14 +635,38 @@ class ShellPlugin:
     async def _run(self, arguments: Mapping[str, Any], ctx: Any) -> dict[str, Any]:
         session = self._session(ctx)
         run_id = new_run_id()
-        async with session.lock:
-            result = await self._run_locked(arguments, ctx, session, run_id=run_id)
+        held = _HeldLock(session.lock)
+        await held.acquire()
+        try:
+            # Phase I2: a VM run gives the chat's shell back once it's decided (release).
+            result = await self._run_locked(arguments, ctx, session, run_id=run_id,
+                                            release=held.release)
+        finally:
+            held.release()
         result.setdefault("run_id", run_id)
         return result
+
+    def _workspace_lock(self, workspace_id: str) -> asyncio.Lock:
+        """VM edits of one workspace share its clone: one at a time, prepare to landing."""
+        lock = self._edit_locks.get(workspace_id)
+        if lock is None:
+            lock = self._edit_locks[workspace_id] = asyncio.Lock()
+        return lock
 
     async def _run_locked(
         self, arguments: Mapping[str, Any], ctx: Any, session: ShellSession,
         *, run_id: str, read_only: bool = False,
+        release: Callable[[], None] | None = None,
+    ) -> dict[str, Any]:
+        async with contextlib.AsyncExitStack() as vm_locks:
+            return await self._run_decided(arguments, ctx, session, run_id=run_id,
+                                           read_only=read_only, release=release,
+                                           vm_locks=vm_locks)
+
+    async def _run_decided(
+        self, arguments: Mapping[str, Any], ctx: Any, session: ShellSession,
+        *, run_id: str, read_only: bool, release: Callable[[], None] | None,
+        vm_locks: contextlib.AsyncExitStack,
     ) -> dict[str, Any]:
         assert self._client is not None and self._home is not None
         raw = arguments.get("command")
@@ -668,13 +724,60 @@ class ShellPlugin:
             self._audit_decision(ctx, command, assessment, "plan_mode_blocked", plan, run_id=run_id)
             return _failure(PLAN_MODE_TEXT.format(why=why))
 
+        # Phase E: the owner's mode for this workspace, when they chose one.
+        workspace = current_workspace()
+        mode = (self._access.mode_for(workspace)
+                if self._access is not None and workspace is not None else None)
+        mode_refusal = self._mode_refusal(mode, plan) if mode is not None else None
+        if mode_refusal is None and self._access is not None and not plan.card_free:
+            # Any run, bound or not and whatever its mode: never a change inside a Read Only
+            # workspace's folder (its cwd, its resolved writes, or a folder named in the
+            # command). VM edits are checked again, path by path, when they land.
+            folders = self._access.read_only_folders()
+            targets = [os.path.realpath(session.cwd), *plan.extra_write_paths,
+                       *assessment.outside_writes]
+            if folders and (any(inside_any(path, folders) for path in targets)
+                            or any(folder.casefold() in command.casefold() for folder in folders)):
+                mode_refusal = READ_ONLY_MODE_TEXT
+        if mode_refusal is not None:
+            self._audit_decision(ctx, command, assessment, "refused", plan, run_id=run_id)
+            return _failure(mode_refusal, refused=mode_refusal)
+        edit_eligible = (_vm_edit_enabled() and not background and not plan.git_argv
+                         and not plan.privileged_argv and not plan.extra_write_paths
+                         and not plan.allow_open and not assessment.network
+                         and plan.network_hosts is None and vm_edit_portable(plan.executed))
+        # Phase C: a networked command of portable tools may run in the VM, whose only way
+        # out is its own guarded egress proxy.
+        net_eligible = (_vm_edit_enabled() and assessment.network and not background
+                        and not plan.git_argv and not plan.privileged_argv
+                        and not plan.extra_write_paths and not plan.allow_open
+                        and plan.network_hosts is None and vm_network_portable(plan.executed))
+
         denied = self._denied.get(str(ctx.request_id), set())
         if command in denied and not plan.card_free:
             # Ruling 76c: no second card for a command the owner just said no to.
             self._audit_decision(ctx, command, assessment, "sticky_deny", plan,
                                  run_id=run_id, background=background, timeout_s=timeout_s)
             return _failure(STICKY_DENY_TEXT)
-        decision, carded = await self._approve(plan, ctx, timeout_s=timeout_s)
+        install = net_eligible and is_install_command(plan.executed)
+        vm_eligible = edit_eligible or net_eligible
+        guarded = mode is not None and not plan.card_free and (
+            classify_command_harm(plan.executed) is not None
+            or (mode == AccessMode.EDIT and vm_eligible and _unverifiable(plan.executed)))
+        if guarded:
+            # The harm guards hold in every chosen mode: Touch ID, never card-free.
+            decision, carded = await self._approve_full(plan, ctx, command, timeout_s=timeout_s)
+        elif install and mode != AccessMode.FULL:
+            # A package's install scripts run as root in the agent's environment: the owner
+            # approves each install on a card, in every mode below Full.
+            decision, carded = await self._approve(plan, ctx, timeout_s=timeout_s)
+        elif mode == AccessMode.EDIT and not plan.card_free and vm_eligible:
+            # Edit Approved Files: inside the folder, no card; the VM edit lands with undo.
+            decision, carded = "access_edit", False
+        elif mode == AccessMode.FULL and not plan.card_free:
+            decision, carded = await self._approve_full(plan, ctx, command, timeout_s=timeout_s)
+        else:
+            decision, carded = await self._approve(plan, ctx, timeout_s=timeout_s)
         audited = self._audit_decision(ctx, command, assessment, decision, plan,
                                        run_id=run_id, background=background,
                                        timeout_s=timeout_s)
@@ -714,12 +817,71 @@ class ShellPlugin:
         vm = (decision == "auto_read_only" and not background and not plan.git_argv
               and not plan.privileged_argv and not plan.extra_write_paths and not plan.allow_open
               and not assessment.network and proxy is None and vm_portable(plan.executed))
+        # Clone-and-land: an approved edit of Linux-portable tools inside the granted folders
+        # runs in the VM against the task's workspace clones; what changed lands through the
+        # file rules with undo. The card decision is unchanged (Phase E makes edits inside
+        # the folders card-free); only where the run happens moves.
+        vm_mode: bool | str = vm
+        vm_workspace: dict[str, Any] | None = None
+        workspace_id = _workspace_id(ctx)
+        vm_egress: ProxyHandle | None = None
+        if (not vm and decision in ("once", "always", "allow_store", "access_edit")
+                and (edit_eligible or net_eligible) and proxy is None):
+            edit_roots = self._edit_roots(workspace)
+            try:
+                if install:  # the agent's own environment: no workspace, nothing to land
+                    raise _InstallRun
+                # Held from the clone's refresh until its changes have landed.
+                await vm_locks.enter_async_context(self._workspace_lock(workspace_id))
+                refresh = await asyncio.to_thread(self._registry().prepare, workspace_id, edit_roots)
+            except _InstallRun:
+                vm_mode = True
+            except (ValueError, OSError) as exc:
+                logger.info("shell: edit stays on the host engine: %s", exc)
+                if decision == "access_edit":  # card-free only with undo: never on the host
+                    return _failure(EDIT_UNAVAILABLE_TEXT, refused=EDIT_UNAVAILABLE_TEXT)
+            else:
+                vm_mode = "edit"
+                vm_workspace = {"id": workspace_id, "refresh": refresh, "roots": edit_roots,
+                                "required": decision == "access_edit"}
+            if vm_mode is not False and net_eligible:
+                # Legacy (no chosen mode): the owner approved this networked command, so
+                # any public host; a chosen mode asks per unknown host.
+                policy = VmEgressPolicy(
+                    mode=mode or AccessMode.FULL, memory=self._hosts, task_id=workspace_id,
+                    approve=lambda host: self._approve_host(ctx, host))
+                try:
+                    vm_egress = await VmEgressProxy().start(policy, run_id=run_id)
+                except Exception:
+                    outcome = RunOutcome(run_id, error="The agent's network proxy could not "
+                                         "start; nothing was run.")
+                    self._audit_done(command, outcome)
+                    return _failure(outcome.error or "The network proxy could not start.")
+        vm_install_run = install and vm_mode is True
+        if vm_install_run:  # one install at a time: each snapshots the shared environment
+            await vm_locks.enter_async_context(self._install_lock)
+        if vm_mode is not False and not background and release is not None:
+            # Phase I2: a VM run uses its own lane, never the chat's host shell, so other
+            # commands of this chat may run while it does (edits and installs stay serial
+            # through the locks above; a VM run's done never moves the chat's cwd).
+            release()
+        mac_tickets: list[dict[str, Any]] = []
+        if vm_mode is not False and _MAC_WORD.search(plan.executed):
+            try:  # tickets for the agent's own literal `mac` calls, bound to this run
+                mac_tickets = [dataclasses.asdict(t) for t in self._tickets.mint_for_command(
+                    plan.executed, run_id=run_id, lane_id=run_id)]
+            except DynamicMacCall as exc:
+                if vm_egress is not None:
+                    await vm_egress.close()
+                return _failure(str(exc), refused=str(exc))
+            self.bridge.register_run(run_id, ctx, workspace)
         try:
             with (ctx.timeout_exempt() if carded else contextlib.nullcontext()):
                 outcome = await self._client.run(
                     session,
                     run_id=run_id,
-                    command=plan.executed,
+                    command=(shlex.join(install_argv(plan.executed) or [])
+                             if vm_install_run else plan.executed),
                     timeout_s=timeout_s,
                     background=background,
                     send_event=ctx.send_event,
@@ -736,7 +898,11 @@ class ShellPlugin:
                                    else {}),
                     may_change_env=not assessment.read_only,
                     egress=proxy,
-                    vm=vm,
+                    vm=vm_mode,
+                    vm_workspace=vm_workspace,
+                    vm_proxy=_proxy_spec(vm_egress),
+                    vm_install=vm_install_run,
+                    mac_tickets=mac_tickets,
                 )
         except asyncio.CancelledError:
             # M1 / Ruling 76f: the prompt went away mid-run (owner Stop, prompt timeout,
@@ -747,14 +913,24 @@ class ShellPlugin:
             self._audit_done(command, RunOutcome(run_id),
                              outcome_name="cancelled" if connected else "disconnected")
             raise
+        finally:
+            if vm_egress is not None:  # every path (done, error, cancel) closes the run's proxy
+                with contextlib.suppress(Exception):
+                    await vm_egress.close()
+            self.bridge.unregister_run(run_id)  # its tickets can't be used after it ends
         if proxy is not None and proxy.blocked:
             from dataclasses import replace
             outcome = replace(outcome, hint="The host-scoped proxy refused a destination or exceeded its "
                               "connection/request/byte budget. Only the approved hosts and public IPs "
                               "are reachable; there is no whole-network retry.")
         self._audit_done(command, outcome)
+        landing_note: str | None = None
+        if vm_mode == "edit" and outcome.vm_changes is not None:
+            landing_note = await self._land(workspace_id, outcome, run_id=run_id, ctx=ctx)
         result = self._result(outcome, self._assessment_filter(assessment),
                               background=background, command=command, session=session)
+        if landing_note is not None:
+            result["changes"] = landing_note
         if plan.elevated and outcome.error is None and outcome.refused is None:
             result["hint"] = (result["hint"] + "\n" + CLEAN_ENV_NOTE) if result.get("hint") \
                 else CLEAN_ENV_NOTE
@@ -767,6 +943,140 @@ class ShellPlugin:
             with ctx.timeout_exempt():
                 return await self._wait_ready(session, run_id, ready_pattern, ready_timeout, result, ctx)
         return result
+
+    # ------------------------------------------------------------------ clone-and-land
+
+    def _registry(self) -> WorkspaceRegistry:
+        assert self._home is not None
+        if self._workspaces is None:
+            home = self._home
+            blocked = self._blocked
+            lander = Lander(
+                home=home, allowed_roots=lambda: list(self._roots),
+                trash_dir=home / ".Trash", workspaces_base=workspaces_base(home),
+                undo=LandingUndo(),
+                is_blocked=(lambda path: blocked.match(str(path)) is not None) if blocked else None,
+                read_only_folders=self._read_only_folders,
+            )
+            self._workspaces = WorkspaceRegistry(lander=lander)
+        return self._workspaces
+
+    def _read_only_folders(self) -> list[str]:
+        """The Read Only workspaces' folders now (the lander re-reads them per landing)."""
+        return self._access.read_only_folders() if self._access is not None else []
+
+    def _mode_refusal(self, mode: AccessMode, plan: _Plan) -> str | None:
+        """What the owner's mode refuses before any card (None: go on)."""
+        if mode == AccessMode.READ_ONLY and not plan.card_free:
+            return READ_ONLY_MODE_TEXT
+        if mode == AccessMode.EDIT and not plan.card_free:
+            if plan.extra_write_paths:
+                return EDIT_OUTSIDE_TEXT
+            if plan.privileged_argv:
+                return EDIT_ADMIN_TEXT
+        return None
+
+    async def _approve_full(self, plan: _Plan, ctx: Any, command: str, *,
+                            timeout_s: int) -> tuple[str, bool]:
+        """Full Access: no card, except sudo (as always) and the harm guards (purchases,
+        sending, credentials), which ask for the owner's Touch ID in every mode."""
+        if plan.privileged_argv:
+            return await self._approve(plan, ctx, timeout_s=timeout_s)
+        guard = classify_command_harm(plan.executed)
+        if guard is None and not _unverifiable(plan.executed):
+            return "access_full", False
+        if ctx.request_approval is None:
+            return "deny", False
+        title = HARM_GUARD_TITLES[guard] if guard is not None else UNVERIFIABLE_TITLE
+        reason = HARM_GUARD_REASON if guard is not None else UNVERIFIABLE_REASON
+        request = ApprovalRequest(
+            tool=TOOL_NAME, title=title, detail=plan.executed,
+            reasons=(reason, *dict.fromkeys(plan.reasons)), risk="high",
+            offers_always=False, requires_owner_auth=True,
+        )
+        with ctx.timeout_exempt():
+            decision = await ctx.request_approval(request)
+        if decision in ("timeout", "undelivered"):
+            return decision, True
+        return ("once" if decision in ("once", "always") else "deny"), True
+
+    def revoke_bridge(self) -> None:
+        """Owner Stop: every outstanding `mac` ticket stops working at once."""
+        self._tickets.revoke_all()
+
+    def _bridge_read_only(self, argv: Any) -> bool:
+        if self._home is None:
+            return False
+        try:
+            assessment = self._classify(shlex.join(list(argv)), cwd=self._home,
+                                        allowed_roots=self._roots, home=self._home,
+                                        blocked=self._blocked)
+        except Exception:  # noqa: BLE001 - unknown is not read-only
+            return False
+        return bool(assessment.read_only and assessment.confident)
+
+    async def _approve_host(self, ctx: Any, host: str) -> bool:
+        """Phase C: one card per unknown host per task (uploads ask)."""
+        if ctx.request_approval is None:
+            return False
+        request = ApprovalRequest(
+            tool=TOOL_NAME, title=f"Let the agent reach {host}", detail=host,
+            reasons=(HOST_CARD_REASON,), risk="medium", offers_always=False,
+            requires_owner_auth=False)
+        with ctx.timeout_exempt():
+            decision = await ctx.request_approval(request)
+        return decision in ("once", "always")
+
+    def _edit_roots(self, workspace: str | None) -> list[str]:
+        """An edit run may write only its workspace's folder when it has one."""
+        roots = self._vm_roots()
+        folder = (self._access.folder_for(workspace)
+                  if self._access is not None and workspace is not None else None)
+        if folder is None:
+            return roots
+        real = os.path.realpath(folder)
+        inside = [r for r in roots if real == r or real.startswith(r.rstrip("/") + "/")]
+        return [real] if inside and vm_mount_point_ok(real) else roots
+
+    def _vm_roots(self) -> list[str]:
+        """The granted folders the app shares with the VM, as it computes them (real paths,
+        sorted, never a guest system folder)."""
+        return sorted({os.path.realpath(r) for r in self._roots
+                       if vm_mount_point_ok(os.path.realpath(r))})
+
+    async def _land(self, workspace_id: str, outcome: RunOutcome, *, run_id: str,
+                    ctx: Any = None) -> str:
+        task = current_task()
+        task_id = task.task_id if task is not None else workspace_id
+        changes = outcome.vm_changes or ()
+        try:
+            reports = await asyncio.to_thread(self._registry().land, workspace_id,
+                                              outcome.vm_clones, changes, task_id)
+        except Exception as exc:  # never lose the run's result over a landing failure
+            logger.warning("shell: landing failed: %s", exc)
+            return "Changes to your folders: none landed (the landing failed; nothing was changed)."
+        if task is not None and task.recorder is not None:
+            entries = journal_entries(reports, step=task.recorder.current_step(task.task_id))
+            if entries:
+                task.recorder.record_file_ops(task.task_id, entries)
+        if self._audit is not None:
+            with contextlib.suppress(Exception):
+                self._audit("shell.vm_landing", {
+                    "run_id": run_id,
+                    "landed": sum(len(r.landed) for _, r in reports),
+                    "refused": sum(len(r.refused) for _, r in reports),
+                    "conflicts": sum(len(r.conflicts) for _, r in reports),
+                })
+        text = landing_text(reports, overflow=outcome.vm_changes_overflow)
+        send = getattr(ctx, "send_event", None)
+        if callable(send) and reports:
+            # The owner's controls: undo per change, Keep Yours / Take Agent's per conflict.
+            with contextlib.suppress(Exception):
+                await send("landed", landing_event(
+                    reports, run_id=run_id, session_id=str(getattr(ctx, "session_id", "")),
+                    workspace_id=workspace_id, clones=outcome.vm_clones, summary=text,
+                    request_id=str(getattr(ctx, "request_id", "") or "")))
+        return text
 
     # ------------------------------------------------------------------ planning
 
@@ -1189,11 +1499,196 @@ VM_PORTABLE_PROGRAMS = frozenset({
     "false", "test", "[", "awk", "md5sum", "sha256sum", "sha1sum", "od", "uname", "id",
     "whoami", "which", "python3", "node",
 })
+READ_ONLY_MODE_TEXT = (
+    "This workspace is Read Only: the owner allows only reading here, so nothing was run. "
+    "Ask the owner to switch it to Edit Approved Files or Full Access.")
+EDIT_OUTSIDE_TEXT = (
+    "This workspace allows edits only inside its folder; this command writes outside it, so "
+    "nothing was run. Ask the owner to grant that folder or switch to Full Access.")
+EDIT_ADMIN_TEXT = (
+    "Administrator commands need Full Access; this workspace allows edits inside its folder "
+    "only, so nothing was run.")
+EDIT_UNAVAILABLE_TEXT = (
+    "The agent's environment is unavailable, and edits without approval run only there (with "
+    "undo), so nothing was run.")
+HARM_GUARD_REASON = "Full Access still asks for Touch ID before this kind of action"
+UNVERIFIABLE_TITLE = "Run code the agent can't check"
+UNVERIFIABLE_REASON = (
+    "Full Access still asks for Touch ID when a command runs code the agent can't read "
+    "(inline scripts, AppleScript, command substitution or a pipe into a shell), since it "
+    "could make a purchase, send a message or read a credential")
+#: Fail closed in Full Access: the harm guards read command text, so code they can't see
+#: into (inline interpreter code, AppleScript, substitution, a pipe into a shell) asks.
+_UNVERIFIABLE = re.compile(
+    r"(?:^|[;&|(\s])(?:sh|bash|zsh|dash|ksh|fish|python3?|node|perl|ruby|php|osascript|"
+    r"swift|deno|bun)\b[^;&|]*\s-(?:c|e|-eval|-command)\b"
+    r"|(?:^|[;&|(\s])(?:eval|osascript|source|\.)\s"
+    r"|\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|python3?|node|perl|ruby)\b"
+    r"|(?:^|[;&|(]\s*)[$`]")
+
+
+def _unverifiable(command: str) -> bool:
+    return bool(_UNVERIFIABLE.search(command))
+
+
+HARM_GUARD_TITLES = {
+    HarmGuard.PURCHASE: "Make a purchase", HarmGuard.SEND: "Send a message or email",
+    HarmGuard.CREDENTIAL: "Use a password or credential",
+}
+
+
+#: Clone-and-land: tools an approved edit may use in the VM (GNU/busybox behave as the task
+#: expects). git stays on the host (the VM has no git identity, and .git writes are
+#: protected anyway); anything networked is already excluded by the classifier.
+VM_EDIT_PROGRAMS = (VM_PORTABLE_PROGRAMS - {"git"}) | frozenset({
+    "sed", "mkdir", "touch", "cp", "mv", "rm", "rmdir", "tee", "make", "patch", "tar", "gzip",
+    "gunzip", "zcat", "bash", "sh", "chmod", "ln", "xargs", "sort", "split", "truncate",
+    "mac",  # Phase F: the bridge; each call is ticketed and routed by the owner's mode
+})
+_MAC_WORD = re.compile(r"(?:^|[\s;&|(/])mac(?:\s|$)")
 _VM_SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", "|&"}
+_GUEST_SYSTEM_TOPS = frozenset({"bin", "sbin", "etc", "dev", "proc", "sys", "lib", "usr", "tmp",
+                                "root", "var", "run"})
+
+
+def vm_mount_point_ok(path: str) -> bool:
+    """The app's LaneProtocol.isValidMountPoint: never over the guest's own system folders."""
+    if not path.startswith("/") or len(path) < 2 or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
+        return False
+    return path.strip("/").split("/")[0] not in _GUEST_SYSTEM_TOPS
+
+
+#: Phase C: tools a networked command may use in the VM (through its egress proxy).
+VM_NETWORK_PROGRAMS = VM_EDIT_PROGRAMS | frozenset({"curl", "wget", "pip", "pip3", "npm", "npx",
+                                                    "apk"})
+HOST_CARD_REASON = (
+    "A command in the agent's environment wants to reach this site. Package mirrors are always "
+    "allowed; other sites ask once per task, since the agent could send them your data")
+
+
+#: Phase D: installs into the agent's own environment (kept between tasks), run as the VM's
+#: privileged lane after a disk snapshot. Only one plain install of named packages: the
+#: command that runs is rebuilt from these checked words, never the model's raw text.
+_INSTALL_PROGRAMS: dict[tuple[str, str], frozenset[str]] = {
+    ("apk", "add"): frozenset({"--no-cache", "-q", "--quiet", "-U", "--update-cache", "--upgrade",
+                               "-u"}),
+    ("pip", "install"): frozenset({"-q", "--quiet", "-U", "--upgrade", "--no-deps",
+                                   "--no-cache-dir", "--pre"}),
+    ("pip3", "install"): frozenset({"-q", "--quiet", "-U", "--upgrade", "--no-deps",
+                                    "--no-cache-dir", "--pre"}),
+    ("npm", "install"): frozenset({"-g", "--global", "--no-fund", "--no-audit", "--silent"}),
+    ("npm", "i"): frozenset({"-g", "--global", "--no-fund", "--no-audit", "--silent"}),
+}
+#: Package names per manager (no paths, URLs or archives anywhere).
+_PACKAGE_GRAMMAR = {
+    # PEP 508 name, optional version spec
+    "pip": re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
+                      r"(?:(?:==|>=|<=|~=|!=|>|<)[A-Za-z0-9.*+!]+)?"),
+    # (@scope/)name(@version); '/' only after a leading @scope
+    "npm": re.compile(r"(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*(?:@[A-Za-z0-9.^~*-]+)?"),
+    "apk": re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*(?:=[A-Za-z0-9._-]+)?"),
+}
+_INSTALL_SAFE = re.compile(r"[A-Za-z0-9 @._+=<>~^*!/:-]+")
+_ARCHIVE_SUFFIXES = (".whl", ".tar.gz", ".tgz", ".zip", ".tar", ".apk")
+
+
+class _HeldLock:
+    """An acquired asyncio.Lock that can be released early, once (Phase I2)."""
+
+    def __init__(self, lock: asyncio.Lock) -> None:
+        self._lock = lock
+        self._held = False
+
+    async def acquire(self) -> None:
+        await self._lock.acquire()
+        self._held = True
+
+    def release(self) -> None:
+        if self._held:
+            self._held = False
+            self._lock.release()
+
+
+class _InstallRun(Exception):
+    """Internal: this VM run installs into the environment (no workspace)."""
+
+
+def install_argv(command: str) -> list[str] | None:
+    """The checked argv of one plain install of named packages, else None. The argv joined
+    back must equal the command (whitespace collapsed), so the card shows what runs."""
+    if not _INSTALL_SAFE.fullmatch(command.strip(" ")):
+        return None  # no newlines, comments, quotes, $, `, ;, &, |, redirections
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        return None
+    if len(words) < 3 or len(words) > 64:
+        return None
+    allowed = _INSTALL_PROGRAMS.get((words[0], words[1]))
+    if allowed is None:
+        return None
+    flags = [w for w in words[2:] if w.startswith("-")]
+    packages = [w for w in words[2:] if not w.startswith("-")]
+    if not packages or any(flag not in allowed for flag in flags):
+        return None
+    grammar = _PACKAGE_GRAMMAR["npm" if words[0] == "npm" else "apk" if words[0] == "apk" else "pip"]
+    if any(not grammar.fullmatch(name) or name.lower().endswith(_ARCHIVE_SUFFIXES)
+           or ".." in name for name in packages):
+        return None
+    if shlex.join(words) != " ".join(command.split()):
+        return None
+    if words[0] == "npm" and not ({"-g", "--global"} & set(flags)):
+        return None  # a project-local npm install writes the folder: an ordinary edit
+    return words
+
+
+def is_install_command(command: str) -> bool:
+    return install_argv(command) is not None
+
+
+def vm_network_portable(command: str) -> bool:
+    return _programs_within(command, VM_NETWORK_PROGRAMS)
+
+
+def _proxy_spec(handle: ProxyHandle | None) -> dict[str, Any] | None:
+    if handle is None:
+        return None
+    url = urlsplit(handle.url)
+    return {"port": handle.port, "user": url.username, "password": url.password}
+
+
+def _vm_edit_enabled() -> bool:
+    """Launch flag AI_AGENT_VM_EDIT=0 keeps every edit on the host engine (A-17: launch env)."""
+    return os.environ.get("AI_AGENT_VM_EDIT", "1").strip().lower() not in {"0", "false", "no"}
+
+
+def _workspace_id(ctx: Any) -> str:
+    """One workspace per task; the request id when no task is bound."""
+    task = current_task()
+    if task is not None:
+        return task.task_id
+    raw = str(getattr(ctx, "request_id", "") or "request")
+    return "req-" + re.sub(r"[^A-Za-z0-9._-]", "-", raw)[:100]
+
+
+def workspaces_base(home: Path) -> Path:
+    """The app's workspace clones (ClonedWorkspace.defaultBase)."""
+    return home / "Library" / "Caches" / "com.aiagent.AIAgentApp" / "workspaces"
+
+
+def vm_edit_portable(command: str) -> bool:
+    """True when every program the command runs is in VM_EDIT_PROGRAMS."""
+    return _programs_within(command, VM_EDIT_PROGRAMS)
 
 
 def vm_portable(command: str) -> bool:
     """True when every program the command runs is in VM_PORTABLE_PROGRAMS."""
+    return _programs_within(command, VM_PORTABLE_PROGRAMS)
+
+
+def _programs_within(command: str, allowed: frozenset[str]) -> bool:
     import shlex
     lexer = shlex.shlex(command.replace("\n", ";"), posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
@@ -1211,4 +1706,4 @@ def vm_portable(command: str) -> bool:
                 return False  # environment assignments: keep the host's semantics
             programs.append(word.rsplit("/", 1)[-1])
             at_start = False
-    return bool(programs) and all(p in VM_PORTABLE_PROGRAMS for p in programs)
+    return bool(programs) and all(p in allowed for p in programs)

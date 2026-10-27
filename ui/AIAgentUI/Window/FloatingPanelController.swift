@@ -105,7 +105,7 @@ final class FloatingPanelController: NSObject {
         }
         
         // Create the SwiftUI view
-        let contentView = DesktopTaskSurface(surface: .panel, appState: appState)
+        let contentView = FloatingPanelContent(appState: appState, workspace: AgentWindowController.shared.workspace)
         let hostingView = NSHostingView(rootView: AnyView(contentView))
         self.hostingView = hostingView
         
@@ -205,8 +205,12 @@ final class FloatingPanelController: NSObject {
             AgentWindowController.shared.bringForward()
             return
         }
-        AgentWindowController.shared.hideForPanel()
-        DesktopTaskPresentation.shared.surface = .panel
+        // Quick capture (runs) shares the workspace's steering; only the single-task view
+        // must move between the panel and the window.
+        if !AgentWindowController.shared.workspace.availability.isAvailable {
+            AgentWindowController.shared.hideForPanel()
+            DesktopTaskPresentation.shared.surface = .panel
+        }
 
         // Invalidate any in-flight hide completion so it can't order-out
         // the panel we're about to show (M-11F).
@@ -488,6 +492,23 @@ private extension FloatingPanelController {
         }
         dragEndWorkItem = workItem
         DispatchQueue.main.asyncAfter(deadline: .now() + dragEndDelay, execute: workItem)
+    }
+}
+
+/// Session 4: ⌥Space shows quick capture + steer once the backend speaks `run.*`, and the
+/// single-task surface until then.
+private struct FloatingPanelContent: View {
+    @ObservedObject var appState: AppState
+    let workspace: WorkspaceEnvironment
+
+    var body: some View {
+        if workspace.availability.isAvailable {
+            QuickCaptureView(env: workspace, onOpenWorkspace: { AgentWindowController.shared.show(tab: .timeline) })
+                .frame(minWidth: Theme.Size.panelMinWidth, idealWidth: Theme.Size.panelIdealWidth,
+                       minHeight: Theme.Size.panelMinHeight, idealHeight: Theme.Size.panelIdealHeight)
+        } else {
+            DesktopTaskSurface(surface: .panel, appState: appState)
+        }
     }
 }
 #endif

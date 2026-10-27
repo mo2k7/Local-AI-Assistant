@@ -69,3 +69,76 @@ private final class ShownText: @unchecked Sendable {
     func append(_ text: String) { lock.lock(); parts.append(text); lock.unlock() }
     var text: String { lock.lock(); defer { lock.unlock() }; return parts.joined() }
 }
+
+@Test
+func editWorkspacePayloadIsValidatedStrictly() {
+    let good: [String: Any] = ["id": "task-0123", "refresh": [["root": "/Users/me/p", "paths": ["a/b.txt"]]]]
+    #expect(ShellWire.vmWorkspace(good) == VMEditRequest(workspaceId: "task-0123", refresh: ["/Users/me/p": ["a/b.txt"]]))
+    #expect(ShellWire.vmWorkspace(["id": "task-1"]) == VMEditRequest(workspaceId: "task-1", refresh: [:]))
+    for bad: Any in [["id": "../x"], ["id": "t", "refresh": [["root": "rel", "paths": []]]],
+                     ["id": "t", "refresh": [["root": "/r", "paths": ["../escape"]]]], "nope", ["refresh": []]] {
+        #expect(ShellWire.vmWorkspace(bad) == nil)
+    }
+}
+
+@Test
+func doneCarriesChangesOnlyWhenTheEditRanInTheVM() {
+    var result = ShellRunResult(exitCode: 0, durationMs: 1, cwd: "/p", timedOut: false, stopped: false,
+                                refused: nil, truncatedBytes: 0)
+    #expect(ShellWire.doneParams(runId: "r", result: result, path: nil, background: false, logPath: nil)["vm_changes"] == nil)
+    result.vmEditRan = true
+    result.vmClones = [VMClone(real: "/Users/me/p", clone: "/c/0")]
+    result.vmChanges = [WorkspaceChange(root: 0, relative: "a.txt", kind: .upsert, isDirectory: false,
+                                        isSymlink: false, executable: false, size: 3),
+                        WorkspaceChange(root: 7, relative: "orphan", kind: .delete, isDirectory: false,
+                                        isSymlink: false, executable: false, size: 0)]
+    let params = ShellWire.doneParams(runId: "r", result: result, path: nil, background: false, logPath: nil)
+    let changes = params["vm_changes"] as? [[String: Any]]
+    #expect(changes?.count == 1)  // a change for an unknown clone index is dropped
+    #expect(changes?.first?["root"] as? String == "/Users/me/p" && changes?.first?["kind"] as? String == "upsert")
+    #expect((params["vm_clones"] as? [[String: String]])?.first?["clone"] == "/c/0")
+}
+
+@Test
+func editWorkspaceCarriesItsFoldersAndWhetherItIsRequired() {
+    let request = ShellWire.vmWorkspace(["id": "t", "roots": ["/Users/me/site"], "required": true])
+    #expect(request?.roots == ["/Users/me/site"] && request?.required == true)
+    #expect(ShellWire.vmWorkspace(["id": "t", "roots": ["relative"]]) == nil)
+    #expect(ShellWire.vmWorkspace(["id": "t", "roots": [String]()]) == nil)
+    #expect(ShellWire.vmWorkspace(["id": "t"])?.required == false)
+}
+
+@Test
+func vmProxyIsValidatedStrictly() {
+    let good: [String: Any] = ["port": 54321, "user": "shell", "password": "aia-proxy-" + String(repeating: "a", count: 24)]
+    #expect(ShellWire.vmProxy(good) == VMProxySpec(port: 54321, user: "shell",
+                                                   password: "aia-proxy-" + String(repeating: "a", count: 24)))
+    for bad: [String: Any] in [["port": 0, "user": "shell", "password": String(repeating: "a", count: 20)],
+                               ["port": 1, "user": "Shell", "password": String(repeating: "a", count: 20)],
+                               ["port": 1, "user": "shell", "password": "short"],
+                               ["port": 1, "user": "shell", "password": String(repeating: "a", count: 19) + "@"]] {
+        #expect(ShellWire.vmProxy(bad) == nil)
+    }
+    #expect(AgentVMRunner.laneProxy(ShellWire.vmProxy(good))?.hostPort == 54321)
+}
+
+@Test
+func globalSkillsAreSharedReadOnlyAtTheirPathNeverThroughALink() throws {
+    let shares = AgentVMRunner.shares(for: ["/Users/o/proj"], skills: "/Users/o/.aiagent/skills")
+    #expect(shares.map(\.tag) == ["root0", "skills"])
+    #expect(shares.last?.guestPath == "/Users/o/.aiagent/skills" && shares.last?.readOnly == true)
+    #expect(AgentVMRunner.shares(for: ["/Users/o"], skills: "/Users/o/.aiagent/skills").map(\.tag) == ["root0"])
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("skills-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: home) }
+    try FileManager.default.createDirectory(at: home.appendingPathComponent(".aiagent"), withIntermediateDirectories: true)
+    #expect(AgentVMRunner.skillsFolder(home: home) == nil)  // none yet
+    let elsewhere = home.appendingPathComponent("elsewhere")
+    try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(at: home.appendingPathComponent(".aiagent/skills"),
+                                               withDestinationURL: elsewhere)
+    #expect(AgentVMRunner.skillsFolder(home: home) == nil)  // a link: never mounted
+    try FileManager.default.removeItem(at: home.appendingPathComponent(".aiagent/skills"))
+    try FileManager.default.createDirectory(at: home.appendingPathComponent(".aiagent/skills"),
+                                            withIntermediateDirectories: true)
+    #expect(AgentVMRunner.skillsFolder(home: home)?.hasSuffix("/.aiagent/skills") == true)
+}

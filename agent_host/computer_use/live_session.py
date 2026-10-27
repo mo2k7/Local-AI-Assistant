@@ -33,6 +33,9 @@ from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit
 
 from agent_host.computer_use.action_plan import type_step_problem
+from agent_host.computer_use.access import (
+    access_refusal, card_needs_owner_auth, full_access_skips,
+)
 from agent_host.computer_use.actions import (
     NOTEBOOK_ACTIONS,
     InvalidAction,
@@ -79,6 +82,7 @@ from agent_host.computer_use.targets import expectation_met, resolve_selector
 from agent_host.computer_use.recovery import DenialMemory, RecoveryTracker
 from agent_host.computer_use.privacy import contains_secret
 from agent_host.computer_use.shell_output import model_output
+from agent_host.contracts.types.agent_environment import AccessMode
 from agent_host.contracts.types.computer_scope import TaskScope
 from agent_host.contracts.types.computer_shell import ComputerShellContext, ComputerShellRights
 from agent_host.contracts.ports.computer_checkpoints import ComputerCheckpoints
@@ -522,6 +526,7 @@ class LiveSession:
         resume_id: str | None = None,
         shell_output_redactor: Callable[[str], str] | None = None,
         shell_context: ComputerShellContext | None = None,
+        access_mode: Callable[[], AccessMode | None] | None = None,
     ) -> None:
         self._reasoner = reasoner
         self._screen = screen
@@ -533,6 +538,8 @@ class LiveSession:
         self._pending_audit: deque[dict[str, Any]] = deque()
         self._policy = policy
         self._scope = scope or TaskScope()
+        #: The owner's mode for the chat's workspace, asked before every act (E2).
+        self._access_mode: Callable[[], AccessMode | None] = access_mode or (lambda: None)
         self.notebook: TaskNotebook | None = None
         self._checkpoints = checkpoints
         self._resume_id = resume_id
@@ -1639,6 +1646,15 @@ class LiveSession:
             if self._refused_in_row >= self._policy.max_refused_in_row:
                 raise _SessionBudget(note)
             return None
+        mode = self._access_mode()
+        refusal = access_refusal(mode, action)
+        if refusal is not None:
+            self._history.append(HistoryItem(action, False, refusal))
+            self._emit_quietly("step", index=self._step, text=refusal, status="skipped")
+            await self._audit({"type": "computer_access_denied", "action": action.name,
+                               "mode": mode.value if mode is not None else None})
+            self._count_refused()
+            return None
         verdict = self._guard.check(action, state)
         permission = assess_permission(self._scope, action, state, verdict)
         if not permission.allowed:
@@ -1674,8 +1690,14 @@ class LiveSession:
                 # Granted by the owner-approved scope, not a card: still audited.
                 await self._audit_guard(verdict, "task", preallowed=True, secure=secure, scope=True)
                 decision = "task"
+            elif full_access_skips(mode, verdict):
+                # The owner chose Full Access for this workspace: no card, still audited.
+                await self._audit_guard(verdict, "task", preallowed=True, secure=secure,
+                                        access="full")
+                decision = "task"
             else:
-                decision = await self._decide(verdict, action, secure=secure)
+                decision = await self._decide(verdict, action, secure=secure,
+                                              owner_auth=card_needs_owner_auth(mode, verdict))
             if decision not in ("once", "task"):
                 self._denied_signatures.append(signature)
                 self._denial_memory.add(signature)
@@ -1754,7 +1776,7 @@ class LiveSession:
 
     async def _decide(
         self, verdict: GuardVerdict, action: PlannedAction | None = None, *,
-        secure: bool = False,
+        secure: bool = False, owner_auth: bool = False,
     ) -> Decision | Literal["denied_before"]:
         if self._guard.is_preallowed(verdict):
             await self._audit_guard(verdict, "task", preallowed=True, secure=secure)
@@ -1767,7 +1789,7 @@ class LiveSession:
             # A stop / take-over / pause / undo abandons the card: nothing is recorded.
             with self.controls.cancel_scope(WAIT_INTERRUPTING | {"feedback"}) as scope:
                 answer = await scope.run(
-                    self._prompt.ask(verdict, verdict.frame, action=action)
+                    self._prompt.ask(verdict, verdict.frame, action=action, owner_auth=owner_auth)
                 )
         finally:
             self._owner_wait += time.monotonic() - waited_from
@@ -1783,7 +1805,7 @@ class LiveSession:
 
     async def _audit_guard(
         self, verdict: GuardVerdict, decision: str, *, preallowed: bool, secure: bool = False,
-        scope: bool = False,
+        scope: bool = False, access: str | None = None,
     ) -> None:
         record: dict[str, Any] = {
             "type": "computer_guard",
@@ -1794,6 +1816,8 @@ class LiveSession:
         }
         if scope:
             record["scope"] = True
+        if access is not None:
+            record["access"] = access  # skipped by the owner's mode, not answered on a card
         if _bare_category(verdict.category.value, secure) is not None:
             record["credential"] = True  # Ruling 83: no card text or label, not even hashed
         else:

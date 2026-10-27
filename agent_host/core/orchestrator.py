@@ -547,6 +547,8 @@ class PromptOrchestrator:
         request_id: str,
         method: Any,
         show_tool_call_card: bool,
+        session_id: str = "",
+        execution_mode: Any = None,
     ) -> tuple[list[types.Part], str]:
         """Run parallel-safe calls together; one function response per call, in order."""
 
@@ -560,22 +562,69 @@ class PromptOrchestrator:
             if send_card is not None:
                 await send_card(payload.to_bytes())
 
-        async def run_one(call: Any) -> tuple[dict[str, Any], str]:
+        async def run_blocking(name: str, args: dict[str, Any]) -> dict[str, Any]:
+            result: dict[str, Any] = await self._run_blocking(
+                label="tool.execute",
+                timeout_seconds=self._tool_timeout_seconds,
+                func=self._tool_executor.execute,
+                args=(name, args),
+                request_id=request_id,
+                method=method,
+            )
+            return result
+
+        async def run_files(call: Any, index: int) -> dict[str, Any]:
+            """The serial ``files`` path: a sensitive read asks on its own card first."""
+            from agent_host.contracts.types.tool_context import FileToolContext
+
+            async def execute_files(args: dict[str, Any]) -> dict[str, Any]:
+                await _card(ToolCallNotification.executing(request_id, "files", call.arguments))
+                return await run_blocking("files", args)
+
+            files_plugin = self._tool_executor.get("files")
+            if files_plugin is None:
+                return await run_blocking("files", dict(call.arguments or {}))
+            arguments = dict(call.arguments or {})
+            arguments["_request_id"] = request_id
+            arguments["_tool_call_id"] = f"{request_id}:p{index}:files"
+            result: dict[str, Any] = await files_plugin.execute_scoped(
+                arguments,
+                ctx=FileToolContext(
+                    request_approval=self.approval_requester(client=client, request_id=request_id),
+                    execute=execute_files,
+                ),
+            )
+            return result
+
+        async def run_shell(call: Any) -> dict[str, Any]:
+            """The serial ``shell`` path: classify, card if needed, run (Phase I2)."""
+            from agent_host.contracts.types.result import Failure
+
+            await _card(ToolCallNotification.executing(request_id, "shell", call.arguments))
+            plugin = self._async_plugins.get("shell")
+            if plugin is None:
+                raise ToolExecutionError("No async plugin for tool: shell")
+            result = await plugin.execute(call.arguments, ctx=self._shell_tool_context(
+                client=client, request_id=request_id, session_id=session_id,
+                execution_mode=execution_mode))
+            if isinstance(result, Failure):
+                return {"tool": "shell", "ok": False, "output": str(result.error.message)}
+            return {"tool": "shell", **dict(result.value)}
+
+        async def run_one(call: Any, index: int) -> tuple[dict[str, Any], str]:
             try:
                 self._validator.validate_tool_call(call.name, call.arguments)
             except (SchemaNotFoundError, ValidationFailedError) as exc:
                 text = f"Tool call validation failed: {exc}"
                 return {"tool": call.name, "ok": False, "output": {"error": text}}, text
-            await _card(ToolCallNotification.executing(request_id, call.name, call.arguments))
             try:
-                execution = await self._run_blocking(
-                    label="tool.execute",
-                    timeout_seconds=self._tool_timeout_seconds,
-                    func=self._tool_executor.execute,
-                    args=(call.name, call.arguments),
-                    request_id=request_id,
-                    method=method,
-                )
+                if call.name == "files":
+                    execution = await run_files(call, index)
+                elif call.name == "shell":
+                    execution = await run_shell(call)
+                else:
+                    await _card(ToolCallNotification.executing(request_id, call.name, call.arguments))
+                    execution = await run_blocking(call.name, call.arguments)
             except ToolExecutionError as exc:
                 execution = {"tool": call.name, "ok": False, "output": {"error": str(exc)},
                              "error": str(exc)}
@@ -588,9 +637,30 @@ class PromptOrchestrator:
             )
             return execution, content
 
-        jobs = [(parallel_invocation(call, index), (lambda call=call: run_one(call)))
+        jobs = [(parallel_invocation(call, index),
+                 (lambda call=call, index=index: run_one(call, index)))
                 for index, call in enumerate(calls)]
-        scheduled = await self._tool_scheduler.run(jobs)
+        notices: set[asyncio.Task[Any]] = set()
+        governor_sender = self._ipc_bridge.bind_request_sender(
+            client=client, request_id=request_id, require_in_flight=True,
+        ) if client is not None else None
+
+        def on_event(call_id: str, state: str, data: dict[str, Any]) -> None:
+            # I3: a governor change reaches the app, which sizes the agent's VM by it.
+            if call_id != "governor" or state != "limit" or governor_sender is None:
+                return
+            payload = SystemMessage.lifecycle_event(
+                request_id, domain="shell", action="governor",
+                payload={"limit": data.get("new"), "previous": data.get("old"),
+                         "reason": data.get("reason", "")},
+            ).to_bytes()
+            task = asyncio.get_running_loop().create_task(governor_sender(payload))
+            notices.add(task)
+            task.add_done_callback(notices.discard)
+
+        scheduled = await self._tool_scheduler.run(jobs, on_event=on_event)
+        if notices:
+            await asyncio.gather(*notices, return_exceptions=True)
         parts: list[types.Part] = []
         contents: list[str] = []
         for call, result in zip(calls, scheduled, strict=True):
@@ -679,6 +749,61 @@ class PromptOrchestrator:
     def set_computer_use_launcher(self, launcher: Any) -> None:
         """Wire the computer-use session entry point (set from main.py)."""
         self._computer_use_launcher = launcher
+
+    def set_delegation(self, delegation: Any | None) -> None:
+        """Session 3, lead + workers: the ``delegate``/``collect`` tools (composition root)."""
+        self._delegation = delegation
+
+    async def _run_delegation_tool(
+        self, tool_call: Any, *, client: Any, request_id: str, session_id: str,
+        execution_mode: ExecutionMode, model: Optional[str], deep_think: bool,
+        show_tool_call_card: bool, run_hooks: Any,
+    ) -> tuple[dict[str, Any], str]:
+        """Run ``delegate``/``collect``. The chat shows each as a step: "Started agent:
+        <task>" (its card carries the child's ``run_id`` for the Run Board link) or
+        "Collected N agents". Returns the model's function response and the card summary."""
+        from agent_host.core.orchestration.delegation import DelegationCaller
+
+        arguments = dict(tool_call.arguments or {})
+        if show_tool_call_card:
+            await self._ipc_bridge.send_request_message(
+                client=client, request_id=request_id,
+                payload=ToolCallNotification.executing(
+                    request_id, tool_call.name, arguments).to_bytes(),
+                require_in_flight=True)
+        delegation = getattr(self, "_delegation", None)
+        if delegation is None:
+            result: dict[str, Any] = {"ok": False, "error": "Agents aren't available here. "
+                                      "Do the work yourself."}
+        else:
+            caller = DelegationCaller(request_id=str(request_id), session_id=session_id,
+                                      client=client, mode=execution_mode, model=model,
+                                      deep_think=deep_think)
+            try:
+                async with self._step_scope(run_hooks):
+                    result = await delegation.handle(tool_call.name, arguments, caller)
+            except StepInterrupted:
+                result = {"ok": False, "error": INTERRUPTED_TEXT}
+        card_arguments = arguments
+        if not result.get("ok"):
+            summary = str(result.get("error", "failed"))[:200]
+        elif tool_call.name == "delegate":
+            summary = f"Started agent: {result.get('task', '')}"[:200]
+            card_arguments = {**arguments, "run_id": result.get("run_id")}
+        else:
+            results = result.get("results") or []
+            summary = (f"Collected {len(results)} agent{'s' if len(results) != 1 else ''}"
+                       + (f", {result.get('pending')} still working or waiting"
+                          if result.get("pending") else ""))
+        if show_tool_call_card:
+            await self._ipc_bridge.send_request_message(
+                client=client, request_id=request_id,
+                payload=ToolCallNotification.create(
+                    request_id, tool_call.name, card_arguments,
+                    status=ToolCallStatus.SUCCESS if result.get("ok") else ToolCallStatus.FAILED,
+                    result=summary).to_bytes(),
+                require_in_flight=True)
+        return result, summary
 
     # Session 2: a per-request approval window (ms) for the legacy confirmation waits, e.g. 24 h
     # for a background run's cards (owner decision). None keeps the configured window.
@@ -1845,7 +1970,8 @@ class PromptOrchestrator:
 
                 all_tool_calls = _all_tool_calls(parser_instance, response, tool_call)
                 if self._parallel_tools and is_parallel_batch(all_tool_calls):
-                    browse_web_called_this_turn = True
+                    batch_browses = any(c.name == "browse_web" for c in all_tool_calls)
+                    browse_web_called_this_turn = browse_web_called_this_turn or batch_browses
                     if show_tool_call_card:
                         await self._ipc_bridge.send_request_message(
                             client=client,
@@ -1855,7 +1981,11 @@ class PromptOrchestrator:
                             require_in_flight=True,
                         )
                     else:
-                        await _send_mode_status("Fetching live web sources...")
+                        await _send_mode_status(
+                            "Fetching live web sources..." if batch_browses
+                            else "Running commands..." if any(
+                                c.name == "shell" for c in all_tool_calls)
+                            else "Reading files...")
                     try:
                         async with self._step_scope(run_hooks):
                             batch_parts, batch_content = await self._run_parallel_batch(
@@ -1864,6 +1994,8 @@ class PromptOrchestrator:
                                 request_id=request_id,
                                 method=request.method,
                                 show_tool_call_card=show_tool_call_card,
+                                session_id=session_id,
+                                execution_mode=execution_mode,
                             )
                     except StepInterrupted:
                         batch_parts = [types.Part.from_function_response(
@@ -2004,6 +2136,32 @@ class PromptOrchestrator:
                     )
                     if not _permission.get("granted"):
                         last_non_terminal_result = (str(_permission.get("note", "")), {})
+                    continue
+
+                # ── delegate / collect: lead + workers (Session 3) ──
+                if tool_call.name in ("delegate", "collect"):
+                    _delegated, _delegated_summary = await self._run_delegation_tool(
+                        tool_call, client=client, request_id=request_id, session_id=session_id,
+                        execution_mode=execution_mode, model=model, deep_think=deep_think,
+                        show_tool_call_card=show_tool_call_card, run_hooks=run_hooks)
+                    conversation_history.append(model_content)
+                    conversation_history.append(
+                        types.Content(
+                            role="user",
+                            parts=[
+                                types.Part.from_function_response(
+                                    name=tool_call.name, response=_delegated,
+                                ),
+                                *self._unanswered_tool_parts(response, all_tool_calls),
+                            ],
+                        )
+                    )
+                    last_non_terminal_result = (
+                        _delegated_summary,
+                        {"name": tool_call.name, "arguments": tool_call.arguments,
+                         "status": "success" if _delegated.get("ok") else "failed",
+                         "result": _delegated_summary},
+                    )
                     continue
 
                 if (

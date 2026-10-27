@@ -35,6 +35,8 @@ from agent_host.contracts.types.domain import ExecutionMode, MemoryMode
 from agent_host.contracts.types.audit import audit_digest
 from agent_host.contracts.types.computer_scope import TaskScope
 from agent_host.contracts.types.computer_shell import ComputerShellContext
+from agent_host.contracts.ports.access import AccessModes, bind_workspace, current_workspace
+from agent_host.contracts.types.agent_environment import AccessMode
 from agent_host.contracts.types.ipc_errors import reason_error
 from agent_host.contracts.types.runs import MAX_SKILLS, run_id_of
 from agent_host.contracts.types.skills import (
@@ -246,6 +248,7 @@ class InfrastructureHandlers:
         # (set by the composition root once the shell tool is wired; None: run_shell is
         # refused by the app and any output is withheld from the model).
         self._computer_shell: ComputerShellContext | None = None
+        self._computer_access: AccessModes | None = None
         # Guard-card ids (in _pending_tool_confirmations) owned by the running
         # session, so stop/disconnect can deny them immediately, and the scope each
         # tool.confirm answered with.
@@ -276,6 +279,26 @@ class InfrastructureHandlers:
         """S7: the chat shell's sandbox and model-text redactor, for computer use's
         ``run_shell`` (set by the composition root once the shell tool is wired)."""
         self._computer_shell = context
+
+    def set_computer_access(self, modes: AccessModes | None) -> None:
+        """Agent environment E2: the owner's access modes, so a computer-use session follows
+        the mode of the workspace its chat is bound to (set by the composition root)."""
+        self._computer_access = modes
+
+    def _computer_access_mode(self) -> Any:
+        """The mode lookup for this session: the chat's workspace, read again before every
+        act (a tightened mode applies at once). Unbound or unchosen: None, today's rules."""
+        workspace = current_workspace()
+        access = self._computer_access
+
+        def mode() -> AccessMode | None:
+            if access is None or workspace is None:
+                return None
+            try:
+                return access.mode_for(workspace)
+            except Exception:  # noqa: BLE001 - an unreadable mode store is the strictest
+                return AccessMode.READ_ONLY
+        return mode
 
     # ------------------------------------------------------------------
     # handle_prompt
@@ -532,6 +555,10 @@ class InfrastructureHandlers:
             if skill_error is not None:
                 await client.send(ErrorMessage.invalid_request(request_id, skill_error).to_bytes())
                 return
+            # Access modes (Session 5, E2): a prompt or run that names its workspace runs bound
+            # to it, so the owner's mode there applies; one that names none stays unbound.
+            access_workspace = (skill_context.workspace_id
+                                if "workspace_id" in request.params else None)
 
             if browse_profile_provided:
                 browse_profile = _parse_browse_profile_strict(request.params.get("browse_profile"))
@@ -685,6 +712,8 @@ class InfrastructureHandlers:
                             return
                     # Ruling 112: a computer-use session inside this prompt is exempt.
                     bind_skill_context(skill_context)  # this prompt task's own context
+                    if access_workspace is not None:
+                        bind_workspace(access_workspace)  # likewise, for the access mode
                     await run_with_prompt_timeout(
                         orchestrator.process_prompt(
                             request,
@@ -1433,6 +1462,7 @@ class InfrastructureHandlers:
             checkpoints=self._computer_checkpoints if save_progress else None,
             resume_id=resume_id,
             shell_context=shell_context,
+            access_mode=self._computer_access_mode(),
         )
         self._computer_live = session
         self._computer_pending = pending

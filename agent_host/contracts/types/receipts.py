@@ -34,6 +34,7 @@ UndoActor = Literal["owner", "model"]
 EntryKind = Literal["file", "dir", "link", "other"]
 CommandStatus = Literal["running", "ok", "fail", "stopped", "denied", "notRun"]
 CommandDecision = Literal["auto_read_only", "allow_store", "once", "always", "deny", "refused",
+                          "access_edit", "access_full",
                           "plan_mode_blocked", "no_engine", "classifier_error"]
 ApprovalWireDecision = Literal["once", "always", "deny", "timeout"]
 # ApprovalVia is P1's (contracts/types/approval.py): "card" | "stop" | "host" | "plan_review".

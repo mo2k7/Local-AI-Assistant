@@ -189,6 +189,9 @@ class RunSpec:
     retry_of: RunId | None = None     # the failed run this one retries (Session 2)
     continues: RunId | None = None    # a finished run whose conversation this one carries on
     continues_session: str | None = None  # or an existing chat session to carry on
+    # The chat session whose agent delegated this run (Session 3, lead + workers). Set by the
+    # host only, never by run.start; a child has one lead (this or ``parent``).
+    lead_session: str | None = None
 
     def __post_init__(self) -> None:
         _check_task_text("task", self.task, MAX_TASK_CHARS)
@@ -215,6 +218,12 @@ class RunSpec:
             raise ValueError("continues_session must be a session id")
         if self.continues is not None and self.continues_session is not None:
             raise ValueError("continue a run or a session, not both")
+        if self.lead_session is not None and (
+                not isinstance(self.lead_session, str)
+                or not _SESSION_RE.fullmatch(self.lead_session)):
+            raise ValueError("lead_session must be a session id")
+        if self.lead_session is not None and self.parent is not None:
+            raise ValueError("a delegated run has one lead: a run or a chat session")
         if self.model is not None and (
                 not isinstance(self.model, str) or not self.model.strip()
                 or len(self.model) > MAX_MODEL_CHARS):
@@ -228,7 +237,9 @@ class RunSpec:
                 "budget": self.budget.to_wire(),
                 "parent": self.parent, "model": self.model, "deep_think": self.deep_think,
                 "retry_of": self.retry_of, "continues": self.continues,
-                "continues_session": self.continues_session}
+                "continues_session": self.continues_session,
+                # Only on runs a chat delegated, so existing fixtures stay unchanged.
+                **({"lead_session": self.lead_session} if self.lead_session is not None else {})}
 
     @classmethod
     def from_wire(cls, value: object) -> RunSpec:
