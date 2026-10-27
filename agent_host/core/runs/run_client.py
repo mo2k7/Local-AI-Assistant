@@ -96,6 +96,13 @@ class RunClient:
             return
         if not isinstance(message, dict) or message.get("id") != self._run.run_id:
             return  # e.g. the reply to the executor's own cancel request
+        try:
+            await self._translate(message, payload)
+        except Exception as exc:  # the run's mirror must never fail the run's own prompt
+            logger.warning("run %s: a %s message wasn't mirrored (%s)", self._run.run_id,
+                           message.get("type"), type(exc).__name__)
+
+    async def _translate(self, message: dict[str, Any], payload: bytes) -> None:
         kind = message.get("type")
         if kind == "status":
             self._on_status(message)
