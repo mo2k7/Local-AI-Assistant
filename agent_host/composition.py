@@ -425,17 +425,6 @@ class MissionServices:
         await self.spend.stop()
 
 
-def _run_id_of(request_id: str) -> Any:
-    """The run a prompt's request id belongs to (``<run id>`` or ``<run id>.N``), else None."""
-    from agent_host.contracts.types import runs as run_types
-
-    finder = getattr(run_types, "run_id_of", None)
-    if finder is not None:
-        return finder(request_id)
-    base = request_id.split(".", 1)[0]
-    return run_types.RunId(base) if run_types.is_run_id(base) else None
-
-
 def build_mission_control(*, spend: Any, state_dir: Path, server: Any, ipc_bridge: Any,
                           audit_logger: Any, gemini_client: Any, clock: Any, owner_auth: Any,
                           run_manager: Any = None, orchestrator: Any = None,
@@ -490,12 +479,13 @@ def _wire_delegation(run_manager: Any, *, spend: Any, clock: Any, audit_logger: 
                      orchestrator: Any, permission_classifier: Any) -> Any:
     """Lead + workers: the chat agent's ``delegate``/``collect`` tools (Session 3)."""
     from agent_host.contracts.types.approval import PermissionClass
+    from agent_host.contracts.types.runs import run_id_of
     from agent_host.core.orchestration.delegation import DelegationService
 
     def audit(event: str, data: dict[str, Any]) -> None:
         audit_logger.log_event(event, data)
 
-    delegation = DelegationService(run_manager, run_id_of=_run_id_of, spend=spend, clock=clock,
+    delegation = DelegationService(run_manager, run_id_of=run_id_of, spend=spend, clock=clock,
                                    audit=audit)
     if orchestrator is not None:
         orchestrator.set_delegation(delegation)
