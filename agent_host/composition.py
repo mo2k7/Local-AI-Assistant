@@ -423,9 +423,10 @@ class MissionServices:
     def __init__(self, *, spend: Any, handlers: dict[str, Any], runs: Any = None,
                  layout_store: Any = None, layouts: Any = None, mission: Any = None,
                  facts: Any = None, best_of: Any = None, delegation: Any = None,
-                 helper_caps: Any = None) -> None:
+                 helper_caps: Any = None, archive: Any = None, history: Any = None) -> None:
         self.spend, self.handlers, self._runs = spend, handlers, runs
         self._layout_store, self.helper_caps = layout_store, helper_caps
+        self.archive, self.history = archive, history
         self.layouts, self.mission, self.facts, self.best_of = layouts, mission, facts, best_of
         self.delegation = delegation
         self._pump: Any = None
@@ -446,6 +447,8 @@ class MissionServices:
         install_model_call_guard(self.spend.guard)
         if self.helper_caps is not None:
             await asyncio.to_thread(self.helper_caps.load)
+        if self.archive is not None:
+            await asyncio.to_thread(self.archive.load)
         if self._layout_store is not None:
             await asyncio.to_thread(self._layout_store.load)
         if self._runs is not None:
@@ -453,7 +456,9 @@ class MissionServices:
 
     async def _pump_events(self) -> None:
         async for event in self._runs.watch_all():
-            for stage in (self.facts.on_event, self.layouts.on_event, self.mission.on_event):
+            # The history stage reads the facts' approval counts, so it runs after them.
+            for stage in (self.facts.on_event, self.history.on_event, self.layouts.on_event,
+                          self.mission.on_event):
                 try:
                     result = stage(event)
                     if hasattr(result, "__await__"):
@@ -486,7 +491,8 @@ class MissionServices:
 def build_mission_control(*, spend: Any, state_dir: Path, server: Any, ipc_bridge: Any,
                           audit_logger: Any, gemini_client: Any, clock: Any, owner_auth: Any,
                           run_manager: Any = None, orchestrator: Any = None,
-                          permission_classifier: Any = None) -> MissionServices:
+                          permission_classifier: Any = None,
+                          memory_store: Any = None) -> MissionServices:
     """Wire Session 3. Without a run manager only ``spend.*`` is registered; the cap still
     refuses prompts and stops model calls."""
     from agent_host.adapters.storage.helper_caps_store import JsonHelperCapsStore
@@ -502,7 +508,10 @@ def build_mission_control(*, spend: Any, state_dir: Path, server: Any, ipc_bridg
 
     from agent_host.adapters.llm.layout_hint import GeminiLayoutHint
     from agent_host.adapters.storage.layout_store import JsonLayoutStore
+    from agent_host.adapters.storage.run_archive_store import JsonRunArchive
+    from agent_host.adapters.storage.run_conversation import StoreRunConversation
     from agent_host.core.mission.facts import RunFactsBook
+    from agent_host.core.mission.history import RunHistory
     from agent_host.core.mission.service import MissionControl
     from agent_host.core.orchestration.best_of_n import BestOfN
     from agent_host.core.orchestration.follow_up_lander import FollowUpLander
@@ -526,17 +535,28 @@ def build_mission_control(*, spend: Any, state_dir: Path, server: Any, ipc_bridg
     mission = MissionControl(run_manager, spend, clock, broadcast=ipc_bridge.broadcast_lifecycle,
                              layouts=layouts, groups=best_of)
     spend.on_change(mission.on_spend)
+    # Reports and comparisons outlive the run manager's memory (mission/runs.json, no text).
+    archive = JsonRunArchive(state_dir / "runs.json")
+    history = RunHistory(run_manager, facts, archive, StoreRunConversation(memory_store)
+                         if memory_store is not None else _NoConversation())
     delegation = _wire_delegation(run_manager, spend=spend, clock=clock,
                                   audit_logger=audit_logger, orchestrator=orchestrator,
                                   permission_classifier=permission_classifier,
                                   helper_caps=helper_caps)
     uc = MissionUseCases(spend=spend, owner_auth=owner_auth, audit=audit_logger, clock=clock,
                          runs=run_manager, layouts=layouts, mission=mission, facts=facts,
-                         best_of=best_of, helper_caps=helper_caps)
+                         best_of=best_of, helper_caps=helper_caps, history=history)
     return MissionServices(spend=spend, handlers=uc.handlers(), runs=run_manager,
                            layout_store=layout_store, layouts=layouts, mission=mission,
                            facts=facts, best_of=best_of, delegation=delegation,
-                           helper_caps=helper_caps)
+                           helper_caps=helper_caps, archive=archive, history=history)
+
+
+class _NoConversation:
+    """Without the memory store a report after a restart keeps the run's numbers only."""
+
+    def read(self, session_id: str, run_id: Any) -> None:
+        return None
 
 
 def _wire_delegation(run_manager: Any, *, spend: Any, clock: Any, audit_logger: Any,

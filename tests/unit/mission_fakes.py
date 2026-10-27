@@ -50,6 +50,7 @@ class FakeRuns:
         self.clients: list[object | None] = []
         self.answers: list[tuple[RunId, str, str]] = []
         self.answered_elsewhere: set[str] = set()
+        self.sessions: dict[RunId, str] = {}
         self._queue: asyncio.Queue[RunEvent] = asyncio.Queue()
         self._seq: dict[RunId, int] = {}
         self._log: dict[RunId, list[RunEvent]] = {}
@@ -83,6 +84,9 @@ class FakeRuns:
             return self.runs[run_id]
         except KeyError:
             raise RunNotFoundError(run_id) from None
+
+    def session_of(self, run_id: RunId) -> str | None:
+        return self.sessions.get(run_id)
 
     async def subscribe(self, run_id: RunId, *,  # type: ignore[override]
                         from_seq: int = 0) -> AsyncIterator[RunEvent]:

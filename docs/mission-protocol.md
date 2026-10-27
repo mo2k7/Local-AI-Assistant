@@ -280,6 +280,16 @@ section before the result: a table of each agent's task, state ("Stopped, cut sh
 budget" for one stopped at its budget) and cost, oldest first, then each agent's answer as quoted,
 escaped text (at most 2,000 characters; a longer one says so).
 
+**After a restart.** Reports and comparisons don't need the run in memory. When a run ends, its
+ids and numbers go to the run index (`mission/runs.json`: run and session ids, state, times,
+tokens, cost, files changed, approval counts, model, workspace, lead and task ids; at most
+2,000 runs, newest kept; **no text**). For a run the run manager no longer holds, `run.report`
+and `run.compare` rebuild it from the index, and its task, answer and steps (the tools it ran, in
+order) from its own prompts in the encrypted conversation store (the session's last 200
+messages and 200 progress events, its own request ids only; the answer at most 64,000
+characters). The same read fills in a run whose facts were pushed out of the 64-run facts
+window. A run in neither is `not_found`; one whose conversation isn't kept reports its numbers.
+
 <!-- example: run.report.result -->
 ```json
 {
@@ -586,6 +596,8 @@ ends, its final layout is remembered for its workspace (at most 500 workspaces).
 - Notifications carry ids, enums and numbers only: `run.layout` holds ids and enums,
   `mission.changed` numbers only. Task text, steps, answers and paths travel only in RPC
   results.
+- The run index (`mission/runs.json`) holds ids, enums and numbers only; a run's text stays in
+  the encrypted conversation store.
 - Audit records hold ids, enums, amounts and `sha256:` digests, never task or answer text:
   `mission.spend_limit {from, to, loosening, owner_authenticated, …}`,
   `mission.helper_caps {from, to, loosening, owner_authenticated, …}`,

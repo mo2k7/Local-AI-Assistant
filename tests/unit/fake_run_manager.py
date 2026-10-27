@@ -48,6 +48,9 @@ class FakeRunManager:
             raise RunNotFoundError(run_id)
         return self.runs[run_id]
 
+    def session_of(self, run_id: RunId) -> str | None:
+        return None
+
     def subscribe(self, run_id: RunId, *, from_seq: int = 0) -> AsyncIterator[RunEvent]:
         raise NotImplementedError
 

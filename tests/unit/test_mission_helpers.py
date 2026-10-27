@@ -101,10 +101,11 @@ async def test_run_report_of_a_lead_lists_its_own_agents_in_start_order():
     lead = env.runs.add(snapshot(RunSpec("Compare site builders"), state=RunState.DONE,
                                  ended_ms=9_000)).id
     a = env.runs.add(snapshot(RunSpec("Research hugo", parent=lead), state=RunState.DONE,
-                              ended_ms=5_000, cost_usd=0.01)).id
+                              started_ms=2_000, ended_ms=5_000, cost_usd=0.01)).id
     env.runs.add(snapshot(RunSpec("Unrelated run"), state=RunState.DONE, ended_ms=6_000))
     b = env.runs.add(snapshot(RunSpec("Research astro", parent=lead), state=RunState.STOPPED,
-                              ended_ms=7_000, cost_usd=0.5, reason="Stopped at the budget")).id
+                              started_ms=3_000, ended_ms=7_000, cost_usd=0.5,
+                              reason="Stopped at the budget")).id
     env.facts.on_event(env.runs.event(a, RunEventKind.TEXT, delta="Hugo is fast."))
     env.facts.on_event(env.runs.event(b, RunEventKind.TEXT, delta="Astro is"))
     md = (await call(env, "run.report", run_id=lead)).content()["markdown"]

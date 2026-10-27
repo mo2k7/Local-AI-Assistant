@@ -111,7 +111,8 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   workspace and no broader access; `collect` reads only the caller's own children (mission-protocol §10).
   A chat's agents have budgets by default ($0.50 each, $2.00 per chat request; `spend.set_helper_caps`,
   raising or clearing needs owner auth); an agent at its budget is stopped, never continued unasked,
-  and collected as `cut_short`.
+  and collected as `cut_short`. Reports and compare survive restarts through `mission/runs.json`
+  (ids, enums and numbers only, ≤ 2,000 runs) plus the run's own prompts in the encrypted store.
 - Agent environment (Session 5; `docs/superpowers/specs/2026-10-26-agent-environment-design.md`, wire in
   `docs/shell-protocol.md` §2.1 `vm*`): VM lanes are authenticated agentd connections (mutual HMAC over vsock,
   secret over hvc0, never the kernel command line); each run pivots into the environment overlay with an

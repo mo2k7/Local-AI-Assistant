@@ -293,6 +293,10 @@ class RunManager:
     def get(self, run_id: RunId) -> RunSnapshot:
         return self._snapshot(self._get(run_id))
 
+    def session_of(self, run_id: RunId) -> str | None:
+        run = self._runs.get(run_id)
+        return None if run is None else run.session_id
+
     async def subscribe(self, run_id: RunId, *, from_seq: int = 0) -> AsyncIterator[RunEvent]:
         run = self._get(run_id)
         queue: asyncio.Queue[RunEvent | None] = asyncio.Queue()

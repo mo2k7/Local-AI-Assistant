@@ -31,6 +31,7 @@ from agent_host.contracts.types.workspace_layout import LayoutIntent
 from agent_host.core.mission.compare import compare_runs
 from agent_host.core.mission.facts import RunFactsBook
 from agent_host.core.mission.helper_caps import HelperCapsSettings
+from agent_host.core.mission.history import RunHistory
 from agent_host.core.mission.report import HelperResult, render_group_report, render_report
 from agent_host.core.mission.service import MissionControl
 from agent_host.core.mission.spend import SpendLedger, spend_limit_error_data
@@ -73,9 +74,10 @@ class MissionUseCases:
                  layouts: LayoutService | None = None, mission: MissionControl | None = None,
                  facts: RunFactsBook | None = None, best_of: BestOfN | None = None,
                  receipt_paths: ReceiptPaths | None = None,
-                 helper_caps: HelperCapsSettings | None = None) -> None:
+                 helper_caps: HelperCapsSettings | None = None,
+                 history: RunHistory | None = None) -> None:
         self._spend, self._owner_auth, self._audit, self._clock = spend, owner_auth, audit, clock
-        self._helper_caps = helper_caps
+        self._helper_caps, self._history = helper_caps, history
         self._runs, self._layouts, self._mission = runs, layouts, mission
         self._facts, self._best_of, self._receipt_paths = facts, best_of, receipt_paths
 
@@ -264,8 +266,11 @@ class MissionUseCases:
 
     async def _side(self, run_id: RunId) -> Any:
         assert self._runs is not None and self._facts is not None
-        snap = self._runs.get(run_id)
-        return snap, self._facts.get(run_id), await self._paths(snap.task_id)
+        if self._history is not None:            # also after a restart (the run index)
+            snap, facts = await self._history.side(run_id)
+        else:
+            snap, facts = self._runs.get(run_id), self._facts.get(run_id)
+        return snap, facts, await self._paths(snap.task_id)
 
     async def _run_compare(self, params: Mapping[str, Any], client: Any) -> Any:
         a, b = await self._side(_run_id(params, "a")), await self._side(_run_id(params, "b"))
@@ -276,11 +281,13 @@ class MissionUseCases:
             raise _invalid("format must be markdown")
         snap, facts, paths = await self._side(_run_id(params))
         return render_report(snap, facts, paths=paths, now_ms=self._clock.wall_ms(),
-                             helpers=self._helpers_of(snap.id)).to_wire()
+                             helpers=await self._helpers_of(snap.id)).to_wire()
 
-    def _helpers_of(self, lead: RunId) -> tuple[HelperResult, ...]:
+    async def _helpers_of(self, lead: RunId) -> tuple[HelperResult, ...]:
         """The agents this run started (lead + workers), oldest first."""
         assert self._runs is not None and self._facts is not None
+        if self._history is not None:
+            return await self._history.helpers_of(lead)
         children = sorted((s for s in self._runs.list() if s.spec.parent == lead),
                           key=lambda s: (s.started_ms, s.id))
         return tuple(HelperResult.of(s, self._facts.get(s.id)) for s in children)
