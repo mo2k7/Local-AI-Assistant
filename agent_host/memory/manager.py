@@ -160,9 +160,23 @@ class MemoryManager:
     _recall_governor: Callable[[str, str], frozenset[str]] | None = None
     _memory_saved_listener: Callable[[str, list[Any]], None] | None = None
 
+    def memory_text(self, memory_id: str) -> str | None:
+        """Session 7 (M10): a memory's text for the owner's inspector (L3 governs, never
+        copies)."""
+        records = self.store.load_records_by_ids([memory_id])
+        return records[0].content if records else None
+
     def set_recall_governor(self, governor: Callable[[str, str], frozenset[str]] | None) -> None:
         """fn(scope_wire, session_id) -> memory ids recall must never return."""
         self._recall_governor = governor
+
+    _knowledge_source: Callable[[str, str, str], list[tuple[str, str, str]]] | None = None
+
+    def set_knowledge_source(self, source: Callable[[str, str, str],
+                                                    list[tuple[str, str, str]]] | None) -> None:
+        """fn(scope_wire, session_id, prompt) -> [(record_id, "owner_preference" |
+        "owner_fact", text)]: what the owner stated or approved in L3, for this prompt."""
+        self._knowledge_source = source
 
     def set_memory_saved_listener(self, listener: Callable[[str, list[Any]], None] | None
                                   ) -> None:
@@ -512,6 +526,14 @@ class MemoryManager:
             text = self._NOTE_TYPE_COMMENT_RE.sub("", text)
             return self._NOTE_TAGS_COMMENT_RE.sub("", text)
 
+        owner: list[tuple[str, str, str]] = []
+        source = self._knowledge_source
+        if source is not None and mode == MemoryMode.ON:
+            try:
+                owner = source(scope, session_id, prompt)
+            except Exception:  # noqa: BLE001 - without it the prompt goes on, without them
+                logger.warning("Owner knowledge unavailable for session %s", session_id)
+                gaps = (*gaps, "owner preferences unavailable")
         text, manifest = composer.compose(
             prompt=prompt, recent_turns=bundle.recent_turns,
             historical_turns=bundle.historical_turns, summary=bundle.summary,
@@ -519,7 +541,8 @@ class MemoryManager:
             progress=self._progress_context(session_id, mode,
                                             current=(current_request_id, prompt)),
             scope=scope,
-            input_limit_tokens=input_limit_tokens, gaps=gaps, note_cleaner=clean)
+            input_limit_tokens=input_limit_tokens, gaps=gaps, note_cleaner=clean,
+            owner_knowledge=owner)
         return PreparedPrompt(augmented_prompt=text, context_bundle=bundle, manifest=manifest)
 
     def _effective_write_mode(self, session_id: str, requested: MemoryMode) -> MemoryMode:

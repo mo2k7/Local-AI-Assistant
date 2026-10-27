@@ -40,6 +40,8 @@ class LegacyMemoryPort(Protocol):
 
     def delete_memory(self, session_id: str, memory_id: str) -> bool: ...
 
+    def memory_text(self, memory_id: str) -> str | None: ...
+
 
 Invalidate = Callable[[str], int]   # dependency key -> how many derived results it invalidated
 
@@ -303,6 +305,8 @@ class KnowledgeService:
         out = []
         for view in self.listing(scope=scope, kinds=kinds):
             record = view.record
+            if record.record_id.startswith(LEGACY_PREFIX):
+                continue        # recalled by memory.db's own recall (governed); never twice
             if record.valid_until_ms is not None and record.valid_until_ms <= now:
                 continue
             if record.kind == RecordKind.TASK_CHOICE and not (
@@ -362,6 +366,12 @@ class KnowledgeService:
         return count
 
     def _payload_text(self, record: KnowledgeRecord) -> str | None:
+        if record.payload_ref == "legacy":   # governed, not copied: read from its own store
+            reader = getattr(self._legacy, "memory_text", None)
+            if not callable(reader) or not record.record_id.startswith(LEGACY_PREFIX):
+                return None
+            text = reader(record.record_id[len(LEGACY_PREFIX):])
+            return text if isinstance(text, str) else None
         if record.payload_ref != "self":
             return None
         found = self._store.get_record(record.record_id, scopes=(record.scope,))

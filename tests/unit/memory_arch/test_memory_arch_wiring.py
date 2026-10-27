@@ -113,7 +113,9 @@ def test_the_composition_root_opens_arch_db_and_wires_everything(manager, tmp_pa
                                          gemini=SimpleNamespace(model_name=""), server=server)
     assert orchestrator.services is services and services.manifests is not None
     assert set(registered) == {"context.manifest", "context.compact", "arch.flags",
-                               "arch.flags_set"}
+                               "arch.flags_set", "knowledge.list", "knowledge.history",
+                               "knowledge.forget", "knowledge.undo_forget", "knowledge.correct",
+                               "knowledge.make_preference", "knowledge.remember"}
     db = Path(manager.root_dir) / "arch.db"
     assert db.exists() and stat.S_IMODE(db.stat().st_mode) == 0o600
     # The key is the memory master key's own purpose key: a second open reads the same data.
@@ -330,3 +332,18 @@ def test_the_composition_root_puts_the_existing_memory_under_l3_governance(manag
     assert manager._recall_governor is not None and manager._memory_saved_listener is not None
     assert manager._session_move_listener == services.knowledge.on_session_moved
     assert manager._recall_governor("general", "s") == frozenset()   # nothing forgotten yet
+
+
+def test_the_memory_inspector_rpcs_are_registered_for_the_app_only(manager, tmp_path):
+    registered: dict[str, object] = {}
+    server = SimpleNamespace(register_handler=lambda name, fn: registered.__setitem__(name, fn))
+    config = Config(gemini_api_key="test-key", memory_root=manager.root_dir)
+    build_memory_architecture(config=config, memory=manager, server=server,
+                              orchestrator=SimpleNamespace(set_memory_arch=lambda s: None),
+                              gemini=SimpleNamespace(model_name="m"))
+    names = {n for n in registered if n.startswith("knowledge.")}
+    assert names == {"knowledge.list", "knowledge.history", "knowledge.forget",
+                     "knowledge.undo_forget", "knowledge.correct", "knowledge.make_preference",
+                     "knowledge.remember"}
+    listing = json.loads(_call(registered["knowledge.list"], {})["result"]["content"])
+    assert listing == {"scope": "general", "records": []}   # owner-only refusal: test_knowledge_rpcs

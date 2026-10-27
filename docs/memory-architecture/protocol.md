@@ -86,3 +86,45 @@ The Mac app (`ui/AIAgentUI/Memory/ContextCompaction.swift`):
 - Compact Now is `/compact` in the composer and a pinned **Compact Now** row in the palette. Both
   appear only when the backend lists `context.compact`. A running prompt is compacted by its
   request id, an idle chat by its session id. The toast shows the backend's note or refusal.
+
+## 4. `knowledge.*`: the memory inspector (M10, spec §20.2, §21.1)
+
+UI-only, answered only for the Mac app's own connection (`owner_auth_required` otherwise).
+`scope` is `general` (default) or `project:<id>`; a project reads itself plus general.
+
+A record on the wire:
+
+```json
+{"id": "mem:…" | "k-…", "kind": "owner_preference" | "project_fact" | "project_decision" |
+ "inferred_note" | "source_claim" | "task_choice" | …, "scope": "general",
+ "trust": "owner_stated" | "owner_approved" | "assistant_inferred" | "migrated_unverified" | …,
+ "owner_stated": true, "state": "active" | "superseded" | "forgotten" | "revoked",
+ "text": "…(at most 4,000 characters)", "text_available": true,
+ "source": {"origin": "owner" | "migration" | …, "session_id": "…", "session_title": "…",
+            "message_id": "…"},
+ "created_ms": 0, "updated_ms": 0, "superseded_by": "", "undo_until_ms": 0}
+```
+
+`mem:<id>` records govern the existing long-term memories (their text is read from that store, never
+copied); `k-…` records were stated or approved here.
+
+| Method | Params | Reply |
+|---|---|---|
+| `knowledge.list` | `scope?`, `include_inactive?` | `{scope, records}`. First purges what was forgotten more than 30 s ago (for a `mem:` record, the memory itself is deleted). |
+| `knowledge.history` | `id`, `scope?` | `{versions}`, newest first |
+| `knowledge.forget` | `id`, `scope?` | `{record, undo_until_ms}`. Leaves recall and the prompt at once. |
+| `knowledge.undo_forget` | `id`, `scope?` | `{record}`; `expired` once the 30 s window has passed |
+| `knowledge.correct` | `id`, `text`, `scope?` | `{record, superseded}`: a new owner-stated version |
+| `knowledge.make_preference` | `id`, `scope?` | `{record, superseded}`: the owner approves an inferred note as a preference |
+| `knowledge.remember` | `text`, `kind: preference \| fact`, `scope?` | `{record}`, owner-stated |
+
+Refusals: `invalid_params`, `not_found`, `expired`.
+
+What reaches the model, in memory-on chats only:
+- every active owner preference in the readable scope (at most 30) appears under
+  `[OWNER_PREFERENCES]` near the stable start of the prompt, mandatory, labelled as guidance that
+  never grants access or approves anything;
+- owner-stated facts and decisions appear under `[OWNER_FACTS]` when relevant to the request
+  (retrieval, 1,000-token budget).
+
+Section-marker shapes inside that text are escaped anywhere in the line.

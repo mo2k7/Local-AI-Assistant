@@ -128,7 +128,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | 8.2 | Layout A–E without reordering roles/chronology/tool pairs | tested | structured layout; selection by priority, output in source order |
 | 8.3 | Volatile values out of stable prefixes | planned | M3 test on system instruction |
 | 8.4 | Stable checkpoint epoch + appended deltas; validated rollover only | in progress | `epoch_window` + owner window floor (Compact Now on an idle chat); `consecutive_prompts_share_a_growing_prefix` |
-| 8.5 | Retrieval pipeline 1–8 | in progress | `core/context/retrieval.py` tested (test_retrieval, 11 cases); wired into prompts in M3 |
+| 8.5 | Retrieval pipeline 1–8 | tested | RetrievalService chooses owner facts per prompt (`test_an_owner_fact_is_evidence_chosen_by_relevance`); legacy recall governed by L3 |
 | 8.6 | Token/evidence budgeting, not universal top-k | tested | `ContextPolicy` budgets |
 | 8.7 | Exhaustive tasks: full enumeration or explicit coverage | in progress | `an_exhaustive_request_enumerates_and_says_when_it_doesnt_fit` (retrieval); artifacts report completeness |
 | 8.8 | Enough original material for nuance; IDs/summaries ≠ evidence | in progress | retrieval returns record text + supporting records; M3 wiring |
@@ -138,7 +138,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 ### §9 Dynamic behavior without repetitive answers
 | ID | Requirement | Status | Evidence |
 |---|---|---|---|
-| 9.1 | A stable preference persists until corrected | planned | M10 |
+| 9.1 | A stable preference persists until corrected | tested | owner preferences are mandatory in every memory-on prompt until forgotten or corrected (test_owner_knowledge_prompt) |
 | 9.2 | Task-specific choice never becomes global preference | planned | M10 test |
 | 9.3 | Verified intermediate results reusable under contract | disabled pending evidence | exact-contract reuse tested (test_semantic_reuse); flag `semantic_reuse` off until M11 evidence (ADR-0007) |
 | 9.4 | Final answers never replayed for similar prompts | in progress | reuse stores intermediate results only; test in M7 follow-up |
@@ -255,7 +255,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | ID | Requirement | Status | Evidence |
 |---|---|---|---|
 | 20.1 | 10 required protections | in progress | scope filters before ranking, encryption, revocation re-checks, temporary chats never persist (test_security_review_fixes) |
-| 20.2 | Controls: inspect provenance, correct, supersede, forget, invalidate derived, undo | in progress | service + recall honour forget/undo (`test_a_memory_the_owner_forgot_is_never_recalled_again`); owner UI in M10 |
+| 20.2 | Controls: inspect provenance, correct, supersede, forget, invalidate derived, undo | tested (backend) | knowledge.* RPCs (test_knowledge_rpcs); the Swift inspector next |
 | 20.3 | Deletion propagates to derived memory, indexes, reusable results | in progress | forget invalidates dependants (test_knowledge); offering to forget the source exchange too is M10 (ADR-0012) |
 | 20.4 | Audit log never rewritten; removable payloads separated; retention limits documented | planned | ADR-0001 |
 | 20.5 | Provider retention/cache deletion limits disclosed; "local encryption ≠ on-Mac inference" | tested | Settings › Privacy "Sent to Gemini": implicit caching (no off switch), paid-key retention for misuse/legal only and no product use (Gemini API terms 2026-04-28, caching page 2026-10-23), compaction keeps results on this Mac; `privacySaysWhatGoogleCachesAndKeepsAndWhatStaysOnThisMac` |
@@ -264,7 +264,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 ### §21 Native UI integration
 | ID | Requirement | Status | Evidence |
 |---|---|---|---|
-| 21.1 | Memory inspector (scope/provenance, current vs superseded, correct/forget, dependencies, owner vs inferred) | planned | M10 |
+| 21.1 | Memory inspector (scope/provenance, current vs superseded, correct/forget, dependencies, owner vs inferred) | in progress | backend done (knowledge.*, protocol §4); Swift view next |
 | 21.2 | Run inspector (revision, usage actual/est, reused vs new, recovery/compaction when relevant, evidence links) | in progress | compaction: run status line + chat timeline marker (shipped); rest M10 |
 | 21.3 | Receipt: deterministic journal, complete usage, no narration model call | planned | M10 |
 | 21.4 | No implementation vocabulary in chat; plain consequences only | in progress | compaction copy is plain words ("Stored 3 finished results to keep this task light. The agent can read them back."); scan test M10 |
@@ -406,3 +406,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 - 2026-10-27: M9 (part) on feat/memory-arch-m11: spend reservations wired into every Gemini call path
   (stream, retry, async), installed with Session 3's guard. 725 passed across spend, mission, usage,
   streaming and memory-arch suites.
+- 2026-10-27: M10 backend on feat/memory-arch-m11: knowledge.* RPCs (list with provenance and legacy
+  text read through, history, forget/undo with purge, correct, make_preference, remember); owner
+  preferences mandatory in the prompt, owner facts by relevance; marker shapes escaped mid-line
+  (found by the injection test). 893 passed across memory-arch, memory, projects and protocol suites.

@@ -24,8 +24,11 @@ class MemoryArchUseCases:
     def __init__(self, *, manifests: ManifestLog | None, flags: Any = None,
                  on_flag: Callable[[str, bool], None] | None = None,
                  compact_running: Callable[[str], bool] | None = None,
-                 fresh_window: Callable[[str], bool] | None = None) -> None:
+                 fresh_window: Callable[[str], bool] | None = None,
+                 knowledge: Any = None,
+                 session_title: Callable[[str], str] | None = None) -> None:
         self._manifests = manifests
+        self._knowledge, self._session_title = knowledge, session_title
         self._flags, self._on_flag = flags, on_flag
         self._compact_running, self._fresh_window = compact_running, fresh_window
 
@@ -36,6 +39,14 @@ class MemoryArchUseCases:
             table.update({"arch.flags": self._arch_flags, "arch.flags_set": self._arch_flags_set})
         if self._compact_running is not None or self._fresh_window is not None:
             table["context.compact"] = self._context_compact
+        if self._knowledge is not None:
+            table.update({"knowledge.list": self._knowledge_list,
+                          "knowledge.history": self._knowledge_history,
+                          "knowledge.forget": self._knowledge_forget,
+                          "knowledge.undo_forget": self._knowledge_undo_forget,
+                          "knowledge.correct": self._knowledge_correct,
+                          "knowledge.make_preference": self._knowledge_make_preference,
+                          "knowledge.remember": self._knowledge_remember})
         return {name: self._wrap(method) for name, method in table.items()}
 
     async def _context_compact(self, params: Mapping[str, Any]) -> dict[str, Any]:
@@ -65,6 +76,143 @@ class MemoryArchUseCases:
                     "note": "From your next message, this chat starts a fresh context. Earlier "
                             "messages stay in the chat and are still found when they matter."}
         raise ValueError("give request_id or run_id (a running task) or session_id (a chat)")
+
+    # -- the memory inspector (M10, spec §20.2 / §21.1) ---------------------------------------
+
+    def _scopes(self, params: Mapping[str, Any]) -> tuple[str, tuple[str, ...]]:
+        from agent_host.contracts.types.memory_arch import readable_scopes
+
+        scope = params.get("scope", "general")
+        if not isinstance(scope, str):
+            raise ValueError("scope must be 'general' or 'project:<id>'")
+        return scope, readable_scopes(scope)     # raises ValueError for anything else
+
+    @staticmethod
+    def _id(params: Mapping[str, Any]) -> str:
+        record_id = params.get("id")
+        if not isinstance(record_id, str) or not 0 < len(record_id) <= 128:
+            raise ValueError("id (1-128 characters) is required")
+        return record_id
+
+    def _wire(self, record: Any, text: str | None) -> dict[str, Any]:
+        from agent_host.contracts.types.memory_arch import PREFERENCE_TRUST, RecordState
+
+        session_id = record.provenance.session_id
+        title = ""
+        if session_id and self._session_title is not None:
+            try:
+                title = self._session_title(session_id) or ""
+            except Exception:
+                title = ""
+        wire: dict[str, Any] = {
+            "id": record.record_id, "kind": record.kind.value, "scope": record.scope,
+            "trust": record.trust.value, "owner_stated": record.trust in PREFERENCE_TRUST,
+            "state": record.state.value.lower(),
+            "text": (text or "")[:4_000], "text_available": text is not None,
+            "source": {"origin": record.provenance.origin, "session_id": session_id,
+                       "session_title": title[:200], "message_id": record.provenance.message_id},
+            "created_ms": record.created_ms, "updated_ms": record.updated_ms,
+            "superseded_by": record.superseded_by or "",
+        }
+        if record.state == RecordState.FORGOTTEN and record.valid_until_ms is not None:
+            wire["undo_until_ms"] = record.valid_until_ms
+        return wire
+
+    async def _knowledge_list(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        import asyncio
+
+        scope, scopes = self._scopes(params)
+        include = params.get("include_inactive", False) is True
+
+        def read() -> list[dict[str, Any]]:
+            self._knowledge.purge_expired(scopes=scopes)     # forgotten past its undo window
+            return [self._wire(v.record, v.text)
+                    for v in self._knowledge.listing(scope=scope, include_inactive=include)]
+
+        return {"scope": scope, "records": await asyncio.to_thread(read)}
+
+    async def _knowledge_history(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        import asyncio
+
+        _, scopes = self._scopes(params)
+        record_id = self._id(params)
+
+        def read() -> list[dict[str, Any]]:
+            try:
+                chain = self._knowledge.history(record_id, scopes=scopes)
+            except LookupError:
+                raise RequestRefused("not_found", "That memory isn't here.") from None
+            return [self._wire(r, self._knowledge.view(r.record_id, scopes=scopes).text)
+                    for r in chain]
+
+        return {"versions": await asyncio.to_thread(read)}
+
+    async def _knowledge_change(self, params: Mapping[str, Any],
+                                change: Callable[[str, tuple[str, ...]], Any]) -> Any:
+        import asyncio
+
+        _, scopes = self._scopes(params)
+        record_id = self._id(params)
+        try:
+            return await asyncio.to_thread(change, record_id, scopes)
+        except LookupError:
+            raise RequestRefused("not_found", "That memory isn't here.") from None
+
+    def _view_wire(self, record_id: str, scopes: tuple[str, ...]) -> dict[str, Any]:
+        view = self._knowledge.view(record_id, scopes=scopes)
+        return self._wire(view.record, view.text)
+
+    async def _knowledge_forget(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        def change(record_id: str, scopes: tuple[str, ...]) -> dict[str, Any]:
+            self._knowledge.forget(record_id, scopes=scopes)
+            wire = self._view_wire(record_id, scopes)
+            return {"record": wire, "undo_until_ms": wire.get("undo_until_ms")}
+        return await self._knowledge_change(params, change)
+
+    async def _knowledge_undo_forget(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        def change(record_id: str, scopes: tuple[str, ...]) -> dict[str, Any]:
+            if not self._knowledge.undo_forget(record_id, scopes=scopes):
+                raise RequestRefused("expired", "It's too late to undo: that memory is gone.")
+            return {"record": self._view_wire(record_id, scopes)}
+        return await self._knowledge_change(params, change)
+
+    async def _knowledge_correct(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        text = params.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("text (the corrected memory) is required")
+
+        def change(record_id: str, scopes: tuple[str, ...]) -> dict[str, Any]:
+            record = self._knowledge.correct(record_id, text, scopes=scopes)
+            return {"record": self._view_wire(record.record_id, scopes),
+                    "superseded": record_id}
+        return await self._knowledge_change(params, change)
+
+    async def _knowledge_make_preference(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        def change(record_id: str, scopes: tuple[str, ...]) -> dict[str, Any]:
+            record = self._knowledge.promote_to_preference(record_id, scopes=scopes)
+            return {"record": self._view_wire(record.record_id, scopes),
+                    "superseded": record_id}
+        return await self._knowledge_change(params, change)
+
+    async def _knowledge_remember(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        """The owner states a preference or a fact in their own words."""
+        import asyncio
+
+        from agent_host.contracts.types.memory_arch import Provenance, RecordKind, TrustClass
+
+        scope, scopes = self._scopes(params)
+        text = params.get("text")
+        kind = {"preference": RecordKind.OWNER_PREFERENCE,
+                "fact": RecordKind.PROJECT_FACT}.get(str(params.get("kind", "preference")))
+        if not isinstance(text, str) or not text.strip() or kind is None:
+            raise ValueError("text and kind (preference or fact) are required")
+
+        def change() -> dict[str, Any]:
+            record = self._knowledge.remember(kind=kind, scope=scope, text=text,
+                                              trust=TrustClass.OWNER_STATED,
+                                              provenance=Provenance("owner"))
+            return {"record": self._view_wire(record.record_id, scopes)}
+        return await asyncio.to_thread(change)
 
     async def _arch_flags(self, params: Mapping[str, Any]) -> dict[str, Any]:
         return {"flags": self._flags.snapshot()}

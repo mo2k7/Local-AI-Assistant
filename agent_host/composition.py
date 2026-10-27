@@ -1092,9 +1092,40 @@ def govern_recall(memory: Any, knowledge: Any) -> None:
         for record in records:
             _adopt_one(knowledge, record, scope)
 
+    from agent_host.contracts.types.memory_arch import RecordKind
+    from agent_host.core.context.retrieval import RetrievalService
+
+    records: dict[tuple[str, str], tuple[int, list[Any]]] = {}
+    kinds = (RecordKind.OWNER_PREFERENCE, RecordKind.PROJECT_FACT, RecordKind.PROJECT_DECISION)
+
+    def active(scope: str, session_id: str) -> list[Any]:
+        revision = knowledge.revision
+        with lock:
+            hit = records.get((scope, session_id))
+            if hit is not None and hit[0] == revision:
+                return hit[1]
+        found = knowledge.active_for(scope=scope, session_id=session_id, kinds=kinds)
+        with lock:
+            records[(scope, session_id)] = (revision, found)
+            while len(records) > 256:
+                records.pop(next(iter(records)))
+        return found
+
+    def owner_knowledge(scope: str, session_id: str, prompt: str) -> list[tuple[str, str, str]]:
+        found = active(scope, session_id)
+        items = [(r.record_id, "owner_preference", text) for r, text in found
+                 if r.kind == RecordKind.OWNER_PREFERENCE][:30]
+        facts = RetrievalService(knowledge=lambda **_kw: [
+            (r, text) for r, text in found if r.kind != RecordKind.OWNER_PREFERENCE])
+        result = facts.retrieve(query=prompt, scope=scope, session_id=session_id,
+                                budget_tokens=1_000)
+        items += [(item.record_id, "owner_fact", item.text) for item in result.items]
+        return items
+
     memory.set_recall_governor(excluded)
     memory.set_memory_saved_listener(adopt)
     memory.set_session_move_listener(knowledge.on_session_moved)
+    memory.set_knowledge_source(owner_knowledge)
 
 
 def _adopt_one(knowledge: Any, record: Any, scope: str) -> bool:
@@ -1186,7 +1217,9 @@ def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any,
         manifests=services.manifests, flags=services.flags,
         on_flag=lambda name, value: _apply_flag(memory, name, value),
         compact_running=services.request_compaction if store is not None else None,
-        fresh_window=fresh_window if store is not None else None)
+        fresh_window=fresh_window if store is not None else None,
+        knowledge=services.knowledge, session_title=lambda session_id: str(
+            getattr(memory.get_session(session_id), "title", "") or ""))
     for name, handler in use_cases.handlers().items():
         server.register_handler(name, handler)
     return services
