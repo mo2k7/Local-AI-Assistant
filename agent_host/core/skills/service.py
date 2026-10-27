@@ -131,8 +131,8 @@ class SkillService:
 
     def review(self, key: str) -> dict[str, Any]:
         """Everything an approval would cover, built from the exact bytes the scan hashed (no
-        second read to race): each file as text, or marked not shown with why. A skill whose
-        scripts can't all be shown is not approvable."""
+        second read to race): each file as text, or marked not shown with why. A skill with
+        any file that can't be shown is not approvable: nothing is approved unseen."""
         _, record = self._by_key(key)
         snapshot = self._library.snapshot(record.meta)
         if snapshot is None:
@@ -153,8 +153,8 @@ class SkillService:
                     item["note"] = f"Not text ({len(data)} bytes)"
             if rel == "SKILL.md" and item["shown"]:
                 skill_md = item["text"]
-            if not item["shown"] and rel.startswith("scripts/") and problem is None:
-                problem = f"{rel} can't be shown, so it can't be approved."
+            if not item["shown"] and problem is None:  # fail closed, whatever the path
+                problem = f"{rel} can't be shown, so this skill can't be approved."
             files.append(item)
         return {"key": key, "name": fresh.meta.name, "content_hash": fresh.meta.content_hash,
                 "skill_md": skill_md, "files": files, "approvable": problem is None,

@@ -129,6 +129,14 @@ def test_review_shows_every_file_the_hash_covers(env: Env) -> None:
     assert files["big.txt"]["shown"] is False
     assert files["big.txt"]["note"] == "Too large to show (300 KB)"
     assert review["skill_md"].startswith("---")
+    # Fail closed: anything the owner can't see blocks approval, whatever its path.
+    assert review["approvable"] is False
+    assert review["problem"] == "big.txt can't be shown, so this skill can't be approved."
+
+
+def test_a_fully_shown_skill_is_approvable(env: Env) -> None:
+    write_skill(env.project_skills, "titrate", extra={"scripts/run.sh": "echo\n"})
+    review = env.service.review(env.entry("titrate").meta.key)
     assert review["approvable"] is True and review["problem"] is None
 
 
@@ -147,12 +155,12 @@ def test_review_uses_the_scanned_bytes_not_a_second_read(env: Env, monkeypatch) 
 
 def test_skill_with_an_unshowable_script_is_not_approvable(env: Env) -> None:
     folder = write_skill(env.project_skills, "titrate")
-    (folder / "scripts").mkdir()
-    (folder / "scripts" / "tool.bin").write_bytes(b"\xcf\xfa\xed\xfe\x00\xff")
+    (folder / "Scripts").mkdir()  # case differs: still blocked
+    (folder / "Scripts" / "tool.bin").write_bytes(b"\xcf\xfa\xed\xfe\x00\xff")
     key = env.entry("titrate").meta.key
     review = env.service.review(key)
     assert review["approvable"] is False
-    assert review["problem"] == "scripts/tool.bin can't be shown, so it can't be approved."
+    assert review["problem"] == "Scripts/tool.bin can't be shown, so this skill can't be approved."
     with pytest.raises(SkillChangedError):
         env.service.decide(key, review["content_hash"], approve=True)
     env.service.decide(key, review["content_hash"], approve=False)  # denying is always allowed
