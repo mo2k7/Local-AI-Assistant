@@ -117,7 +117,8 @@ def test_inbox_doc_lists_exactly_the_fields() -> None:
     assert (event["domain"], event["action"]) == ("inbox", "upsert")
     assert list(event["payload"]) == ["id", "kind", "open_count", "running_background"]
     actions = re.findall(r"^\| `([a-z]+)` \|", _section("### 2.4 Events"), flags=re.MULTILINE)
-    assert actions == ["upsert", "remove"]
+    assert actions == ["upsert", "remove", "running"]
+    assert '| `running` | `{"open_count", "running_background"}` |' in _section("### 2.4 Events")
 
 
 def test_inbox_running_tasks_match_the_doc() -> None:

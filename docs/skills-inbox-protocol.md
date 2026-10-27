@@ -305,6 +305,12 @@ are **refresh hints** without card content: the app reloads with the owner-only 
 |---|---|
 | `upsert` | `{"id", "kind", "open_count", "running_background"}` |
 | `remove` | `{"id", "open_count", "running_background"}` |
+| `running` | `{"open_count", "running_background"}` |
+
+`running` means the running background tasks changed without any item changing: a run moved
+to or from the background (from any window: the composer, a Run board card, the New Run
+sheet), or a background run resumed. Every window reloads, so its Running group and the quit
+prompt's count stay right.
 
 ### 2.5 Errors
 
