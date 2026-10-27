@@ -174,3 +174,28 @@ async def test_a_file_too_large_to_verify_never_lands(ph, monkeypatch) -> None: 
         await adapter.release(ws, task_id="t", run_id=WINNER, request_id=WINNER,
                               session_id="chat-1", send=None, expected_digest=diff.digest)
     assert (ph["proj"] / "notes.txt").read_text() == "hello\n"
+
+
+@pytest.mark.asyncio
+async def test_a_copy_swapped_between_the_recheck_and_the_copy_lands_nothing(ph, monkeypatch) -> None:  # noqa: F811
+    import agent_host.adapters.tools.shell.held_edits as module
+    from agent_host.contracts.types.errors import AdapterError
+
+    ws = await held_edit(ph, ("notes.txt", "bye\n"))
+    adapter = ShellHeldEdits(ph["plugin"])
+    reviewed = adapter.diff(ws).digest
+    clone = ph["plugin"]._registry().held_clones(ws)[str(ph["proj"])]
+    original_scan = module.ShellHeldEdits._scan
+
+    def scan_then_swap(self, workspace_id):
+        result = original_scan(self, workspace_id)          # the re-check passes ...
+        with open(os.path.join(clone, "notes.txt"), "w") as handle:
+            handle.write("swapped after the re-check\n")    # ... then the copy is swapped
+        return result
+
+    monkeypatch.setattr(module.ShellHeldEdits, "_scan", scan_then_swap)
+    with pytest.raises(AdapterError, match="changed after you reviewed it; nothing was applied"):
+        await adapter.release(ws, task_id="t", run_id=WINNER, request_id=WINNER,
+                              session_id="chat-1", send=None, expected_digest=reviewed)
+    assert (ph["proj"] / "notes.txt").read_text() == "hello\n"
+    assert ph["plugin"]._registry().is_held(ws)

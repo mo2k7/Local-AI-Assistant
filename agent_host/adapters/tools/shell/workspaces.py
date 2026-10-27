@@ -30,8 +30,8 @@ from pathlib import Path
 from typing import Any
 
 from agent_host.adapters.tools.shell.lander import (
-    _DIR_FLAGS, Change, Fingerprint, Lander, LandingError, LandingReport, Refused, _parts,
-    fingerprint_of, snapshot,
+    _DIR_FLAGS, CHANGED_AFTER_REVIEW, Change, Fingerprint, Lander, LandingError,
+    LandingReport, Refused, _parts, fingerprint_of, snapshot,
 )
 from agent_host.contracts.types.receipts import (
     UNDO_WINDOW_MS, FileOpEntry, UndoSpec, new_op_id,
@@ -169,7 +169,9 @@ class WorkspaceRegistry:
         return refresh
 
     def land(self, workspace_id: str, clones: Sequence[Mapping[str, Any]],
-             changes: Sequence[Mapping[str, Any]], task_id: str) -> list[tuple[str, LandingReport]]:
+             changes: Sequence[Mapping[str, Any]], task_id: str, *,
+             expected_content: Mapping[str, str] | None = None
+             ) -> list[tuple[str, LandingReport]]:
         """Lands one run's changes, per folder; the baseline moves to what landed."""
         with self._lock:
             states = dict(self._states.get(workspace_id) or {})
@@ -195,7 +197,8 @@ class WorkspaceRegistry:
                 continue
             try:
                 report = self.lander.land(real_root=Path(root), clone_root=Path(clone),
-                                          changes=items, baseline=state.baseline, task_id=task_id)
+                                          changes=items, baseline=state.baseline, task_id=task_id,
+                                          expected_content=expected_content)
             except (LandingError, OSError) as exc:
                 reports.append((root, LandingReport(refused=tuple(
                     Refused(c.relative, f"not landed: {exc}", False) for c in items))))
@@ -315,8 +318,9 @@ class WorkspaceRegistry:
             held.count += added
             return held.count
 
-    def release(self, workspace_id: str, task_id: str, *,
-                request_id: str | None = None) -> list[tuple[str, LandingReport]]:
+    def release(self, workspace_id: str, task_id: str, *, request_id: str | None = None,
+                expected: Mapping[str, Mapping[str, str]] | None = None
+                ) -> list[tuple[str, LandingReport]]:
         """Land everything the held workspace recorded, through ``land``, and end the hold.
         A folder whose clone is gone or was replaced lands nothing. ``request_id`` is the
         winner's prompt; it reaches ``land`` once LandingUndo indexes by request (Session 5)."""
@@ -341,9 +345,12 @@ class WorkspaceRegistry:
                     Refused(rel, HELD_CLONE_GONE, False) for rel in touched))))
                 continue
             reports += self.land(workspace_id, [{"root": root, "clone": clone}], changes,
-                                 task_id)
-        with self._lock:
-            self._held.pop(workspace_id, None)
+                                 task_id, expected_content=None if expected is None
+                                 else dict(expected.get(root) or {}))
+        if not any(r.reason == CHANGED_AFTER_REVIEW for _, report in reports
+                   for r in report.refused):
+            with self._lock:   # a version changed after review stays held for another look
+                self._held.pop(workspace_id, None)
         return reports
 
 

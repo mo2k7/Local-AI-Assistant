@@ -160,3 +160,58 @@ def test_held_workspaces_are_never_evicted(env) -> None:
     small.record_held(TASK, env["clones"], [
         {"root": env["root"], "relative": "a.txt", "kind": "upsert"}])
     assert small.pending(TASK) == {env["root"]: ("a.txt",)}
+
+
+# -- verify while copying: the lander lands exactly the reviewed bytes, or nothing ----------
+
+
+def _sha(path: Path) -> str:
+    import hashlib
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_a_file_changed_after_review_lands_nothing_and_puts_back_what_landed(env) -> None:
+    from agent_host.adapters.tools.shell.lander import CHANGED_AFTER_REVIEW
+
+    clone = env["clone"]
+    (clone / "a.txt").write_text("a2\n")
+    (clone / "new.txt").write_text("reviewed\n")
+    record(env, "a.txt", "new.txt")
+    reviewed = {env["root"]: {"a.txt": _sha(clone / "a.txt"), "new.txt": _sha(clone / "new.txt")}}
+    (clone / "new.txt").write_text("swapped after review\n")    # a.txt lands first, then this
+    (_, report), = env["registry"].release(TASK, TASK, expected=reviewed)
+    assert report.landed == () and report.conflicts == ()
+    assert {(r.relative, r.reason) for r in report.refused} == {
+        ("a.txt", CHANGED_AFTER_REVIEW), ("new.txt", CHANGED_AFTER_REVIEW)}
+    assert CHANGED_AFTER_REVIEW == ("the chosen version changed after you reviewed it; nothing "
+                                    "was applied")
+    assert (env["real"] / "a.txt").read_text() == "a1\n"        # put back
+    assert not (env["real"] / "new.txt").exists()
+    assert env["registry"].is_held(TASK)                        # the owner can review again
+
+
+def test_a_file_missing_from_the_review_never_lands(env) -> None:
+    clone = env["clone"]
+    (clone / "a.txt").write_text("a2\n")
+    record(env, "a.txt")
+    (_, report), = env["registry"].release(TASK, TASK, expected={env["root"]: {}})
+    assert report.landed == () and (env["real"] / "a.txt").read_text() == "a1\n"
+
+
+def test_a_folder_made_for_a_refused_file_is_removed(env) -> None:
+    clone = env["clone"]
+    (clone / "sub").mkdir()
+    (clone / "sub" / "x.txt").write_text("new\n")
+    record(env, "sub/x.txt")
+    (_, report), = env["registry"].release(TASK, TASK, expected={env["root"]: {"sub/x.txt": "0" * 64}})
+    assert report.landed == () and not (env["real"] / "sub").exists()
+
+
+def test_the_reviewed_bytes_land_as_usual(env) -> None:
+    clone = env["clone"]
+    (clone / "a.txt").write_text("a2\n")
+    record(env, "a.txt")
+    (_, report), = env["registry"].release(TASK, TASK,
+                                          expected={env["root"]: {"a.txt": _sha(clone / "a.txt")}})
+    assert [i.action for i in report.landed] == ["replaced"]
+    assert (env["real"] / "a.txt").read_text() == "a2\n" and not env["registry"].is_held(TASK)

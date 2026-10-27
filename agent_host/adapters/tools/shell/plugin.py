@@ -81,7 +81,9 @@ from agent_host.adapters.tools.shell.egress_proxy import EgressProxy, ProxyHandl
 from agent_host.adapters.tools.shell.vm_egress import (
     TaskHostMemory, VmEgressPolicy, VmEgressProxy,
 )
-from agent_host.adapters.tools.shell.lander import Lander, LandingReport, LandingUndo
+from agent_host.adapters.tools.shell.lander import (
+    CHANGED_AFTER_REVIEW, Lander, LandingReport, LandingUndo,
+)
 from agent_host.adapters.tools.shell.workspaces import (
     WorkspaceRegistry, journal_entries, landing_event, landing_text,
 )
@@ -1132,7 +1134,8 @@ class ShellPlugin:
 
     async def release_held(self, workspace_id: str, *, task_id: str, run_id: str,
                            request_id: str, session_id: str,
-                           send: Callable[[str, Any], Awaitable[bool]] | None
+                           send: Callable[[str, Any], Awaitable[bool]] | None,
+                           expected: Mapping[str, Mapping[str, str]] | None = None
                            ) -> tuple[list[tuple[str, LandingReport]], str]:
         """Session 3: land the owner's chosen best-of-N variant the way ``_land`` lands a run:
         through the registry and the lander, audited, then the owner's ``shell.landed``
@@ -1141,7 +1144,7 @@ class ShellPlugin:
         clones = [{"root": root, "clone": clone}
                   for root, clone in registry.held_clones(workspace_id).items()]
         reports = await asyncio.to_thread(registry.release, workspace_id, task_id,
-                                          request_id=request_id)
+                                          request_id=request_id, expected=expected)
         if self._audit is not None:
             with contextlib.suppress(Exception):
                 self._audit("shell.vm_landing", {
@@ -1151,7 +1154,9 @@ class ShellPlugin:
                     "conflicts": sum(len(r.conflicts) for _, r in reports),
                 })
         text = landing_text(reports)
-        if send is not None and reports:
+        put_back = any(r.reason == CHANGED_AFTER_REVIEW for _, report in reports
+                       for r in report.refused)
+        if send is not None and reports and not put_back:
             with contextlib.suppress(Exception):
                 await send("landed", landing_event(
                     reports, run_id=run_id, session_id=session_id, workspace_id=workspace_id,

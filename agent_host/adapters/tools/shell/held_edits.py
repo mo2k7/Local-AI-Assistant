@@ -14,7 +14,9 @@ import os
 import stat
 from typing import Any, Final
 
-from agent_host.adapters.tools.shell.lander import _DIR_FLAGS, LandingError
+from agent_host.adapters.tools.shell.lander import (
+    _DIR_FLAGS, CHANGED_AFTER_REVIEW, LandingError,
+)
 from agent_host.contracts.ports.held_edits import (
     HeldChange, HeldChangeKind, HeldDiff, HeldLanding, SendShellEvent,
 )
@@ -130,9 +132,11 @@ class ShellHeldEdits:
     def diff(self, workspace_id: str) -> HeldDiff:
         return self._scan(workspace_id)[0]
 
-    def _scan(self, workspace_id: str) -> tuple[HeldDiff, bool]:
-        """The diff, and whether any change is too large to verify (it can't land)."""
+    def _scan(self, workspace_id: str) -> tuple[HeldDiff, bool, dict[str, dict[str, str]]]:
+        """The diff, whether any change is too large to verify (it can't land), and each changed
+        file's reviewed sha256 per folder (the lander checks the bytes it copies against it)."""
         unverifiable = False
+        reviewed: dict[str, dict[str, str]] = {}
         registry = self._plugin._registry()
         clones = registry.held_clones(workspace_id)
         changes: list[HeldChange] = []
@@ -148,19 +152,21 @@ class ShellHeldEdits:
                         continue
                     changes.append(change)
                     unverifiable = unverifiable or fingerprint == UNVERIFIABLE
+                    if change.kind in ("added", "changed") and len(fingerprint) == 64:
+                        reviewed.setdefault(root, {})[relative] = fingerprint
                     digest.update("\x00".join((root, relative, change.kind, fingerprint,
                                                change.diff or "")).encode())
         except OSError as exc:
             raise AdapterError("the variant's copy can't be read", source=_SOURCE,
                                cause=exc) from exc
         return HeldDiff(changes=tuple(changes[:MAX_SHOWN]), digest="sha256:" + digest.hexdigest(),
-                        truncated=len(changes) > MAX_SHOWN), unverifiable
+                        truncated=len(changes) > MAX_SHOWN), unverifiable, reviewed
 
     async def release(self, workspace_id: str, *, task_id: str, run_id: str, request_id: str,
                       session_id: str, send: SendShellEvent | None,
                       expected_digest: str) -> HeldLanding:
         # What lands must be what the owner reviewed: recompute, right before landing.
-        current, unverifiable = self._scan(workspace_id)
+        current, unverifiable, reviewed = self._scan(workspace_id)
         if unverifiable:
             raise AdapterError("a changed file is too large to verify; nothing landed",
                                source=_SOURCE)
@@ -172,10 +178,14 @@ class ShellHeldEdits:
         try:
             reports, text = await self._plugin.release_held(
                 workspace_id, task_id=task_id, run_id=run_id, request_id=request_id,
-                session_id=session_id, send=send)
+                session_id=session_id, send=send, expected=reviewed)
         except (ValueError, OSError, LandingError) as exc:
             raise AdapterError("the chosen version couldn't land", source=_SOURCE,
                                cause=exc) from exc
+        if any(r.reason == CHANGED_AFTER_REVIEW for _, report in reports
+               for r in report.refused):
+            # The lander found other bytes than the reviewed ones while copying: nothing landed.
+            raise AdapterError(CHANGED_AFTER_REVIEW, source=_SOURCE)
         tokens = tuple(dict.fromkeys(item.undo_token for _, report in reports
                                      for item in report.landed if item.undo_token))
         return HeldLanding(landed=sum(len(r.landed) for _, r in reports),

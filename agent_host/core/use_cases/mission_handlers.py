@@ -388,7 +388,7 @@ class MissionUseCases:
         except AdapterError as exc:
             message = str(exc.args[0]) if exc.args else "The chosen version couldn't land."
             refusal: ErrorReason = "version_conflict" \
-                if "changed since you reviewed" in message else "store_unavailable"
+                if "you reviewed" in message else "store_unavailable"
             raise RequestRefused(refusal, message[:1].upper() + message[1:] + ".") from None
         if edits and group.landing is not None:
             self._audit_event("mission.bestof_land", {
