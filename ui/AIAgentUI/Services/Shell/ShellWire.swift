@@ -5,6 +5,8 @@ import Foundation
 enum ShellCapabilities {
     static let shell = "shell"
     static let installProtection = "shell.install_protection.v1"
+    /// The sandbox keeps a run's writes to its `write_roots` (a project's own folders).
+    static let writeRoots = "shell.write_roots.v1"
     static let sudoTouchID = "shell.sudo_touch_id"
     static let sudoLocalPath = "/etc/pam.d/sudo_local"
 
@@ -13,7 +15,7 @@ enum ShellCapabilities {
     /// sudo takes effect on the next connect. `readFile` is a test seam.
     static func current(readFile: (String) -> String? = { try? String(contentsOfFile: $0, encoding: .utf8) })
         -> [String] {
-        var names = [shell, installProtection]
+        var names = [shell, installProtection, writeRoots]
         if let text = readFile(sudoLocalPath), sudoLocalEnablesTouchID(text) { names.append(sudoTouchID) }
         return names
     }
@@ -45,7 +47,7 @@ enum ShellWire {
         "run_id", "session_id", "command", "timeout_s", "background", "extra_write_paths", "allow_network",
         "allow_open", "privileged", "privileged_argv", "env_overrides", "base_path", "allowed_roots", "home",
         "cwd", "git_argv", "hard_denied_writes", "log_read_job_id", "network_proxy_port", "vm",
-        "vm_workspace", "vm_proxy", "vm_install", "mac_tickets",
+        "vm_workspace", "vm_proxy", "vm_install", "mac_tickets", "write_roots",
     ]
 
     /// `vm_proxy {port, user, password}`: the run's egress proxy on the host; nil if malformed.

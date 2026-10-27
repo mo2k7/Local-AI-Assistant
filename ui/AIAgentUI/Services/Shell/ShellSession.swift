@@ -216,6 +216,9 @@ actor ShellSession {
     static let modelOutputBudget = 65_536 + 196_608
 
     private let allowedRoots: [URL]
+    /// Where the sandbox lets commands write: `allowedRoots`, or a project's own editable
+    /// folders among them (`write_roots`, slice B).
+    private let writeRoots: [URL]
     private let hardDeniedWrites: [URL]
     private let home: URL
     private let basePath: String
@@ -276,7 +279,7 @@ actor ShellSession {
     private var terminated = false
 
     init(sessionId: String, allowedRoots: [URL], home: URL, path: String,
-         hardDeniedWrites: [URL] = [],
+         hardDeniedWrites: [URL] = [], writeRoots: [URL]? = nil,
          tempRoot: URL = FileManager.default.temporaryDirectory, graceSeconds: TimeInterval = 2,
          outputCap: Int = 1_048_576, modelCaptureCap: Int? = nil,
          disclaim: @escaping DisclaimedSpawn.Disclaim = DisclaimedSpawn.systemDisclaim,
@@ -284,6 +287,7 @@ actor ShellSession {
         self.privilegedProgram = privilegedProgram
         self.sessionId = sessionId
         self.allowedRoots = allowedRoots
+        self.writeRoots = writeRoots ?? allowedRoots
         self.hardDeniedWrites = hardDeniedWrites
         self.home = home
         self.basePath = path
@@ -818,7 +822,7 @@ actor ShellSession {
     private func profileMaker(extraWritePaths: [URL], allowNetwork: Bool,
                               allowOpen: Bool, gitCreation: URL? = nil,
                               gitConfigWrites: [URL] = [], networkProxyPort: Int? = nil) -> (String) -> String {
-        let (roots, home, temp, control) = (allowedRoots, self.home, tempDir, controlDir)
+        let (roots, home, temp, control) = (writeRoots, self.home, tempDir, controlDir)
         let denied = hardDeniedWrites + [control]
         return { tty in
             SandboxProfile.make(writeRoots: roots, deniedWrites: SandboxProfile.defaultDeniedWrites(home: home),
