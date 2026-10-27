@@ -9,7 +9,7 @@ import pytest
 from agent_host.contracts.types.domain import MemoryMode
 from agent_host.core.services.chat_admission import ChatAdmission
 from agent_host.core.tool_scheduler import ConcurrencyGovernor, GovernorConfig
-from tests.unit.test_cu_live_ipc import Client, Model, make
+from tests.unit.test_cu_live_ipc import Model, make
 
 
 def test_owner_chats_fill_the_governor_limit_plus_the_owner_reserve():
