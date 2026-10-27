@@ -126,6 +126,12 @@ struct AIAgentUIApp: App {
                 }
                 .keyboardShortcut(",", modifiers: .command)
             }
+            // Window › Run Board: the menu bar item's ⌘⇧B only works while that menu is open
+            // (and the icon can sit behind the notch), so the app's own menu carries it too.
+            CommandGroup(after: .windowArrangement) {
+                Button("Run Board") { RunBoardWindowController.shared.show() }
+                    .keyboardShortcut("b", modifiers: [.command, .shift])
+            }
         }
     }
 }
