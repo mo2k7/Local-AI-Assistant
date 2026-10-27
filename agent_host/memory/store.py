@@ -1214,6 +1214,11 @@ class MemoryStore:
             self._dek_cache[session_id] = dek
         return dek
 
+    def _session_row_exists(self, session_id: str) -> bool:
+        with self._db_connection() as conn:
+            return conn.execute("SELECT 1 FROM sessions WHERE session_id = ?",
+                                (session_id,)).fetchone() is not None
+
     def _session_box(self, session_id: str) -> CryptoBox:
         return CryptoBox(self._get_session_dek(session_id))
 
@@ -2054,7 +2059,16 @@ class MemoryStore:
                     (session_id, *ids),
                 ).fetchall()
 
-            box = self._session_box(session_id)
+            if not rows:
+                continue
+            try:
+                box = self._session_box(session_id)
+            except MemoryStoreError:
+                # Deleted after its rows were read (a delete on another worker thread): its
+                # records are gone. Any other key failure (a changed master key) still raises.
+                if self._session_row_exists(session_id):
+                    raise
+                continue
             for row in rows:
                 try:
                     memory_id = row["memory_id"]
