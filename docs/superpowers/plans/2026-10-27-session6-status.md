@@ -146,9 +146,14 @@ alone. Python: `PERF_GATE=1` (conftest scrubs `AI_AGENT_*`). Diagnostics: `AI_AG
 
 ## Seams with other sessions
 
-- Session 4 (Claude.ai-style sidebar, next): replaces the interim sidebar Chats section and
-  reuses `WorkspaceChatRow`, `UsageMeterStore.run/chat`, `ParallelChats`; keeps
-  `WorkspaceDestination.usage` with the app-level destinations.
+- Session 4 (Claude.ai-style sidebar, landed 89fb86be): its Projects and Recents replaced the
+  interim run-based Chats section (removed); each `SidebarChatRow` shows the chat's live dot
+  (`ParallelChats.entry`) and, while it answers or needs you, Stop Answering
+  (`ParallelChats.stop`). `WorkspaceDestination.usage` sits beside its project and chat pages. A
+  chat deleted from its window (`session.delete`) still stops and discards a chat answering off
+  screen, through `AppState`'s `session.deleted` handler.
+- Session 1 (pause after this step, landed 26285fd9): `ChatPause` is per prompt with parallel
+  chats (see the reliability fixes above), agreed with Session 1.
 - Session 7 (memory architecture): extends this ledger and price table (one `PriceCatalog`,
   one `UsageLedger`): optional `ModelCallUsage` fields, a per-call journal fed by an observer,
   `call_cost` delegating to a Decimal catalog with these cached rates as one dated version.
