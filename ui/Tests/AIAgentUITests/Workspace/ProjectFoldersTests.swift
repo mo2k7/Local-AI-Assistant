@@ -75,8 +75,7 @@ private final class Harness {
                                        if let failure = me.grantFails { throw failure }
                                        me.prompts += 1
                                        me.granted.append(path)
-                                       me.approval.arm()
-                                   }, access: access)
+                                   }, access: access, folderApproval: approval)
         me = self
     }
 }
@@ -93,15 +92,76 @@ struct ProjectFoldersTests {
         #expect(h.env.projectFolders("ledger-app").map(\.path) == ["/Users/me/ledger-app/docs"])
     }
 
-    @Test func theOneShotApprovalCoversOnlyTheNextAdd() async {
+    // The single Touch ID is bound to the exact intent (integrator's condition): the same canonical
+    // folder and project, the first add_folder only, never anything else.
+
+    @Test func theApprovalCoversOnlyTheSameFolderAndProjectOnce() {
         let approval = OneShotOwnerApproval(window: .seconds(30))
-        #expect(!approval.consume())
-        approval.arm()
+        #expect(!approval.consume())                                     // nothing armed
+        approval.arm(path: "/Users/me/site", project: "ledger-app")
+        approval.begin(path: "/Users/me/site", project: "ledger-app")
         #expect(approval.consume())
-        #expect(!approval.consume())                                     // used once
-        let stale = OneShotOwnerApproval(window: .zero)
-        stale.arm()
-        #expect(!stale.consume())                                        // expired
+        #expect(!approval.consume())                                     // used once, then refused
+        approval.end()
+    }
+
+    @Test func aDifferentFolderOrProjectAsksAgain() {
+        let approval = OneShotOwnerApproval()
+        approval.arm(path: "/Users/me/site", project: "ledger-app")
+        approval.begin(path: "/Users/me/other", project: "ledger-app")
+        #expect(!approval.consume())
+        approval.end()
+        approval.arm(path: "/Users/me/site", project: "ledger-app")
+        approval.begin(path: "/Users/me/site", project: "thesis")
+        #expect(!approval.consume())
+        approval.end()
+        approval.begin(path: "/Users/me/site", project: "ledger-app")
+        #expect(!approval.consume())                                     // the mismatch used it up
+    }
+
+    @Test func theSameFolderSpelledDifferentlyIsTheSameIntent() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("approval-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let real = root.appendingPathComponent("Re\u{0301}sume\u{0301}")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        let link = root.appendingPathComponent("shortcut")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        let approval = OneShotOwnerApproval()
+        approval.arm(path: link.path, project: "ledger-app")
+        approval.begin(path: root.appendingPathComponent("R\u{00E9}sum\u{00E9}").path + "/", project: "ledger-app")
+        #expect(approval.consume())
+    }
+
+    @Test func anExpiredApprovalAsksAgain() {
+        let approval = OneShotOwnerApproval(window: .zero)
+        approval.arm(path: "/Users/me/site", project: "ledger-app")
+        approval.begin(path: "/Users/me/site", project: "ledger-app")
+        #expect(!approval.consume())
+    }
+
+    @Test func theApprovalNeverCoversClearingReadOnlyOrAnotherLoosening() async {
+        let h = Harness()
+        await h.env.addProjectFolder("ledger-app", path: "/Users/me/site")
+        await h.env.setProjectFolderReadOnly("ledger-app", path: "/Users/me/site", true)
+        // A grant arms the approval for one exact add; clearing Read Only right after still asks.
+        h.approval.arm(path: "/Users/me/site", project: "ledger-app")
+        let before = h.prompts
+        await h.env.setProjectFolderReadOnly("ledger-app", path: "/Users/me/site", false)
+        #expect(h.prompts == before + 1)
+        // And the attempt used it up: it can't cover a later add either.
+        h.approval.begin(path: "/Users/me/site", project: "ledger-app")
+        #expect(!h.approval.consume())
+        h.approval.end()
+    }
+
+    @Test func aFailedAddStillUsesTheApprovalUp() async {
+        let h = Harness()
+        h.backend.refuse = ("cap", "too_many_folders", nil)
+        await h.env.addProjectFolder("ledger-app", path: "/Users/me/site")
+        #expect(h.prompts == 1)                                          // the grant only
+        h.approval.begin(path: "/Users/me/site", project: "ledger-app")
+        #expect(!h.approval.consume())
+        h.approval.end()
     }
 
     @Test func readOnlyTightensAtOnceAndClearingItAsksTheOwner() async {

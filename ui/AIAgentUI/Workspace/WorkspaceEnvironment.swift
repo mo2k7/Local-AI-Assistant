@@ -97,6 +97,8 @@ final class WorkspaceEnvironment {
     @ObservationIgnored private var pendingUndo: PendingUndo?
     @ObservationIgnored private var pendingTask: Task<Void, Never>?
     @ObservationIgnored let pendingDeletes: PendingDeletePersisting?
+    /// The folder grant's Touch ID, bound to the one add that follows it (same folder, same project).
+    @ObservationIgnored let folderApproval: OneShotOwnerApproval?
 
     private(set) var spendStatus: SpendStatus?
     private(set) var bestOfGroups: [BestOfGroup] = []
@@ -111,7 +113,8 @@ final class WorkspaceEnvironment {
          skillsLibrary: SkillsLibraryModel? = nil,
          access: AccessModesModel? = nil,
          projects: ProjectsModel? = nil,
-         pendingDeletes: PendingDeletePersisting? = nil) {
+         pendingDeletes: PendingDeletePersisting? = nil,
+         folderApproval: OneShotOwnerApproval? = nil) {
         self.store = store
         self.client = client
         self.workspaces = workspaces
@@ -123,6 +126,7 @@ final class WorkspaceEnvironment {
         self.access = access
         self.projects = projects
         self.pendingDeletes = pendingDeletes
+        self.folderApproval = folderApproval
         self.index = BoardIndex(store: store)
         // The store resumes, rewinds and subscribes through the same client (Session 1).
         if store.client == nil { store.client = client }
@@ -357,6 +361,9 @@ final class WorkspaceEnvironment {
             toast = Self.addFolderFailed
             return
         }
+        folderApproval?.arm(path: path, project: projectID)
+        folderApproval?.begin(path: path, project: projectID)
+        defer { folderApproval?.end() }
         do {
             try await access.addFolder(path, to: projectID)
             toast = "Added \((path as NSString).abbreviatingWithTildeInPath) to \(projectName(projectID))."

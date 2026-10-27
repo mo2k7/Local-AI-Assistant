@@ -10,22 +10,46 @@
 
 import Foundation
 
-/// One owner approval that covers exactly the next loosening within a short window (the folder
-/// grant's Touch ID covers its `access.add_folder`, so the owner isn't asked twice for one action).
+/// One owner approval bound to an exact intent: the folder grant's Touch ID covers the
+/// `access.add_folder` for the same canonical folder and the same project that follows it, once,
+/// within a short window. Any owner-auth request uses it up (granted or not), so it never covers
+/// clearing Read Only, a mode loosening or anything else: those have no current intent and ask.
 @MainActor
 final class OneShotOwnerApproval {
+    struct Intent: Equatable {
+        let path: String
+        let project: String
+    }
+
     private let window: Duration
-    private var armedAt: ContinuousClock.Instant?
+    private var armed: (intent: Intent, at: ContinuousClock.Instant)?
+    private var current: Intent?
 
     init(window: Duration = .seconds(30)) { self.window = window }
 
-    func arm() { armedAt = .now }
+    /// After a successful grant (its Touch ID) of `path` for `project`.
+    func arm(path: String, project: String) {
+        armed = (Intent(path: Self.canonical(path), project: project), .now)
+    }
 
-    /// True once, if armed within the window.
+    /// The one call the approval may cover (set around `access.add_folder` only).
+    func begin(path: String, project: String) {
+        current = Intent(path: Self.canonical(path), project: project)
+    }
+
+    func end() { current = nil }
+
+    /// The owner-auth check: true once, only for the exact intent, within the window. Always
+    /// clears what was armed.
     func consume() -> Bool {
-        defer { armedAt = nil }
-        guard let armedAt else { return false }
-        return ContinuousClock.now - armedAt < window
+        defer { armed = nil }
+        guard let armed, let current, armed.intent == current else { return false }
+        return ContinuousClock.now - armed.at < window
+    }
+
+    /// Symlinks resolved, NFC normalized, no trailing slash.
+    static func canonical(_ path: String) -> String {
+        URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path.precomposedStringWithCanonicalMapping
     }
 }
 

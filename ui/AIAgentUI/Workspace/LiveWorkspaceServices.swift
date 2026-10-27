@@ -52,7 +52,6 @@ extension WorkspaceEnvironment {
                 let permissions = PermissionStore(backend: LivePermissionBackend(shell: appState.shellAllowListService))
                 try await WorkspaceFolderGrant.grant(path, permissions: permissions,
                                                      authorize: { await auth.authorize(reason: grantReason) })
-                folderApproval.arm()
             },
             mission: missionClient,
             // Session 2: the same shared Inbox and library the menu bar and Settings use.
@@ -66,7 +65,8 @@ extension WorkspaceEnvironment {
             }),
             // Projects (Session 4): projects, chats in them, instructions (docs/projects-protocol.md).
             projects: ProjectsModel(client: appState.ipcClientForSkillsInbox),
-            pendingDeletes: UserDefaultsPendingDeletes())
+            pendingDeletes: UserDefaultsPendingDeletes(),
+            folderApproval: folderApproval)
         MissionEvents.sink = { [weak env] note in env?.receiveMission(note) }
         WorkspaceAccessEvents.sink = { [weak env] payload in env?.receiveAccess(payload) }
         ProjectEvents.sink = { [weak env] in Task { await env?.projects?.load() } }
