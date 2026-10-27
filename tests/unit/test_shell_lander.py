@@ -505,3 +505,50 @@ def test_undo_never_touches_a_protected_location(world) -> None:
     with pytest.raises(ValueError, match="protected"):
         undo.reverse(token)
     assert not (hooks / "pre-commit").exists()
+
+
+def test_an_item_planted_after_the_check_is_never_overwritten(world) -> None:
+    # The act re-judges on the folder fd it acts on, and the original goes back only
+    # where nothing is (renameatx_np RENAME_EXCL): a planted file makes the undo fail.
+    undo = LandingUndo()
+    lander = _lander(world, undo)
+    token = _landed_delete(world, undo, lander)
+    step = undo.get(token).steps[0]
+    lander.check_undo(step)  # fine now
+    (world["real"] / "src" / "old.txt").write_text("planted in between\n")
+    with pytest.raises(ValueError, match="exists again"):
+        lander.undo_step(step, world["trash"], TASK)
+    assert (world["real"] / "src" / "old.txt").read_text() == "planted in between\n"
+    assert any(p.read_text() == "kept original\n" for p in world["trash"].rglob("*") if p.is_file())
+
+
+def test_a_swapped_kept_original_is_never_put_back(world) -> None:
+    undo = LandingUndo()
+    token = _landed_delete(world, undo, _lander(world, undo))
+    kept = Path(undo.get(token).steps[0].backup)
+    os.unlink(kept)
+    kept.write_text("a stand-in\n")  # same name, another file
+    with pytest.raises(ValueError, match="the kept original of .* is gone"):
+        undo.reverse(token)
+    assert not (world["real"] / "src" / "old.txt").exists()
+    os.unlink(kept)
+    os.symlink(world["home"], kept)  # or a link
+    with pytest.raises(ValueError, match="the kept original of .* is gone"):
+        undo.reverse(token)
+    assert not (world["real"] / "src" / "old.txt").exists()
+
+
+def test_rename_exclusive_never_replaces(tmp_path) -> None:
+    from agent_host.adapters.tools.shell.lander import _rename_exclusive
+
+    (tmp_path / "a").write_text("a")
+    (tmp_path / "b").write_text("b")
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with pytest.raises(FileExistsError):
+            _rename_exclusive(fd, "a", fd, "b")
+        _rename_exclusive(fd, "a", fd, "c")
+    finally:
+        os.close(fd)
+    assert (tmp_path / "b").read_text() == "b" and (tmp_path / "c").read_text() == "a"
+    assert not (tmp_path / "a").exists()
