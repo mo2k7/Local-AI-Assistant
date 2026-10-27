@@ -132,6 +132,16 @@ class IPCBridge:
         sessions[request_id] = session_id
         return True
 
+    def session_for_request(self, request_id: str) -> str | None:
+        """The chat a live request belongs to (Projects: a tool's scope is its chat's)."""
+        try:
+            for sessions in list(self._request_sessions.values()):
+                if request_id in sessions:
+                    return sessions[request_id]
+        except RuntimeError:  # the map changed while another thread read it
+            return None
+        return None
+
     def tighten_session_retention(self, session_id: str) -> int:
         """Latch active turns private after the owner's validated OFF request.
 

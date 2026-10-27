@@ -592,6 +592,11 @@ def build_agent_runs(*, config: Config, infra: Any, orchestrator: Any, memory_ma
     # One notes page per workspace, inside the memory root (always blocked to `files`).
     tool_executor.register(BlackboardPlugin(
         store=FileBlackboardStore(config.memory_root / "blackboard"), run_for=blackboard_run))
+    # Projects (Session 4): past chats in the caller's own scope only (its run's workspace,
+    # else its chat's signed project, else general).
+    from agent_host.adapters.tools.past_chats.plugin import PastChatsPlugin
+    tool_executor.register(PastChatsPlugin(memory=memory_manager, run_for=blackboard_run,
+                                           session_for=ipc_bridge.session_for_request))
 
     async def session_exists(session_id: str) -> bool:
         return await asyncio.to_thread(memory_manager.get_session, session_id) is not None

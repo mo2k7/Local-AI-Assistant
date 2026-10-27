@@ -753,6 +753,44 @@ class MemoryManager:
     # ------------------------------------------------------------------
     # private helpers
     # ------------------------------------------------------------------
+    # Projects (Session 4): past-chat search, within one scope only.
+    _SEARCH_SESSIONS = 150
+    _SEARCH_MESSAGES = 200
+
+    def search_past_chats(
+        self, *, scope: MemoryScope, query: str, exclude_session_id: str | None = None, limit: int = 5,
+    ) -> list[dict[str, object]]:
+        """Past chats in exactly ``scope`` (a project's own chats, or normal chats), most relevant
+        first. Only chats with memory on are searched; snippets are sanitized and short."""
+        tokens = self._query_tokens(query)
+        if not tokens:
+            return []
+        in_scope = [
+            session for session in self.list_sessions(limit=2000)
+            if session.session_id != exclude_session_id and session.memory_mode == MemoryMode.ON
+            and (MemoryScope(session.project_id) if session.project_id else GENERAL_SCOPE) == scope
+        ][: self._SEARCH_SESSIONS]
+        scored: list[tuple[float, float, dict[str, object]]] = []
+        for session in in_scope:
+            title_overlap = len(tokens & self._query_tokens(session.title))
+            best_overlap, best_text = 0, ""
+            for message in self.store.list_messages(session.session_id, limit=self._SEARCH_MESSAGES):
+                overlap = len(tokens & self._query_tokens(message.content))
+                if overlap > best_overlap:
+                    best_overlap, best_text = overlap, message.content
+            score = best_overlap * 3.0 + title_overlap * 4.0
+            if score <= 0:
+                continue
+            flags = assess_text_for_policy_flags(best_text).flags
+            snippet = "" if "secret_like" in flags or should_quarantine(flags) \
+                else sanitize_memory_snippet(best_text, max_chars=300)
+            scored.append((score, session.last_activity, {
+                "session_id": session.session_id, "title": session.title, "snippet": snippet,
+                "last_activity": session.last_activity, "score": score,
+            }))
+        scored.sort(key=lambda row: (row[0], row[1]), reverse=True)
+        return [row[2] for row in scored[: max(1, min(limit, 8))]]
+
     def _default_session_title(self) -> str:
         sequence = self.store.next_session_sequence()
         date_fragment = time.strftime("%Y%m%d")
