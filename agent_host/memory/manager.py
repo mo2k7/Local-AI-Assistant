@@ -224,6 +224,7 @@ class MemoryManager:
         memory_mode: MemoryMode,
         input_limit_tokens: int | None = None,
         scope: str = "general",
+        current_request_id: str | None = None,
     ) -> PreparedPrompt:
         memory_mode = self._effective_write_mode(session_id, memory_mode)
 
@@ -233,7 +234,7 @@ class MemoryManager:
             bundle = MemoryContextBundle(session_id=session_id, recent_turns=turns)
             if self._composer is not None:
                 return self._composed(prompt, bundle, [], session_id, memory_mode,
-                                      input_limit_tokens, scope)
+                                      input_limit_tokens, scope, current_request_id)
             return PreparedPrompt(
                 augmented_prompt=self._with_progress(
                     self._compose_augmented_prompt(prompt, bundle), session_id, memory_mode,
@@ -284,7 +285,7 @@ class MemoryManager:
         )
         if self._composer is not None:
             return self._composed(prompt, bundle, session_notes, session_id, memory_mode,
-                                  input_limit_tokens, scope)
+                                  input_limit_tokens, scope, current_request_id)
         return PreparedPrompt(
             augmented_prompt=self._with_progress(
                 self._compose_augmented_prompt(prompt, bundle, session_notes=session_notes),
@@ -343,8 +344,11 @@ class MemoryManager:
                 session_id, request_id=request_id, event_id=event_id, content=content,
             )
 
-    def _progress_context(self, session_id: str, mode: MemoryMode) -> ProgressContext:
-        """Unfinished earlier requests (verbatim), recent actions and unsaved turns."""
+    def _progress_context(self, session_id: str, mode: MemoryMode,
+                          current: tuple[str | None, str] = (None, "")) -> ProgressContext:
+        """Unfinished earlier requests (verbatim), recent actions and unsaved turns. The
+        current request (``current``: its id and text) is the prompt itself, never repeated
+        here as an unfinished one."""
         stored_anchors: list[dict[str, str]] = []
         temporary_turns: tuple[tuple[str, str], ...] = ()
         if mode == MemoryMode.OFF:
@@ -376,7 +380,10 @@ class MemoryManager:
             row["request_id"]: row for row in events + stored_anchors
             if row["event_id"] == "request" and row["request_id"] not in completed
         }
-        anchors = list(anchors_by_request.values())
+        current_id, current_text = current
+        anchors = [row for row in anchors_by_request.values()
+                   if row["request_id"] != current_id
+                   and not (current_text and row["content"] == current_text)]
         if len(anchors) > 4:
             anchors = anchors[:1] + anchors[-3:]
         actions = tuple(
@@ -430,7 +437,8 @@ class MemoryManager:
 
     def _composed(self, prompt: str, bundle: MemoryContextBundle,
                   session_notes: list[dict[str, object]], session_id: str, mode: MemoryMode,
-                  input_limit_tokens: int | None, scope: str) -> PreparedPrompt:
+                  input_limit_tokens: int | None, scope: str,
+                  current_request_id: str | None = None) -> PreparedPrompt:
         composer = self._composer
         assert composer is not None
         gaps: tuple[str, ...] = ()
@@ -446,7 +454,9 @@ class MemoryManager:
             prompt=prompt, recent_turns=bundle.recent_turns,
             historical_turns=bundle.historical_turns, summary=bundle.summary,
             semantic_hits=bundle.semantic_hits, notes=session_notes,
-            progress=self._progress_context(session_id, mode), scope=scope,
+            progress=self._progress_context(session_id, mode,
+                                            current=(current_request_id, prompt)),
+            scope=scope,
             input_limit_tokens=input_limit_tokens, gaps=gaps, note_cleaner=clean)
         return PreparedPrompt(augmented_prompt=text, context_bundle=bundle, manifest=manifest)
 

@@ -19,10 +19,13 @@ PARTS = {"hugo": "Hugo: Go, fastest builds.", "jekyll": "Jekyll: Ruby, GitHub Pa
 
 
 def request_of(model_call: ModelCall) -> str:
-    """The prompt's own request (the backend wraps it in context blocks)."""
-    marker = "event=request: "
+    """The prompt's own request (the backend wraps it in context blocks; Session 7 keeps it
+    whole in [CURRENT_USER_REQUEST] and no longer repeats it as an unfinished request)."""
     task = model_call.task_text
-    return task[task.index(marker) + len(marker):].split("\n", 1)[0] if marker in task else task
+    start, end = "[CURRENT_USER_REQUEST]\n", "\n[/CURRENT_USER_REQUEST]"
+    if start in task:
+        return task[task.index(start) + len(start):].split(end, 1)[0]
+    return task
 
 
 def script(model_call: ModelCall) -> dict:

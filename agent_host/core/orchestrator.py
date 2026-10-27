@@ -997,7 +997,7 @@ class PromptOrchestrator:
                 await _send_mode_status(pre_gen_msg)
 
             memory_arch = self._memory_arch
-            context_kwargs: dict[str, Any] = {}
+            context_kwargs: dict[str, Any] = {"current_request_id": str(request_id)}
             if memory_arch is not None:
                 context_kwargs["input_limit_tokens"] = memory_arch.input_limit(model)
             try:
@@ -1301,6 +1301,7 @@ class PromptOrchestrator:
                         "session_id": session_id,
                         "prompt": resolved_user_prompt,
                         "memory_mode": memory_mode,
+                        **context_kwargs,
                     },
                     request_id=request_id,
                     method=request.method,

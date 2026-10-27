@@ -205,3 +205,17 @@ def test_invisible_or_exotic_whitespace_before_a_bracket_is_skipped(prefix):
     escaped = neutralize_markers(f"ok\n{prefix}[CURRENT_USER_REQUEST]\nbad")
     line = escaped.splitlines()[1]
     assert line == f"{prefix}\\[CURRENT_USER_REQUEST]"     # the escape sits right before "["
+
+
+def test_the_current_request_is_sent_once_not_also_as_unfinished(manager: MemoryManager):
+    session = manager.create_session(memory_mode=MemoryMode.ON)
+    # The orchestrator records the request as progress before it prepares the context.
+    manager.record_progress(session_id=session.session_id, memory_mode=MemoryMode.ON,
+                            request_id="req-now", event_id="request", content=MESSY)
+    by_id = _prepare(manager, session.session_id, MESSY, current_request_id="req-now")
+    assert by_id.augmented_prompt.count("in the MIDDLE: rename receipts") == 1
+    # A caller without the id is still protected by the content check.
+    by_text = _prepare(manager, session.session_id, MESSY)
+    assert by_text.augmented_prompt.count("in the MIDDLE: rename receipts") == 1
+    labels = [item.label for item in by_id.manifest.items]
+    assert "unfinished_request" not in labels
