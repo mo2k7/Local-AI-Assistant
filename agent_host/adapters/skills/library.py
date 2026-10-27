@@ -10,10 +10,14 @@ from __future__ import annotations
 
 import hashlib
 import os
+import secrets
+import shutil
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
+from agent_host.adapters.skills.archive import pack_skill_zip, safe_rel, unpack_skill_zip
+from agent_host.contracts.ports.skills import SkillImportError
 from agent_host.adapters.skills.fs import (
     ScannedSkill, SkillPathError, read_skill_file, scan_skills_dir,
 )
@@ -30,8 +34,10 @@ def project_key_prefix(real_root: str) -> str:
 
 class FileSkillLibrary:
     def __init__(self, global_dir: Path, project_roots: Callable[[], Sequence[Path]], *,
-                 cache_ttl_s: float = 2.0, clock: Callable[[], float] = time.monotonic) -> None:
+                 cache_ttl_s: float = 2.0, clock: Callable[[], float] = time.monotonic,
+                 trash_dir: Path | None = None) -> None:
         self._global_dir = global_dir
+        self._trash_dir = trash_dir if trash_dir is not None else Path.home() / ".Trash"
         self._project_roots = project_roots
         self._ttl, self._clock = cache_ttl_s, clock
         self._cached: tuple[float, list[SkillRecord]] | None = None
@@ -127,13 +133,74 @@ class FileSkillLibrary:
         anchor, prefix = location
         return read_skill_file(Path(anchor), prefix + rel, max_bytes=MAX_FILE_BYTES)
 
-    # ---- changes (Task 6) -----------------------------------------------------------
+    # ---- import, export, remove --------------------------------------------------------
 
-    def install(self, staged: StagedSkill, *, replace: bool) -> SkillMeta:
-        raise NotImplementedError
-
-    def trash(self, meta: SkillMeta) -> None:
-        raise NotImplementedError
+    def stage_zip(self, data: bytes) -> StagedSkill:
+        return unpack_skill_zip(data)
 
     def export_zip(self, meta: SkillMeta) -> bytes:
-        raise NotImplementedError
+        snapshot = self.snapshot(meta)
+        if snapshot is None:
+            raise SkillImportError("That skill is no longer in the library.")
+        return pack_skill_zip(meta.name, snapshot.blobs)
+
+    def _real_dir_or_absent(self, path: Path) -> None:
+        if path.is_symlink() or (path.exists() and not path.is_dir()):
+            raise SkillImportError(f"{path} isn't a normal folder, so skills can't be saved.")
+
+    def install(self, staged: StagedSkill, *, replace: bool) -> SkillMeta:
+        """Write the staged files into a hidden temp folder (0700/0600, no exec bits, never
+        through a link), then rename it into place; an existing skill goes to the Trash."""
+        aiagent = self._global_dir.parent
+        for folder in (aiagent, self._global_dir):
+            self._real_dir_or_absent(folder)
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        target = self._global_dir / staged.name
+        if (target.exists() or target.is_symlink()) and not replace:
+            raise SkillImportError(f'A skill named "{staged.name}" already exists.')
+        temp = self._global_dir / f".import-{secrets.token_hex(8)}"
+        os.mkdir(temp, 0o700)
+        try:
+            for rel, data in staged.files.items():
+                path = temp.joinpath(*safe_rel(rel).split("/"))
+                os.makedirs(path.parent, mode=0o700, exist_ok=True)
+                descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                                     0o600)
+                with os.fdopen(descriptor, "wb") as handle:
+                    handle.write(data)
+            if target.exists() or target.is_symlink():
+                self._to_trash(target)
+            os.rename(temp, target)
+        except BaseException:
+            shutil.rmtree(temp, ignore_errors=True)
+            raise
+        self.invalidate()
+        meta = next((r.meta for r in self.records() if r.meta.key == f"global:{staged.name}"),
+                    None)
+        if meta is None:
+            raise SkillImportError("The skill was saved but can't be read back.")
+        return meta
+
+    def trash(self, meta: SkillMeta) -> None:
+        folder = Path(meta.folder)
+        if (meta.scope is not SkillScope.GLOBAL or folder.is_symlink()
+                or os.path.realpath(folder.parent) != os.path.realpath(self._global_dir)
+                or folder.name != meta.name):
+            raise SkillImportError("Only skills in ~/.aiagent/skills can be removed here.")
+        self._to_trash(folder)
+        self.invalidate()
+
+    def _to_trash(self, path: Path) -> None:
+        """Move to the Trash (never a hard delete), keeping both if the name is taken."""
+        self._trash_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        destination = self._trash_dir / path.name
+        if destination.exists() or destination.is_symlink():
+            destination = self._trash_dir / f"{path.name} {time.strftime('%Y-%m-%d %H.%M.%S')}"
+            suffix = 2
+            while destination.exists():
+                destination = destination.with_name(f"{destination.name} {suffix}")
+                suffix += 1
+        try:
+            os.rename(path, destination)
+        except OSError:
+            shutil.move(str(path), str(destination))

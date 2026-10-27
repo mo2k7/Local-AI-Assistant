@@ -57,6 +57,16 @@ class SkillLibraryPort(Protocol):
 
     def export_zip(self, meta: SkillMeta) -> bytes: ...
 
+    def stage_zip(self, data: bytes) -> StagedSkill:
+        """Check a zip in memory (nothing written). Raises ``SkillImportError``."""
+        ...
+
+
+class SkillFetcherPort(Protocol):
+    async def fetch(self, url: str) -> StagedSkill:
+        """Download a skill from a GitHub link (nothing written). Raises ``SkillImportError``."""
+        ...
+
 
 class SkillStatePort(Protocol):
     def load(self) -> dict[str, SkillState]: ...

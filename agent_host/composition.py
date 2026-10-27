@@ -256,6 +256,7 @@ def build_skill_service(config: Config, audit: Any, clock: Any) -> Any:
     """Skills (Session 2): global skills in ``~/.aiagent/skills`` plus each granted folder's
     ``.aiagent/skills``. The owner's toggles and approvals live beside the audit log, in the
     always-blocked state folder the agent can't write."""
+    from agent_host.adapters.skills.github import GitHubSkillFetcher
     from agent_host.adapters.skills.library import FileSkillLibrary
     from agent_host.adapters.skills.state_store import JsonSkillStateStore
     from agent_host.core.skills.service import SkillService
@@ -263,4 +264,5 @@ def build_skill_service(config: Config, audit: Any, clock: Any) -> Any:
     library = FileSkillLibrary(Path.home() / ".aiagent" / "skills",
                                lambda: list(config.allowed_roots))
     store = JsonSkillStateStore(Path(config.audit_log_path).parent / "skills-state.json")
-    return SkillService(library, store, clock=clock, audit=getattr(audit, "log_event", None))
+    return SkillService(library, store, clock=clock, audit=getattr(audit, "log_event", None),
+                        fetcher=GitHubSkillFetcher())
