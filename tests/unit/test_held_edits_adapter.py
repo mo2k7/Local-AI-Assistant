@@ -43,7 +43,8 @@ async def test_diff_then_release_lands_through_the_lander_and_tells_the_app(ph) 
         return True
 
     landing = await adapter.release(ws, task_id="task-1", run_id=WINNER, request_id=WINNER,
-                                    session_id="chat-1", send=send)
+                                    session_id="chat-1", send=send,
+                                    expected_digest=diff.digest)
     assert (landing.landed, landing.refused, landing.conflicts) == (1, 0, 0)
     assert landing.undo_tokens[0].startswith("land-")
     assert landing.summary.startswith("Changes to your folders: 1 landed")
@@ -91,3 +92,51 @@ async def test_discard_returns_the_clones_and_remaining_checks_them(ph) -> None:
     assert adapter.remaining(clones) == ()
     assert adapter.remaining(("/etc",)) == ()                # never looks outside the base
     assert (ph["proj"] / "notes.txt").read_text() == "hello\n"
+
+
+@pytest.mark.asyncio
+async def test_release_refuses_when_the_copy_changed_after_review(ph) -> None:  # noqa: F811
+    from agent_host.contracts.types.errors import AdapterError
+
+    ws = await held_edit(ph, ("notes.txt", "bye\n"))
+    adapter = ShellHeldEdits(ph["plugin"])
+    reviewed = adapter.diff(ws).digest
+    clone = ph["plugin"]._registry().held_clones(ws)[str(ph["proj"])]
+    with open(os.path.join(clone, "notes.txt"), "w") as handle:
+        handle.write("something the owner never saw\n")
+    with pytest.raises(AdapterError, match="changed since you reviewed"):
+        await adapter.release(ws, task_id="t", run_id=WINNER, request_id=WINNER,
+                              session_id="chat-1", send=None, expected_digest=reviewed)
+    assert (ph["proj"] / "notes.txt").read_text() == "hello\n"
+    assert ph["plugin"]._registry().is_held(ws)          # still held: the owner can review again
+
+
+@pytest.mark.asyncio
+async def test_release_refuses_a_diff_too_long_to_review(ph, monkeypatch) -> None:  # noqa: F811
+    import agent_host.adapters.tools.shell.held_edits as module
+    from agent_host.contracts.types.errors import AdapterError
+
+    ws = await held_edit(ph, ("notes.txt", "bye\n"))
+    monkeypatch.setattr(module, "MAX_SHOWN", 0)
+    adapter = ShellHeldEdits(ph["plugin"])
+    diff = adapter.diff(ws)
+    assert diff.truncated and diff.changes == ()
+    with pytest.raises(AdapterError, match="too many changes to review"):
+        await adapter.release(ws, task_id="t", run_id=WINNER, request_id=WINNER,
+                              session_id="chat-1", send=None, expected_digest=diff.digest)
+    assert (ph["proj"] / "notes.txt").read_text() == "hello\n"
+
+
+@pytest.mark.asyncio
+async def test_a_fifo_in_the_copy_never_blocks_the_diff(ph) -> None:  # noqa: F811
+    import asyncio
+
+    ws = await held_edit(ph, ("notes.txt", "bye\n"))
+    registry = ph["plugin"]._registry()
+    clone = registry.held_clones(ws)[str(ph["proj"])]
+    os.mkfifo(os.path.join(clone, "pipe"))
+    registry.record_held(ws, [{"root": str(ph["proj"]), "clone": clone}],
+                         [{"root": str(ph["proj"]), "relative": "pipe", "kind": "upsert"}])
+    diff = await asyncio.wait_for(asyncio.to_thread(ShellHeldEdits(ph["plugin"]).diff, ws), 5)
+    pipe = next(c for c in diff.changes if c.relative == "pipe")
+    assert (pipe.kind, pipe.diff, pipe.note) == ("added", None, "binary or larger than 256 KB")

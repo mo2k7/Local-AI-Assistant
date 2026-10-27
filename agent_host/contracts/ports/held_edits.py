@@ -64,9 +64,12 @@ class HeldEditsPort(Protocol):
         ...
 
     async def release(self, workspace_id: str, *, task_id: str, run_id: str, request_id: str,
-                      session_id: str, send: SendShellEvent | None) -> HeldLanding:
-        """Land the chosen variant's changes through the lander (journal, audit and the
-        ``shell.landed`` event included). Raises ``AdapterError``."""
+                      session_id: str, send: SendShellEvent | None,
+                      expected_digest: str) -> HeldLanding:
+        """Land the chosen variant's changes through the lander (audit and the
+        ``shell.landed`` event included), only if they are still exactly what the owner
+        reviewed (``expected_digest`` from ``diff``) and none were left unshown. Raises
+        ``AdapterError``, landing nothing."""
         ...
 
     def discard(self, workspace_id: str) -> tuple[str, ...]:

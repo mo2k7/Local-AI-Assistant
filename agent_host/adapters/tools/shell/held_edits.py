@@ -56,11 +56,19 @@ def _inspect(root: str, relative: str) -> tuple[str, bytes | None, str]:
             return "dir", None, "dir"
         if not stat.S_ISREG(status.st_mode) or status.st_size > MAX_DIFF_BYTES:
             return "file", None, f"{status.st_size}:{status.st_mtime_ns}"
-        leaf = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+        # Non-blocking, and the type and size re-checked on the open file: a path swapped for a
+        # FIFO (or a larger file) after the stat above never blocks or overreads.
+        leaf = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                       dir_fd=fd)
         try:
+            opened = os.fstat(leaf)
+            if not stat.S_ISREG(opened.st_mode) or opened.st_size > MAX_DIFF_BYTES:
+                return "file", None, f"{opened.st_size}:{opened.st_mtime_ns}"
             data = os.read(leaf, MAX_DIFF_BYTES + 1)
         finally:
             os.close(leaf)
+        if len(data) > MAX_DIFF_BYTES:
+            return "file", None, f"{len(data)}:{opened.st_mtime_ns}"
         return "file", data, hashlib.sha256(data).hexdigest()
     finally:
         os.close(fd)
@@ -131,7 +139,15 @@ class ShellHeldEdits:
                         truncated=len(changes) > MAX_SHOWN)
 
     async def release(self, workspace_id: str, *, task_id: str, run_id: str, request_id: str,
-                      session_id: str, send: SendShellEvent | None) -> HeldLanding:
+                      session_id: str, send: SendShellEvent | None,
+                      expected_digest: str) -> HeldLanding:
+        # What lands must be what the owner reviewed: recompute, right before landing.
+        current = self.diff(workspace_id)
+        if current.truncated:
+            raise AdapterError("too many changes to review; nothing landed", source=_SOURCE)
+        if current.digest != expected_digest:
+            raise AdapterError("the version's copy changed since you reviewed it; review it "
+                               "again", source=_SOURCE)
         try:
             reports, text = await self._plugin.release_held(
                 workspace_id, task_id=task_id, run_id=run_id, request_id=request_id,
