@@ -171,7 +171,11 @@ def assemble(candidates: Sequence[ContextCandidate], policy: ContextPolicy,
 def context_too_large_message(exc: ContextTooLarge, model: str | None) -> str:
     """What the owner reads when the request can't fit (plain words, no internals)."""
     name = model or "the selected model"
-    return (f"This request is too long for {name} to read at once: it needs about "
-            f"{exc.needed_tokens:,} tokens, and the model takes about {exc.available_tokens:,}. "
-            "I didn't shorten or skip any of it. You can split it into parts, attach fewer or "
-            "smaller files, or pick a model that reads more at once.")
+    return (f"This is more than {name} can read at once: it needs about "
+            f"{exc.needed_tokens:,} tokens, and {name} takes about {exc.available_tokens:,}. "
+            "I didn't shorten or skip any of it.\n\n"
+            "Ways forward:\n"
+            "- Start a new chat and send it there, so earlier messages don't take up room.\n"
+            "- Split it into parts and send them one at a time.\n"
+            "- Attach fewer or smaller files.\n"
+            "- Pick a model that reads more at once.")
