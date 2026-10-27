@@ -283,7 +283,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | M7 | Semantic intermediate reuse | disabled pending evidence (implemented, tested, flag off) | e2b2f781 | test_semantic_reuse |
 | M8 | Reusable procedures | tested | e2b2f781 | test_procedures, test_artifact_tool |
 | M9 | Scheduler and concurrency | in progress | feat/memory-arch-m11: spend reservations wired; prefix scheduling not wired (available: false) | test_spend_reservations_wired (4), test_reservations (10), test_scheduler (7) |
-| M10 | UI, migration, rollout | in progress | feat/memory-arch-m11: inspector backend + UI, migration, Privacy disclosure; run-inspector usage and a flags pane remain | test_knowledge_rpcs, test_owner_knowledge_prompt, MemoryInspectorTests, test_plain_words |
+| M10 | UI, migration, rollout | tested (follow-up landing) | feat/memory-arch-m11: inspector (backend + app, per project), migration, Privacy disclosure, Speed and Cost switches | test_knowledge_rpcs, test_owner_knowledge_prompt, MemoryInspectorTests (10), OptimizationFlagsTests (3), test_plain_words |
 | M11 | Quality and cost release gate | ready, awaiting the owner's supervised run ($15 authorized) | feat/memory-arch-m11 | test_m11_budget, test_m11_budget_client, test_m11_runner_report, test_m11_dry_run; full dry run 27/27 runs |
 
 ### §23 Required test matrix
@@ -418,3 +418,6 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
   answers not_found), a new preference goes into the project being shown. Found by the cross-project test:
   owner knowledge used the prompt's scope argument (default general) instead of the chat's signed binding,
   so a project's own preferences didn't reach its chats; fixed (scope_of_session, as recall does).
+- 2026-10-27: M10 rollout control: Settings › Model › Speed and Cost lists each optimization with its plain
+  reason and a switch (arch.flags_set); not-built or launch-disabled ones can't be switched, a stopped one
+  says so without the internal reason. OptimizationFlagsTests (3); 38 Swift tests passed.
