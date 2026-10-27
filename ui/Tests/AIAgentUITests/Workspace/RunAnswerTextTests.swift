@@ -31,6 +31,13 @@ struct RunAnswerTextTests {
         #expect(RunAnswerText.paragraphs("one\ntwo") == ["one\ntwo"])
     }
 
+    @Test func manyParagraphsAreCappedInTotal() {
+        let huge = Array(repeating: String(repeating: "b", count: 900), count: 400).joined(separator: "\n\n")
+        let shown = RunAnswerText.displayParagraphs(huge)
+        #expect(shown.reduce(0) { $0 + $1.count } <= RunAnswerText.maxCharacters + 1)
+        #expect(shown.count <= RunAnswerText.maxParagraphs)
+    }
+
     @Test func veryLongAnswersAreCapped() {
         let attributed = RunAnswerText.attributed(String(repeating: "a", count: RunAnswerText.maxCharacters + 500))
         #expect(attributed.characters.count <= RunAnswerText.maxCharacters + 1)

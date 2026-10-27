@@ -207,6 +207,15 @@ struct RunAnswerText: View {
         return attributed
     }
 
+    static let maxParagraphs = 2_000
+
+    /// What the view draws: the whole answer capped first, then split, at most
+    /// `maxParagraphs` paragraphs (model text can't make the view unbounded).
+    static func displayParagraphs(_ text: String) -> [String] {
+        let capped = text.count > maxCharacters ? String(text.prefix(maxCharacters)) + "…" : text
+        return Array(paragraphs(capped).prefix(maxParagraphs))
+    }
+
     /// Paragraphs (split on blank lines); while streaming only the last one changes.
     static func paragraphs(_ text: String) -> [String] {
         let parts = text.components(separatedBy: "\n\n")
@@ -216,7 +225,7 @@ struct RunAnswerText: View {
     /// Each paragraph is its own selectable, Equatable text: a streaming answer re-lays out
     /// only the paragraph being written, never the finished ones.
     var body: some View {
-        let paragraphs = Self.paragraphs(text)
+        let paragraphs = Self.displayParagraphs(text)
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(paragraphs.enumerated()), id: \.offset) { index, paragraph in
                 // The paragraph being written changes every token, and SwiftUI drops a text
