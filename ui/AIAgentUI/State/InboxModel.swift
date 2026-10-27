@@ -32,6 +32,8 @@ final class InboxModel: ObservableObject {
     }
     private let reloadDelay: Duration
     private var pendingReload: Task<Void, Never>?
+    /// Called with the items after every successful reload (the notifier observes it).
+    var onItemsChanged: (@MainActor ([InboxItemWire]) async -> Void)?
 
     init(transport: SkillsInboxTransport? = nil, reloadDelay: Duration = .milliseconds(250)) {
         self.transportOverride = transport
@@ -74,6 +76,7 @@ final class InboxModel: ObservableObject {
             openCount = list.openCount
             runningBackground = list.runningBackground
             errorMessage = nil
+            await onItemsChanged?(list.items)
         } catch {
             errorMessage = error.skillsInboxMessage
         }

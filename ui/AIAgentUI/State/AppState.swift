@@ -733,8 +733,9 @@ final class AppState: ObservableObject {
     /// IPC client for backend communication
     private let ipcClient: IPCClient
 
-    /// Session 2: the Skills library's and the Inbox's transport (the same backend connection).
-    var ipcClientForSkillsInbox: SkillsInboxTransport { ipcClient }
+    /// Session 2: the Skills library's and the Inbox's transport and the Inbox cards'
+    /// responder (`tool.confirm`): the same backend connection.
+    var ipcClientForSkillsInbox: IPCClient { ipcClient }
 
     /// Decides when the one-time "Touch ID for sudo" setup sheet may appear.
     let sudoSetupPolicy = SudoSetupPromptPolicy()

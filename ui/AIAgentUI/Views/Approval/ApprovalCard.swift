@@ -127,7 +127,10 @@ enum ApprovalCountdown {
     static func mmss(_ seconds: TimeInterval) -> String {
         let total = max(0, Int(seconds.rounded(.down)))
         let secs = total % 60
-        return "\(total / 60):\(secs < 10 ? "0" : "")\(secs)"
+        guard total >= 3600 else { return "\(total / 60):\(secs < 10 ? "0" : "")\(secs)" }
+        // A background task's card waits up to 24 h (Session 2): h:mm:ss, not 1440:00.
+        let mins = (total / 60) % 60
+        return "\(total / 3600):\(mins < 10 ? "0" : "")\(mins):\(secs < 10 ? "0" : "")\(secs)"
     }
 }
 

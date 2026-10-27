@@ -1,0 +1,79 @@
+//
+//  BackgroundWindows.swift
+//  AIAgentUI
+//
+//  Session 2 · The Inbox and Skills windows (menu Window › Inbox ⌘⇧I and Skills ⌘⇧K; the
+//  menu bar extra), and starting a task in the background (the composer's Run in Background,
+//  ⌘⌥Return): `run.start`, then `run.background` on the same connection.
+//
+
+import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
+
+@MainActor
+enum BackgroundTaskLauncher {
+    enum Failure: Error, Equatable {
+        case emptyTask
+    }
+
+    /// Starts `task` as a run in the chat's skill mode and moves it to the background.
+    /// Returns the run's id.
+    static func start(task: String, mode: SkillMode, runs: RunsClient,
+                      transport: SkillsInboxTransport) async throws -> String {
+        let text = task.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw Failure.emptyTask }
+        var spec = RunSpec(task: text)
+        spec.skillMode = mode.rawValue
+        let run = try await runs.startRun(spec)
+        try await transport.setRunBackground(id: run.id, on: true)
+        return run.id
+    }
+}
+
+#if os(macOS)
+@MainActor
+final class BackgroundWindows: NSObject, NSWindowDelegate {
+    static let shared = BackgroundWindows()
+
+    private var inbox: NSWindow?
+    private var skills: NSWindow?
+
+    var isInboxKey: Bool { inbox?.isKeyWindow ?? false }
+
+    func showInbox() {
+        if inbox == nil {
+            let window = RedesignWindow.make(
+                title: "Inbox", size: CGSize(width: 620, height: 680),
+                minSize: CGSize(width: 440, height: 360), nativeChrome: true,
+                content: InboxView(model: .shared))
+            window.delegate = self
+            inbox = window
+        }
+        if let inbox { RedesignWindow.bringForward(inbox) }
+        Task { await InboxModel.shared.reload() }
+    }
+
+    func showSkills() {
+        if skills == nil {
+            let window = RedesignWindow.make(
+                title: "Skills", size: CGSize(width: 640, height: 720),
+                minSize: CGSize(width: 480, height: 420), nativeChrome: true,
+                content: ScrollView {
+                    SkillsPane(model: .shared).padding(Theme.Spacing.l)
+                }
+                .background(Theme.panelBackground))
+            window.delegate = self
+            skills = window
+        }
+        if let skills { RedesignWindow.bringForward(skills) }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        if window === inbox { inbox = nil }
+        if window === skills { skills = nil }
+    }
+}
+#endif
