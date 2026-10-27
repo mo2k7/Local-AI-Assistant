@@ -437,6 +437,21 @@ def test_binds_only_replace_granted_folders_from_inside_the_workspaces_share(tmp
         agentd.resolve_binds(good, mounts, None)
 
 
+def test_a_run_sees_exactly_its_visible_folders() -> None:
+    # Slice C: the other granted folders stay empty mount points in the run's namespace.
+    mounts = (agentd.Mount("root0", "/Users/o/a", True), agentd.Mount("root1", "/Users/o/b", True))
+    assert agentd.visible_mounts(None, mounts) == mounts
+    assert agentd.visible_mounts(("/Users/o/b",), mounts) == (mounts[1],)
+    assert agentd.visible_mounts((), mounts) == ()
+    with pytest.raises(PermissionError, match="not a granted folder"):
+        agentd.visible_mounts(("/Users/o/c",), mounts)  # never more than the VM has
+    with pytest.raises(PermissionError, match="not one of this run's folders"):
+        # An edit run's clone only stands in for one of its own folders.
+        agentd.visible_mounts(("/Users/o/a",), mounts, (proto.Bind("task-1/0", "/Users/o/b"),))
+    assert agentd.visible_mounts(("/Users/o/a",), mounts, (proto.Bind("task-1/0", "/Users/o/a"),)) \
+        == (mounts[0],)
+
+
 def test_guest_config_accepts_a_workspaces_share() -> None:
     assert agentd.parse_config(_cfg(workspaces_tag="ws")).workspaces_tag == "ws"
     with pytest.raises(ValueError):
