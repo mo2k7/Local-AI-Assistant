@@ -1491,8 +1491,17 @@ _INSTALL_PROGRAMS: dict[tuple[str, str], frozenset[str]] = {
     ("npm", "install"): frozenset({"-g", "--global", "--no-fund", "--no-audit", "--silent"}),
     ("npm", "i"): frozenset({"-g", "--global", "--no-fund", "--no-audit", "--silent"}),
 }
-#: A package name with an optional version spec (pip `==1.2`, npm `@1.2`, apk `=1.2-r0`).
-_PACKAGE = re.compile(r"[A-Za-z0-9@][A-Za-z0-9._+@/-]{0,213}(?:(?:==|>=|<=|~=|=|@)[A-Za-z0-9._*+-]{1,64})?")
+#: Package names per manager (no paths, URLs or archives anywhere).
+_PACKAGE_GRAMMAR = {
+    # PEP 508 name, optional version spec
+    "pip": re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
+                      r"(?:(?:==|>=|<=|~=|!=|>|<)[A-Za-z0-9.*+!]+)?"),
+    # (@scope/)name(@version); '/' only after a leading @scope
+    "npm": re.compile(r"(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*(?:@[A-Za-z0-9.^~*-]+)?"),
+    "apk": re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*(?:=[A-Za-z0-9._-]+)?"),
+}
+_INSTALL_SAFE = re.compile(r"[A-Za-z0-9 @._+=<>~^*!/:-]+")
+_ARCHIVE_SUFFIXES = (".whl", ".tar.gz", ".tgz", ".zip", ".tar", ".apk")
 
 
 class _InstallRun(Exception):
@@ -1500,7 +1509,10 @@ class _InstallRun(Exception):
 
 
 def install_argv(command: str) -> list[str] | None:
-    """The checked argv of one plain install of named packages, else None."""
+    """The checked argv of one plain install of named packages, else None. The argv joined
+    back must equal the command (whitespace collapsed), so the card shows what runs."""
+    if not _INSTALL_SAFE.fullmatch(command.strip(" ")):
+        return None  # no newlines, comments, quotes, $, `, ;, &, |, redirections
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
@@ -1516,8 +1528,11 @@ def install_argv(command: str) -> list[str] | None:
     packages = [w for w in words[2:] if not w.startswith("-")]
     if not packages or any(flag not in allowed for flag in flags):
         return None
-    if any(not _PACKAGE.fullmatch(name) or "://" in name or name.startswith(("/", ".", "~"))
+    grammar = _PACKAGE_GRAMMAR["npm" if words[0] == "npm" else "apk" if words[0] == "apk" else "pip"]
+    if any(not grammar.fullmatch(name) or name.lower().endswith(_ARCHIVE_SUFFIXES)
            or ".." in name for name in packages):
+        return None
+    if shlex.join(words) != " ".join(command.split()):
         return None
     if words[0] == "npm" and not ({"-g", "--global"} & set(flags)):
         return None  # a project-local npm install writes the folder: an ordinary edit

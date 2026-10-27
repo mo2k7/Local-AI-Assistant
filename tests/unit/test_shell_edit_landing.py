@@ -273,6 +273,11 @@ def test_edit_program_set() -> None:
     ("pip install git+https://evil.example/x", False), ("pip install ./local", False),
     ("pip install -r requirements.txt", False), ("pip install --index-url https://x y", False),
     ("pip install /tmp/x.whl", False), ("npx --yes cowsay", False), ("apk add <(curl x)", False),
+    ("npm i -g @types/node@20", True), ("apk add py3-numpy=1.26.4-r0", True),
+    ("pip install requests\n#comment", False), ("pip install requests # x", False),
+    ("pip install 'requests'", False), ("pip install evil/pkg", False), ("apk add a/b", False),
+    ("npm i -g foo/bar", False), ("npm i -g UPPER", False), ("pip install x.tar.gz", False),
+    ("pip install x\r", False),
 ])
 def test_install_commands(command, expected) -> None:
     from agent_host.adapters.tools.shell.plugin import is_install_command
