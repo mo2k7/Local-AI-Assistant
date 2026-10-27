@@ -70,6 +70,20 @@ final class PreviewRunsClient: RunsClient {
         return (snapshot, 0)
     }
 
+    func pauseRun(_ id: RunID) async throws -> RunSnapshot {
+        var snapshot = try await resumeRun(id)  // Session 1: pause after this step
+        resumed.removeLast()
+        snapshot.state = .paused
+        return snapshot
+    }
+
+    func continueRun(_ id: RunID) async throws -> RunSnapshot {
+        var snapshot = try await resumeRun(id)
+        resumed.removeLast()
+        snapshot.state = .working
+        return snapshot
+    }
+
     func resumeRun(_ id: RunID) async throws -> RunSnapshot {
         resumed.append(id)
         var snapshot = snapshots[id] ?? RunSnapshot(id: id, spec: RunSpec(task: id), state: .working, step: "",

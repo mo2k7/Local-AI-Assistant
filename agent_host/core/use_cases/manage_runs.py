@@ -40,7 +40,7 @@ logger = logging.getLogger(__name__)
 
 RUN_METHODS: Final = ("run.start", "run.stop", "run.list", "run.subscribe", "run.unsubscribe",
                       "run.steer", "run.pin", "run.unpin", "run.rewind", "run.resume",
-                      "run.budget", "run.answer")
+                      "run.budget", "run.answer", "run.pause", "run.continue")
 SessionExists = Callable[[str], Awaitable[bool]]
 
 
@@ -75,6 +75,34 @@ class RunUseCases:
             server.register_handler(method, getattr(self, "handle_" + method.split(".", 1)[1]))
         if self._chat_steering is not None:
             server.register_handler("prompt.steer", self.handle_prompt_steer)
+            server.register_handler("prompt.pause", self.handle_prompt_pause)
+            server.register_handler("prompt.continue", self.handle_prompt_continue)
+
+    async def handle_prompt_pause(self, request: IncomingRequest, client: Any) -> None:
+        """`prompt.pause{request_id}`: pause the owner's own chat prompt after this step."""
+        await self._prompt_pause_control(request, client, pause=True)
+
+    async def handle_prompt_continue(self, request: IncomingRequest, client: Any) -> None:
+        """`prompt.continue{request_id}`: the paused chat prompt goes on."""
+        await self._prompt_pause_control(request, client, pause=False)
+
+    async def _prompt_pause_control(self, request: IncomingRequest, client: Any, *,
+                                    pause: bool) -> None:
+        async def control() -> dict[str, Any]:
+            assert self._chat_steering is not None
+            request_id = request.params.get("request_id")
+            if not isinstance(request_id, str) or not 0 < len(request_id) <= 200:
+                raise _Refused("invalid_params", "request_id must be a prompt request id")
+            steering = self._chat_steering
+            try:
+                state = await (steering.pause(request_id, client) if pause
+                               else steering.continue_(request_id, client))
+            except SteerNotOwnerError:
+                raise _Refused("not_owner", "That request belongs to another window") from None
+            except LookupError:
+                raise _Refused("not_in_flight", "That request has already finished") from None
+            return {"state": state}
+        await self._reply(request, client, control)
 
     async def handle_prompt_steer(self, request: IncomingRequest, client: Any) -> None:
         """`prompt.steer{request_id, text, how}`: correct the owner's own running chat prompt."""
@@ -186,6 +214,16 @@ class RunUseCases:
         async def resume() -> dict[str, Any]:
             return {"run": (await self._runs.resume(self._id(request))).to_wire()}
         await self._reply(request, client, resume)
+
+    async def handle_pause(self, request: IncomingRequest, client: Any) -> None:
+        async def pause() -> dict[str, Any]:
+            return {"run": (await self._runs.pause(self._id(request))).to_wire()}
+        await self._reply(request, client, pause)
+
+    async def handle_continue(self, request: IncomingRequest, client: Any) -> None:
+        async def go_on() -> dict[str, Any]:
+            return {"run": (await self._runs.continue_run(self._id(request))).to_wire()}
+        await self._reply(request, client, go_on)
 
     async def handle_budget(self, request: IncomingRequest, client: Any) -> None:
         async def budget() -> dict[str, Any]:

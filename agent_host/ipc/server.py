@@ -64,6 +64,7 @@ _TRACE_METHODS = frozenset({
     # Agent runs (docs/runs-protocol.md)
     "run.start", "run.stop", "run.list", "run.subscribe", "run.unsubscribe", "run.steer",
     "run.pin", "run.unpin", "run.rewind", "run.resume", "run.budget", "run.answer", "prompt.steer",
+    "run.pause", "run.continue", "prompt.pause", "prompt.continue",
 })
 _TRACE_TYPES = frozenset({"stream", "thought", "tool_call", "result", "error", "status"})
 
@@ -126,6 +127,7 @@ class _SlidingWindowRateLimiter:
     OWNER_CONTROL_METHODS = frozenset({"tool.confirm", "computer.control", "computer.stop",
                                        "run.stop", "run.steer", "run.answer", "prompt.steer"})
     OWNER_CONTROL_METHODS |= {"inbox.act", "run.background"}  # Session 2
+    OWNER_CONTROL_METHODS |= {"run.pause", "run.continue", "prompt.pause", "prompt.continue"}
     OWNER_CONTROL_MAX = 300
     OWNER_CONTROL_WINDOW_S = 10.0
 

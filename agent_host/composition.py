@@ -361,7 +361,7 @@ def build_background(config: Config, runs: Any, broadcast: Any, record_audit: An
     store = JsonInboxStore(Path(config.audit_log_path).parent / "inbox.json")
     service = BackgroundService(runs, Inbox(clock=clock), store, clock=clock, audit=record)
     use_cases = BackgroundUseCases(service=service, broadcast=broadcast)
-    service.set_publisher(use_cases.publish)
+    service.set_publisher(use_cases.publish, running_changed=use_cases.publish_running)
     return service, use_cases
 
 

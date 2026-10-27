@@ -298,6 +298,20 @@ private struct RunCardView: View {
                         .menuStyle(.borderlessButton).fixedSize().font(Theme.Fonts.buttonSmall)
                     }
                 }
+                if let control = RunCardActions.pauseControl(state: run.state, reason: run.reason) {
+                    Button {
+                        if control == .pause {
+                            perform("Couldn't pause") { try await store.pause(run.id) }
+                        } else {
+                            perform("Couldn't continue") { try await store.continueRun(run.id) }
+                        }
+                    } label: {
+                        Label(control == .pause ? RunCardActions.pauseTitle : RunCardActions.continueTitle,
+                              systemImage: (control == .pause ? IconKey.pause : IconKey.play).systemName)
+                    }
+                    .buttonStyle(SmallNeutralButtonStyle())
+                    .help(control == .pause ? RunCardActions.pauseHelp : RunCardActions.continueHelp)
+                }
                 if let background, let title = RunBackgroundToggle.title(state: run.state,
                                                                          background: run.background) {
                     Button {

@@ -144,6 +144,14 @@ final class RunStore {
     @ObservationIgnored private var entries: [RunID: RunEntry] = [:]
     /// Set by the app once connected; the board's actions go through it.
     @ObservationIgnored var client: RunsClient?
+    /// Approval cards for runs the store doesn't know yet (a worker, a background run, one
+    /// started before the board opened): a pending tool call is sent once and no subscription
+    /// replays it, so it waits here for the run's first snapshot. Events need no such wait:
+    /// `run.subscribe` replays them from the entry's `lastSeq`.
+    static let maxWaitingRuns = 32
+    static let maxWaitingCardsPerRun = 16
+    @ObservationIgnored private var waitingCards: [RunID: [ApprovalCardModel.Request]] = [:]
+    @ObservationIgnored private var waitingOrder: [RunID] = []
 
     init() {}
 
@@ -160,6 +168,10 @@ final class RunStore {
         }
         let entry = RunEntry(snapshot: snapshot)
         entries[snapshot.id] = entry
+        if let waiting = waitingCards.removeValue(forKey: snapshot.id) {
+            waitingOrder.removeAll { $0 == snapshot.id }
+            if !snapshot.state.isTerminal { waiting.forEach(entry.addApprovalCard) }  // an ended run's cards are gone
+        }
         var ids = orderedIDs + [snapshot.id]
         ids.sort { lhs, rhs in
             let l = entries[lhs]?.snapshot.startedMs ?? 0, r = entries[rhs]?.snapshot.startedMs ?? 0
@@ -216,9 +228,23 @@ final class RunStore {
     func receiveApproval(_ call: ToolCall, requestID: String) -> Bool {
         guard let runID = Self.runID(forRequest: requestID) else { return false }
         if let request = ApprovalCardModel.Request(toolCall: call) {
-            entries[runID]?.addApprovalCard(request)
+            if let entry = entries[runID] { entry.addApprovalCard(request) } else { wait(request, for: runID) }
         }
         return true
+    }
+
+    private func wait(_ request: ApprovalCardModel.Request, for id: RunID) {
+        if waitingCards[id] == nil {
+            waitingOrder.append(id)
+            while waitingOrder.count > Self.maxWaitingRuns {
+                waitingCards.removeValue(forKey: waitingOrder.removeFirst())
+            }
+        }
+        var cards = waitingCards[id] ?? []
+        guard !cards.contains(where: { $0.approvalId == request.approvalId }) else { return }
+        cards.append(request)
+        if cards.count > Self.maxWaitingCardsPerRun { cards.removeFirst(cards.count - Self.maxWaitingCardsPerRun) }
+        waitingCards[id] = cards
     }
 
     // MARK: Actions (the board's buttons)
@@ -244,6 +270,18 @@ final class RunStore {
         guard let client else { return }
         upsert(try await client.resumeRun(id))
         try await subscribe(id)
+    }
+
+    /// Pause after this step: the run finishes the step it is on, then waits (§2.12).
+    func pause(_ id: RunID) async throws {
+        guard let client else { return }
+        upsert(try await client.pauseRun(id))
+    }
+
+    /// A paused run goes on.
+    func continueRun(_ id: RunID) async throws {
+        guard let client else { return }
+        upsert(try await client.continueRun(id))
     }
 
     /// Rewind to a checkpoint; an ended run starts again, so the board follows it again.

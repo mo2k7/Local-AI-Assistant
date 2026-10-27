@@ -21,6 +21,10 @@ protocol RunsClient: AnyObject {
     func rewindRun(_ id: RunID, checkpoint: String) async throws -> (run: RunSnapshot, undone: Int)
     /// A stopped or failed run goes on from where it ended, with its whole history (§2.10).
     func resumeRun(_ id: RunID) async throws -> RunSnapshot
+    /// Pause after this step (§2.12): it finishes the step it is on, then waits.
+    func pauseRun(_ id: RunID) async throws -> RunSnapshot
+    /// A paused run goes on (one only asked to pause no longer will).
+    func continueRun(_ id: RunID) async throws -> RunSnapshot
     func setRunBudget(_ id: RunID, _ budget: RunBudget) async throws -> RunSnapshot
     func answerRun(_ id: RunID, questionID: String, choice: String) async throws
     /// A run's legacy confirm card (permission, computer-use task): `tool.confirm` by its
@@ -92,6 +96,14 @@ extension IPCClient: RunsClient {
 
     func resumeRun(_ id: RunID) async throws -> RunSnapshot {
         try await runRPC("run.resume", ["id": AnyCodable(id)], as: RunReply.self).run
+    }
+
+    func pauseRun(_ id: RunID) async throws -> RunSnapshot {
+        try await runRPC("run.pause", ["id": AnyCodable(id)], as: RunReply.self).run
+    }
+
+    func continueRun(_ id: RunID) async throws -> RunSnapshot {
+        try await runRPC("run.continue", ["id": AnyCodable(id)], as: RunReply.self).run
     }
 
     func setRunBudget(_ id: RunID, _ budget: RunBudget) async throws -> RunSnapshot {

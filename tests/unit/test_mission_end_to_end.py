@@ -21,7 +21,7 @@ from agent_host.contracts.types.usage import ModelCallUsage, report_model_usage
 from agent_host.core.runs.executor import RunOutcome
 from agent_host.core.runs.run_manager import RunHandle, RunManager
 from agent_host.core.tool_scheduler import ConcurrencyGovernor, GovernorConfig
-from tests.unit.mission_fakes import Clock
+from tests.unit.mission_fakes import Clock, eventually
 
 
 class Server:
@@ -130,19 +130,12 @@ async def call(env, method: str, **params: Any) -> dict[str, Any]:
 
 
 async def settle(manager: RunManager, run_id: RunId, *states: RunState) -> None:
-    for _ in range(600):
-        if manager.get(run_id).state in states:
-            return
-        await asyncio.sleep(0.005)
-    raise AssertionError(f"{run_id} stayed {manager.get(run_id).state}")
+    await eventually(lambda: manager.get(run_id).state in states,
+                     what=f"{run_id} to reach {[s.value for s in states]}")
 
 
 async def until(predicate, what: str) -> None:
-    for _ in range(600):
-        if predicate():
-            return
-        await asyncio.sleep(0.005)
-    raise AssertionError(what)
+    await eventually(predicate, what=what)
 
 
 @pytest.mark.asyncio
