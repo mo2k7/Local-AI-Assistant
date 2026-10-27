@@ -17,6 +17,7 @@ from typing import Any, Callable, TypeVar, TYPE_CHECKING, cast
 
 from cryptography.exceptions import InvalidTag
 from agent_host.contracts.types.errors import MemoryStoreError  # noqa: F401
+from agent_host.contracts.types.projects import MemoryScope, is_project_id
 
 from .crypto import CryptoBox, compute_hmac, verify_hmac
 from .purpose_keys import KeyPurpose as KeyPurpose, derive_purpose_key
@@ -231,7 +232,8 @@ class MemoryStore:
             wrapped_dek TEXT NOT NULL,
             wrap_nonce TEXT NOT NULL,
             row_hmac TEXT NOT NULL DEFAULT '',
-            store_version INTEGER NOT NULL DEFAULT 0
+            store_version INTEGER NOT NULL DEFAULT 0,
+            project_id TEXT
         );
 
         CREATE INDEX IF NOT EXISTS idx_sessions_last_activity
@@ -380,6 +382,9 @@ class MemoryStore:
             "wrap_nonce": "TEXT NOT NULL DEFAULT ''",
             "row_hmac": "TEXT NOT NULL DEFAULT ''",
             "store_version": "INTEGER NOT NULL DEFAULT 0",
+            # Session 4 Projects: the project a chat belongs to (NULL = a normal chat). Signed
+            # with the row (the HMAC covers it when set), so a move can't be forged.
+            "project_id": "TEXT",
         },
         "semantic_index": {
             "memory_id": "TEXT",
@@ -817,7 +822,7 @@ class MemoryStore:
                     revision = self._next_session_revision(conn)
                     now = time.time()
                     title_row = conn.execute(
-                        "SELECT title FROM sessions WHERE session_id = ?",
+                        "SELECT title, project_id FROM sessions WHERE session_id = ?",
                         (session_id,),
                     ).fetchone()
                     title = title_row["title"] if title_row else ""
@@ -826,6 +831,7 @@ class MemoryStore:
                         title=title,
                         memory_mode=fallback.value,
                         updated_at=now,
+                        project_id=title_row["project_id"] if title_row else None,
                     )
                     conn.execute(
                         """
@@ -876,9 +882,13 @@ class MemoryStore:
         title: str,
         memory_mode: str,
         updated_at: float,
+        project_id: str | None = None,
     ) -> str:
-        """Compute HMAC-SHA256 over session identity fields."""
+        """Compute HMAC-SHA256 over session identity fields (and its project, when it has one;
+        rows without a project keep the original payload, so they verify unchanged)."""
         payload = f"{session_id}|{title}|{memory_mode}|{updated_at}"
+        if project_id:
+            payload += f"|project:{project_id}"
         return compute_hmac(self._master_key, payload)
 
     def _verify_session_hmac(self, row: sqlite3.Row) -> bool:
@@ -894,6 +904,9 @@ class MemoryStore:
             f"{row['session_id']}|{row['title']}|"
             f"{row['memory_mode']}|{row['updated_at']}"
         )
+        project_id = row["project_id"] if "project_id" in keys else None
+        if project_id:
+            expected_payload += f"|project:{project_id}"
         return verify_hmac(self._master_key, expected_payload, hmac_value)
 
     def _row_to_session_record(self, row: sqlite3.Row) -> SessionRecord:
@@ -918,6 +931,7 @@ class MemoryStore:
             last_activity=float(row["last_activity"]),
             status=row["status"],
             store_version=sv,
+            project_id=row["project_id"] if "project_id" in row.keys() else None,
         )
 
     def _fetch_session_row(self, session_id: str) -> sqlite3.Row | None:
@@ -925,7 +939,7 @@ class MemoryStore:
             return conn.execute(
                 """
                 SELECT session_id, title, memory_mode, created_at, updated_at,
-                       last_activity, status, row_hmac, store_version
+                       last_activity, status, row_hmac, store_version, project_id
                 FROM sessions
                 WHERE session_id = ?
                 """,
@@ -945,6 +959,7 @@ class MemoryStore:
         wrapped_dek: str,
         wrap_nonce: str,
         row_hmac: str = "",
+        project_id: str | None = None,
     ) -> int:
         session_id = self._canonical_session_id(session_id)
         with self._db_connection() as conn:
@@ -953,8 +968,8 @@ class MemoryStore:
                 """
                 INSERT INTO sessions (
                     session_id, title, memory_mode, created_at, updated_at, last_activity,
-                    status, wrapped_dek, wrap_nonce, row_hmac, store_version
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    status, wrapped_dek, wrap_nonce, row_hmac, store_version, project_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(session_id) DO UPDATE SET
                     title=excluded.title,
                     memory_mode=excluded.memory_mode,
@@ -965,7 +980,8 @@ class MemoryStore:
                     wrapped_dek=excluded.wrapped_dek,
                     wrap_nonce=excluded.wrap_nonce,
                     row_hmac=excluded.row_hmac,
-                    store_version=excluded.store_version
+                    store_version=excluded.store_version,
+                    project_id=excluded.project_id
                 """,
                 (
                     session_id,
@@ -979,6 +995,7 @@ class MemoryStore:
                     wrap_nonce,
                     row_hmac,
                     revision,
+                    project_id,
                 ),
             )
         return revision
@@ -986,7 +1003,10 @@ class MemoryStore:
     # ------------------------------------------------------------------
     # session lifecycle
     # ------------------------------------------------------------------
-    def create_session(self, *, title: str, memory_mode: MemoryMode) -> SessionRecord:
+    def create_session(self, *, title: str, memory_mode: MemoryMode,
+                       project_id: str | None = None) -> SessionRecord:
+        if project_id is not None and not is_project_id(project_id):
+            raise ValueError(f"not a project id: {project_id!r}")
         session_id = str(uuid.uuid4())
         now = time.time()
         data_key = os.urandom(32)
@@ -996,6 +1016,7 @@ class MemoryStore:
             title=title,
             memory_mode=memory_mode.value,
             updated_at=now,
+            project_id=project_id,
         )
         revision = self._upsert_session(
             session_id=session_id,
@@ -1008,6 +1029,7 @@ class MemoryStore:
             wrapped_dek=wrapped_dek,
             wrap_nonce=wrap_nonce,
             row_hmac=row_hmac,
+            project_id=project_id,
         )
         return SessionRecord(
             session_id=session_id,
@@ -1018,6 +1040,7 @@ class MemoryStore:
             last_activity=now,
             status="active",
             store_version=revision,
+            project_id=project_id,
         )
 
     _RE_SESSION_SEQ = re.compile(r"^session_(\d+)_")
@@ -1063,7 +1086,7 @@ class MemoryStore:
     def list_sessions(self, *, limit: int | None = 50) -> list[SessionRecord]:
         query = """
             SELECT session_id, title, memory_mode, created_at, updated_at,
-                   last_activity, status, row_hmac, store_version
+                   last_activity, status, row_hmac, store_version, project_id
             FROM sessions
             WHERE status != 'deleted'
             ORDER BY last_activity DESC
@@ -1096,7 +1119,7 @@ class MemoryStore:
             rows = conn.execute(
                 """
                 SELECT session_id, title, memory_mode, created_at, updated_at,
-                       last_activity, status, row_hmac, store_version
+                       last_activity, status, row_hmac, store_version, project_id
                 FROM sessions
                 WHERE store_version > ? AND status != 'deleted'
                 ORDER BY store_version ASC
@@ -1119,7 +1142,7 @@ class MemoryStore:
             revision = self._next_session_revision(conn)
             now = time.time()
             current = conn.execute(
-                "SELECT title FROM sessions WHERE session_id = ?",
+                "SELECT title, project_id FROM sessions WHERE session_id = ?",
                 (session_id,),
             ).fetchone()
             if current is None:
@@ -1129,6 +1152,7 @@ class MemoryStore:
                 title=current["title"],
                 memory_mode=mode.value,
                 updated_at=now,
+                project_id=current["project_id"],
             )
             result = conn.execute(
                 """
@@ -1143,6 +1167,37 @@ class MemoryStore:
         if affected <= 0:
             raise MemoryStoreError(f"Unknown session: {session_id}")
 
+    def set_session_project(self, session_id: str, project_id: str | None) -> SessionRecord:
+        """Move a chat into a project (or out to the normal chats, None), re-signing its row."""
+        if project_id is not None and not is_project_id(project_id):
+            raise ValueError(f"not a project id: {project_id!r}")
+        session_id = self._canonical_session_id(session_id)
+        with self._db_connection() as conn:
+            current = conn.execute(
+                "SELECT title, memory_mode FROM sessions WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            if current is None:
+                raise MemoryStoreError(f"Unknown session: {session_id}")
+            revision = self._next_session_revision(conn)
+            now = time.time()
+            row_hmac = self._compute_session_hmac(
+                session_id=session_id, title=current["title"], memory_mode=current["memory_mode"],
+                updated_at=now, project_id=project_id,
+            )
+            conn.execute(
+                """
+                UPDATE sessions
+                SET project_id = ?, updated_at = ?, row_hmac = ?, store_version = ?
+                WHERE session_id = ?
+                """,
+                (project_id, now, row_hmac, revision, session_id),
+            )
+        record = self.get_session(session_id)
+        if record is None:
+            raise MemoryStoreError(f"Unknown session: {session_id}")
+        return record
+
     def rename_session(self, session_id: str, *, title: str) -> SessionRecord:
         session_id = self._canonical_session_id(session_id)
         normalized = title.strip()
@@ -1153,7 +1208,7 @@ class MemoryStore:
             revision = self._next_session_revision(conn)
             now = time.time()
             current = conn.execute(
-                "SELECT memory_mode FROM sessions WHERE session_id = ?",
+                "SELECT memory_mode, project_id FROM sessions WHERE session_id = ?",
                 (session_id,),
             ).fetchone()
             if current is None:
@@ -1161,6 +1216,7 @@ class MemoryStore:
             row_hmac = self._compute_session_hmac(
                 session_id=session_id,
                 title=normalized,
+                project_id=current["project_id"],
                 memory_mode=current["memory_mode"],
                 updated_at=now,
             )
@@ -2138,6 +2194,7 @@ class MemoryStore:
 
     def semantic_index_candidates(
         self, *, limit: int = 500, query_tokens: tuple[str, ...] = (),
+        scope: MemoryScope | None = None,
     ) -> list[dict[str, Any]]:
         # Keep decryption/model context bounded while allowing an old exact topic
         # to compete with recent records across the complete derived index.
@@ -2149,13 +2206,28 @@ class MemoryStore:
             order = ("(SELECT COUNT(DISTINCT value) FROM json_each(si.token_set_json) "
                      f"WHERE value IN ({marks})) DESC, si.updated_at DESC")
             params = (*tokens, limit)
+        # Projects (Session 4): candidates are filtered by scope BEFORE ranking. A project reads
+        # its own sessions plus the owner's general preferences / profile facts; general reads
+        # general only. The manager re-checks each against its signed session row.
+        where_scope = ""
+        scope_params: tuple[Any, ...] = ()
+        if scope is not None and scope.project_id is not None:
+            where_scope = ("AND (s.project_id = ? OR (s.project_id IS NULL "
+                           "AND si.kind IN ('preference', 'profile_fact'))) ")
+            scope_params = (scope.project_id,)
+        elif scope is not None:
+            where_scope = "AND s.project_id IS NULL "
+        if tokens:
+            params = (*scope_params, *tokens, limit)
+        else:
+            params = (*scope_params, limit)
         with self._db_connection() as conn:
             rows = conn.execute(
                 "SELECT si.memory_id, si.session_id, si.kind, si.fact_key, si.vector_json, "
                 "si.token_set_json, si.confidence, si.embedding_model FROM semantic_index si "
                 "JOIN sessions s ON s.session_id = si.session_id "
                 "WHERE s.memory_mode = 'on' AND s.status != 'deleted' "
-                f"ORDER BY {order} LIMIT ?", params,
+                f"{where_scope}ORDER BY {order} LIMIT ?", params,
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -2252,7 +2324,7 @@ class MemoryStore:
         revision = self._next_session_revision(conn)
         now = time.time()
         current = conn.execute(
-            "SELECT title, memory_mode FROM sessions WHERE session_id = ?",
+            "SELECT title, memory_mode, project_id FROM sessions WHERE session_id = ?",
             (session_id,),
         ).fetchone()
         if current is None:
@@ -2262,6 +2334,7 @@ class MemoryStore:
             title=current["title"],
             memory_mode=current["memory_mode"],
             updated_at=now,
+            project_id=current["project_id"],
         )
         result = conn.execute(
             """

@@ -18,6 +18,12 @@ enum WorkspaceDestination: Hashable, Sendable {
     case history(String)
     case skills
     case settings
+    /// Projects (Session 4): a project's page (instructions, folders, chats, runs).
+    case project(String)
+    /// A chat (session) in the window's chat surface.
+    case chat(String)
+    /// View all: every chat of a project, or every normal chat (nil).
+    case allChats(String?)
     /// Session 6: the Usage page (today and this month, by model and by chat).
     case usage
 }

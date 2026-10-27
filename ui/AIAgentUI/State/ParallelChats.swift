@@ -64,6 +64,8 @@ final class ParallelChats {
     private(set) var needsYouCount = 0
     /// Posts a notification (the live notifier, or a test's recorder).
     @ObservationIgnored var notify: (@MainActor (ChatNotice) -> Void)?
+    /// Stops a chat's answer from a sidebar, on screen or not (the app sets it).
+    @ObservationIgnored var stop: (@MainActor (String) async -> Void)?
 
     func entry(_ sessionId: String) -> ChatActivityEntry {
         if let entry = entries[sessionId] { return entry }

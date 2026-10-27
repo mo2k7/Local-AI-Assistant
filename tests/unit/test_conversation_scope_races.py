@@ -168,7 +168,9 @@ def test_candidate_retrieval_reads_each_external_source_mode_once(recall_case, m
     # This is only the candidate phase; prepare_prompt_context must separately
     # revalidate source privacy after the embedding call (covered by race tests).
     assert lookups.get(source.session_id, 0) == 1
-    assert lookups.get(target.session_id, 0) == 0
+    # Projects (Session 4): the caller's memory scope comes from its signed row, read exactly
+    # once per candidate phase (an unsigned read could be widened by a database edit).
+    assert lookups.get(target.session_id, 0) == 1
 
 
 def test_a_conversation_deleted_between_reading_its_records_and_its_key_drops_them(

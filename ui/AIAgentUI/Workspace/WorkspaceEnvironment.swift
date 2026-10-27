@@ -89,6 +89,16 @@ final class WorkspaceEnvironment {
     @ObservationIgnored private var inboxWatch: AnyCancellable?
     /// Session 5's access modes (nil without the engine: the pill keeps the local mode).
     @ObservationIgnored let access: AccessModesModel?
+    /// Projects (Session 4): the owner's projects (nil in previews; the window's workspaces stand in).
+    @ObservationIgnored let projects: ProjectsModel?
+    /// Chats hidden while their delete waits behind Undo.
+    private(set) var hiddenChats: Set<String> = []
+    /// The action Undo reverses (deletes wait until it passes; nothing is lost before).
+    private(set) var undo: WorkspaceUndo?
+    @ObservationIgnored var undoDelay: Duration = .seconds(8)
+    @ObservationIgnored private var pendingUndo: PendingUndo?
+    @ObservationIgnored private var pendingTask: Task<Void, Never>?
+    @ObservationIgnored let pendingDeletes: PendingDeletePersisting?
 
     private(set) var spendStatus: SpendStatus?
     private(set) var bestOfGroups: [BestOfGroup] = []
@@ -101,7 +111,9 @@ final class WorkspaceEnvironment {
          mission: MissionClient? = nil,
          skillsInbox: SkillsInboxTransport? = nil, inboxFeed: InboxModel? = nil,
          skillsLibrary: SkillsLibraryModel? = nil,
-         access: AccessModesModel? = nil) {
+         access: AccessModesModel? = nil,
+         projects: ProjectsModel? = nil,
+         pendingDeletes: PendingDeletePersisting? = nil) {
         self.store = store
         self.client = client
         self.workspaces = workspaces
@@ -111,6 +123,8 @@ final class WorkspaceEnvironment {
         self.inboxFeed = inboxFeed
         self.skillsLibrary = skillsLibrary
         self.access = access
+        self.projects = projects
+        self.pendingDeletes = pendingDeletes
         self.index = BoardIndex(store: store)
         // The store resumes, rewinds and subscribes through the same client (Session 1).
         if store.client == nil { store.client = client }
@@ -142,7 +156,11 @@ final class WorkspaceEnvironment {
 
     var currentWorkspaceID: String {
         switch navigation.destination {
-        case .board(let id), .history(let id): return id
+        case .board(let id), .history(let id), .project(let id): return id
+        case .allChats(let id?): return id
+        case .chat(let session):
+            let workspace = ChatProjects.shared.workspace(for: session)
+            return workspace == AgentWorkspace.general ? Workspace.generalID : workspace
         default: return workspaces.selectedID
         }
     }
@@ -162,8 +180,162 @@ final class WorkspaceEnvironment {
         await availability.probe { _ = try await client.listRuns() }
         await connectSkillsInbox()
         await connectAccess()
+        await connectProjects()
         guard availability.isAvailable else { return }
         await sync()
+    }
+
+    // MARK: Projects (Session 4)
+
+    /// Loads the projects and makes every workspace the window knows a project once.
+    private func connectProjects() async {
+        guard let projects else { return }
+        await projects.load()
+        await projects.migrate(workspaces: workspaces.workspaces)
+        // Deletes the owner made before a quit or crash (mid-Undo) are finished now.
+        for id in pendingDeletes?.load() ?? [] where pendingUndo == nil || !hiddenChats.contains(id) {
+            if await projects.deleteChat(id) { forgetPendingDelete(id) }
+        }
+    }
+
+    private func rememberPendingDelete(_ id: String) {
+        guard let pendingDeletes else { return }
+        var ids = pendingDeletes.load()
+        if !ids.contains(id) { ids.append(id) }
+        pendingDeletes.save(ids)
+    }
+
+    private func forgetPendingDelete(_ id: String) {
+        guard let pendingDeletes else { return }
+        pendingDeletes.save(pendingDeletes.load().filter { $0 != id })
+    }
+
+    /// The sidebar: projects with their chats, and Recents (normal chats).
+    var sidebarSections: SidebarSections {
+        let infos: [SidebarProjectInfo]
+        if let projects, projects.isAvailable {
+            infos = projects.live.map { SidebarProjectInfo(id: $0.projectID, name: $0.name) }
+        } else {
+            infos = workspaces.workspaces.filter { $0.id != Workspace.generalID }
+                .map { SidebarProjectInfo(id: $0.id, name: $0.name) }
+        }
+        return SidebarModel.sections(projects: infos, chats: sidebarChats)
+    }
+
+    /// Every chat the sidebar can show (a delete waiting behind Undo is hidden).
+    var sidebarChats: [SidebarChat] {
+        legacySessions.filter { !hiddenChats.contains($0.sessionId) }.map {
+            SidebarChat(id: $0.sessionId, title: $0.title, projectID: $0.projectID, lastActivity: $0.updatedAt)
+        }
+    }
+
+    func projectName(_ id: String) -> String {
+        projects?.project(id)?.name ?? workspaces.workspace(id)?.name ?? id
+    }
+
+    /// A new chat in a project (or a normal chat), opened in the chat surface.
+    func newChat(in projectID: String?) async {
+        guard let projects else { return }
+        guard let id = await projects.newChat(in: projectID) else {
+            toast = projects.lastError ?? "Couldn't start a chat. Try again."
+            return
+        }
+        ChatProjects.shared.set(id, project: projectID)
+        navigation.destination = .chat(id)
+    }
+
+    func openChat(_ sessionID: String) {
+        navigation.destination = .chat(sessionID)
+    }
+
+    func moveChat(_ sessionID: String, to projectID: String?) async {
+        guard let projects else { return }
+        if await projects.move(chat: sessionID, to: projectID) {
+            ChatProjects.shared.set(sessionID, project: projectID)
+            toast = projectID.map { "Moved to \(projectName($0))." } ?? "Moved to Recents."
+        } else {
+            toast = projects.lastError
+        }
+    }
+
+    func renameChat(_ sessionID: String, to title: String) async {
+        let cleaned = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, let projects else { return }
+        if !(await projects.renameChat(sessionID, to: cleaned)) { toast = projects.lastError }
+    }
+
+    /// The chat hides at once; it's deleted only after the Undo window passes.
+    func deleteChat(_ sessionID: String, title: String) {
+        guard let projects else { return }
+        hiddenChats.insert(sessionID)
+        rememberPendingDelete(sessionID)
+        if case .chat(sessionID) = navigation.destination { navigation.destination = .board(Workspace.generalID) }
+        offerUndo("Deleted \u{201C}\(title)\u{201D}.",
+                  restore: { [weak self] in
+                      self?.hiddenChats.remove(sessionID)
+                      self?.forgetPendingDelete(sessionID)
+                  },
+                  commit: { [weak self] in
+                      let deleted = await projects.deleteChat(sessionID)
+                      guard let self else { return }
+                      self.forgetPendingDelete(sessionID)
+                      self.hiddenChats.remove(sessionID)
+                      // It never silently vanishes: a failed delete brings the chat back.
+                      if !deleted { self.toast = "Couldn\u{2019}t delete \u{201C}\(title)\u{201D}. It\u{2019}s back in the list." }
+                  })
+    }
+
+    /// The project goes to the Trash at once (its chats hide with it); Undo restores it.
+    func trashProject(_ id: String) async {
+        guard let projects else { return }
+        let name = projectName(id)
+        guard await projects.trash(id) else { toast = projects.lastError; return }
+        if navigation.destination == .project(id) || navigation.destination == .board(id) {
+            navigation.destination = .board(Workspace.generalID)
+        }
+        offerUndo("Moved \u{201C}\(name)\u{201D} to the Trash.", undoWork: { await projects.restore(id) })
+    }
+
+    func undoLast() {
+        guard let pending = pendingUndo else { return }
+        pendingTask?.cancel()
+        pendingUndo = nil
+        undo = nil
+        pending.restore?()
+        if let work = pending.undoWork { pendingTask = Task { @MainActor in await work() } }
+    }
+
+    /// Tests and quit: finish whatever the Undo window is waiting on.
+    func settlePendingUndo() async {
+        await pendingTask?.value
+    }
+
+    /// The window closes: whatever waits behind Undo goes through now.
+    func flushPendingUndo() async {
+        guard let pending = pendingUndo else { return }
+        pendingTask?.cancel()
+        pendingUndo = nil
+        undo = nil
+        await pending.commit?()
+    }
+
+    private func offerUndo(_ message: String, restore: (@MainActor () -> Void)? = nil,
+                           undoWork: (@MainActor () async -> Void)? = nil,
+                           commit: (@MainActor () async -> Void)? = nil) {
+        if let previous = pendingUndo {  // a newer action: the previous one goes through now
+            pendingTask?.cancel()
+            if let commit = previous.commit { Task { @MainActor in await commit() } }
+        }
+        undo = WorkspaceUndo(message: message)
+        pendingUndo = PendingUndo(restore: restore, undoWork: undoWork, commit: commit)
+        let delay = undoDelay
+        pendingTask = Task { @MainActor [weak self] in
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            guard !Task.isCancelled, let self, let pending = self.pendingUndo else { return }
+            self.pendingUndo = nil
+            self.undo = nil
+            await pending.commit?()
+        }
     }
 
     /// Loads every workspace's mode. A workspace the backend knows (and General, which the
@@ -527,7 +699,7 @@ final class WorkspaceEnvironment {
     }
 
     /// Grants the folder (owner auth happens in `grantFolder`), then adds its workspace.
-    func addWorkspace(folder path: String) async -> Workspace? {
+    func addWorkspace(folder path: String, name: String? = nil) async -> Workspace? {
         do {
             try await grantFolder(path)
         } catch let failure as WorkspaceFolderGrantFailure {
@@ -537,9 +709,11 @@ final class WorkspaceEnvironment {
             toast = Self.addFolderFailed
             return nil
         }
-        let workspace = workspaces.addFolder(path)
+        let workspace = workspaces.addFolder(path, name: name)
         // The backend binds the granted folder, so the new workspace's mode holds for its runs.
         if let access { try? await access.set(.edit, workspaceID: workspace.id, folder: path) }
+        // Projects (Session 4): a new workspace is a new project with the same id and name.
+        if let projects, projects.isAvailable { _ = await projects.create(name: workspace.name, id: workspace.id) }
         navigation.destination = .board(workspace.id)
         reconcile()
         return workspace

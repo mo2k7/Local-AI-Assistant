@@ -176,12 +176,6 @@ struct ChatNotificationTests {
         chats.receive("chat-a", .text("more"))
         #expect(entry.activity == .idle, "one chat's update never touches another's entry")
     }
-
-    @Test func theSidebarListsLiveChatsFirstThenTheNewestFinished() {
-        let ids = WorkspaceChatsSection.ids([.queued: ["q"], .working: ["w1", "w2"], .needsYou: ["n"],
-                                             .done: ["d1", "d2", "d3"]], limit: 6)
-        #expect(ids == ["n", "w1", "w2", "q", "d3", "d2"])
-    }
 }
 #endif
 

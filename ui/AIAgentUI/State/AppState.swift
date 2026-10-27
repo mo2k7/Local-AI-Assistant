@@ -270,6 +270,8 @@ struct SessionListItem: Identifiable, Equatable {
     let memoryMode: SessionMemoryMode
     let updatedAt: Double
     let status: String
+    /// Projects (Session 4): nil for a normal chat (Recents).
+    var projectID: String? = nil
 
     var id: String { sessionId }
 
@@ -286,6 +288,7 @@ struct SessionListItem: Identifiable, Equatable {
         self.memoryMode = SessionMemoryMode(rawValue: payload.memoryMode) ?? .on
         self.updatedAt = payload.updatedAt
         self.status = payload.status
+        self.projectID = payload.projectId
     }
 
     init(from payload: IPCCreatedSession) {
@@ -595,6 +598,7 @@ final class AppState: ObservableObject {
     /// Available sessions retrieved from backend storage
     @Published var sessions: [SessionListItem] = [] {
         didSet {
+            ChatProjects.shared.update(sessions)  // Session 4: a project chat's prompts run in its project
             let removedIDs = Set(oldValue.map(\.sessionId)).subtracting(sessions.map(\.sessionId))
             guard !removedIDs.isEmpty else { return }
             // Initial restore has no prior IDs. Confirmed deletions and realtime
@@ -1079,6 +1083,7 @@ final class AppState: ObservableObject {
             self?.handleBackgroundPrompt(requestId: requestId, sessionId: sessionId, event: event)
         }
         installChatPause()
+        ParallelChats.shared.stop = { [weak self] sessionId in await self?.stopChat(sessionId) }
 
         ipcClient.onRequestTimeout = { [weak self] payload in
             self?.requestTimeoutNotice = RequestTimeoutNotice(
