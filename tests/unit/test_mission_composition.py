@@ -94,6 +94,29 @@ async def test_start_installs_guard_and_observer_and_stop_removes_them(tmp_path)
 
 
 @pytest.mark.asyncio
+async def test_a_run_restored_stopped_is_indexed_at_start(tmp_path):
+    """Session 7's restore brings a run that was working at quit back STOPPED, with no FINISHED
+    event, and never restores it again: start indexes it, so its report outlives the next
+    restart."""
+    from tests.unit.memory_arch.test_run_durability import (
+        RUN, _history, _manager_with, _state,
+    )
+
+    manager, durable = _manager_with(tmp_path)
+    durable.on_checkpoint(_state(1, _history()))
+    durable.flush_now()
+    assert list(manager.restore(durable.restorable())) == [RUN]
+    services, _, _ = build(tmp_path, manager)
+    await services.start()
+    await services.stop()
+    index = tmp_path / "mission" / "runs.json"
+    assert index.exists(), "the restored run was never indexed"
+    entries = json.loads(index.read_text())["runs"]
+    assert [(e["run_id"], e["state"], e["session_id"]) for e in entries] == [
+        (RUN, "stopped", "chat-7")]
+
+
+@pytest.mark.asyncio
 async def test_pump_feeds_facts_layouts_and_mission(tmp_path):
     runs = FakeRuns()
     services, server, bridge = build(tmp_path, runs)

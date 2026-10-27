@@ -60,8 +60,34 @@ class RunHistory:
             snap = self._runs.get(event.id)
         except RunNotFoundError:
             return
+        try:
+            await asyncio.to_thread(self._archive.record, self._entry(snap))
+        except AdapterError:
+            _log.warning("the run index couldn't be saved")
+
+    async def catch_up(self) -> int:
+        """At start, before the event pump: record every ended run the index lacks. Session 7's
+        restore brings a run that was working at quit back STOPPED without a FINISHED event and
+        doesn't restore it again on the next launch, so this is its only chance to be kept."""
+        missing = [snap for snap in self._runs.list()
+                   if snap.state.is_terminal and self._archive.get(snap.id) is None]
+        if not missing:
+            return 0
+
+        def record_all() -> int:
+            for snap in missing:
+                self._archive.record(self._entry(snap))
+            return len(missing)
+
+        try:
+            return await asyncio.to_thread(record_all)
+        except AdapterError:
+            _log.warning("the run index couldn't be saved")
+            return 0
+
+    def _entry(self, snap: RunSnapshot) -> ArchivedRun:
         facts = self._facts.get(snap.id)
-        entry = ArchivedRun(
+        return ArchivedRun(
             run_id=snap.id, session_id=self._runs.session_of(snap.id), state=snap.state,
             started_ms=snap.started_ms, ended_ms=snap.ended_ms, tokens=snap.tokens,
             cost_usd=snap.cost_usd, files_touched=snap.files_touched,
@@ -70,10 +96,6 @@ class RunHistory:
             model=snap.spec.model, workspace_id=snap.spec.workspace_id, parent=snap.spec.parent,
             lead_session=snap.spec.lead_session, task_id=snap.task_id,
             cut_short=_cut_short(snap))
-        try:
-            await asyncio.to_thread(self._archive.record, entry)
-        except AdapterError:
-            _log.warning("the run index couldn't be saved")
 
     # -- reading ----------------------------------------------------------------------------
 

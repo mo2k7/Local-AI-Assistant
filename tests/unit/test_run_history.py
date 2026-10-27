@@ -205,6 +205,30 @@ async def test_a_finished_run_is_recorded_with_its_session_and_counts():
 
 
 @pytest.mark.asyncio
+async def test_ended_runs_the_index_lacks_are_recorded_at_start():
+    # Session 7's restore brings a run that was working at quit back STOPPED, with no FINISHED
+    # event, and doesn't restore it again on the next launch: unless it is recorded now, its
+    # report and compare are gone after one more restart.
+    runs, archive = FakeRuns(), Archive(archived(RID_B, approvals=1))
+    restored = runs.add(snapshot(RunSpec("Sort the invoices"), run_id=RID_A,
+                                 state=RunState.STOPPED, started_ms=AT, ended_ms=AT + 1_000,
+                                 tokens=300, cost_usd=0.01, files_touched=0)).id
+    runs.sessions[restored] = "session-3"
+    runs.add(snapshot(RunSpec("Already indexed"), run_id=RID_B, state=RunState.DONE,
+                      ended_ms=AT))
+    working = runs.add(snapshot(RunSpec("Still going"), run_id=RID_C,
+                                state=RunState.WORKING)).id
+    history = RunHistory(runs, RunFactsBook(), archive, Conversation())
+    assert await history.catch_up() == 1
+    entry = archive.get(restored)
+    assert entry is not None and entry.state is RunState.STOPPED
+    assert entry.session_id == "session-3" and entry.ended_ms == AT + 1_000
+    assert archive.get(working) is None                   # not ended: recorded when it finishes
+    assert archive.get(RID_B).approvals == 1              # an existing record is never replaced
+    assert await history.catch_up() == 0
+
+
+@pytest.mark.asyncio
 async def test_report_after_a_restart_comes_from_the_index_and_the_conversation():
     conversation = Conversation(**{RID_A: ALPHA})
     history = RunHistory(FakeRuns(), RunFactsBook(), Archive(archived()), conversation)
