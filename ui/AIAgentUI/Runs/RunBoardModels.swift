@@ -105,6 +105,46 @@ enum RunListModel {
     }
 }
 
+// MARK: - Background (Session 2)
+
+/// `run.background` (IPCClient conforms).
+@MainActor
+protocol RunBackgroundSetting: AnyObject {
+    func setRunBackground(id: String, on: Bool) async throws
+}
+
+#if os(macOS)
+extension IPCClient: RunBackgroundSetting {}
+#endif
+
+/// The one-click move on a live card: into the background (its cards wait in the Inbox) and back.
+enum RunBackgroundToggle {
+    static let runInBackground = "Run in Background"
+    static let bringToFront = "Bring to Front"
+    static let badge = "Background"
+
+    /// nil once the run ended: there is nothing left to move.
+    static func title(state: RunState, background: Bool) -> String? {
+        state.isTerminal ? nil : (background ? bringToFront : runInBackground)
+    }
+}
+
+@MainActor
+enum RunBackgroundAction {
+    /// Moves `run` the other way, then refreshes the Inbox. Returns why it didn't, if it didn't.
+    static func toggle(_ run: RunSnapshot, setter: RunBackgroundSetting,
+                       reloadInbox: () async -> Void) async -> String? {
+        guard !run.state.isTerminal else { return nil }
+        do {
+            try await setter.setRunBackground(id: run.id, on: !run.background)
+        } catch {
+            return error.skillsInboxMessage
+        }
+        await reloadInbox()
+        return nil
+    }
+}
+
 // MARK: - Lead and workers (Session 3)
 
 /// One card in a column. A worker sits under its lead's card when both are in the column;

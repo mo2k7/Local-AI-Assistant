@@ -15,7 +15,7 @@ enum RunBoardPreviewFixture {
         let store = RunStore()
         func add(_ id: String, _ task: String, _ state: RunState, step: String, tokens: Int,
                  cost: Double, started: Int, ended: Int? = nil, approvals: Int = 0,
-                 parent: RunID? = nil, leadSession: String? = nil) {
+                 parent: RunID? = nil, leadSession: String? = nil, background: Bool = false) {
             var spec = RunSpec(task: task)
             spec.parent = parent
             spec.leadSession = leadSession
@@ -23,6 +23,7 @@ enum RunBoardPreviewFixture {
                                        startedMs: started, tokens: tokens, costUSD: cost,
                                        filesTouched: 0, approvalsWaiting: approvals)
             snapshot.endedMs = ended
+            snapshot.background = background
             if state == .working, parent == nil, leadSession == nil {
                 snapshot.pinnedRules = [PinnedRule(ruleID: "rule-1", text: "Only Apple's own store prices")]
                 snapshot.checkpoints = [CheckpointRef(checkpoint: "ckpt-0001", step: 1,
@@ -36,7 +37,7 @@ enum RunBoardPreviewFixture {
         add("run-2", "Tidy the Downloads folder", .needsYou, step: "Waiting for your approval",
             tokens: 4_210, cost: 0.0009, started: now - 40_000, approvals: 1)
         add("run-3", "Summarize this week's notes", .queued, step: "Queued", tokens: 0, cost: 0,
-            started: now - 2_000)
+            started: now - 2_000, background: true)
         add("run-4", "Draft the release notes", .done, step: "Done", tokens: 9_870, cost: 0.0022,
             started: now - 600_000, ended: now - 420_000)
         add("run-5", "Prices at the Apple Store", .working, step: "Reading the page", tokens: 2_120,

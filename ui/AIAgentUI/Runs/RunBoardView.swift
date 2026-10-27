@@ -13,6 +13,8 @@ struct RunBoardView: View {
     let store: RunStore
     let client: RunsClient?
     var approvals: ApprovalResponding?
+    /// `run.background` for the cards' Run in Background / Bring to Front (Session 2).
+    var background: RunBackgroundSetting?
 
     @State private var target = SteerTargetModel()
     @State private var newTask = ""
@@ -30,7 +32,8 @@ struct RunBoardView: View {
                     let runs = columns[column] ?? []
                     RunBoardColumnView(
                         column: column, count: runs.count, groups: RunListModel.groups(runs, all: snapshots),
-                        store: store, client: client, approvals: approvals, live: live, target: target)
+                        store: store, client: client, approvals: approvals, background: background,
+                        live: live, target: target)
                 }
             }
             .padding(Theme.Spacing.m)
@@ -86,6 +89,7 @@ private struct RunBoardColumnView: View {
     let store: RunStore
     let client: RunsClient?
     let approvals: ApprovalResponding?
+    let background: RunBackgroundSetting?
     let live: [RunID]
     let target: SteerTargetModel
 
@@ -108,7 +112,7 @@ private struct RunBoardColumnView: View {
                                 // A worker sits indented under its lead (Session 3's lead + workers).
                                 RunCardView(entry: entry, number: live.firstIndex(of: card.id).map { $0 + 1 },
                                             from: card.from, store: store, client: client,
-                                            approvals: approvals, target: target)
+                                            approvals: approvals, background: background, target: target)
                                     .padding(.leading, card.isNested ? Theme.Spacing.l : 0)
                             }
                         }
@@ -130,6 +134,7 @@ private struct RunCardView: View {
     let store: RunStore
     let client: RunsClient?
     let approvals: ApprovalResponding?
+    let background: RunBackgroundSetting?
     let target: SteerTargetModel
     @State private var rewindTo: CheckpointRef?
     @State private var confirmingStop = false
@@ -144,6 +149,12 @@ private struct RunCardView: View {
             HStack(spacing: Theme.Spacing.xs) {
                 Icon(chip.icon, size: 11)
                 Text(chip.title).font(Theme.Fonts.badge)
+                if run.background {
+                    Text(verbatim: RunBackgroundToggle.badge).font(Theme.Fonts.badgeSmall)
+                        .foregroundStyle(Theme.fg2)
+                        .padding(.horizontal, Theme.Spacing.xs + 2).padding(.vertical, 1)
+                        .background(Capsule().fill(Theme.inputBackground))
+                }
                 Spacer(minLength: 0)
                 if let number, number <= 9 {
                     Text(verbatim: "\u{2318}\(number)").font(Theme.Fonts.badgeSmall).foregroundStyle(Theme.fg3)
@@ -286,6 +297,21 @@ private struct RunCardView: View {
                         }
                         .menuStyle(.borderlessButton).fixedSize().font(Theme.Fonts.buttonSmall)
                     }
+                }
+                if let background, let title = RunBackgroundToggle.title(state: run.state,
+                                                                         background: run.background) {
+                    Button {
+                        Task { @MainActor in
+                            problem = await RunBackgroundAction.toggle(run, setter: background) {
+                                await InboxModel.shared.reload()
+                            }
+                        }
+                    } label: {
+                        Label(title, systemImage: IconKey.clock.systemName)
+                    }
+                    .buttonStyle(SmallNeutralButtonStyle())
+                    .help(run.background ? "Show it here again; its cards come back to this board"
+                                         : "Keep it running out of the way; its cards wait in the Inbox")
                 }
                 // Stop sits apart from Steer, in the danger tone, and asks first.
                 Spacer(minLength: Theme.Spacing.l)
@@ -460,7 +486,8 @@ final class RunBoardWindowController: NSObject, NSWindowDelegate {
                 title: "Run Board", size: CGSize(width: 1180, height: 760),
                 minSize: CGSize(width: 820, height: 520), nativeChrome: true,
                 content: RunBoardView(store: .shared, client: appState.runsClient,
-                                      approvals: appState.approvalResponder))
+                                      approvals: appState.approvalResponder,
+                                      background: appState.ipcClientForSkillsInbox))
             made.delegate = self
             window = made
         }
