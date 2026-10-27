@@ -14,7 +14,7 @@ from agent_host.adapters.skills.library import FileSkillLibrary
 from agent_host.adapters.skills.state_store import JsonSkillStateStore
 from agent_host.adapters.tools.skill import SkillPlugin
 from agent_host.contracts.types.skills import (
-    SkillContext, SkillMode, bind_skill_context, reset_skill_context,
+    SkillContext, SkillMode, SkillState, bind_skill_context, reset_skill_context,
 )
 from agent_host.core.skills.service import SkillService
 from agent_host.ipc.protocol import IncomingRequest
@@ -54,11 +54,19 @@ def _write(skills: Path, name: str, modes: str = "", files: dict[str, str] | Non
         (folder / rel).write_text(text)
 
 
+def _trust(skills: Path, state: Path) -> None:
+    """Approve every global skill's current hash, as an app import would."""
+    records = FileSkillLibrary(skills, lambda: [], cache_ttl_s=0).records()
+    JsonSkillStateStore(state).save(
+        {r.meta.key: SkillState(approved_hash=r.meta.content_hash) for r in records})
+
+
 @pytest.fixture
 def plugin(tmp_path: Path) -> SkillPlugin:
     skills = tmp_path / "home" / ".aiagent" / "skills"
     _write(skills, "deploy", "[code]", {"checklist.md": "1. build"})
     _write(skills, "notes")
+    _trust(skills, tmp_path / "state.json")
     service = SkillService(FileSkillLibrary(skills, lambda: [], cache_ttl_s=0),
                            JsonSkillStateStore(tmp_path / "state.json"), clock=_Clock())
     return SkillPlugin(service)
@@ -147,7 +155,9 @@ class _RecordingClient:
 def harness(server_harness, monkeypatch):  # noqa: F811
     _RecordingClient.instructions = []
     monkeypatch.setattr(main_module, "GeminiClient", _RecordingClient)
-    _write(Path(os.environ["HOME"]) / ".aiagent" / "skills", "deploy", "[code]")
+    skills = Path(os.environ["HOME"]) / ".aiagent" / "skills"
+    _write(skills, "deploy", "[code]")
+    _trust(skills, Path(server_harness.config.audit_log_path).parent / "skills-state.json")
     return server_harness
 
 

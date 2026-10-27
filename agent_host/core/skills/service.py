@@ -18,8 +18,8 @@ from agent_host.contracts.ports.skills import (
     SkillChangedError, SkillFileError, SkillLibraryPort, SkillNotFoundError, SkillStatePort,
 )
 from agent_host.contracts.types.skills import (
-    MAX_FILE_BYTES, MAX_SKILL_MD_BYTES, SkillContext, SkillEntry, SkillRecord, SkillScope,
-    SkillState, SkillStatus,
+    MAX_FILE_BYTES, MAX_SKILL_MD_BYTES, SkillContext, SkillEntry, SkillRecord, SkillState,
+    SkillStatus,
 )
 from agent_host.core.skills.policy import format_prompt_block, is_visible, status_for, wrap_body
 
@@ -163,8 +163,6 @@ class SkillService:
     def decide(self, key: str, content_hash: str, approve: bool) -> SkillEntry:
         with self._lock:
             entry, record = self._by_key(key)
-            if record.meta.scope is not SkillScope.PROJECT:
-                raise ValueError("Only project skills need approval.")
             if approve:
                 review = self.review(key)
                 if review["content_hash"] != content_hash:

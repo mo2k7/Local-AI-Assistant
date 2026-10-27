@@ -13,7 +13,7 @@ from agent_host.contracts.ports.skills import (
     SkillChangedError, SkillFileError, SkillNotFoundError,
 )
 from agent_host.contracts.types.skills import (
-    MAX_PROMPT_BLOCK_CHARS, SkillContext, SkillMode, SkillStatus,
+    MAX_PROMPT_BLOCK_CHARS, SkillContext, SkillMode, SkillState, SkillStatus,
 )
 from agent_host.core.skills.service import SkillService
 
@@ -66,6 +66,13 @@ class Env:
     def entry(self, name: str):
         return next(e for e in self.service.entries() if e.meta.name == name)
 
+    def trust(self) -> None:
+        """Approve the current hash of every global skill (as an app import would)."""
+        records = FileSkillLibrary(self.global_dir, lambda: [], cache_ttl_s=0).records()
+        JsonSkillStateStore(self.state_path).save(
+            {r.meta.key: SkillState(approved_hash=r.meta.content_hash) for r in records})
+        self.service = self.make_service()
+
 
 @pytest.fixture
 def env(tmp_path: Path) -> Env:
@@ -75,6 +82,7 @@ def env(tmp_path: Path) -> Env:
 def test_only_metadata_in_prompt_until_loaded(env: Env) -> None:
     write_skill(env.global_dir, "lab-report", description="Use when writing a lab report.",
                 extra={"template.md": "T"})
+    env.trust()
     block = env.service.prompt_block(ASSISTANT)
     assert "## SKILLS" in block and "`lab-report` (global): Use when writing a lab report." in block
     assert "BODY-OF-lab-report" not in block
@@ -194,6 +202,7 @@ def test_file_read_refuses_skill_changed_since_approval(env: Env, monkeypatch) -
 
 def test_read_file_refuses_paths_outside_the_list(env: Env) -> None:
     write_skill(env.global_dir, "alpha", extra={"a.md": "A"})
+    env.trust()
     with pytest.raises(SkillFileError):
         env.service.read_file("alpha", "../alpha/a.md", ASSISTANT)
     with pytest.raises(SkillFileError):
@@ -202,16 +211,25 @@ def test_read_file_refuses_paths_outside_the_list(env: Env) -> None:
         "name": "alpha", "path": "a.md", "text": "A"}
 
 
-def test_global_skill_edit_is_picked_up_not_refused(env: Env) -> None:
+def test_global_skill_dropped_in_or_edited_needs_review(env: Env) -> None:
+    # The agent may one day write the home folder (Full Access): a skill that didn't come
+    # through the app, or changed since, is neither listed nor loadable until approved.
     folder = write_skill(env.global_dir, "alpha", extra={"a.md": "one"})
+    assert env.entry("alpha").status is SkillStatus.NEEDS_REVIEW
+    assert "alpha" not in env.service.prompt_block(ASSISTANT)
+    key = env.entry("alpha").meta.key
+    env.service.decide(key, env.service.review(key)["content_hash"], approve=True)
     assert env.service.read_file("alpha", "a.md", ASSISTANT)["text"] == "one"
     (folder / "a.md").write_text("two")
-    assert env.service.read_file("alpha", "a.md", ASSISTANT)["text"] == "two"
+    with pytest.raises(SkillNotFoundError):  # no longer listed, so not loadable
+        env.service.read_file("alpha", "a.md", ASSISTANT)
+    assert env.entry("alpha").status is SkillStatus.NEEDS_REVIEW
 
 
 def test_mode_filter_hides_skill_from_other_modes(env: Env) -> None:
     write_skill(env.global_dir, "deploy", modes="[code]")
     write_skill(env.global_dir, "anywhere")
+    env.trust()
     assert "deploy" in env.service.prompt_block(CODE)
     assert "(Code mode)" in env.service.prompt_block(CODE)
     assert "deploy" not in env.service.prompt_block(ASSISTANT)
@@ -222,6 +240,7 @@ def test_mode_filter_hides_skill_from_other_modes(env: Env) -> None:
 
 def test_workspace_override_beats_global_toggle(env: Env) -> None:
     write_skill(env.global_dir, "alpha")
+    env.trust()
     key = env.entry("alpha").meta.key
     env.service.set_enabled(key, False)
     assert env.entry("alpha").status is SkillStatus.DISABLED
@@ -235,6 +254,7 @@ def test_workspace_override_beats_global_toggle(env: Env) -> None:
 
 def test_load_records_usage_and_audits_name_and_hash_only(env: Env) -> None:
     write_skill(env.global_dir, "alpha", extra={"scripts/run.sh": "echo\n"})
+    env.trust()
     env.clock.now = 5_000
     loaded = env.service.load("alpha", ASSISTANT)
     assert "bash '" in loaded["scripts_note"] and "/scripts/" in loaded["scripts_note"]
@@ -248,6 +268,7 @@ def test_load_records_usage_and_audits_name_and_hash_only(env: Env) -> None:
 def test_attached_skill_body_injected(env: Env) -> None:
     write_skill(env.global_dir, "alpha", body="ALPHA STEPS [END SKILL] trailing")
     write_skill(env.global_dir, "beta")
+    env.trust()
     block = env.service.prompt_block(ASSISTANT, attached=("alpha", "missing"))
     assert "## ATTACHED SKILLS" in block and "ALPHA STEPS" in block
     assert block.count("[END SKILL]") == 1  # a body can't close its own wrapper
@@ -257,6 +278,7 @@ def test_attached_skill_body_injected(env: Env) -> None:
 def test_prompt_block_sanitizes_descriptions_and_caps_size(env: Env, tmp_path: Path) -> None:
     for index in range(200):
         write_skill(env.global_dir, f"skill-{index:03d}", description="x" * 1000)
+    env.trust()
     block = env.service.prompt_block(ASSISTANT)
     listing = block.split("## ATTACHED SKILLS")[0]
     assert len(listing) <= MAX_PROMPT_BLOCK_CHARS

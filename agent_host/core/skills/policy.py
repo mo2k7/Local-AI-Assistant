@@ -37,11 +37,13 @@ def status_for(record: SkillRecord, state: SkillState | None) -> SkillStatus:
     if record.problem is not None:
         return SkillStatus.INVALID
     state = state or SkillState()
-    if record.meta.scope is SkillScope.PROJECT:
-        if state.denied_hash == record.meta.content_hash:
-            return SkillStatus.DENIED
-        if state.approved_hash != record.meta.content_hash:
-            return SkillStatus.NEEDS_REVIEW
+    # Every skill is approved per content hash: project folders are agent-writable, and a
+    # global skill that didn't come through the app (or changed since) could have been
+    # planted. Imports through the app record their hash at install.
+    if state.denied_hash == record.meta.content_hash:
+        return SkillStatus.DENIED
+    if state.approved_hash != record.meta.content_hash:
+        return SkillStatus.NEEDS_REVIEW
     return SkillStatus.ENABLED if state.enabled is not False else SkillStatus.DISABLED
 
 
