@@ -24,6 +24,7 @@ private final class SetupMachine: HiddenMacMachine, @unchecked Sendable {
         CommandResult(exitCode: 0, output: "", seconds: 0)
     }
     func signal(lane: Int, _ sig: LaneSignal) {}
+    func sweep() async throws {}
     func stop() async { lock.withLock { stops += 1 } }
 }
 

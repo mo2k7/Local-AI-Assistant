@@ -348,6 +348,16 @@ public final class MacMachine: @unchecked Sendable {
                                     runId: runId, onOutput: onOutput)
     }
 
+    /// Ends every process of the guest user (no lane may be running a command): before the
+    /// machine shows other folders, nothing an earlier call left behind can reach them.
+    public func sweep() async throws {
+        lock.lock()
+        let lane = openLanes.values.filter { !$0.isClosed }.min { $0.index < $1.index }
+        lock.unlock()
+        guard let lane else { throw AgentVMError.laneClosed(lane: 0) }
+        try await lane.sweep(timeout: 30)
+    }
+
     public func signal(lane: Int, _ sig: LaneSignal) {
         lock.lock()
         let target = openLanes[lane]

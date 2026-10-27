@@ -53,6 +53,12 @@ private final class FakeMachine: HiddenMacMachine, @unchecked Sendable {
 
     func signal(lane: Int, _ sig: LaneSignal) { lock.withLock { signals.append((lane, sig)) } }
 
+    var sweepError: Error?
+    func sweep() async throws {
+        lock.withLock { events.append("sweep") }
+        if let sweepError { throw sweepError }
+    }
+
     func stop() async { lock.withLock { stops += 1 } }
 }
 
@@ -240,8 +246,8 @@ final class HiddenMacTests {
         let (ra, rb) = await (first, second)
         #expect(ra.code == 0 && rb.code == 0)
         #expect(made == [a])
-        // B's folders replace A's only after A ends; never both at once.
-        #expect(machine.events == ["start:A", "end:A", "shares:" + b[0].name, "start:B", "end:B"])
+        // B's folders replace A's only after A ends and what A left behind is gone.
+        #expect(machine.events == ["start:A", "end:A", "sweep", "shares:" + b[0].name, "start:B", "end:B"])
     }
 
     @Test func oneRunsWritableCloneIsNeverSharedWithAnotherRun() async throws {
@@ -265,6 +271,55 @@ final class HiddenMacTests {
         let startB = try #require(order.firstIndex(of: "start:B"))
         #expect(order.prefix(2) == ["start:A", "start:A"])
         #expect(startB > lastA)
+        #expect(order[lastA..<startB].contains("sweep"))  // nothing of A's reaches B's clone
+    }
+
+    @Test func aWritableCloneIsUnmountedOnceItsLastCallEnds() async throws {
+        _ = try installed()
+        let mac = hiddenMac()
+        let reply = await mac.run(runId: "A", argv: ["true"], cwd: nil, stdin: Data(), roots: ["/r/site"],
+                                  clones: ["/r/site": "/caches/workspaces/req-A/0"])
+        #expect(reply.code == 0)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(machine.events == ["start:A", "end:A", "sweep", "shares:"])
+    }
+
+    @Test func aWaitingCallWhoseRunEndsIsRefusedAndNeverMounts() async throws {
+        _ = try installed()
+        machine.runDelay = 300_000_000
+        let mac = hiddenMac()
+        async let other = mac.run(runId: "A", argv: ["true"], cwd: nil, stdin: Data(), roots: ["/r/a"])
+        try await Task.sleep(nanoseconds: 50_000_000)
+        async let edit = mac.run(runId: "B", argv: ["true"], cwd: nil, stdin: Data(), roots: ["/r/b"],
+                                 clones: ["/r/b": "/caches/workspaces/req-B/0"])
+        try await Task.sleep(nanoseconds: 50_000_000)
+        await mac.stop(vmRunId: "B")
+        let (ra, rb) = await (other, edit)
+        #expect(ra.code == 0)
+        #expect(text(rb.stderr) == "mac: the command this call belongs to has ended\n")
+        let cloneShare = MacMachine.shares(forRoots: ["/r/b"], clones: ["/r/b": "/caches/workspaces/req-B/0"])[0]
+        #expect(!machine.events.contains { $0.contains(cloneShare.name) })
+        #expect(!machine.events.contains("start:B"))
+    }
+
+    @Test func aCallForARunThatAlreadyEndedIsRefused() async throws {
+        _ = try installed()
+        let mac = hiddenMac()
+        await mac.stop(vmRunId: "C")
+        let reply = await mac.run(runId: "C", argv: ["true"], cwd: nil, stdin: Data(), roots: [])
+        #expect(text(reply.stderr) == "mac: the command this call belongs to has ended\n")
+        #expect(machine.starts == 0)
+    }
+
+    @Test func whenTheGuestCantBeClearedItStartsOverInstead() async throws {
+        _ = try installed()
+        machine.sweepError = AgentVMError.agentRefused(code: "unsupported", message: "not root")
+        let mac = hiddenMac()
+        _ = await mac.run(runId: "A", argv: ["true"], cwd: nil, stdin: Data(), roots: ["/r/a"])
+        let reply = await mac.run(runId: "B", argv: ["true"], cwd: nil, stdin: Data(), roots: ["/r/b"])
+        #expect(reply.code == 0)
+        #expect(machine.stops == 1 && machine.starts == 2)  // a fresh boot has nothing left behind
+        #expect(made == [MacMachine.readOnlyShares(forRoots: ["/r/a"]), MacMachine.readOnlyShares(forRoots: ["/r/b"])])
     }
 
     @Test func theStateFollowsTheFolder() throws {

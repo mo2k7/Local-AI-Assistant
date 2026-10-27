@@ -25,6 +25,7 @@ public struct MacAgentConfig: Sendable {
 /// replaces the older one, and a connection's end kills its run.
 public final class MacAgentServer: @unchecked Sendable {
     public static let basePath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    public static let sweepNeedsRoot = "only an agent running as root can end the guest user's processes"
     public static let maxLanes = 8
     /// Set by the agent only; a run's env can't override them (agentd's RESERVED_ENV).
     static let reservedEnv: Set<String> = [
@@ -126,6 +127,30 @@ public final class MacAgentServer: @unchecked Sendable {
         if stopping { connection.terminate() }
     }
 
+    /// True while any lane runs a command.
+    func anyRunActive() -> Bool {
+        lock.lock()
+        let open = Array(current.values)
+        lock.unlock()
+        return open.contains { $0.hasActiveRun }
+    }
+
+    /// Ends every process of the guest user: as root, a `kill -KILL -1` dropped to that
+    /// user reaches exactly its processes (itself included). Only between runs.
+    func sweep() -> (code: String, message: String)? {
+        guard !anyRunActive() else { return ("busy", "a command is running; sweep between runs") }
+        guard dropToAccount else { return ("unsupported", Self.sweepNeedsRoot) }
+        do {
+            let process = try MacProcess.start(command: "/bin/kill -KILL -1", cwd: "/", env: [
+                "PATH": Self.basePath, "HOME": config.account.home, "USER": config.account.name,
+            ], account: config.account, dropToAccount: true)
+            _ = process.wait(timeout: 10, killGrace: 1, drain: 1) { _, _ in }
+            return nil
+        } catch {
+            return ("spawn", "\(error)")
+        }
+    }
+
     func unregister(_ connection: MacAgentConnection) {
         lock.lock()
         if current[connection.lane] === connection { current[connection.lane] = nil }
@@ -184,6 +209,11 @@ final class MacAgentConnection: @unchecked Sendable {
         guard authenticate() else { return }
         server.register(self)
         while let message = nextFrame(until: nil) { dispatch(message) }
+    }
+
+    var hasActiveRun: Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return active != nil
     }
 
     /// Ends the connection from another thread; its own thread cleans up.
@@ -264,6 +294,12 @@ final class MacAgentConnection: @unchecked Sendable {
         case "sync":
             sync()
             send(["type": "synced"])
+        case "sweep":
+            if let refusal = server.sweep() {
+                sendError(refusal.code, refusal.message)
+            } else {
+                send(["type": "swept"])
+            }
         case "signal":
             let names: [String: Int32] = ["INT": SIGINT, "TERM": SIGTERM, "KILL": SIGKILL]
             guard let name = message["sig"] as? String, let number = names[name] else {

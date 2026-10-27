@@ -65,6 +65,17 @@ enum MacSelfTest {
             let seconds = Date().timeIntervalSince(overlap)
             check("two lanes at once", ra.output == "a\n" && rb.output == "b\n" && seconds < 1.9,
                   String(format: "%.1f s for two 1 s commands", seconds))
+            // A process that leaves its run's process group outlives the run until a sweep.
+            _ = try await machine.run("perl -e 'setpgrp(0,0); exec \"sleep\", \"299\"' >/dev/null 2>&1 &",
+                                      lane: 0, cwd: "/", timeout: 10)
+            let before = try await machine.run("pgrep -u \(MacSetupKit.guestUser) -f 'sleep 299' | wc -l",
+                                               lane: 0, cwd: "/", timeout: 10)
+            try await machine.sweep()
+            let after = try await machine.run("pgrep -u \(MacSetupKit.guestUser) -f 'sleep 299' | wc -l",
+                                              lane: 0, cwd: "/", timeout: 10)
+            check("sweep ends what escaped a run", Int(before.output.trimmingCharacters(in: .whitespacesAndNewlines)) == 1
+                  && Int(after.output.trimmingCharacters(in: .whitespacesAndNewlines)) == 0,
+                  "before \(before.output.trimmingCharacters(in: .whitespacesAndNewlines)), after \(after.output.trimmingCharacters(in: .whitespacesAndNewlines))")
             let xcode = try await machine.run("xcodebuild -version 2>&1 | head -1", lane: 0, cwd: "/", timeout: 60)
             print("INFO  Xcode: \(xcode.output.trimmingCharacters(in: .whitespacesAndNewlines)) (decision O2)")
         } catch {

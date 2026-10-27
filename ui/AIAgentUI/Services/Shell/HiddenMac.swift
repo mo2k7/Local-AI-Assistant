@@ -12,6 +12,8 @@ protocol HiddenMacMachine: AnyObject, Sendable {
     func run(_ command: String, lane: Int, cwd: String, env: [String: String], timeout: Double, runId: String,
              onOutput: (@Sendable (LaneStream, Data) -> Void)?) async throws -> CommandResult
     func signal(lane: Int, _ sig: LaneSignal)
+    /// Ends every process of the guest user (between calls; a root guest agent only).
+    func sweep() async throws
     func stop() async
 }
 
@@ -31,6 +33,10 @@ protocol HiddenMacRunning: AnyObject {
 /// folders: the run's granted folders read-only, or its edit run's clones writable (they
 /// land through the run's lander, with undo). Calls overlap only when they share the very
 /// same folders, read-only or for the same run; any other call waits for the machine.
+/// Before the machine shows other folders (or one run's clones to another run), every
+/// process an earlier call left behind is ended (a sweep; else a fresh boot), and a
+/// writable clone is unmounted as soon as its last call ends. A call whose VM command has
+/// ended never runs.
 @MainActor
 @Observable
 final class HiddenMac: HiddenMacRunning {
@@ -52,8 +58,13 @@ final class HiddenMac: HiddenMacRunning {
     private let makeMachine: @MainActor (MacMachine.Folder, [MacMachine.Share]) -> any HiddenMacMachine
     private var machine: (any HiddenMacMachine)?
     private var booting: Task<any HiddenMacMachine, Error>?
-    /// The folders the machine shares now.
+    /// The folders the machine shares now, and the run whose writable clones they are.
     private var currentShares: [MacMachine.Share] = []
+    private var currentOwner: String?
+    /// A command ran since the last boot or sweep: something may be left behind.
+    private var dirty = false
+    /// VM commands that have ended: their waiting calls are refused (kept 10 minutes).
+    private var endedRuns: [String: Date] = [:]
     /// Calls admitted to the machine: their run and folders.
     private var admitted: [UUID: (runId: String, shares: [MacMachine.Share])] = [:]
     /// Calls in flight, admitted or waiting (the idle stop waits for none).
@@ -121,19 +132,30 @@ final class HiddenMac: HiddenMacRunning {
             scheduleIdleStop()
         }
         let call = UUID()
-        guard await admit(call, runId: runId, shares: shares) else {
-            return .refused("mac: the hidden Mac is busy with other commands; try again", code: 75)
+        switch await admit(call, runId: runId, shares: shares) {
+        case .admitted: break
+        case .ended: return Self.endedReply
+        case .busy: return .refused("mac: the hidden Mac is busy with other commands; try again", code: 75)
         }
-        defer { admitted[call] = nil }
+        let writes = shares.contains { !$0.readOnly }
+        defer {
+            admitted[call] = nil
+            if writes { Task { @MainActor [weak self] in await self?.retireWritableShares() } }
+        }
         let ready: any HiddenMacMachine
         do {
-            ready = try await prepare(secret: secret, shares: shares)
+            ready = try await prepare(secret: secret, shares: shares, runId: runId)
         } catch {
             return .refused("mac: the hidden Mac didn't start: \(error)", code: 127)
         }
         guard let lane = await reserveLane(on: ready) else {
             return .refused("mac: the hidden Mac is busy with other commands; try again", code: 75)
         }
+        guard endedRuns[runId] == nil else {  // its VM command ended while this call waited
+            reservedLanes.remove(lane)
+            return Self.endedReply
+        }
+        dirty = true
         lanesOfRun[runId, default: []].insert(lane)
         defer {
             reservedLanes.remove(lane)
@@ -153,33 +175,45 @@ final class HiddenMac: HiddenMacRunning {
         }
     }
 
+    private static let endedReply = BridgeReply.refused("mac: the command this call belongs to has ended")
+
+    private enum Admission { case admitted, ended, busy }
+
     /// Waits until the machine can show exactly `shares`: no other call, or only calls with
     /// the very same folders, all read-only or all for this run (never another run's clone).
-    private func admit(_ call: UUID, runId: String, shares: [MacMachine.Share]) async -> Bool {
+    private func admit(_ call: UUID, runId: String, shares: [MacMachine.Share]) async -> Admission {
         let deadline = Date().addingTimeInterval(Self.admitTimeout)
         let writes = shares.contains { !$0.readOnly }
         while true {
+            if endedRuns[runId] != nil { return .ended }
             let others = admitted.values
             if others.allSatisfy({ $0.shares == shares && (!writes || $0.runId == runId) }) {
                 admitted[call] = (runId, shares)
-                return true
+                return .admitted
             }
-            guard Date() < deadline, !Task.isCancelled else { return false }
+            guard Date() < deadline, !Task.isCancelled else { return .busy }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
     }
 
-    /// The running machine showing exactly `shares` (booting it if needed).
-    private func prepare(secret: Data, shares: [MacMachine.Share]) async throws -> any HiddenMacMachine {
+    /// The running machine showing exactly `shares` for `runId` (booting it if needed).
+    private func prepare(secret: Data, shares: [MacMachine.Share], runId: String) async throws -> any HiddenMacMachine {
         if let booting {
             let ready = try await booting.value
-            return try await show(shares, on: ready, secret: secret)
+            return try await show(shares, for: runId, on: ready, secret: secret)
         }
         if let machine {
-            return try await show(shares, on: machine, secret: secret)
+            return try await show(shares, for: runId, on: machine, secret: secret)
         }
+        return try await boot(shares, for: runId, secret: secret)
+    }
+
+    private func boot(_ shares: [MacMachine.Share], for runId: String,
+                      secret: Data) async throws -> any HiddenMacMachine {
         let fresh = makeMachine(folder, shares)
         currentShares = shares
+        currentOwner = shares.contains { !$0.readOnly } ? runId : nil
+        dirty = false
         let boot = Task { @MainActor in
             try await fresh.start()
             try await fresh.connectLanes(secret: secret, timeout: Self.bootTimeout)
@@ -195,20 +229,55 @@ final class HiddenMac: HiddenMacRunning {
         } catch {
             booting = nil
             currentShares = []
+            currentOwner = nil
             await fresh.stop()
             throw error
         }
     }
 
-    private func show(_ shares: [MacMachine.Share], on ready: any HiddenMacMachine,
+    private func show(_ shares: [MacMachine.Share], for runId: String, on ready: any HiddenMacMachine,
                       secret: Data) async throws -> any HiddenMacMachine {
-        if shares != currentShares {
+        let writes = shares.contains { !$0.readOnly }
+        if shares != currentShares || (writes && currentOwner != runId) {
             // Only when no other call has the machine (`admit`): nobody's folders change mid-run.
-            currentShares = shares
-            await ready.setShares(shares)
+            if dirty {
+                do {
+                    try await ready.sweep()
+                    dirty = false
+                } catch {
+                    // Can't clear what earlier calls left: start over (a fresh boot has nothing).
+                    await shutDown()
+                    return try await boot(shares, for: runId, secret: secret)
+                }
+            }
+            if shares != currentShares {
+                currentShares = shares
+                await ready.setShares(shares)
+            }
+            currentOwner = writes ? runId : nil
         }
         try await ready.connectLanes(secret: secret, timeout: 30)  // reconnects a lane that closed
         return ready
+    }
+
+    /// A writable clone is shown only while a call that owns it runs: once the last one
+    /// ends, the guest is cleared and the clone unmounted (nothing writes after its run's
+    /// changes were collected).
+    private func retireWritableShares() async {
+        guard let running = machine, currentShares.contains(where: { !$0.readOnly }),
+              !admitted.values.contains(where: { $0.shares.contains { !$0.readOnly } }) else { return }
+        if dirty {
+            do {
+                try await running.sweep()
+                dirty = false
+            } catch {
+                await shutDown()
+                return
+            }
+        }
+        currentShares = []
+        currentOwner = nil
+        await running.setShares([])
     }
 
     private func reserveLane(on ready: any HiddenMacMachine) async -> Int? {
@@ -236,6 +305,9 @@ final class HiddenMac: HiddenMacRunning {
     /// The VM command ended (or was stopped): the hidden Mac commands its `mac` calls
     /// started end with it.
     func stop(vmRunId: String) async {
+        let now = Date()
+        endedRuns = endedRuns.filter { now.timeIntervalSince($0.value) < 600 }
+        endedRuns[vmRunId] = now
         guard let lanes = lanesOfRun[vmRunId], let running = machine else { return }
         for lane in lanes { running.signal(lane: lane, .kill) }
     }
@@ -246,6 +318,8 @@ final class HiddenMac: HiddenMacRunning {
         guard let running = machine else { return }
         machine = nil
         currentShares = []
+        currentOwner = nil
+        dirty = false
         await running.stop()
         refresh()
     }

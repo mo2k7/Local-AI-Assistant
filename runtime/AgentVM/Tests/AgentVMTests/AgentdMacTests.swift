@@ -458,3 +458,42 @@ private final class Streams: @unchecked Sendable {
         return String(decoding: data[stream] ?? Data(), as: UTF8.self)
     }
 }
+
+/// `sweep` (kill every process of the guest user between runs) needs a root agent and an
+/// idle machine; the root path is proven in the real guest by `agentvm mac-selftest`.
+extension AgentdMacTests {
+    @Test func aSweepNeedsTheAgentToBeRoot() throws {
+        let (fd, next) = try rawSession()
+        defer { close(fd) }
+        try send(fd, ["type": "sweep"])
+        let reply = try next()
+        #expect(reply["type"] as? String == "error")
+        #expect(reply["code"] as? String == "unsupported")
+        #expect((reply["message"] as? String ?? "").contains("root"))
+    }
+
+    @Test func aSweepWaitsForEveryLaneToBeIdle() throws {
+        let (busy, _) = try rawSession(lane: 0)
+        defer { close(busy) }
+        try send(busy, ["type": "run", "run_id": "r1", "command": "sleep 2", "cwd": folder.path,
+                        "env": [String: String](), "user": "lane", "timeout_s": 5])
+        Thread.sleep(forTimeInterval: 0.2)
+        let (fd, next) = try rawSession(lane: 1)
+        defer { close(fd) }
+        try send(fd, ["type": "sweep"])
+        let reply = try next()
+        #expect(reply["code"] as? String == "busy")
+    }
+
+    @Test func theLaneClientSweepsAndReportsARefusal() async throws {
+        let lane = try connectLane()
+        defer { lane.close() }
+        do {
+            try await lane.sweep(timeout: 5)
+            Issue.record("a sweep succeeded without root")
+        } catch AgentVMError.agentRefused(let code, let message) {
+            #expect(code == "unsupported")
+            #expect(message == MacAgentServer.sweepNeedsRoot)
+        }
+    }
+}
