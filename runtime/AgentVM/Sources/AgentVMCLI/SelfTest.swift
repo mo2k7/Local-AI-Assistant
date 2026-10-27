@@ -72,6 +72,11 @@ enum SelfTest {
             report.check("core checks ran", false, String(describing: error))
         }
         do {
+            try await governorChecks(machine, report: report)
+        } catch {
+            report.check("governor checks ran", false, String(describing: error))
+        }
+        do {
             report.check("workspace clone made", cloned)
             try await editChecks(machine, report: report, workPath: workPath, clonePath: clonePath)
         } catch {
@@ -132,6 +137,50 @@ enum SelfTest {
         } catch AgentVMError.agentRefused(let code, _) {
             report.check("a bind from outside the workspaces share is refused", code == "bad_request", code)
         }
+    }
+
+    /// Phase I3: the backend governor's limit holds back VM lanes and the balloon gives
+    /// memory back to the Mac; raising it again restores both.
+    static func governorChecks(_ machine: LinuxMachine, report: Report) async throws {
+        func memTotalKiB() async throws -> Int {
+            let out = try await machine.run("awk '/MemAvailable/ {print $2}' /proc/meminfo", lane: 0)
+            return Int(trimmed(out)) ?? 0
+        }
+        let driver = try await machine.run("ls /sys/bus/virtio/drivers/ | tr '\\n' ' '", lane: 0)
+        report.check("the balloon driver is bound", driver.output.contains("virtio_balloon"), trimmed(driver))
+        let before = try await memTotalKiB()
+        await machine.applyGovernor(limit: 1)
+        let target = await machine.memoryTarget() ?? 0
+        report.check("a low limit sets the balloon target", target == GovernorMapping.minimumMemory, "\(target)")
+        var after = before
+        for _ in 0..<40 where after > before - 512 * 1024 {  // up to 4 s for the guest to inflate
+            try await Task.sleep(nanoseconds: 100_000_000)
+            after = try await memTotalKiB()
+        }
+        report.check("the guest gives memory back", after <= before - 512 * 1024, "\(before) -> \(after) KiB")
+        @Sendable func pooled() async throws {
+            let lane = await machine.acquireLane()
+            do {
+                _ = try await machine.run("sleep 1", lane: lane)
+            } catch {
+                await machine.releaseLane(lane)
+                throw error
+            }
+            await machine.releaseLane(lane)
+        }
+        let started = Date()
+        async let one: Void = pooled()
+        async let two: Void = pooled()
+        _ = try await (one, two)
+        let wall = Date().timeIntervalSince(started)
+        report.check("one lane at a time under a limit of 1", wall >= 1.9, String(format: "%.2f s", wall))
+        await machine.applyGovernor(limit: 6)
+        var restored = after
+        for _ in 0..<40 where restored < before - 64 * 1024 {
+            try await Task.sleep(nanoseconds: 100_000_000)
+            restored = try await memTotalKiB()
+        }
+        report.check("raising the limit restores memory", restored >= before - 64 * 1024, "\(restored) KiB")
     }
 
     /// Phase F: the agent's own literal `mac` call reaches the Mac stamped with its run; a

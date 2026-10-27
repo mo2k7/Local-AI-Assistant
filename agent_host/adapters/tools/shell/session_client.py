@@ -459,7 +459,7 @@ class ShellSessionClient:
                 raise
             outcome = self._outcome(run, params)
             self._record(session, outcome, command=command, background=background,
-                         params=params, may_change_env=may_change_env)
+                         params=params, may_change_env=may_change_env, vm=vm is not False)
             job = session.jobs.get(run_id)
             keep_proxy = (background and job is not None and job.running is True
                           and not outcome.background_exited and not outcome.stopped
@@ -552,9 +552,10 @@ class ShellSessionClient:
 
     def _record(
         self, session: ShellSession, outcome: RunOutcome, *, command: str, background: bool,
-        params: Mapping[str, Any], may_change_env: bool,
+        params: Mapping[str, Any], may_change_env: bool, vm: bool = False,
     ) -> None:
-        if outcome.cwd and os.path.isabs(outcome.cwd):
+        # A VM run never moves the chat shell (it may also finish after a host run that did).
+        if not vm and outcome.cwd and os.path.isabs(outcome.cwd):
             session.cwd = outcome.cwd
         carried = params.get("carried")
         if isinstance(carried, list):

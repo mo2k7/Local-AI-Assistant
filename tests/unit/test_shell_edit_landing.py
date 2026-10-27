@@ -409,3 +409,69 @@ def test_owner_stop_revokes_every_ticket(ph) -> None:
     from agent_host.core.mac_bridge import TicketRejected
     with pytest.raises(TicketRejected):
         plugin._tickets.redeem(ticket, lane_id="r", argv=["notify", "x"])
+
+
+class HoldingApp(EditApp):
+    """Like EditApp, but answers only once `go` is set: shows which runs were sent at once."""
+
+    def __init__(self, client: ShellSessionClient, home: Path) -> None:
+        super().__init__(client, home)
+        self.go = asyncio.Event()
+
+    async def send_event(self, action: str, payload: dict[str, Any]) -> bool:
+        self.runs.append(payload)
+
+        async def later() -> None:
+            await self.go.wait()
+            self._answer(payload)
+
+        asyncio.get_running_loop().create_task(later())
+        return True
+
+
+async def _sent(app: EditApp, count: int, timeout: float = 2.0) -> bool:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while len(app.runs) < count and loop.time() < deadline:
+        await asyncio.sleep(0.01)
+    return len(app.runs) >= count
+
+
+@pytest.mark.asyncio
+async def test_vm_runs_in_one_chat_run_concurrently(ph) -> None:
+    app = ph["app"] = HoldingApp(ph["client"], Path(ph["proj"]).parent)
+    first = asyncio.ensure_future(_edit(ph, "cat notes.txt"))
+    second = asyncio.ensure_future(_edit(ph, "wc -l notes.txt"))
+    assert await _sent(app, 2)  # both reached the VM before either finished
+    assert [run["vm"] for run in app.runs] == [True, True]
+    app.go.set()
+    assert (await first)["ok"] and (await second)["ok"]
+
+
+@pytest.mark.asyncio
+async def test_write_claims_serialize_overlapping_paths(ph) -> None:
+    app = ph["app"] = HoldingApp(ph["client"], Path(ph["proj"]).parent)
+    app.edit = ("notes.txt", "edited\n")
+    first = asyncio.ensure_future(_edit(ph, "sed -i s/hello/bye/ notes.txt"))
+    assert await _sent(app, 1)
+    second = asyncio.ensure_future(_edit(ph, "sed -i s/bye/ciao/ notes.txt"))
+    assert not await _sent(app, 2, timeout=0.3)  # same workspace clone: waits for the landing
+    app.go.set()
+    await first
+    assert await _sent(app, 2)
+    await second
+    assert [run["vm"] for run in app.runs] == ["edit", "edit"]
+
+
+@pytest.mark.asyncio
+async def test_a_vm_run_never_moves_the_chat_shell(ph) -> None:
+    app = ph["app"]
+    original = app._answer
+
+    def elsewhere(payload: dict[str, Any]) -> None:
+        payload = {**payload, "cwd": "/tmp"}  # a stale cwd from when the VM run started
+        original(payload)
+
+    app._answer = elsewhere
+    await _edit(ph, "cat notes.txt")
+    assert ph["client"].session("chat-1", ADDR).cwd == str(ph["proj"])

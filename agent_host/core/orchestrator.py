@@ -534,6 +534,8 @@ class PromptOrchestrator:
         request_id: str,
         method: Any,
         show_tool_call_card: bool,
+        session_id: str = "",
+        execution_mode: Any = None,
     ) -> tuple[list[types.Part], str]:
         """Run parallel-safe calls together; one function response per call, in order."""
 
@@ -581,6 +583,21 @@ class PromptOrchestrator:
             )
             return result
 
+        async def run_shell(call: Any) -> dict[str, Any]:
+            """The serial ``shell`` path: classify, card if needed, run (Phase I2)."""
+            from agent_host.contracts.types.result import Failure
+
+            await _card(ToolCallNotification.executing(request_id, "shell", call.arguments))
+            plugin = self._async_plugins.get("shell")
+            if plugin is None:
+                raise ToolExecutionError("No async plugin for tool: shell")
+            result = await plugin.execute(call.arguments, ctx=self._shell_tool_context(
+                client=client, request_id=request_id, session_id=session_id,
+                execution_mode=execution_mode))
+            if isinstance(result, Failure):
+                return {"tool": "shell", "ok": False, "output": str(result.error.message)}
+            return {"tool": "shell", **dict(result.value)}
+
         async def run_one(call: Any, index: int) -> tuple[dict[str, Any], str]:
             try:
                 self._validator.validate_tool_call(call.name, call.arguments)
@@ -590,6 +607,8 @@ class PromptOrchestrator:
             try:
                 if call.name == "files":
                     execution = await run_files(call, index)
+                elif call.name == "shell":
+                    execution = await run_shell(call)
                 else:
                     await _card(ToolCallNotification.executing(request_id, call.name, call.arguments))
                     execution = await run_blocking(call.name, call.arguments)
@@ -608,7 +627,27 @@ class PromptOrchestrator:
         jobs = [(parallel_invocation(call, index),
                  (lambda call=call, index=index: run_one(call, index)))
                 for index, call in enumerate(calls)]
-        scheduled = await self._tool_scheduler.run(jobs)
+        notices: set[asyncio.Task[Any]] = set()
+        governor_sender = self._ipc_bridge.bind_request_sender(
+            client=client, request_id=request_id, require_in_flight=True,
+        ) if client is not None else None
+
+        def on_event(call_id: str, state: str, data: dict[str, Any]) -> None:
+            # I3: a governor change reaches the app, which sizes the agent's VM by it.
+            if call_id != "governor" or state != "limit" or governor_sender is None:
+                return
+            payload = SystemMessage.lifecycle_event(
+                request_id, domain="shell", action="governor",
+                payload={"limit": data.get("new"), "previous": data.get("old"),
+                         "reason": data.get("reason", "")},
+            ).to_bytes()
+            task = asyncio.get_running_loop().create_task(governor_sender(payload))
+            notices.add(task)
+            task.add_done_callback(notices.discard)
+
+        scheduled = await self._tool_scheduler.run(jobs, on_event=on_event)
+        if notices:
+            await asyncio.gather(*notices, return_exceptions=True)
         parts: list[types.Part] = []
         contents: list[str] = []
         for call, result in zip(calls, scheduled, strict=True):
@@ -1806,8 +1845,11 @@ class PromptOrchestrator:
                             require_in_flight=True,
                         )
                     else:
-                        await _send_mode_status("Fetching live web sources..." if batch_browses
-                                                else "Reading files...")
+                        await _send_mode_status(
+                            "Fetching live web sources..." if batch_browses
+                            else "Running commands..." if any(
+                                c.name == "shell" for c in all_tool_calls)
+                            else "Reading files...")
                     try:
                         async with self._step_scope(run_hooks):
                             batch_parts, batch_content = await self._run_parallel_batch(
@@ -1816,6 +1858,8 @@ class PromptOrchestrator:
                                 request_id=request_id,
                                 method=request.method,
                                 show_tool_call_card=show_tool_call_card,
+                                session_id=session_id,
+                                execution_mode=execution_mode,
                             )
                     except StepInterrupted:
                         batch_parts = [types.Part.from_function_response(

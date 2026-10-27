@@ -11,7 +11,7 @@ public enum GuestImageRecipe {
     /// Files copied from runtime/AgentVM/guest into the staging folder's `guest/`.
     public static let guestFiles = ["agentd.py", "agentd_protocol.py", "agent-init", "mac"]
     /// Modules agent-init loads; each must be in the image (or built into the kernel).
-    public static let requiredModules = ["virtio_rng", "virtio_blk", "vsock", "vmw_vsock_virtio_transport",
+    public static let requiredModules = ["virtio_rng", "virtio_balloon", "virtio_blk", "vsock", "vmw_vsock_virtio_transport",
                                          "virtiofs", "overlay", "ext4"]
 
     public struct Step: Sendable, Equatable {

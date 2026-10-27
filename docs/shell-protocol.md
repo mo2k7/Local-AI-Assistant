@@ -325,6 +325,15 @@ session, and drop its state. Sent when:
   `session.deleted` event);
 - the backend drops its least recently used chat beyond 32 live shell sessions.
 
+### 2.4 `shell.governor` (agent environment, I3)
+
+`{limit, previous, reason}`: the backend's tool-concurrency governor changed its limit
+during a parallel batch (`reason` is `memory pressure`, `thermal`, `low power` or
+`headroom`). The limit is in slot weight and a VM command weighs one slot, so the app lets
+at most `floor(limit)` VM lanes run at once (at least one) and sets the VM's memory
+balloon to the same share of its memory (never below 1 GiB). Running commands finish; only
+the next ones wait. The app applies the last limit to every VM it starts.
+
 ## 3. App → backend RPCs
 
 These are ordinary JSON-RPC requests. The backend always answers

@@ -62,6 +62,15 @@ def test_only_web_and_files_looks_run_in_parallel() -> None:
     assert is_parallel_batch([read, find, info, web])
     assert not is_parallel_batch([web])
     assert not is_parallel_batch([web, shell])
+    run = parser.parse_response({"function_call": {
+        "name": "shell", "args": {"action": "run", "command": "ls"}}})
+    job = parser.parse_response({"function_call": {
+        "name": "shell", "args": {"action": "run", "command": "npm start", "background": True}}})
+    logs = parser.parse_response({"function_call": {
+        "name": "shell", "args": {"action": "logs", "job_id": "j"}}})
+    assert is_parallel_batch([run, run, read])
+    assert parallel_invocation(run, 0).kind is ToolKind.SHELL
+    assert not is_parallel_batch([run, job]) and not is_parallel_batch([run, logs])
     for action in ("create_folder", "rename", "copy", "propose", "apply", "undo"):
         change = parser.parse_response({"function_call": {
             "name": "files", "args": {"action": action}}})
@@ -339,3 +348,25 @@ def test_parallel_batch_mixed_web_and_files() -> None:
     assert [p.function_response.response["output"]["seen"] for p in parts] == [
         "https://example.com/a", "/w/report.pdf"]
     assert len(plugin.contexts) == 1  # only the files call went through the card path
+
+
+def test_a_governor_change_reaches_the_app_for_the_vm() -> None:
+    from agent_host.contracts.types.agent_environment import MemoryPressure, ResourceSample
+
+    def execute(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        return {"tool": name, "ok": True, "output": {"url": args["url"]}}
+
+    orch, bridge = _orchestrator(execute)
+    orch._tool_scheduler = ToolScheduler(
+        sampler=lambda: ResourceSample(memory_pressure=MemoryPressure.WARNING))
+    parser = ToolCallParser()
+    calls = [parser.parse_response({"function_call": {
+        "name": "browse_web", "args": {"action": "fetch", "url": f"https://h{i}.example/"}}})
+        for i in range(2)]
+    asyncio.run(orch._run_parallel_batch(
+        calls, client=object(), request_id="r1", method="prompt", show_tool_call_card=False))
+    events = [card for card in bridge.cards if '"governor"' in card]
+    assert len(events) == 1  # halved once (6 -> 3); the next halving waits an interval
+    text = json.dumps(json.loads(events[0]))
+    assert '"domain": "shell"' in text and '"action": "governor"' in text
+    assert '"reason": "memory pressure"' in text and '"limit": 3.0' in text

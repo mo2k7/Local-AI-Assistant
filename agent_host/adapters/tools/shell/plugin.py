@@ -277,6 +277,8 @@ class ShellPlugin:
         self._access: AccessModes | None = None
         # Phase C: hosts the owner allowed or refused for the VM, per task.
         self._hosts = TaskHostMemory()
+        self._edit_locks: dict[str, asyncio.Lock] = {}
+        self._install_lock = asyncio.Lock()
         # Phase F: one-time tickets for the agent's literal `mac` calls, and the host side.
         self._tickets = TicketBook()
         self.bridge = BridgeService(
@@ -633,14 +635,38 @@ class ShellPlugin:
     async def _run(self, arguments: Mapping[str, Any], ctx: Any) -> dict[str, Any]:
         session = self._session(ctx)
         run_id = new_run_id()
-        async with session.lock:
-            result = await self._run_locked(arguments, ctx, session, run_id=run_id)
+        held = _HeldLock(session.lock)
+        await held.acquire()
+        try:
+            # Phase I2: a VM run gives the chat's shell back once it's decided (release).
+            result = await self._run_locked(arguments, ctx, session, run_id=run_id,
+                                            release=held.release)
+        finally:
+            held.release()
         result.setdefault("run_id", run_id)
         return result
+
+    def _workspace_lock(self, workspace_id: str) -> asyncio.Lock:
+        """VM edits of one workspace share its clone: one at a time, prepare to landing."""
+        lock = self._edit_locks.get(workspace_id)
+        if lock is None:
+            lock = self._edit_locks[workspace_id] = asyncio.Lock()
+        return lock
 
     async def _run_locked(
         self, arguments: Mapping[str, Any], ctx: Any, session: ShellSession,
         *, run_id: str, read_only: bool = False,
+        release: Callable[[], None] | None = None,
+    ) -> dict[str, Any]:
+        async with contextlib.AsyncExitStack() as vm_locks:
+            return await self._run_decided(arguments, ctx, session, run_id=run_id,
+                                           read_only=read_only, release=release,
+                                           vm_locks=vm_locks)
+
+    async def _run_decided(
+        self, arguments: Mapping[str, Any], ctx: Any, session: ShellSession,
+        *, run_id: str, read_only: bool, release: Callable[[], None] | None,
+        vm_locks: contextlib.AsyncExitStack,
     ) -> dict[str, Any]:
         assert self._client is not None and self._home is not None
         raw = arguments.get("command")
@@ -805,6 +831,8 @@ class ShellPlugin:
             try:
                 if install:  # the agent's own environment: no workspace, nothing to land
                     raise _InstallRun
+                # Held from the clone's refresh until its changes have landed.
+                await vm_locks.enter_async_context(self._workspace_lock(workspace_id))
                 refresh = await asyncio.to_thread(self._registry().prepare, workspace_id, edit_roots)
             except _InstallRun:
                 vm_mode = True
@@ -830,6 +858,13 @@ class ShellPlugin:
                     self._audit_done(command, outcome)
                     return _failure(outcome.error or "The network proxy could not start.")
         vm_install_run = install and vm_mode is True
+        if vm_install_run:  # one install at a time: each snapshots the shared environment
+            await vm_locks.enter_async_context(self._install_lock)
+        if vm_mode is not False and not background and release is not None:
+            # Phase I2: a VM run uses its own lane, never the chat's host shell, so other
+            # commands of this chat may run while it does (edits and installs stay serial
+            # through the locks above; a VM run's done never moves the chat's cwd).
+            release()
         mac_tickets: list[dict[str, Any]] = []
         if vm_mode is not False and _MAC_WORD.search(plan.executed):
             try:  # tickets for the agent's own literal `mac` calls, bound to this run
@@ -1540,6 +1575,23 @@ _PACKAGE_GRAMMAR = {
 }
 _INSTALL_SAFE = re.compile(r"[A-Za-z0-9 @._+=<>~^*!/:-]+")
 _ARCHIVE_SUFFIXES = (".whl", ".tar.gz", ".tgz", ".zip", ".tar", ".apk")
+
+
+class _HeldLock:
+    """An acquired asyncio.Lock that can be released early, once (Phase I2)."""
+
+    def __init__(self, lock: asyncio.Lock) -> None:
+        self._lock = lock
+        self._held = False
+
+    async def acquire(self) -> None:
+        await self._lock.acquire()
+        self._held = True
+
+    def release(self) -> None:
+        if self._held:
+            self._held = False
+            self._lock.release()
 
 
 class _InstallRun(Exception):

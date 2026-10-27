@@ -1,9 +1,12 @@
 """Which tool calls from one model turn may run together, and what each one claims.
 
-Parallel-safe calls change nothing on the Mac: ``browse_web`` (SSRF checks, cache, DNS
-and rate limits are per call and thread-safe) and the ``files`` looks (``read``, ``find``,
-``info``). A sensitive read still asks on its own card first, through the same path as a
-serial call; cards in one batch may be up together, each with its own ``approval_id``.
+Parallel-safe calls: ``browse_web`` (SSRF checks, cache, DNS and rate limits are per call
+and thread-safe), the ``files`` looks (``read``, ``find``, ``info``) and foreground ``shell``
+runs. Each goes through the same path as a serial call, so a sensitive read or a command
+that needs approval still asks on its own card first; cards in one batch may be up
+together, each with its own ``approval_id``. The shell keeps its own order: commands that
+use the chat's shell run one at a time, VM edits of one workspace one at a time, and only
+VM runs (each on its own lane) overlap.
 """
 
 from __future__ import annotations
@@ -25,8 +28,8 @@ PARALLEL_SAFE_TOOLS = frozenset({"browse_web", "files"})
 #: The ``files`` actions that only look (anything else runs one per turn).
 PARALLEL_FILES_ACTIONS = frozenset({"read", "find", "info"})
 UNANSWERED_ERROR = (
-    "Not run: tools run one per turn unless every call is browse_web or a files "
-    "read, find or info. Call this tool again on its own."
+    "Not run: tools run one per turn unless every call is browse_web, a files read, find "
+    "or info, or a foreground shell run. Call this tool again on its own."
 )
 
 
@@ -43,9 +46,13 @@ def is_parallel_safe(call: Any) -> bool:
     name = getattr(call, "name", None)
     if name == "browse_web":
         return True
+    args = getattr(call, "arguments", None)
+    if not isinstance(args, Mapping):
+        return False
     if name == "files":
-        args = getattr(call, "arguments", None)
-        return isinstance(args, Mapping) and args.get("action") in PARALLEL_FILES_ACTIONS
+        return args.get("action") in PARALLEL_FILES_ACTIONS
+    if name == "shell":
+        return args.get("action") == "run" and args.get("background") is not True
     return False
 
 
@@ -57,7 +64,9 @@ def parallel_invocation(call: Any, index: int) -> ToolInvocation:
     args = dict(getattr(call, "arguments", None) or {})
     claims: list[ResourceClaim] = []
     kind = ToolKind.WEB
-    if call.name == "files":
+    if call.name == "shell":
+        kind = ToolKind.SHELL  # the plugin orders its own runs (chat shell, workspace edits)
+    elif call.name == "files":
         kind = ToolKind.FILES
         # Reads share every path; they only wait for a write the scheduler is running.
         target = args.get("path") if args.get("action") != "find" else args.get("folder_hint")

@@ -231,6 +231,10 @@ final class ShellIPCHandler {
         case "end":
             guard let sessionId = event.payload["session_id"] as? String, !sessionId.isEmpty else { return }
             endSession(sessionId)
+        case "governor":
+            // I3: the backend's concurrency limit shapes the agent's VM (lanes and memory).
+            guard let limit = (event.payload["limit"] as? NSNumber)?.doubleValue else { return }
+            Task { await AgentVMRunner.shared.applyGovernor(limit: limit) }
         default:
             break
         }

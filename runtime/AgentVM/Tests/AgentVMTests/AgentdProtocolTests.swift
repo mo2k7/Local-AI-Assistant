@@ -206,3 +206,39 @@ func serviceStampsMatchPython() throws {
                                             port: (vector["port"] as! NSNumber).intValue) == vector["stamp"] as? String)
     }
 }
+
+@Test
+func governorLimitSetsLanesAndMemory() {
+    #expect(GovernorMapping.lanes(limit: 6, laneCount: 4) == 4)  // the baseline: every lane
+    #expect(GovernorMapping.lanes(limit: 3, laneCount: 4) == 3)  // halved on memory pressure
+    #expect(GovernorMapping.lanes(limit: 2.5, laneCount: 4) == 2)
+    #expect(GovernorMapping.lanes(limit: 0.5, laneCount: 4) == 1)  // never none
+    #expect(GovernorMapping.lanes(limit: .nan, laneCount: 4) == 1)
+    let gib: UInt64 = 1 << 30
+    #expect(GovernorMapping.memory(limit: 6, laneCount: 4, configured: 4 * gib) == 4 * gib)
+    #expect(GovernorMapping.memory(limit: 2, laneCount: 4, configured: 4 * gib) == 2 * gib)
+    #expect(GovernorMapping.memory(limit: 1, laneCount: 4, configured: 2 * gib) == gib)  // the floor
+    #expect(GovernorMapping.memory(limit: 3, laneCount: 4, configured: 3 * gib) % (1 << 20) == 0)
+}
+
+@Test
+func lanePoolHoldsBackPastTheLimit() async {
+    let pool = LanePool()
+    await pool.reset(count: 4)
+    await pool.setLimit(2)
+    let a = await pool.acquire(), b = await pool.acquire()
+    var running = await pool.running
+    #expect(a != b && running == 2)
+    let third = Task { await pool.acquire() }
+    try? await Task.sleep(nanoseconds: 50_000_000)
+    running = await pool.running
+    #expect(running == 2)  // waits: only two at once
+    await pool.release(a)
+    let c = await third.value
+    running = await pool.running
+    #expect(running == 2 && c != b)
+    await pool.setLimit(4)
+    let d = await pool.acquire()
+    running = await pool.running
+    #expect(running == 3 && ![b, c].contains(d))
+}

@@ -41,6 +41,8 @@ actor AgentVMRunner {
 
     private var machine: LinuxMachine?
     private var mountedRoots: [String] = []
+    /// The backend governor's latest limit (`shell.governor`), applied to every VM started.
+    private(set) var governorLimit: Double?
     private var lanesByRun: [String: Int] = [:]
     private var stoppedRuns: Set<String> = []
     private var startFailure: String?
@@ -254,7 +256,16 @@ actor AgentVMRunner {
         }
         machine = next
         mountedRoots = roots
+        if let governorLimit { await next.applyGovernor(limit: governorLimit) }
         return next
+    }
+
+    /// `shell.governor`: the backend's concurrency limit sets how many VM commands run at
+    /// once and how much memory the VM keeps (agent environment, I3).
+    func applyGovernor(limit: Double) async {
+        guard limit.isFinite, limit > 0, limit <= 64 else { return }
+        governorLimit = limit
+        await machine?.applyGovernor(limit: limit)
     }
 }
 

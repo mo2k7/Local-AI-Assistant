@@ -33,4 +33,6 @@ actor AgentVMRunner {
     }
 
     func stop(runId: String) {}
+
+    func applyGovernor(limit: Double) async {}
 }

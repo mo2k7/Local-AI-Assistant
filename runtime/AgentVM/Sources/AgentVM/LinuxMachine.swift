@@ -555,6 +555,37 @@ public final class LinuxMachine: @unchecked Sendable {
                                          onOutput: onOutput)
     }
 
+    /// The governor's share for the VM (agent environment, I3): at most `lanes` commands
+    /// at once, and the balloon gives the rest of the memory back to the Mac.
+    public func applyGovernor(limit: Double) async {
+        guard configuration.bootMode == .agent, !lanes.isEmpty else { return }
+        await pool.setLimit(GovernorMapping.lanes(limit: limit, laneCount: lanes.count))
+        setMemoryTarget(GovernorMapping.memory(limit: limit, laneCount: lanes.count,
+                                               configured: configuration.memoryBytes))
+    }
+
+    /// Asks the guest to give memory back (or take it again) through the balloon.
+    public func setMemoryTarget(_ bytes: UInt64) {
+        let configured = max(configuration.memoryBytes, VZVirtualMachineConfiguration.minimumAllowedMemorySize)
+        let floor = VZVirtualMachineConfiguration.minimumAllowedMemorySize
+        let target = min(configured, max(floor, bytes)) / (1 << 20) * (1 << 20)
+        queue.async { [weak self] in
+            guard let balloon = self?.vm?.memoryBalloonDevices.first as? VZVirtioTraditionalMemoryBalloonDevice
+            else { return }
+            balloon.targetVirtualMachineMemorySize = target
+        }
+    }
+
+    /// The balloon's current target (nil when the VM isn't running).
+    public func memoryTarget() async -> UInt64? {
+        await withCheckedContinuation { cont in
+            queue.async { [weak self] in
+                let balloon = self?.vm?.memoryBalloonDevices.first as? VZVirtioTraditionalMemoryBalloonDevice
+                cont.resume(returning: balloon?.targetVirtualMachineMemorySize)
+            }
+        }
+    }
+
     /// Flushes the guest's writes (before the host snapshots the environment disk).
     public func sync(lane: Int = 0, timeout: Double = 30) async throws {
         guard vm != nil, lanes.indices.contains(lane) else { throw AgentVMError.notRunning }
