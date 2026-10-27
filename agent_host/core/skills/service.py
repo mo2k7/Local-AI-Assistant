@@ -173,7 +173,7 @@ class SkillService:
             self._staged[staging_id] = (staged, self._clock.monotonic_ms())
             while len(self._staged) > MAX_STAGED:
                 self._staged.popitem(last=False)
-        files, _ = _file_items(staged.files)
+        files, problem = _file_items(staged.files)
         replaces = any(entry.meta.scope is SkillScope.GLOBAL and entry.meta.name == staged.name
                        for entry in self.entries())
         return {"staging_id": staging_id, "name": staged.name,
@@ -181,7 +181,7 @@ class SkillService:
                 "modes": [mode.value for mode in staged.frontmatter.modes],
                 "source": staged.source, "files": files,
                 "skill_md": staged.files["SKILL.md"].decode("utf-8", errors="replace"),
-                "replaces": replaces}
+                "replaces": replaces, "approvable": problem is None, "problem": problem}
 
     def import_confirm(self, staging_id: str, replace: bool = False) -> SkillEntry:
         """Install exactly the previewed bytes; the owner saw them, so their hash is approved."""
@@ -191,6 +191,9 @@ class SkillService:
         if item is None:
             raise SkillImportError("That import expired; start it again.")
         staged = item[0]
+        _, problem = _file_items(staged.files)
+        if problem is not None:  # an approval covers only what the owner could see
+            raise SkillImportError(problem)
         try:
             meta = self._library.install(staged, replace=replace)
         except SkillImportError:

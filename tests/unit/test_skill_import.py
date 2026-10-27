@@ -247,6 +247,18 @@ async def test_import_preview_shows_content_before_saving(env: Env) -> None:
 
 
 @pytest.mark.asyncio
+async def test_import_with_an_unshowable_file_is_refused(env: Env) -> None:
+    md = b"---\nname: lab-report\ndescription: Lab reports.\n---\nSteps\n"
+    data = make_zip([("lab-report/SKILL.md", md), ("lab-report/logo.png", b"\x89PNG\x00\xff")])
+    preview = await env.service.import_preview(zip_data=data)
+    assert preview["approvable"] is False
+    assert preview["problem"] == "logo.png can't be shown, so this skill can't be approved."
+    with pytest.raises(SkillImportError):
+        env.service.import_confirm(preview["staging_id"])
+    assert not (env.global_dir / "lab-report").exists()
+
+
+@pytest.mark.asyncio
 async def test_import_confirm_installs_atomically_enabled(env: Env) -> None:
     preview = await env.service.import_preview(zip_data=_zip_skill())
     entry = env.service.import_confirm(preview["staging_id"])
