@@ -45,9 +45,8 @@ struct MainInputAreaView: View {
             externalFocusRequest: chatState.composerFocusRequest,
             pausedLabel: chatState.status.isBusy ? ChatPause.shared.label(for: appState.currentPromptRequestID) : nil
         )
-        .onChange(of: chatState.status.isBusy) { _, busy in
-            if !busy { ChatPause.shared.promptEnded(nil) }  // a prompt that ended isn't paused
-        }
+        // A pause ends with its own prompt (AppState.installChatPause), not when the chat on
+        // screen goes idle: switching to another chat leaves a paused one paused.
         #if os(iOS)
         .padding(.bottom, ThemeConstants.spacingXS) // Extra clearance above the home indicator
         #endif

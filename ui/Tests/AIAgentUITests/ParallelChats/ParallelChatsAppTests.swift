@@ -222,5 +222,152 @@ struct ParallelChatsAppTests {
         backend.error(a, code: -32800, message: "Request cancelled by user")
         #expect(await eventually(30) { client.prompts.isEmpty })
     }
+
+    // MARK: Pause after this step (Session 1) with chats answering at once
+
+    private static let pauseRPC = ChatFixtures.rpc.merging(["prompt.continue": #"{"state":"running"}"#]) { $1 }
+
+    /// The backend's `steer.pause` status for one chat prompt (runs protocol §3.5).
+    private func pauseEvent(_ backend: FakeChatBackend, _ request: String, _ state: String, step: Int) {
+        backend.push(["jsonrpc": "2.0", "id": request, "type": "system",
+                      "system": ["event": "lifecycle", "domain": "steer", "action": "pause",
+                                 "payload": ["state": state, "step": step]]])
+    }
+
+    /// What the live timeline view does on every change (no view is mounted in a test).
+    private func observeTimeline(_ app: AppState) -> UUID? {
+        let snapshot = TimelineLive.liveSnapshot(chat: ChatState.shared, app: app, isConnected: app.isConnected)
+        TimelineRunRecorder.shared.observe(snapshot)
+        return snapshot.streamingRowID
+    }
+
+    @Test func aPausedChatStaysPausedAcrossSwitchesAndEachChatContinuesAlone() async throws {
+        let backend = try FakeChatBackend(rpcContent: Self.pauseRPC)
+        let app = AppState.shared
+        let client = app.ipcClientForSkillsInbox
+        try await connectForTest(client, to: backend.start(), token: "parallel-chats-pause-1")
+        defer { client.disconnect(); backend.stop() }
+        #expect(await eventually(30) { app.isConnected && app.sessions.count == 2 && !app.isSessionHistoryLoading })
+        let pause = ChatPause.shared
+
+        // Chat A pauses after step 1, then the owner opens chat B, which is idle.
+        try await openFresh(app, "chat-a", other: "chat-b")
+        #expect(await app.sendPrompt(text: "Tidy my Downloads", extraInputPaths: []))
+        let a = try await prompt(backend, 1)
+        pauseEvent(backend, a, "paused", step: 1)
+        #expect(await eventually(30) { pause.label(for: app.currentPromptRequestID) == "Paused after step 1" })
+        await app.switchSession(try session(app, "chat-b"))
+        #expect(await eventually(30) { app.activeSessionId == "chat-b" && !app.isSessionHistoryLoading })
+        #expect(pause.phase(for: a) == .paused, "switching chats never ends a pause")
+        #expect(pause.label(for: app.currentPromptRequestID) == nil, "chat B isn't paused")
+
+        // Chat B pauses too: each keeps its own state, and continuing B leaves A paused.
+        #expect(await app.sendPrompt(text: "Fix the bug", extraInputPaths: []))
+        let b = try await prompt(backend, 2)
+        pauseEvent(backend, b, "paused", step: 2)
+        #expect(await eventually(30) { pause.label(for: app.currentPromptRequestID) == "Paused after step 2" })
+        #expect(pause.phase(for: a) == .paused)
+        try await pause.resume(requestID: b, client: app.promptPausing)
+        #expect(pause.phase(for: b) == nil && pause.phase(for: a) == .paused)
+
+        // Back on chat A: Paused and Continue are there, and Continue works.
+        await app.switchSession(try session(app, "chat-a"))
+        #expect(await eventually(30) { app.currentPromptRequestID == a })
+        #expect(pause.label(for: app.currentPromptRequestID) == "Paused after step 1")
+        try await pause.resume(requestID: a, client: app.promptPausing)
+        #expect(backend.requests("prompt.continue").compactMap { $0.params["request_id"] as? String } == [b, a])
+        #expect(pause.phase(for: a) == nil)
+        backend.result(a, "Done.")
+        backend.result(b, "Fixed.")
+        #expect(await eventually(30) { client.inFlightRequestIds.isEmpty })
+    }
+
+    @Test func anOffScreenChatsPauseNoteLandsInItsOwnTimelineOnly() async throws {
+        let backend = try FakeChatBackend(rpcContent: Self.pauseRPC)
+        let app = AppState.shared
+        let client = app.ipcClientForSkillsInbox
+        try await connectForTest(client, to: backend.start(), token: "parallel-chats-pause-2")
+        defer { client.disconnect(); backend.stop() }
+        #expect(await eventually(30) { app.isConnected && app.sessions.count == 2 && !app.isSessionHistoryLoading })
+        let ledger = { TimelineRunRecorder.shared.ledger }
+
+        // Chat A answers; the owner opens chat B, idle: A's run stays open, not ended.
+        try await openFresh(app, "chat-a", other: "chat-b")
+        #expect(await app.sendPrompt(text: "Tidy my Downloads", extraInputPaths: []))
+        let a = try await prompt(backend, 1)
+        backend.delta(a, "Looking")
+        #expect(await eventually(30) { app.messageRows.last?.content == "Looking" })
+        let rowA = try #require(observeTimeline(app))
+        await app.switchSession(try session(app, "chat-b"))
+        #expect(await eventually(30) { app.activeSessionId == "chat-b" && !app.isSessionHistoryLoading })
+        _ = observeTimeline(app)
+        #expect(ledger().record(for: rowA)?.endedAt == nil, "a chat off screen is still answering")
+
+        // Chat B answers on screen; chat A reaches its pause boundary off screen.
+        #expect(await app.sendPrompt(text: "Fix the bug", extraInputPaths: []))
+        let b = try await prompt(backend, 2)
+        backend.delta(b, "Reading")
+        #expect(await eventually(30) { app.messageRows.last?.content == "Reading" })
+        let rowB = try #require(observeTimeline(app))
+        #expect(rowB != rowA && ledger().liveRowID == rowB)
+        pauseEvent(backend, a, "paused", step: 1)
+        #expect(await eventually(30) { ChatPause.shared.phase(for: a) == .paused })
+        #expect(ledger().record(for: rowB)?.pauseNotes.isEmpty == true, "never on the chat on screen")
+        #expect(ledger().record(for: rowA)?.pauseNotes.map(\.text) == ["Paused after step 1"])
+
+        // Back on chat A: its run is live again, with its note; B's run stays open off screen.
+        await app.switchSession(try session(app, "chat-a"))
+        #expect(await eventually(30) { app.currentPromptRequestID == a })
+        #expect(observeTimeline(app) == rowA && ledger().liveRowID == rowA)
+        #expect(ledger().record(for: rowA)?.pauseNotes.map(\.text) == ["Paused after step 1"])
+        #expect(ledger().record(for: rowB)?.endedAt == nil)
+
+        // B ends off screen: its run ends then, as it really ended. A ends on screen.
+        backend.result(b, "Fixed.")
+        #expect(await eventually(30) { ledger().record(for: rowB)?.outcome == .finished })
+        backend.result(a, "Done.")
+        #expect(await eventually(30) { client.inFlightRequestIds.isEmpty && app.messageRows.last?.content == "Done." })
+        _ = observeTimeline(app)
+        #expect(ledger().record(for: rowA)?.outcome == .finished)
+    }
+
+    @Test func aPauseEndsWithItsPromptOnScreenOffScreenOrOnADroppedConnection() async throws {
+        let backend = try FakeChatBackend(rpcContent: Self.pauseRPC)
+        let app = AppState.shared
+        let client = app.ipcClientForSkillsInbox
+        try await connectForTest(client, to: backend.start(), token: "parallel-chats-pause-3")
+        defer { client.disconnect(); backend.stop() }
+        #expect(await eventually(30) { app.isConnected && app.sessions.count == 2 && !app.isSessionHistoryLoading })
+        let pause = ChatPause.shared
+
+        // Stop on a paused prompt on screen: the backend cancels the wait, no "running" comes.
+        try await openFresh(app, "chat-a", other: "chat-b")
+        #expect(await app.sendPrompt(text: "First", extraInputPaths: []))
+        let first = try await prompt(backend, 1)
+        pauseEvent(backend, first, "paused", step: 1)
+        #expect(await eventually(30) { pause.phase(for: first) == .paused })
+        await app.stopChat("chat-a")
+        #expect(await eventually(30) { backend.requests("cancel").count == 1 })
+        backend.error(first, code: -32800, message: "Request cancelled by user")
+        #expect(await eventually(30) { pause.phase(for: first) == nil && client.inFlightRequestIds.isEmpty })
+
+        // A paused prompt that ends off screen.
+        #expect(await app.sendPrompt(text: "Second", extraInputPaths: []))
+        let second = try await prompt(backend, 2)
+        pauseEvent(backend, second, "paused", step: 2)
+        #expect(await eventually(30) { pause.phase(for: second) == .paused })
+        await app.switchSession(try session(app, "chat-b"))
+        #expect(await eventually(30) { app.activeSessionId == "chat-b" && !app.isSessionHistoryLoading })
+        backend.result(second, "Done.")
+        #expect(await eventually(30) { pause.phase(for: second) == nil })
+
+        // A paused prompt whose connection drops.
+        #expect(await app.sendPrompt(text: "Third", extraInputPaths: []))
+        let third = try await prompt(backend, 3)
+        pauseEvent(backend, third, "paused", step: 1)
+        #expect(await eventually(30) { pause.phase(for: third) == .paused })
+        backend.dropConnections()
+        #expect(await eventually(30) { pause.phase(for: third) == nil })
+    }
 }
 #endif

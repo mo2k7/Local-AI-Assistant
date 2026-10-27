@@ -1075,9 +1075,10 @@ final class AppState: ObservableObject {
         }
 
         // Session 6: chats off screen keep answering; their events feed the sidebar dots.
-        ipcClient.onBackgroundPrompt = { [weak self] _, sessionId, event in
-            self?.handleBackgroundPrompt(sessionId: sessionId, event: event)
+        ipcClient.onBackgroundPrompt = { [weak self] requestId, sessionId, event in
+            self?.handleBackgroundPrompt(requestId: requestId, sessionId: sessionId, event: event)
         }
+        installChatPause()
 
         ipcClient.onRequestTimeout = { [weak self] payload in
             self?.requestTimeoutNotice = RequestTimeoutNotice(
@@ -5174,6 +5175,7 @@ extension AppState {
             browsePolicyNotice: activeBrowsePolicyNotice, status: status, statusDetail: statusDetail,
             lastResultUsage: ChatState.shared.lastResultUsage,
             runEventMapper: runEventStream?.swapMapper(RunEventMapper()))
+        TimelineRunRecorder.shared.park(streamingMessageId)  // its run stays open, not ended
         ipcClient.focus(requestId: nil)
         UsageMeterStore.shared.foregroundRequestID = nil
     }
@@ -5182,6 +5184,7 @@ extension AppState {
     /// replay what it received meanwhile through the live handlers. False: nothing parked.
     func restoreParkedChat(_ sessionId: String) -> Bool {
         guard let parked = parkedChats.removeValue(forKey: sessionId) else { return false }
+        TimelineRunRecorder.shared.resume(parked.streamingMessageId)
         setConversationRows(parked.rows, hasOlder: parked.hasOlder, hasNewer: parked.hasNewer,
                             oldestTurnIndex: parked.oldestTurnIndex, newestTurnIndex: parked.newestTurnIndex)
         streamingMessageId = parked.streamingMessageId
@@ -5217,8 +5220,10 @@ extension AppState {
         guard let parked = parkedChats.removeValue(forKey: sessionId) else { return }
         if ipcClient.prompts[parked.requestId]?.isInFlight == true {
             Task { await ipcClient.cancel(requestId: parked.requestId) }
+            TimelineRunRecorder.shared.endParked(parked.streamingMessageId, outcome: .stoppedByYou, usage: nil)
         }
         ipcClient.forget(parked.requestId)
+        ChatPause.shared.promptEnded(parked.requestId)
     }
 
     /// Stop a chat's answer from the sidebar, on screen or not (parallel chats).
@@ -5248,8 +5253,32 @@ extension AppState {
     }
 
     /// An event of a chat off screen: its dot, and a notification when it ends or needs you.
-    func handleBackgroundPrompt(sessionId: String?, event: BackgroundPromptEvent) {
+    /// When its prompt ends, its run in the timeline ends with it.
+    func handleBackgroundPrompt(requestId: String, sessionId: String?, event: BackgroundPromptEvent) {
         ParallelChats.shared.receive(sessionId, event)
+        guard case .finished(let terminal) = event, let sessionId,
+              let parked = parkedChats[sessionId], parked.requestId == requestId else { return }
+        let outcome: TimelineRunOutcome
+        switch terminal {
+        case .completed: outcome = .finished
+        case .cancelled: outcome = .stoppedByYou
+        case .failed(let message, _, _): outcome = .failed(message: message, connectionLost: !ipcClient.isConnected)
+        }
+        TimelineRunRecorder.shared.endParked(parked.streamingMessageId, outcome: outcome,
+                                             usage: ipcClient.prompts[requestId]?.usage)
+    }
+
+    /// Pause after this step, per chat (Session 1's `ChatPause`): a prompt's pause ends only
+    /// when that prompt does, and its notes go into its own chat's timeline, never another's.
+    func installChatPause(_ pause: ChatPause = .shared) {
+        ipcClient.onPromptEnded = { [weak pause] requestId in pause?.promptEnded(requestId) }
+        pause.isInFlight = { [weak self] requestId in self?.ipcClient.prompts[requestId]?.isInFlight == true }
+        pause.place = { [weak self] requestId in
+            guard let self else { return .nowhere }
+            if requestId == self.ipcClient.currentRequestId { return .live }
+            let parked = self.parkedChats.values.first { $0.requestId == requestId }
+            return parked?.streamingMessageId.map { .row($0) } ?? .nowhere
+        }
     }
 
     /// Typing warms the provider connection (`model.warm`), when the backend offers it.

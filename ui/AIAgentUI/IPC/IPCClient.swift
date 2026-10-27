@@ -492,6 +492,9 @@ final class IPCClient: ObservableObject {
 
     /// A prompt of a chat that is not on screen changed: (request id, session id, event).
     var onBackgroundPrompt: ((String, String?, BackgroundPromptEvent) -> Void)?
+    /// A prompt this client followed ended for good, on screen or not (done, stopped, failed,
+    /// its connection lost, or never sent): once per prompt, with its request id.
+    var onPromptEnded: ((String) -> Void)?
 
     /// The in-flight prompt of `sessionId`, if one is running or finished unseen.
     func promptRequest(forSession sessionId: String) -> String? {
@@ -782,6 +785,7 @@ final class IPCClient: ObservableObject {
             return sentRequestId
         } catch {
             prompts.removeValue(forKey: requestId)
+            onPromptEnded?(requestId)
             if currentRequestId == requestId {
                 currentRequestId = nil
                 isCancellationPending = false
@@ -1277,12 +1281,14 @@ final class IPCClient: ObservableObject {
             prompts.removeValue(forKey: finishedOrder.removeFirst())
         }
         onBackgroundPrompt?(requestId, track.sessionId, .finished(terminal))
+        onPromptEnded?(requestId)
     }
 
     /// The connection is gone: every prompt ends. Background chats hear it as a failure; the
     /// foreground chat is reset by the app's disconnect handling, as before.
     private func endAllPrompts() {
         let lost = "The connection to the backend was lost before this answer finished."
+        let inFlight = prompts.values.filter(\.isInFlight).map(\.requestId)
         let background = prompts.values.filter { $0.isInFlight && $0.requestId != currentRequestId }
         prompts.removeAll()
         finishedOrder.removeAll()
@@ -1290,6 +1296,7 @@ final class IPCClient: ObservableObject {
             onBackgroundPrompt?(track.requestId, track.sessionId,
                                 .finished(.failed(message: lost, code: nil, data: nil)))
         }
+        for requestId in inFlight { onPromptEnded?(requestId) }
     }
     
     /// Sends a ping to verify the backend is responsive
@@ -1517,6 +1524,7 @@ final class IPCClient: ObservableObject {
             return
         }
         forget(requestId)
+        onPromptEnded?(requestId)
 
         if track.cancellationPending {
             isStreaming = false
@@ -1688,7 +1696,11 @@ final class IPCClient: ObservableObject {
         }
 
         if isGlobalError || requestId == currentRequestId {
-            if let foreground = currentRequestId { forget(foreground) }
+            if let foreground = currentRequestId {
+                let ended = prompts[foreground]?.isInFlight == true
+                forget(foreground)
+                if ended { onPromptEnded?(foreground) }
+            }
             currentRequestId = nil
             isCancellationPending = false
         }
