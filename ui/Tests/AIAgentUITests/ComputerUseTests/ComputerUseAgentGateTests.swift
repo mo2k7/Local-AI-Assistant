@@ -180,7 +180,10 @@ final class HaltingClock: @unchecked Sendable {
         // Only the act's own wait is recorded, not the executor's short internal pauses.
         let theWait = ms == LiveActionExecutor.maxWaitMs
         if theWait { waitEnded.mark("started") }
-        do { try await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000); if theWait { waitEnded.mark("finished") } }
+        // The act's wait blocks for an hour here, so only a cancel ends it: a stalled main actor
+        // (load 172) can delay the kill past a real 10 s wait, but can't fake a cancel.
+        let duration: UInt64 = theWait ? 3_600_000_000_000 : UInt64(ms) * 1_000_000
+        do { try await Task.sleep(nanoseconds: duration); if theWait { waitEnded.mark("finished") } }
         catch { if theWait { waitEnded.mark("cancelled") }; throw error }
     }
     let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(), executor: executor,
@@ -209,7 +212,10 @@ final class HaltingClock: @unchecked Sendable {
         // Only the act's own wait is recorded, not the executor's short internal pauses.
         let theWait = ms == LiveActionExecutor.maxWaitMs
         if theWait { waitEnded.mark("started") }
-        do { try await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000); if theWait { waitEnded.mark("finished") } }
+        // The act's wait blocks for an hour here, so only a cancel ends it: a stalled main actor
+        // (load 172) can delay the kill past a real 10 s wait, but can't fake a cancel.
+        let duration: UInt64 = theWait ? 3_600_000_000_000 : UInt64(ms) * 1_000_000
+        do { try await Task.sleep(nanoseconds: duration); if theWait { waitEnded.mark("finished") } }
         catch { if theWait { waitEnded.mark("cancelled") }; throw error }
     }
     let latch = ShellApprovalLatch()
