@@ -8,6 +8,7 @@
 //
 
 import Foundation
+import Observation
 
 struct MissionTally: Equatable, Sendable {
     var live = 0
@@ -47,6 +48,27 @@ struct MissionTally: Equatable, Sendable {
             if ra == 3 { return (a.startedMs, a.id) > (b.startedMs, b.id) }
             return (a.startedMs, a.id) < (b.startedMs, b.id)
         }.map(\.id)
+    }
+}
+
+/// Mission Control's totals, refreshed about once a second instead of on every token, so a
+/// streaming run never re-renders the screen's header.
+@MainActor
+@Observable
+final class MissionTotalsModel {
+    private(set) var tally = MissionTally()
+    /// Bumps only when the totals change.
+    private(set) var revision = 0
+
+    func refresh(store: RunStore) {
+        let next = MissionTally.of(store.entriesInOrder.map { entry in
+            let s = entry.snapshot
+            return (wireState: s.state.rawValue, tokens: s.tokens, costUSD: s.costUSD,
+                    approvals: s.approvalsWaiting, files: s.filesTouched)
+        })
+        guard next != tally else { return }
+        tally = next
+        revision += 1
     }
 }
 

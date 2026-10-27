@@ -23,6 +23,8 @@ final class BoardIndex {
     private(set) var liveIDs: [RunID] = []
     /// Every run the store holds, in start order.
     private(set) var allIDs: [RunID] = []
+    /// Mission Control's order across every workspace: Needs You, working, queued, then ended.
+    private(set) var missionOrder: [RunID] = []
 
     @ObservationIgnored private let store: RunStore
     @ObservationIgnored private var infos: [RunID: BoardRunInfo] = [:]
@@ -71,6 +73,8 @@ final class BoardIndex {
         }
         if live != liveIDs { liveIDs = live }
         if ids != allIDs { allIDs = ids }
+        let order = MissionTally.order(all.map { (id: $0.id, wireState: $0.state, startedMs: $0.startedMs) })
+        if order != missionOrder { missionOrder = order }
     }
 
     private static func info(_ snapshot: RunSnapshot) -> BoardRunInfo {
