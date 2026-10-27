@@ -1,0 +1,162 @@
+"""Held workspaces (Session 3's best-of-N with real edits, Session 5's clone-and-land).
+
+A best-of-N variant edits only its own APFS clone. While its workspace is held, each command's
+changes are only recorded; nothing reaches the real folder until the owner chooses that variant,
+and then everything lands through `WorkspaceRegistry.land` (the lander's rules, undo and
+journal). A clone that vanished or was replaced lands nothing, and a symlink reaches the lander
+as a symlink, so the lander refuses it.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+
+from agent_host.adapters.tools.shell.lander import SYMLINK_REFUSAL, Lander, LandingUndo
+from agent_host.adapters.tools.shell.workspaces import MAX_HELD_PATHS, WorkspaceRegistry
+
+TASK = "task-" + "c" * 32
+
+
+@pytest.fixture()
+def env(tmp_path: Path) -> dict:
+    home = tmp_path / "home"
+    real = home / "proj"
+    base = home / "Library" / "Caches" / "com.aiagent.AIAgentApp" / "workspaces"
+    trash = home / ".Trash"
+    for path in (real, base, trash):
+        path.mkdir(parents=True)
+    (real / "a.txt").write_text("a1\n")
+    (real / "old.txt").write_text("old\n")
+    lander = Lander(home=home, allowed_roots=[real], trash_dir=trash, workspaces_base=base,
+                    undo=LandingUndo())
+    registry = WorkspaceRegistry(lander=lander)
+    root = str(real)
+    registry.prepare(TASK, [root])
+    registry.hold(TASK)
+    clone = base / TASK / "0"
+    clone.parent.mkdir(parents=True)
+    shutil.copytree(real, clone)
+    return {"real": real, "root": root, "clone": clone, "registry": registry,
+            "clones": [{"root": root, "clone": str(clone)}]}
+
+
+def record(env: dict, *relatives: str) -> None:
+    env["registry"].record_held(TASK, env["clones"], [
+        {"root": env["root"], "relative": rel, "kind": "upsert"} for rel in relatives])
+
+
+def test_held_workspace_records_instead_of_landing(env) -> None:
+    assert env["registry"].is_held(TASK)
+    (env["clone"] / "a.txt").write_text("a2\n")
+    (env["clone"] / "new.txt").write_text("new\n")
+    record(env, "a.txt", "new.txt")
+    record(env, "a.txt")                                  # a second command, same file
+    assert env["registry"].pending(TASK) == {env["root"]: ("a.txt", "new.txt")}
+    assert (env["real"] / "a.txt").read_text() == "a1\n"  # nothing landed
+    assert not (env["real"] / "new.txt").exists()
+
+
+def test_release_lands_only_through_land_with_final_clone_state(env) -> None:
+    clone = env["clone"]
+    (clone / "a.txt").write_text("a2\n")
+    (clone / "gone.txt").write_text("made, then removed\n")
+    (clone / "sub").mkdir()
+    (clone / "sub" / "tool.sh").write_text("echo hi\n")
+    os.chmod(clone / "sub" / "tool.sh", 0o755)
+    record(env, "a.txt", "gone.txt", "sub", "sub/tool.sh")
+    (clone / "gone.txt").unlink()                         # a later command removed it
+    (clone / "old.txt").unlink()
+    record(env, "gone.txt", "old.txt")
+    reports = env["registry"].release(TASK, TASK, request_id="run-" + "d" * 32)
+    (root, report), = reports
+    assert root == env["root"]
+    assert sorted((i.relative, i.action) for i in report.landed) == [
+        ("a.txt", "replaced"), ("old.txt", "deleted"), ("sub", "folder"),
+        ("sub/tool.sh", "created")]
+    assert report.refused == () and report.conflicts == ()
+    assert (env["real"] / "a.txt").read_text() == "a2\n"
+    assert not (env["real"] / "old.txt").exists() and not (env["real"] / "gone.txt").exists()
+    assert (env["real"] / "sub" / "tool.sh").read_text() == "echo hi\n"
+    assert not env["registry"].is_held(TASK) and env["registry"].pending(TASK) == {}
+
+
+def test_owner_edits_meanwhile_are_conflicts_not_overwrites(env) -> None:
+    (env["clone"] / "a.txt").write_text("agent\n")
+    record(env, "a.txt")
+    (env["real"] / "a.txt").write_text("owner\n")         # the owner edits during the variants
+    (_, report), = env["registry"].release(TASK, TASK)
+    assert [c.relative for c in report.conflicts] == ["a.txt"]
+    assert (env["real"] / "a.txt").read_text() == "owner\n"
+
+
+@pytest.mark.parametrize("how", ["replaced", "missing"])
+def test_release_refuses_a_replaced_or_missing_clone(env, how) -> None:
+    (env["clone"] / "a.txt").write_text("a2\n")
+    record(env, "a.txt")
+    shutil.rmtree(env["clone"])
+    if how == "replaced":                                 # a fresh re-clone at the same path
+        shutil.copytree(env["real"], env["clone"])
+    (_, report), = env["registry"].release(TASK, TASK)
+    assert report.landed == ()
+    assert [(r.relative, r.reason) for r in report.refused] == [
+        ("a.txt", "this version's own copy is gone or was replaced, so nothing landed")]
+    assert (env["real"] / "a.txt").read_text() == "a1\n"
+
+
+def test_release_walk_sends_symlinks_as_symlinks(env) -> None:
+    os.symlink("/etc/hosts", env["clone"] / "link.txt")
+    (env["clone"] / "dir").mkdir()
+    os.symlink(env["real"], env["clone"] / "dir" / "into")  # a symlinked folder on the way
+    record(env, "link.txt", "dir/into/a.txt")
+    (_, report), = env["registry"].release(TASK, TASK)
+    assert report.landed == ()
+    assert sorted((r.relative, r.reason) for r in report.refused) == [
+        ("dir/into/a.txt", "the path goes through a symbolic link or a file"),
+        ("link.txt", SYMLINK_REFUSAL)]
+    assert not (env["real"] / "link.txt").exists()
+    assert (env["real"] / "a.txt").read_text() == "a1\n"
+
+
+def test_cap_is_checked_before_recording(env) -> None:
+    assert MAX_HELD_PATHS == 20_000
+    small = WorkspaceRegistry(lander=env["registry"].lander, max_held_paths=3)
+    small.prepare(TASK, [env["root"]])
+    small.hold(TASK)
+    small.record_held(TASK, env["clones"], [
+        {"root": env["root"], "relative": rel, "kind": "upsert"} for rel in ("a", "b")])
+    with pytest.raises(ValueError, match="too many changes"):
+        small.record_held(TASK, env["clones"], [
+            {"root": env["root"], "relative": rel, "kind": "upsert"} for rel in ("c", "d")])
+    assert small.pending(TASK) == {env["root"]: ("a", "b")}   # no partial record
+
+
+def test_bad_paths_and_unknown_folders_are_not_recorded(env) -> None:
+    env["registry"].record_held(TASK, env["clones"], [
+        {"root": env["root"], "relative": "../escape", "kind": "upsert"},
+        {"root": env["root"], "relative": "/abs", "kind": "upsert"},
+        {"root": "/somewhere/else", "relative": "x", "kind": "upsert"},
+        {"root": env["root"], "relative": "ok.txt", "kind": "delete"}])
+    assert env["registry"].pending(TASK) == {env["root"]: ("ok.txt",)}
+
+
+def test_discard_drops_the_hold_and_what_was_recorded(env) -> None:
+    record(env, "a.txt")
+    env["registry"].discard(TASK)
+    assert not env["registry"].is_held(TASK) and env["registry"].pending(TASK) == {}
+    with pytest.raises(ValueError):
+        env["registry"].release(TASK, TASK)
+
+
+def test_held_workspaces_are_never_evicted(env) -> None:
+    small = WorkspaceRegistry(lander=env["registry"].lander, max_workspaces=1)
+    small.prepare(TASK, [env["root"]])
+    small.hold(TASK)
+    small.prepare("task-other", [env["root"]])            # would evict TASK if it weren't held
+    assert small.is_held(TASK)
+    small.record_held(TASK, env["clones"], [
+        {"root": env["root"], "relative": "a.txt", "kind": "upsert"}])
+    assert small.pending(TASK) == {env["root"]: ("a.txt",)}

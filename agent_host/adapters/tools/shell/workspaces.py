@@ -7,11 +7,20 @@ overwritten. Before each later run, the folder is compared with the baseline aga
 owner changed (and the agent hasn't conflicted on) is sent to the app to refresh into the
 clone, so the agent works on current files. After the run, ``land`` passes what the app saw
 change in the clone through the lander and moves the baseline forward.
+
+A held workspace (Session 3's best-of-N with real edits) records each run's changes instead of
+landing them: the variant works only in its own clone until the owner chooses it. ``release``
+then lands everything through ``land`` (the same lander rules, undo and journal), with each
+path's kind and type read from one fd-relative lstat walk of the clone, and refuses the lot if
+the clone is gone or was replaced (its (st_dev, st_ino) changed). Held workspaces are never
+evicted.
 """
 
 from __future__ import annotations
 
+import errno
 import os
+import stat
 import threading
 import time
 from collections import OrderedDict
@@ -21,7 +30,8 @@ from pathlib import Path
 from typing import Any
 
 from agent_host.adapters.tools.shell.lander import (
-    Change, Fingerprint, Lander, LandingError, LandingReport, Refused, fingerprint_of, snapshot,
+    _DIR_FLAGS, Change, Fingerprint, Lander, LandingError, LandingReport, Refused, _parts,
+    fingerprint_of, snapshot,
 )
 from agent_host.contracts.types.receipts import (
     UNDO_WINDOW_MS, FileOpEntry, UndoSpec, new_op_id,
@@ -29,6 +39,9 @@ from agent_host.contracts.types.receipts import (
 
 MAX_REFRESH_PATHS = 10_000
 MAX_LISTED = 20
+#: Paths one held workspace may record before it is refused (checked before recording).
+MAX_HELD_PATHS = 20_000
+HELD_CLONE_GONE = "this version's own copy is gone or was replaced, so nothing landed"
 
 
 @dataclass
@@ -37,11 +50,87 @@ class _RootState:
     conflicts: set[str] = field(default_factory=set)
 
 
+@dataclass
+class _Held:
+    """A best-of-N variant's workspace: what its runs changed, kept until the owner chooses."""
+
+    clones: dict[str, str] = field(default_factory=dict)            # root -> clone path
+    identity: dict[str, tuple[int, int] | None] = field(default_factory=dict)  # dev, ino
+    touched: dict[str, dict[str, None]] = field(default_factory=dict)  # root -> paths, in order
+    count: int = 0
+    broken: bool = False      # a later run named another clone for a folder: land nothing
+
+
+def _clone_identity(clone: str) -> tuple[int, int] | None:
+    try:
+        status = os.lstat(clone)
+    except OSError:
+        return None
+    return (status.st_dev, status.st_ino) if stat.S_ISDIR(status.st_mode) else None
+
+
+def _lstat_in(clone_fd: int, parts: tuple[str, ...]) -> tuple[os.stat_result | None, bool]:
+    """(status, through_link) of one path in the clone, walking fd-relative with O_NOFOLLOW:
+    a symlink anywhere on the way reports through_link, never what it points to."""
+    fd = os.dup(clone_fd)
+    try:
+        for name in parts[:-1]:
+            try:
+                next_fd = os.open(name, _DIR_FLAGS, dir_fd=fd)
+            except FileNotFoundError:
+                return None, False
+            except OSError as exc:
+                if exc.errno not in (errno.ELOOP, errno.ENOTDIR):
+                    raise
+                try:
+                    status = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                except OSError:
+                    return None, False
+                return None, stat.S_ISLNK(status.st_mode)
+            os.close(fd)
+            fd = next_fd
+        try:
+            return os.stat(parts[-1], dir_fd=fd, follow_symlinks=False), False
+        except (FileNotFoundError, NotADirectoryError):
+            return None, False
+    finally:
+        os.close(fd)
+
+
+def _held_changes(root: str, clone: str, relatives: Sequence[str],
+                  baseline: Mapping[str, Fingerprint]) -> list[dict[str, Any]]:
+    """The final state of each touched path, from one walk of the clone."""
+    changes: list[dict[str, Any]] = []
+    clone_fd = os.open(clone, _DIR_FLAGS)
+    try:
+        for relative in relatives:
+            status, through_link = _lstat_in(clone_fd, tuple(relative.split("/")))
+            item: dict[str, Any] = {"root": root, "relative": relative, "kind": "upsert"}
+            if through_link or (status is not None and stat.S_ISLNK(status.st_mode)):
+                item["is_symlink"] = True
+            elif status is None:
+                if relative not in baseline:
+                    continue              # made and removed again: nothing to land
+                item["kind"] = "delete"
+            elif stat.S_ISDIR(status.st_mode):
+                item["is_dir"] = True
+            else:
+                item["executable"] = stat.S_ISREG(status.st_mode) and bool(status.st_mode & 0o111)
+                item["size"] = status.st_size
+            changes.append(item)
+    finally:
+        os.close(clone_fd)
+    return changes
+
+
 class WorkspaceRegistry:
-    def __init__(self, *, lander: Lander, max_workspaces: int = 16) -> None:
+    def __init__(self, *, lander: Lander, max_workspaces: int = 16,
+                 max_held_paths: int = MAX_HELD_PATHS) -> None:
         self.lander = lander
         self._states: OrderedDict[str, dict[str, _RootState]] = OrderedDict()
+        self._held: dict[str, _Held] = {}
         self._max = max_workspaces
+        self._max_held = max_held_paths
         self._lock = threading.Lock()
 
     def prepare(self, workspace_id: str, roots: Sequence[str]) -> list[dict[str, Any]]:
@@ -52,7 +141,11 @@ class WorkspaceRegistry:
             states = self._states.setdefault(workspace_id, {})
             self._states.move_to_end(workspace_id)
             while len(self._states) > self._max:
-                self._states.popitem(last=False)
+                # A held workspace is never evicted: its baseline is what release checks.
+                victim = next((ws for ws in self._states if ws not in self._held), None)
+                if victim is None:
+                    break
+                del self._states[victim]
         refresh: list[dict[str, Any]] = []
         for root in roots:
             current = snapshot(Path(root))
@@ -155,6 +248,99 @@ class WorkspaceRegistry:
     def discard(self, workspace_id: str) -> None:
         with self._lock:
             self._states.pop(workspace_id, None)
+            self._held.pop(workspace_id, None)
+
+    # -- held workspaces (best-of-N variants) ------------------------------------------------
+
+    def hold(self, workspace_id: str) -> None:
+        with self._lock:
+            self._states.setdefault(workspace_id, {})
+            self._held.setdefault(workspace_id, _Held())
+
+    def is_held(self, workspace_id: str) -> bool:
+        with self._lock:
+            return workspace_id in self._held
+
+    def pending(self, workspace_id: str) -> dict[str, tuple[str, ...]]:
+        with self._lock:
+            held = self._held.get(workspace_id)
+            return {} if held is None else {
+                root: tuple(paths) for root, paths in held.touched.items() if paths}
+
+    def held_clones(self, workspace_id: str) -> dict[str, str]:
+        with self._lock:
+            held = self._held.get(workspace_id)
+            return {} if held is None else dict(held.clones)
+
+    def record_held(self, workspace_id: str, clones: Sequence[Mapping[str, Any]],
+                    changes: Sequence[Mapping[str, Any]]) -> int:
+        """Record one run's changes instead of landing them; returns how many paths the
+        workspace now holds. Raises ValueError (nothing recorded) past the path cap."""
+        clone_of = {c.get("root"): c.get("clone") for c in clones
+                    if isinstance(c.get("root"), str) and isinstance(c.get("clone"), str)}
+        with self._lock:
+            held = self._held.get(workspace_id)
+            known = set(self._states.get(workspace_id) or {})
+        if held is None:
+            raise ValueError("this workspace isn't held")
+        new: dict[str, dict[str, None]] = {}
+        for raw in changes:
+            root, relative = raw.get("root"), raw.get("relative")
+            if not isinstance(root, str) or not isinstance(relative, str) \
+                    or root not in known or root not in clone_of:
+                continue
+            try:
+                _parts(relative)
+            except ValueError:
+                continue
+            if relative not in held.touched.get(root, {}):
+                new.setdefault(root, {})[relative] = None
+        identities = {root: _clone_identity(str(clone_of[root]))
+                      for root in new if root not in held.clones}
+        with self._lock:
+            added = sum(len(paths) for paths in new.values())
+            if held.count + added > self._max_held:
+                raise ValueError("too many changes in this version's copy to keep")
+            for root, paths in new.items():
+                if root not in held.clones:
+                    held.clones[root] = str(clone_of[root])
+                    held.identity[root] = identities[root]
+                elif held.clones[root] != clone_of[root]:
+                    held.broken = True
+                held.touched.setdefault(root, {}).update(paths)
+            held.count += added
+            return held.count
+
+    def release(self, workspace_id: str, task_id: str, *,
+                request_id: str | None = None) -> list[tuple[str, LandingReport]]:
+        """Land everything the held workspace recorded, through ``land``, and end the hold.
+        A folder whose clone is gone or was replaced lands nothing. ``request_id`` is the
+        winner's prompt; it reaches ``land`` once LandingUndo indexes by request (Session 5)."""
+        with self._lock:
+            held = self._held.get(workspace_id)
+            states = dict(self._states.get(workspace_id) or {})
+        if held is None:
+            raise ValueError("this workspace isn't held")
+        reports: list[tuple[str, LandingReport]] = []
+        for root, touched in held.touched.items():
+            clone, state = held.clones.get(root), states.get(root)
+            if held.broken or clone is None or state is None \
+                    or held.identity.get(root) is None \
+                    or _clone_identity(clone) != held.identity.get(root):
+                reports.append((root, LandingReport(refused=tuple(
+                    Refused(rel, HELD_CLONE_GONE, False) for rel in touched))))
+                continue
+            try:
+                changes = _held_changes(root, clone, list(touched), state.baseline)
+            except OSError:
+                reports.append((root, LandingReport(refused=tuple(
+                    Refused(rel, HELD_CLONE_GONE, False) for rel in touched))))
+                continue
+            reports += self.land(workspace_id, [{"root": root, "clone": clone}], changes,
+                                 task_id)
+        with self._lock:
+            self._held.pop(workspace_id, None)
+        return reports
 
 
 #: At most this many items of each kind in one `shell.landed` event.
