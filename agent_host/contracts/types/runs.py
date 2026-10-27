@@ -31,6 +31,10 @@ MAX_PINNED_RULES: Final = 20
 MAX_SKILLS: Final = 16
 MAX_CHECKPOINTS_IN_SNAPSHOT: Final = 20
 MAX_MODEL_CHARS: Final = 120
+# Files attached to a run's task: shaped here like `prompt`'s input_paths; the prompt handler
+# decides each path (blocked set, allowed roots, existence) when the run's prompt starts.
+MAX_INPUT_PATHS: Final = 100
+MAX_INPUT_PATH_CHARS: Final = 4_096
 MAX_STEP_CHARS: Final = 200
 MAX_REASON_CHARS: Final = 500
 MAX_ERROR_CHARS: Final = 2_000
@@ -165,6 +169,19 @@ def _check_task_text(name: str, value: object, limit: int) -> str:
     return value
 
 
+def _check_input_paths(value: object) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)):
+        raise ValueError("input_paths must be a list of paths")
+    if len(value) > MAX_INPUT_PATHS:
+        raise ValueError(f"input_paths has more than {MAX_INPUT_PATHS} paths")
+    for index, path in enumerate(value):
+        if not isinstance(path, str) or not path.strip() or "\x00" in path:
+            raise ValueError(f"input_paths[{index}] must be a non-empty path")
+        if len(path) > MAX_INPUT_PATH_CHARS:
+            raise ValueError(f"input_paths[{index}] is longer than {MAX_INPUT_PATH_CHARS} characters")
+    return tuple(value)
+
+
 def _optional_run_id(name: str, value: object) -> RunId | None:
     if value is None:
         return None
@@ -189,6 +206,7 @@ class RunSpec:
     retry_of: RunId | None = None     # the failed run this one retries (Session 2)
     continues: RunId | None = None    # a finished run whose conversation this one carries on
     continues_session: str | None = None  # or an existing chat session to carry on
+    input_paths: tuple[str, ...] = ()  # files attached to the task (checked at prompt time)
 
     def __post_init__(self) -> None:
         _check_task_text("task", self.task, MAX_TASK_CHARS)
@@ -221,14 +239,20 @@ class RunSpec:
             raise ValueError("model must be a short non-empty string or null")
         if not isinstance(self.deep_think, bool):
             raise ValueError("deep_think must be a boolean")
+        if not isinstance(self.input_paths, tuple):
+            raise ValueError("input_paths must be a tuple of paths")
+        _check_input_paths(self.input_paths)
 
     def to_wire(self) -> dict[str, Any]:
-        return {"task": self.task, "workspace_id": self.workspace_id, "mode": self.mode.value,
+        wire = {"task": self.task, "workspace_id": self.workspace_id, "mode": self.mode.value,
                 "skills": list(self.skills), "skill_mode": self.skill_mode,
                 "budget": self.budget.to_wire(),
                 "parent": self.parent, "model": self.model, "deep_think": self.deep_think,
                 "retry_of": self.retry_of, "continues": self.continues,
                 "continues_session": self.continues_session}
+        if self.input_paths:  # only when set, so snapshots without attachments don't change
+            wire["input_paths"] = list(self.input_paths)
+        return wire
 
     @classmethod
     def from_wire(cls, value: object) -> RunSpec:
@@ -259,12 +283,13 @@ class RunSpec:
             retry_of=_optional_run_id("retry_of", value.get("retry_of")),
             continues=_optional_run_id("continues", value.get("continues")),
             continues_session=value.get("continues_session"),
+            input_paths=_check_input_paths(value.get("input_paths", [])),
         )
 
 
 _SPEC_FIELDS: Final = frozenset({"task", "workspace_id", "mode", "skills", "skill_mode",
                                  "budget", "parent", "model", "deep_think", "retry_of",
-                                 "continues", "continues_session"})
+                                 "continues", "continues_session", "input_paths"})
 
 
 @dataclass(frozen=True)
