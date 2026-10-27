@@ -164,6 +164,33 @@ struct ParallelChatsAppTests {
         #expect(await eventually(5) { client.inFlightRequestIds.isEmpty })
     }
 
+    /// Time to first token in the app: the first words are on the row as soon as the main
+    /// actor runs the frame's hop, not a coalescing frame (16.7 ms) later.
+    @Test func theFirstWordsOfAReplyAreShownAtOnce() async throws {
+        let backend = try FakeChatBackend(rpcContent: ChatFixtures.rpc)
+        let app = AppState.shared
+        let client = app.ipcClientForSkillsInbox
+        client.configureAuthToken("parallel-chats-test-4")
+        try await client.connect(toWebSocketURL: backend.start())
+        defer { client.disconnect(); backend.stop() }
+        #expect(await eventually(10) { app.isConnected && app.sessions.count == 2 && !app.isSessionHistoryLoading })
+        try await openFresh(app, "chat-a", other: "chat-b")
+        #expect(await app.sendPrompt(text: "Say hi", extraInputPaths: []))
+        let a = try await prompt(backend, 1)
+        var data = try JSONSerialization.data(withJSONObject: [
+            "jsonrpc": "2.0", "id": a, "type": "stream", "delta": "Hello", "done": false])
+        data.append(0x0A)
+        let clock = ContinuousClock()
+        let start = clock.now
+        client.socketManager.ingest(data)
+        for _ in 0..<3 { await Task.yield() }
+        #expect(app.messageRows.last?.content == "Hello", "the first words waited for a frame")
+        #expect(clock.now - start < .milliseconds(16))
+        backend.result(a, "Hello there.")
+        #expect(await eventually(5) { client.inFlightRequestIds.isEmpty })
+        #expect(await eventually(5) { app.messageRows.last?.content == "Hello there." })
+    }
+
     @Test func anApprovalCardStaysInItsOwnChat() async throws {
         let backend = try FakeChatBackend(rpcContent: ChatFixtures.rpc)
         let app = AppState.shared
