@@ -9,12 +9,7 @@ import pytest
 from google.genai import types
 
 from agent_host.contracts.types.runs import RunEventKind, RunId, SteerHow
-from agent_host.core.runs.control import (
-    PINNED_RULES_HEADER,
-    RunControl,
-    StepInterrupted,
-    inject_steer_parts,
-)
+from agent_host.core.runs.control import PINNED_RULES_HEADER, RunControl, StepInterrupted
 
 _RUN = RunId("run-" + "b" * 32)
 
@@ -60,41 +55,28 @@ async def test_steer_reports_sent_then_applied_with_the_step():
     assert steer_id.startswith("steer-") and len(steer_id) == len("steer-") + 12
     assert events[0] == (RunEventKind.STEER, {
         "steer_id": steer_id, "text": "Skip refurbished models", "how": "next_step"})
-    history = [_user("Compare laptops")]
-    await control.before_model_call(step=3, history=history)
-    assert _texts(history[-1])[-1] == "[Owner steering] Skip refurbished models"
+    notes = await control.before_model_call(step=3, history=[_user("Compare laptops")])
+    assert notes == ["[Owner steering] Skip refurbished models"]
     assert _statuses(events) == [("sent", None), ("applied", 3)]
 
 
 @pytest.mark.asyncio
-async def test_steers_merge_into_the_last_user_turn_never_a_second_user_turn():
+async def test_several_notes_land_together_in_order_and_only_once():
     control, _ = _control()
     control.steer("one", SteerHow.NEXT_STEP)
     control.steer("two", SteerHow.NEXT_STEP)
     history = [_user("task"), _model("calling a tool"), _user("tool result")]
-    await control.before_model_call(step=2, history=history)
-    assert len(history) == 3
-    assert _texts(history[-1]) == ["tool result", "[Owner steering] one", "[Owner steering] two"]
-    history.append(_model("answer"))
-    control.steer("three", SteerHow.NEXT_STEP)
-    await control.before_model_call(step=3, history=history)
-    assert history[-1].role == "user" and _texts(history[-1]) == ["[Owner steering] three"]
-
-
-def test_inject_steer_parts_does_not_mutate_the_previous_content_object():
-    original = _user("tool result")
-    history = [original]
-    inject_steer_parts(history, ["[Owner steering] x"])
-    assert _texts(original) == ["tool result"] and history[0] is not original
+    assert await control.before_model_call(step=2, history=history) == [
+        "[Owner steering] one", "[Owner steering] two"]
+    assert await control.before_model_call(step=3, history=history) == []
+    assert len(history) == 3  # core never edits the turns, only cuts them on rewind
 
 
 @pytest.mark.asyncio
 async def test_queue_waits_for_turn_end():
     control, events = _control()
     control.steer("Also list prices in euros", SteerHow.QUEUE)
-    history = [_user("task")]
-    await control.before_model_call(step=1, history=history)
-    assert _texts(history[-1]) == ["task"]
+    assert await control.before_model_call(step=1, history=[_user("task")]) == []
     assert control.at_turn_end(step=1) == ["[Owner steering] Also list prices in euros"]
     assert _statuses(events) == [("sent", None), ("queued", None), ("applied", 2)]
     assert control.at_turn_end(step=2) == []
@@ -124,9 +106,8 @@ async def test_interrupt_inside_a_step_scope_raises_step_interrupted():
     with pytest.raises(StepInterrupted, match="Interrupted by the owner before it finished."):
         await task
     assert _statuses(events) == [("sent", None), ("interrupted", None)]
-    history = [_user("task")]
-    await control.before_model_call(step=2, history=history)
-    assert _texts(history[-1])[-1] == "[Owner steering] Stop, use the cache"
+    assert await control.before_model_call(step=2, history=[_user("task")]) == [
+        "[Owner steering] Stop, use the cache"]
     assert _statuses(events)[-1] == ("applied", 2)
 
 
@@ -280,9 +261,9 @@ async def test_request_rewind_truncates_history_at_next_boundary():
     assert [c.checkpoint for c in control.checkpoints] == ["ckpt-0001"]
     history += [_model("c"), _user("rc")]
     control.steer("redo it differently", SteerHow.NEXT_STEP)
-    await control.before_model_call(step=4, history=history)
-    assert len(history) == 3
-    assert _texts(history[-1]) == ["ra", "[Owner steering] redo it differently"]
+    notes = await control.before_model_call(step=4, history=history)
+    assert len(history) == 3 and _texts(history[-1]) == ["ra"]
+    assert notes == ["[Owner steering] redo it differently"]
     assert [c.checkpoint for c in control.checkpoints] == ["ckpt-0001"]
     with pytest.raises(KeyError):
         control.request_rewind("ckpt-9999", resumed_history=None)

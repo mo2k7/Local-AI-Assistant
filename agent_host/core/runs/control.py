@@ -14,8 +14,6 @@ from dataclasses import dataclass
 from types import TracebackType
 from typing import Any, Final, Protocol
 
-from google.genai import types
-
 from agent_host.contracts.ports.clock import Clock
 from agent_host.contracts.types.runs import (
     MAX_PINNED_RULES,
@@ -46,28 +44,16 @@ class StepInterrupted(Exception):
 
 
 class RunStepHooks(Protocol):
-    async def before_model_call(self, *, step: int, history: list[types.Content]) -> None: ...
+    """What the orchestrator asks of a run. ``history`` is the orchestrator's own list of
+    model-SDK turns: core only measures and cuts it, the orchestrator adds the notes."""
+
+    async def before_model_call(self, *, step: int, history: list[Any]) -> list[str]: ...
     def pinned_block(self) -> str: ...
     def at_turn_end(self, *, step: int) -> list[str]: ...
     def step_scope(self) -> _StepScope: ...
-    def attach_history(self, history: list[types.Content]) -> None: ...
-    def initial_history(self) -> list[types.Content] | None: ...
+    def attach_history(self, history: list[Any]) -> None: ...
+    def initial_history(self) -> list[Any] | None: ...
     def label_step(self, step: int, label: str) -> None: ...
-
-
-def inject_steer_parts(history: list[types.Content], texts: list[str]) -> None:
-    """Append owner notes as text parts of the last user turn (a new one after a model turn).
-
-    Replaces the last Content rather than mutating it: earlier references stay as they were.
-    """
-    if not texts:
-        return
-    parts = [types.Part.from_text(text=text) for text in texts]
-    if history and history[-1].role == "user":
-        last = history[-1]
-        history[-1] = types.Content(role="user", parts=[*(last.parts or []), *parts])
-    else:
-        history.append(types.Content(role="user", parts=parts))
 
 
 @dataclass
@@ -124,8 +110,8 @@ class RunControl:
         self._checkpoints: list[tuple[CheckpointRef, int]] = []
         self._checkpoint_counter = 0
         self._labels: dict[int, str] = {}
-        self._history: list[types.Content] | None = None
-        self._initial: list[types.Content] | None = None
+        self._history: list[Any] | None = None
+        self._initial: list[Any] | None = None
         self._rewind_len: int | None = None
         self._scope: _StepScope | None = None
         self._step = 0
@@ -165,7 +151,7 @@ class RunControl:
         return False
 
     def request_rewind(self, checkpoint: str, *,
-                       resumed_history: list[types.Content] | None) -> None:
+                       resumed_history: list[Any] | None) -> None:
         """Cut the conversation back to ``checkpoint`` at the next boundary.
 
         ``resumed_history`` (an ended run being resumed) is handed to the orchestrator as
@@ -204,7 +190,7 @@ class RunControl:
         return next((n for ref, n in self._checkpoints if ref.checkpoint == checkpoint), None)
 
     @property
-    def history(self) -> list[types.Content] | None:
+    def history(self) -> list[Any] | None:
         return self._history
 
     @property
@@ -213,7 +199,8 @@ class RunControl:
 
     # -- RunStepHooks ----------------------------------------------------------------
 
-    async def before_model_call(self, *, step: int, history: list[types.Content]) -> None:
+    async def before_model_call(self, *, step: int, history: list[Any]) -> list[str]:
+        """Run the gate, apply a pending rewind, take a checkpoint; return the notes to add."""
         if self._gate is not None:
             await self._gate(step)
         if self._rewind_len is not None:
@@ -223,11 +210,10 @@ class RunControl:
             self._take_checkpoint(step - 1, len(history))
         self._step = step
         ready = [s for s in self._pending if s.how is not SteerHow.QUEUE]
-        if ready:
-            self._pending = [s for s in self._pending if s.how is SteerHow.QUEUE]
-            inject_steer_parts(history, [STEER_PREFIX + s.text for s in ready])
-            for steer in ready:
-                self._status(steer, SteerStatus.APPLIED, step)
+        self._pending = [s for s in self._pending if s.how is SteerHow.QUEUE]
+        for steer in ready:
+            self._status(steer, SteerStatus.APPLIED, step)
+        return [STEER_PREFIX + steer.text for steer in ready]
 
     def pinned_block(self) -> str:
         if not self._rules:
@@ -244,10 +230,10 @@ class RunControl:
     def step_scope(self) -> _StepScope:
         return _StepScope(self)
 
-    def attach_history(self, history: list[types.Content]) -> None:
+    def attach_history(self, history: list[Any]) -> None:
         self._history = history
 
-    def initial_history(self) -> list[types.Content] | None:
+    def initial_history(self) -> list[Any] | None:
         initial, self._initial = self._initial, None
         return initial
 
