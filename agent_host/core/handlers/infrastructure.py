@@ -35,6 +35,7 @@ from agent_host.contracts.types.audit import audit_digest
 from agent_host.contracts.types.computer_scope import TaskScope
 from agent_host.contracts.types.computer_shell import ComputerShellContext
 from agent_host.contracts.types.ipc_errors import reason_error
+from agent_host.contracts.types.runs import is_run_id
 from agent_host.contracts.ports.computer_checkpoints import ComputerCheckpoints
 from agent_host.contracts.ports.owner_auth import (
     OwnerAuthClaim,
@@ -271,14 +272,18 @@ class InfrastructureHandlers:
                 await client.send(ErrorMessage.invalid_request(
                     request_id, "A request with this id is already in progress").to_bytes())
                 return
-            count = self._prompt_admissions.get(client.address, 0)
-            if (count >= self.MAX_CLIENT_PROMPTS
+            # Agent runs (core/runs) are admitted by the RunManager's governor: they count
+            # toward the global cap but never against the owner's own chat prompts.
+            run_admitted = getattr(client, "run_admitted", False) is True
+            admission_key = f"{client.address}#runs" if run_admitted else client.address
+            count = self._prompt_admissions.get(admission_key, 0)
+            if ((not run_admitted and count >= self.MAX_CLIENT_PROMPTS)
                     or sum(self._prompt_admissions.values()) >= self.MAX_ACTIVE_PROMPTS):
                 await client.send(reason_error(request_id, "busy",
                                                "Too many active prompts; retry later.").to_bytes())
                 return
             # Claim before the first await, including preparation and DB work.
-            self._prompt_admissions[client.address] = count + 1
+            self._prompt_admissions[admission_key] = count + 1
             admitted = True
             if preparing_task is not None:
                 self._preparing_prompts[request_id] = (client.address, preparing_task)
@@ -692,7 +697,7 @@ class InfrastructureHandlers:
             task.add_done_callback(self._started_prompt_tasks.discard)
             # A pre-entry cancelled task never executes its coroutine finally.
             # The done callback owns admission through actual final cleanup.
-            task.add_done_callback(lambda _: self._release_prompt_admission(client.address))
+            task.add_done_callback(lambda _: self._release_prompt_admission(admission_key))
             transferred = True
             self._preparing_prompts.pop(request_id, None)
             task_start_gate.set()
@@ -700,7 +705,7 @@ class InfrastructureHandlers:
             if self._preparing_prompts.get(request_id) == (client.address, preparing_task):
                 self._preparing_prompts.pop(request_id, None)
             if admitted and not transferred:
-                self._release_prompt_admission(client.address)
+                self._release_prompt_admission(admission_key)
             reset_request_context(context_tokens)
 
     # ------------------------------------------------------------------
@@ -762,8 +767,10 @@ class InfrastructureHandlers:
                 return
             _cancel_request(target_request_id)
         else:
+            # "Cancel everything" is the chat's Stop: agent runs stop only through run.stop.
             for request_id in owned_requests:
-                _cancel_request(request_id)
+                if not is_run_id(request_id):
+                    _cancel_request(request_id)
 
         if not cancelled_request_ids:
             await client.send(

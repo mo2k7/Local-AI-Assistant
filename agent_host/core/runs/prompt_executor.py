@@ -1,0 +1,82 @@
+"""Runs execute as prompts: the same pipeline, rules and tools as the owner's chat.
+
+``PromptRunExecutor`` gives each run its own chat session (so its own conversation and
+shell session), then hands ``handle_prompt`` a request whose id is the run id and a
+``RunClient`` in place of the owner's connection. Stop goes through the real ``cancel``
+handler, the same path as the Stop button.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable, Mapping
+from typing import TYPE_CHECKING, Any
+
+from agent_host.contracts.types.domain import MemoryMode
+from agent_host.contracts.types.ipc_messages import IncomingRequest
+from agent_host.contracts.types.runs import RunState
+from agent_host.core.runs.executor import RunOutcome
+from agent_host.core.runs.run_client import RunClient
+
+if TYPE_CHECKING:
+    from agent_host.core.runs.run_manager import RunHandle
+
+logger = logging.getLogger(__name__)
+
+Handler = Callable[[Any, Any], Awaitable[None]]
+_TITLE_CHARS = 80
+
+
+def session_title(task: str) -> str:
+    first = next((line.strip() for line in task.splitlines() if line.strip()), "Agent run")
+    return first if len(first) <= _TITLE_CHARS else first[:_TITLE_CHARS - 1] + "…"
+
+
+class PromptRunExecutor:
+    def __init__(self, *, handle_prompt: Handler, handle_cancel: Handler, memory: Any,
+                 active_tasks: Mapping[str, asyncio.Task[Any]]) -> None:
+        self._handle_prompt, self._handle_cancel = handle_prompt, handle_cancel
+        self._memory, self._active_tasks = memory, active_tasks
+
+    async def execute(self, run: RunHandle) -> RunOutcome:
+        if run.stopping:
+            return RunOutcome(RunState.STOPPED)
+        try:
+            session_id = await self._session(run)
+        except LookupError:
+            return RunOutcome(RunState.FAILED, error="That conversation no longer exists.")
+        client = RunClient(run)
+        run.begin_invocation()
+        spec = run.spec
+        params: dict[str, Any] = {
+            "prompt": spec.task, "session_id": session_id,
+            "execution_mode": spec.mode.value, "deep_think": spec.deep_think,
+            "thought_summaries": True,
+        }
+        if spec.model:
+            params["model"] = spec.model
+        await self._handle_prompt(IncomingRequest(id=run.run_id, method="prompt", params=params),
+                                  client)
+        task = self._active_tasks.get(run.run_id)
+        if task is not None:
+            # The prompt's own Stop, timeout and error paths end it; never cancel it from here.
+            await asyncio.wait({task})
+        return client.outcome()
+
+    async def stop(self, run: RunHandle) -> None:
+        await self._handle_cancel(
+            IncomingRequest(id=f"stop-{run.run_id}", method="cancel",
+                            params={"request_id": run.run_id}),
+            RunClient(run))
+
+    async def _session(self, run: RunHandle) -> str:
+        if run.session_id is not None:
+            if await asyncio.to_thread(self._memory.get_session, run.session_id) is None:
+                raise LookupError(run.session_id)
+            return run.session_id
+        record = await asyncio.to_thread(
+            self._memory.create_session, title=session_title(run.spec.task),
+            memory_mode=MemoryMode.ON)
+        run.session_id = str(record.session_id)
+        return run.session_id
