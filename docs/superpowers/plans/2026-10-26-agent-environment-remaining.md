@@ -700,42 +700,48 @@ Start these on day 1, in parallel tool calls:
   11. ⌘⌥Esc stops everything.
 - `CLAUDE.md`, `docs/shell-protocol.md`, the spec and `docs/design/agent-environment/index.html` (Implementation status table) are updated to match what shipped.
 
-## Status (Session 5, 2026-10-26)
+## Status (Session 5, 2026-10-27)
 
 | Task | State | Evidence |
 |---|---|---|
 | A1 agentd | done | `tests/unit/test_agentd_*.py`; mutual HMAC (agent proves itself too) |
-| A2 image v2 | done | all 920 modules (pinned modloop), `agent-init` stage 1→tmpfs→`switch_root`; boot 1.4 s on a quiet machine (`virtio_rng` loaded first: an unseeded pool cost 10 s) |
-| A3 vsock lanes + `selftest` | done | `agentvm selftest`: 22 core checks pass in the real VM |
+| A2 image v2 | done | all modules (pinned modloop), `agent-init` stage 1→tmpfs→`switch_root`; boot ~1.4 s (`virtio_rng` first) |
+| A3 vsock lanes + `selftest` | done | `agentvm selftest` core checks pass in the real VM |
 | A4 app streaming + signals | done | `VMRunOutput`; Stop = INT then KILL |
-| B1–B4 clone-and-land | done | `ClonedWorkspace` (fd-relative refresh), FSEvents collector, `lander.py`, `workspaces.py`, wire `vm:"edit"`/`vm_changes`; `selftest` edit checks pass |
-| B5 landed row + conflict card | **request → Session 4** | backend data is in the receipt journal (`FileOpEntry`, `direct_action="vm_edit"`) and the model text; needs the views |
-| C1 egress policy | done | `vm_egress.py`; read-only mirrors free, registries that accept uploads and other hosts ask once per task (O1: per host), Full any public host, private/metadata/IP literals never |
-| C2 guest tunnel + relay | done | agentd lane proxy ports → vsock 9000 → `EgressRelay` → per-run proxy; `selftest --network` passes (pip download, npm view, metadata refused, no route) |
-| D1 persistent disk | done | sparse `env.img`, ext4 upper layer; `selftest --persist` passes |
-| D2 snapshots/rollback | done | `EnvironmentSnapshots` (keep 10, crash marker); installs (`vm_install`) snapshot first |
-| D3 Settings › Environment | **request → Session 4** | `EnvironmentSnapshots.list()` and the disk size are the data |
-| E1 access state | done | per workspace (owner decision via Session 4): `access.get/list/set`, `access.changed`, sealed, Full resets on start |
-| E2 enforcement | done (shell, files) | `test_access_enforcement.py`; computer-use guard mapping in Full **not yet** |
-| E3 mode pill | Session 4 owns the view | contract sent to Session 4 |
-| F1–F3 `mac` bridge | not started | |
-| G1–G2 helper + Full host execution | not started | needs [OWNER] (S4 spike, identity, System Settings approval) |
-| H1–H3 hidden macOS VM | not started | needs the 15 GB IPSW and [OWNER] O2 |
-| I1–I3 parallel files/shell, governor → VM | not started | |
+| B1–B4 clone-and-land | done | `ClonedWorkspace`, FSEvents collector, `lander.py`, `workspaces.py`; selftest edit checks pass |
+| B5 landed row + conflict card | done | `shell.landed` event (undo tokens, conflicts with clones); `LandingUndoRow`/`ConflictCard`/`LandingStore` (Views/AgentEnvironment) at the end of the chat timeline; Session 4 places them in its run inspector |
+| C1 egress policy / C2 tunnel + relay | done | `vm_egress.py`; selftest `--network` passes |
+| D1 persistent disk / D2 snapshots | done | `env.img`, `EnvironmentSnapshots`; selftest `--persist` passes |
+| D3 Settings › Environment | done | Settings › Agent Environment: helper, environment status, history with Roll Back (asks first; stops the VM; refused while commands run) |
+| E1 access state | done | per workspace, `access.*`, sealed, Full resets on start |
+| E2 enforcement | done | shell, files, and computer use (`computer_use/access.py`): Read Only only looks; Full skips cards except purchase, send/submit, credential (Touch ID) and the SHELL latch card (deviation: the app runs a computer-use command only with the bytes the owner approved on screen, Ruling 75) |
+| E3 mode pill | model done; pill is Session 4's | `AccessModesModel` (refresh, set with owner auth on loosening, `access.changed`); Session 4 binds its `AccessModePill` |
+| F1–F3 `mac` bridge | done | tickets, guest `mac`, agentd stamp, `BridgeRelay`, `bridge.redeem`, `HostActionExecutor` (web page, view copy re-checked at use, reveal, clipboard, notify, `mac port N`); selftest `--bridge` passes |
+| F security | done | every VM run has its own network namespace; `mac port` tunnels are signed; port grants end with their run |
+| G1–G2 helper + Full host execution | done in code; **[OWNER]** to turn on | `runtime/AIAgentHelper` (LaunchDaemon via SMAppService, same-team code signing both ways, Touch ID-signed Full token per app process, fork-and-drop to the owner, `mac sudo` as root, own process group, restore points); launcher bundles and signs it (`frontend --assemble-only` verified: team 3624QVY239, hardened runtime, meets the app's requirement) |
+| H1 hidden macOS VM spike | install running | `MacMachine` (persisted hardware model, machine id, auxiliary storage; VirtioFS automount share; vsock), `agentvm mac-install` / `mac-boot`; macOS 27.2 (26B123) restore image downloaded |
+| H2–H3 guest agent + routing | **blocked on [OWNER]** | a fresh macOS guest needs one-time setup inside it (an account, the guest agent installed as root) and the H1 Xcode-over-VirtioFS result decides O2 |
+| I1 parallel files reads | done | files read/find/info in batches through the card path; concurrent cards |
+| I2 parallel shell in the VM | done | VM runs release the chat lock; workspace edits and installs stay serial; `ShellSession` runs VM runs side by side |
+| I3 governor → VM | done | `shell.governor`; lane limit + balloon (guest loads `virtio_balloon`); selftest proves both |
 | J1 retire `sandbox-exec` | blocked by design | [OWNER] sign-off, M1 run, a week of use |
 
 Decisions made in this session (the owner can revisit):
-- A workspace's mode is enforced only after the owner sets it (`enforced: false` before); today's cards apply until then. An unbound run (no workspace bound by the run executor) never borrows a looser mode, and may not change a Read Only workspace's folder.
-- In every chosen mode the harm guards (purchase, send, credential) and code they can't see into (inline interpreters, AppleScript, substitution, a pipe into a shell) ask for Touch ID.
-- Package registries that accept uploads (pypi.org, registry.npmjs.org, crates.io, github.com) ask once per task outside Full; only read-only mirrors are free.
-- A networked command approved with no chosen mode reaches any public host through the proxy (never private addresses); a chosen mode asks per unknown host.
-- Read Only refuses networked commands (they are never confidently read-only).
+- A workspace's mode is enforced only after the owner sets it (`enforced: false` before); today's cards apply until then. An unbound run never borrows a looser mode.
+- In every chosen mode the harm guards (purchase, send, credential) and code they can't see into ask for Touch ID.
+- Package registries that accept uploads ask once per task outside Full; only read-only mirrors are free.
+- `mac port N`: only the run that opened it reaches it (per-run network namespace), never the backend's own IPC port.
+- Host commands start in the folder the call came from only when it is inside a granted folder; else the owner's home.
+- The Full Access helper needs one Touch ID per app launch (and again after leaving Full); `mac sudo` still carries the backend's own per-command card.
+
+[OWNER] steps:
+1. Settings › Agent Environment › Full Access Helper › Turn On, then allow "AI Agent" in System Settings › General › Login Items (S4: confirms SMAppService with the Apple Development identity).
+2. Hidden Mac (H): after `agentvm mac-install` finishes, boot it with a display once, create the guest account, and decide O2.
+3. Phase checkpoints after B and E (launch the app, edit a file in a granted folder, switch modes).
 
 Requests to other sessions:
-- **Session 1:** the run executor must `bind_workspace(spec.workspace_id)` / `reset_workspace` around a run (`agent_host/contracts/ports/access.py`); until then every run is unbound.
-- **Session 4:** B5 (landed changes row with Undo; conflict card Keep Yours / Take Agent's / Show Diff), D3 (Settings › Environment), E3 (pill via `access.*`).
+- **Session 1:** the run executor must `bind_workspace(spec.workspace_id)` / `reset_workspace` around a run; until then every run is unbound.
+- **Session 4:** bind the workspace pill to `AccessModesModel`; place `LandingUndoRow`/`ConflictCard` in the run inspector.
 
 Known gaps:
 - Harm guards read command text: a script file can still hide a send in Full Access (spec "Known gaps").
-- Undo of a landed change exists in `LandingUndo` and the receipt journal; no owner-facing IPC calls it yet (B5).
-- Conflict resolution (keep yours / take the agent's) has no backend call yet (B5).

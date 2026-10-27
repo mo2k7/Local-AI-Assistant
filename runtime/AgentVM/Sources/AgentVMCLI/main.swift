@@ -1,6 +1,8 @@
 // agentvm: the agent's Linux machine from the command line.
 //   agentvm selftest [--…]       boot the installed image and prove lanes, isolation and limits
 //   agentvm build-image <kernel Image> <boot initramfs> <minirootfs> <modloop> <guest dir> <out dir>
+//   agentvm mac-install <restore.ipsw> <folder>   install macOS into a hidden Mac VM (Phase H)
+//   agentvm mac-boot <folder> [seconds]           boot it headless and look for its guest agent
 //   agentvm <Image> <initramfs> [lanes]   boot and run a short demo
 // The binary must be signed with com.apple.security.virtualization (agentvm.entitlements).
 import AgentVM
@@ -13,6 +15,52 @@ func runAsync(_ body: @escaping @Sendable () async -> Int32) -> Never {
 }
 
 let args = CommandLine.arguments
+// Phase H: the hidden macOS VM.
+if args.count == 4, args[1] == "mac-install" {
+    runAsync {
+        let folder = MacMachine.Folder(URL(fileURLWithPath: args[3]))
+        let step = Progress(totalUnitCount: 100)
+        do {
+            try await MacMachine.install(ipsw: URL(fileURLWithPath: args[2]), into: folder) { fraction in
+                let percent = Int64(fraction * 100)
+                if percent >= step.completedUnitCount + 5 {
+                    step.completedUnitCount = percent
+                    print("installing macOS: \(percent)%")
+                }
+            }
+            print("installed: \(folder.url.path)")
+            return 0
+        } catch {
+            print("FAILED:", error)
+            return 1
+        }
+    }
+}
+if args.count >= 3, args[1] == "mac-boot" {
+    runAsync {
+        let machine = MacMachine(folder: MacMachine.Folder(URL(fileURLWithPath: args[2])))
+        let seconds = args.count > 3 ? Double(args[3]) ?? 60 : 60
+        do {
+            try await machine.start()
+            print("booted; waiting up to \(Int(seconds)) s for the guest agent on vsock \(MacMachine.agentPort)")
+            let deadline = Date().addingTimeInterval(seconds)
+            while Date() < deadline {
+                if (try? await machine.connectAgent()) != nil {
+                    print("guest agent answered")
+                    await machine.stop()
+                    return 0
+                }
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+            print("running (state \(String(describing: machine.state))), no guest agent yet: finish setup in the guest")
+            await machine.stop()
+            return 2
+        } catch {
+            print("FAILED:", error)
+            return 1
+        }
+    }
+}
 if args.count == 8, args[1] == "build-image" {
     runAsync {
         do {
