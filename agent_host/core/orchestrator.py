@@ -206,6 +206,8 @@ class PromptOrchestrator:
         run_hooks: Callable[[str], RunStepHooks | None] | None = None,
     ) -> None:
         self._run_hooks = run_hooks
+        # Chat prompts get the same steering hooks (prompt.steer, BACKEND.md R7).
+        self._chat_steering: Any = None
         self._approval_port = approval_port
         self._permission_classifier = permission_classifier
         self._parallel_tools = parallel_tools
@@ -655,6 +657,10 @@ class PromptOrchestrator:
             "request; tell the user to pick a model with image input and function calling."
         )
 
+    def set_chat_steering(self, steering: Any) -> None:
+        """Owner corrections for ordinary chat prompts (opened per prompt, closed at its end)."""
+        self._chat_steering = steering
+
     def set_run_hooks(self, lookup: Callable[[str], RunStepHooks | None] | None) -> None:
         """Agent runs: the steering hooks lookup (wired at the composition root)."""
         self._run_hooks = lookup
@@ -704,6 +710,8 @@ class PromptOrchestrator:
                                         usage=usage_meter.freeze().to_wire()).to_bytes()
 
         provider_cancel = threading.Event()
+        chat_steering = getattr(self, "_chat_steering", None)
+        opened_chat_steering = False
         ephemeral_delivery = False
         request_retention: object | None = None
 
@@ -1164,10 +1172,15 @@ class PromptOrchestrator:
             ]
             # Agent runs: steering at step boundaries; a rewound run resumes its own history.
             run_hooks = self._hooks_for(request_id)
+            if run_hooks is None and chat_steering is not None:
+                run_hooks = chat_steering.open(request_id, client)
+                opened_chat_steering = True
+            history_modified = False  # notes or a resumed history: send the conversation
             if run_hooks is not None:
                 resumed_history = run_hooks.initial_history()
                 if resumed_history is not None:
                     conversation_history = list(resumed_history)
+                    history_modified = True
                 run_hooks.attach_history(conversation_history)
             active_tool_names = {
                 str(tool.get("name", "")).strip()
@@ -1231,8 +1244,11 @@ class PromptOrchestrator:
                 # A step boundary: the owner's notes land here, never mid-stream.
                 turn_system_instruction = system_instruction
                 if run_hooks is not None:
-                    inject_owner_notes(conversation_history, await run_hooks.before_model_call(
-                        step=chain_depth, history=conversation_history))
+                    owner_notes = await run_hooks.before_model_call(
+                        step=chain_depth, history=conversation_history)
+                    if owner_notes:
+                        inject_owner_notes(conversation_history, owner_notes)
+                        history_modified = True
                     if pinned_block := run_hooks.pinned_block():
                         turn_system_instruction = f"{system_instruction}\n\n{pinned_block}"
 
@@ -1296,9 +1312,10 @@ class PromptOrchestrator:
                         raise
 
                 try:
-                    # A run always sends its whole conversation: notes may already be in it.
+                    # The first call sends the prompt unless the owner's notes (or a rewind)
+                    # already changed the conversation; then the whole conversation goes.
                     async with self._step_scope(run_hooks):
-                        if chain_depth == 1 and run_hooks is None:
+                        if chain_depth == 1 and not history_modified:
                             response = await self._run_blocking(
                                 label="model.generate_content",
                                 timeout_seconds=_model_timeout_for_turn(continuation=False),
@@ -3123,6 +3140,8 @@ class PromptOrchestrator:
             )
         finally:
             provider_cancel.set()
+            if opened_chat_steering and chat_steering is not None:
+                chat_steering.close(request_id)
             try:
                 # Release the request's in-memory retention latch on every exit,
                 # including cancellation before a final assistant turn is saved.

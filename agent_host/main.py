@@ -664,7 +664,7 @@ async def run_server(
         config=config, infra=infra, orchestrator=orchestrator, memory_manager=memory_manager,
         tool_executor=tool_executor, active_prompt_tasks=active_prompt_tasks, runtime=runtime,
         record_audit=record_approval_audit, clock=approval_clock, spend_gate=spend_ledger,
-        tool_timeout_seconds=tool_timeout_seconds,
+        tool_timeout_seconds=tool_timeout_seconds, ipc_bridge=ipc_bridge,
     )
 
     # --- Session 3: layouts, mission control, best-of-N, on Session 1's run manager.

@@ -60,7 +60,7 @@ _TRACE_METHODS = frozenset({
     "reload", "version",
     # Agent runs (docs/runs-protocol.md)
     "run.start", "run.stop", "run.list", "run.subscribe", "run.unsubscribe", "run.steer",
-    "run.pin", "run.unpin", "run.rewind", "run.budget", "run.answer",
+    "run.pin", "run.unpin", "run.rewind", "run.budget", "run.answer", "prompt.steer",
 })
 _TRACE_TYPES = frozenset({"stream", "thought", "tool_call", "result", "error", "status"})
 
@@ -121,7 +121,7 @@ class _SlidingWindowRateLimiter:
     RUN_REPLY_MAX = 2000
     RUN_REPLY_WINDOW_S = 10.0
     OWNER_CONTROL_METHODS = frozenset({"tool.confirm", "computer.control", "computer.stop",
-                                       "run.stop", "run.steer", "run.answer"})
+                                       "run.stop", "run.steer", "run.answer", "prompt.steer"})
     OWNER_CONTROL_MAX = 300
     OWNER_CONTROL_WINDOW_S = 10.0
 
