@@ -25,9 +25,9 @@ Every RPC answers with one workspace's view (`access.list` with all of them as `
 |---|---|---|
 | `access.get` | `workspace_id` | never |
 | `access.list` | — | never |
-| `access.set` | `workspace_id`, `mode`, `folder`? | when loosening (toward Full). `folder` (the older call) is added when absent. |
+| `access.set` | `workspace_id`, `mode`, `folder`? | when loosening (toward Full), and when `folder` (the older call) is new to the workspace: it is added, and adding loosens |
 | `access.add_folder` | `workspace_id`, `folder`, `read_only`? (false) | always: adding a folder loosens |
-| `access.remove_folder` | `workspace_id`, `folder` | never: removing tightens |
+| `access.remove_folder` | `workspace_id`, `folder` | only when the folder's effective mode is Read Only: removing it lifts that protection for every run |
 | `access.set_folder` | `workspace_id`, `folder`, `read_only` | only when clearing Read Only |
 
 Owner auth is the `tool.confirm` claim (`owner_authenticated` today, the signed `owner_auth`
@@ -53,7 +53,9 @@ A folder is stored as its real path and must:
 - keep the workspace at 16 folders or fewer (`cap`, `too_many_folders`).
 
 `general` takes no folders (`invalid_params`). Removing the last folder is allowed: the
-workspace then has no folder, and an edit there has nothing it may change.
+workspace then has no folder and fails closed: its runs may change nothing and share nothing
+with the hidden Mac (unlike `general`, and unlike a workspace the owner never set up, which
+keep today's view of the granted folders).
 
 ## What the folders mean for a run
 

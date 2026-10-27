@@ -106,11 +106,13 @@ final class AccessModesModel {
         modes = next
     }
 
-    /// `access.set`: loosening asks the owner first (throws if they don't confirm).
+    /// `access.set`: loosening asks the owner first (throws if they don't confirm), and so
+    /// does binding a folder the workspace doesn't have yet (adding a folder loosens).
     func set(_ mode: AgentAccessMode, workspaceID: String, folder: String?) async throws {
         var params: [String: AnyCodable] = ["workspace_id": AnyCodable(workspaceID), "mode": AnyCodable(mode.rawValue)]
         if let folder { params["folder"] = AnyCodable(folder) }
-        if Self.isLoosening(entry(workspaceID).mode, mode) {
+        let newFolder = folder.map { path in !entry(workspaceID).folders.contains { $0.path == path } } ?? false
+        if Self.isLoosening(entry(workspaceID).mode, mode) || newFolder {
             try await ownerAuth()
             params["owner_authenticated"] = AnyCodable(true)
         }

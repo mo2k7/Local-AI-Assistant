@@ -103,7 +103,9 @@ from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.errors import AgentError, ErrorCode
 from agent_host.contracts.types.result import Failure, Result, Success
 from agent_host.contracts.types.task_context import current_task
-from agent_host.contracts.ports.access import AccessModes, current_workspace, folder_mode, inside_any
+from agent_host.contracts.ports.access import (
+    GENERAL_WORKSPACE_ID, AccessModes, current_workspace, folder_mode, inside_any,
+)
 from agent_host.contracts.types.agent_environment import AccessMode, HarmGuard
 from agent_host.core.access_policy import classify_command_harm
 from agent_host.core.mac_bridge import DynamicMacCall, TicketBook
@@ -1037,10 +1039,12 @@ class ShellPlugin:
         roots = self._vm_roots()
         folders = (self._access.folders_for(workspace)
                    if self._access is not None and workspace is not None else [])
+        chosen = (self._access.mode_for(workspace) if self._access is not None and workspace else None)
         if not folders:
-            return roots
-        mode = (self._access.mode_for(workspace) if self._access is not None and workspace else None) \
-            or AccessMode.EDIT
+            # A project the owner set up but left without folders changes nothing (fail
+            # closed); general, and a workspace never chosen, keep the granted folders.
+            return [] if chosen is not None and workspace != GENERAL_WORKSPACE_ID else roots
+        mode = chosen or AccessMode.EDIT
         editable: set[str] = set()
         for folder in folders:
             if folder_mode(mode, read_only=folder.read_only) == AccessMode.READ_ONLY:

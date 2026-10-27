@@ -254,7 +254,7 @@ def test_the_hidden_mac_sees_only_folders_free_of_always_blocked_locations(tmp_p
         BlockedEntry(fold_path(os.path.realpath(install)), "The agent's own folder"),
     ))
     service = _hidden_mac_service(tmp_path, [site, home, install / "sub", tmp_path], blocked)
-    service.register_run("r1", Ctx(), "site")
+    service.register_run("r1", Ctx(), "general")  # no workspace folders: the granted ones
     argv = ["xcodebuild", "-version"]
     ticket = service.tickets.mint(run_id="r1", lane_id="r1", argv=argv)
     reply = asyncio.run(service.redeem({"run_id": "r1", "argv": argv, "ticket": dataclasses.asdict(ticket),

@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from agent_host.contracts.ports.access import AccessModes
+from agent_host.contracts.ports.access import GENERAL_WORKSPACE_ID, AccessModes
 from agent_host.contracts.ports.roots import BlockedSet
 from agent_host.contracts.types.agent_environment import (
     AccessMode, BridgeRoute, BridgeTicket, PathFacts, Verdict,
@@ -114,6 +114,9 @@ class BridgeService:
         granted = [os.path.realpath(r) for r in self._roots()]
         access = self._access()
         folders = access.folders_for(workspace) if access is not None and workspace else []
+        if not folders and access is not None and workspace and workspace != GENERAL_WORKSPACE_ID \
+                and access.mode_for(workspace) is not None:
+            return []  # a project left without folders shares nothing (fail closed)
         candidates = [f.path for f in folders] if folders else [str(r) for r in self._roots()]
         shared: set[str] = set()
         for path in candidates:
