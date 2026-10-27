@@ -219,6 +219,8 @@ class GuardPrompt(Protocol):
         verdict: "GuardVerdict",
         frame: tuple[float, float, float, float] | None,
         action: "PlannedAction | None" = None,
+        *,
+        owner_auth: bool = False,
     ) -> "Decision": ...
 
 

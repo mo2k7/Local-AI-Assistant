@@ -170,6 +170,7 @@ def register_shell(
     developer_bin: Callable[[], str | None] | None = None,
     owner_path: str | None = None,
     computer_shell: Callable[[Any], None] | None = None,
+    computer_access: Callable[[Any], None] | None = None,
     blocked: BlockedSet | None = None,
 ) -> Any:
     """Wire the ``shell`` tool (S4a, docs/shell-protocol.md) and return its IPC handlers.
@@ -246,6 +247,8 @@ def register_shell(
         files_plugin = async_plugins.get("files")
         if files_plugin is not None:
             files_plugin.access = access_store  # Read Only refuses every files change
+        if computer_access is not None:
+            computer_access(access_store)  # computer use follows the chat workspace's mode
     permission_classifier.register("shell", plugin.permission_class)
     plan_mode_allowed_tools.add("shell")
 
