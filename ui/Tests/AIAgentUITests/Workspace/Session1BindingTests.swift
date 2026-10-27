@@ -78,18 +78,40 @@ struct Session1BindingTests {
 }
 
 /// The answer is model text: an untrusted principal. It renders through Session 1's
-/// RichMarkdownView (Markdown, math, code), with the chat's link rule (only web links with a
-/// host stay clickable), invisible characters escaped and its size capped first.
+/// RichMarkdownView (Markdown, math, code) fail-closed: no link opens anything (not even a
+/// web page), invisible characters are escaped, and its size is capped in characters,
+/// paragraphs and lines (each line is at most one block or list item).
 @Suite("Run answer text")
 @MainActor
 struct RunAnswerTextTests {
-    @Test func onlyWebLinksStayClickableLikeTheChat() {
+    @Test func linksKeepTheirWordsAndNothingOpens() throws {
         let prepared = RunAnswerText.prepared(
             "See [the file](file:///etc/passwd) and [the docs](https://example.com/a) and [app](x-app://do)")
         let attributed = RichMarkdownText.attributed(prepared)
-        let links = attributed.runs.compactMap(\.link)
-        #expect(links.map(\.absoluteString) == ["https://example.com/a"])
         #expect(String(attributed.characters).contains("the file"))
+        #expect(String(attributed.characters).contains("the docs"))
+        // Session 1's guard hands allowed (web) links to the surrounding handler; the answer's
+        // handler discards every one, so a run's answer opens nothing.
+        let source = try Self.panelSource()
+        #expect(source.contains(".environment(\\.openURL, OpenURLAction { _ in .discarded })"))
+        #expect(source.contains(".tint(Theme.fg1)"))
+    }
+
+    @Test func aWallOfLinesIsCappedInWhatTheParserMakes() {
+        for line in ["# heading", "- item", "| a | b |", "plain"] {
+            let wall = Array(repeating: line, count: 10_000).joined(separator: "\n")
+            let prepared = RunAnswerText.prepared(wall)
+            #expect(prepared.split(separator: "\n", omittingEmptySubsequences: false).count <= RunAnswerText.maxLines + 1, "\(line)")
+            let blocks = RichMarkdownParser.parse(prepared, streaming: false)
+            let views = blocks.reduce(0) { total, block in
+                switch block {
+                case .bullet(let items), .numbered(_, let items): return total + items.count
+                case .table(_, let rows): return total + rows.count + 1
+                default: return total + 1
+                }
+            }
+            #expect(views <= RunAnswerText.maxLines + 1, "\(line): \(views)")
+        }
     }
 
     @Test func invisibleControlCharactersAreEscaped() {
@@ -116,9 +138,13 @@ struct RunAnswerTextTests {
         #expect(prepared.components(separatedBy: "\n\n").count == RunAnswerText.maxParagraphs)
     }
 
-    @Test func theAnswerDrawsThroughRichMarkdown() throws {
-        let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    static func panelSource() throws -> String {
+        try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("../../../AIAgentUI/Workspace/Views/RunTimelinePanel.swift").standardized, encoding: .utf8)
+    }
+
+    @Test func theAnswerDrawsThroughRichMarkdown() throws {
+        let source = try Self.panelSource()
         #expect(source.contains("RichMarkdownView(text: Self.prepared(text), isStreaming: isStreaming)"))
         #expect(!source.contains("AttributedString(markdown"))
     }

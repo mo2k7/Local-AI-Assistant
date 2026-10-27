@@ -183,28 +183,37 @@ struct RunTimelineRow: View, Equatable {
 }
 
 /// The answer: Session 1's `RichMarkdownView` (Markdown, math, code; finished blocks are
-/// Equatable and selectable, the block being written isn't). Model text is untrusted: its
-/// links follow the chat's rule (only web links with a host stay clickable, `ModelTextLinks`),
-/// and before it's drawn it's capped and its invisible and bidi characters are escaped.
+/// Equatable and selectable, the block being written isn't). Model text is untrusted, so the
+/// answer is fail-closed: no link opens anything, not even a web page (`ModelTextLinks` hands
+/// allowed links to the surrounding handler, and this one discards them; they read as plain
+/// words). Before it's drawn it's capped in characters, paragraphs and lines, and its
+/// invisible and bidi characters are escaped.
 struct RunAnswerText: View {
     let text: String
     let isStreaming: Bool
 
     static let maxCharacters = 100_000
     static let maxParagraphs = 2_000
+    /// Each line makes at most one block or list item, so this bounds what's drawn.
+    static let maxLines = 4_000
 
-    /// What the view draws: capped in characters, then in paragraphs, with every invisible
-    /// or bidi character shown as its `⟨U+XXXX⟩` escape (the approval card's rule).
+    /// What the view draws: capped in characters, then paragraphs, then lines (what the
+    /// parser turns into blocks and list items), with every invisible or bidi character shown
+    /// as its `⟨U+XXXX⟩` escape (the approval card's rule).
     static func prepared(_ text: String) -> String {
         let unixLines = text.replacingOccurrences(of: "\r\n", with: "\n")
         let capped = unixLines.count > maxCharacters ? String(unixLines.prefix(maxCharacters)) + "…" : unixLines
         let paragraphs = capped.components(separatedBy: "\n\n")
         let kept = paragraphs.count > maxParagraphs ? paragraphs.prefix(maxParagraphs).joined(separator: "\n\n") : capped
-        return ApprovalDisplayText.visible(kept)
+        let lines = kept.split(separator: "\n", omittingEmptySubsequences: false)
+        let bounded = lines.count > maxLines ? lines.prefix(maxLines).joined(separator: "\n") + "\n…" : kept
+        return ApprovalDisplayText.visible(bounded)
     }
 
     var body: some View {
         RichMarkdownView(text: Self.prepared(text), isStreaming: isStreaming)
+            .environment(\.openURL, OpenURLAction { _ in .discarded })
+            .tint(Theme.fg1)
             .accessibilityElement(children: .combine)
             .accessibilityValue(isStreaming ? Text("Writing") : Text(""))
     }
