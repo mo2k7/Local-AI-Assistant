@@ -545,6 +545,17 @@ struct MainPanelView: View {
             
             Divider()
             
+            #if os(macOS)
+            // Session 2: the Inbox and the Skills library.
+            Button(action: { BackgroundWindows.shared.showInbox() }) {
+                Label(BackgroundEntryPoints.inboxTitle(openCount: InboxModel.shared.openCount),
+                      systemImage: BackgroundEntryPoints.inboxSymbol(openCount: InboxModel.shared.openCount))
+            }
+            Button(action: { BackgroundWindows.shared.showSkills() }) {
+                Label("Skills...", systemImage: BackgroundEntryPoints.skillsSymbol)
+            }
+            #endif
+
             Button(action: { permissionsManager.showPermissionsModal = true }) {
                 Label("Permissions...", systemImage: "lock.shield")
             }

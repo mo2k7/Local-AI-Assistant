@@ -341,6 +341,9 @@ async def run_server(
         logger.error("Failed to initialize tool executor: %s", e)
         return EXIT_CONFIG_ERROR
 
+    from agent_host.composition import build_skill_service  # Session 2: SKILL.md folders
+    skill_service = build_skill_service(config, audit_logger, tool_executor)
+
     # Async tool plugins (note/image/screen — dispatched per-request with context).
     try:
         _async_plugins = _build_async_plugins()
@@ -441,6 +444,7 @@ async def run_server(
         # tools allowed in Plan Mode can follow the permission protocol.
         "request_permission",
     }
+    plan_mode_allowed_tools.add("skill")  # Session 2: read-only skill text
     from agent_host.core.reliability import resolve_approval_timeout_s, exempt_from_prompt_timeout
     from agent_host.contracts.types.approval import APPROVAL_TIMEOUT_ENV
     from agent_host.memory.clock import SystemClock
@@ -875,6 +879,12 @@ async def run_server(
     server.register_handler("ping", infra.handle_ping)
     server.register_handler("system.diagnostics", infra.handle_system_diagnostics)
     run_uc.register(server)
+    from agent_host.composition import register_skills_and_background  # Session 2
+    background = register_skills_and_background(
+        server=server, skill_service=skill_service, run_manager=run_manager,
+        orchestrator=orchestrator, approval_port=approval_port, runtime=runtime,
+        ipc_bridge=ipc_bridge, timeout_seconds=db_timeout_seconds, config=config,
+        record_audit=record_approval_audit, clock=approval_clock)
     server.register_handler("session.create", session_uc.handle_create)
     server.register_handler("session.list", session_uc.handle_list)
     server.register_handler("session.list_since", session_uc.handle_list_since)
@@ -984,6 +994,7 @@ async def run_server(
     # Start server
     try:
         await mission_services.start()
+        await background.start()
         socket_bind_started = time.perf_counter()
         await server.start()
         socket_bind_ms = (time.perf_counter() - socket_bind_started) * 1000.0
@@ -1046,6 +1057,7 @@ async def run_server(
         await reload_manager.stop()
         await server.stop()
         await mission_services.stop()
+        await background.stop()
         try:
             # Disconnect/finished callbacks can still own durable lifecycle work.
             # Drain that work before refusing new submissions on the isolated lanes.

@@ -37,6 +37,10 @@ struct ComposerActions {
     var openTerminal: @MainActor () -> Void = {}
     /// Saves the last reply as a note; calls back with the note's title when saved.
     var noteFromReply: @MainActor (_ done: @escaping @MainActor (String) -> Void) -> Void = { _ in }
+    /// Session 2: the chat's skill set (Code · Research · Assistant), and the task as a
+    /// background run (⌘⌥⏎) instead of in this chat.
+    var setSkillMode: @MainActor (SkillMode) -> Void = { _ in }
+    var sendToBackground: @MainActor () -> Void = {}
 }
 
 enum ComposerPalette {
@@ -56,6 +60,8 @@ struct ComposerView: View {
     let state: ComposerAgentState
     let mode: ExecutionMode
     let deepThink: Bool
+    /// Session 2: the chat's skill-mode pill (default Assistant).
+    var skillMode: SkillMode = .assistant
     let attachments: [ComposerAttachment]
     var context: ComposerContext
     /// True while the field can't take input for another reason (history loading).
@@ -264,7 +270,15 @@ struct ComposerView: View {
                 ComposerDeepThinkPill(isOn: deepThink, compact: true) { actions.toggleDeepThink() }
             }
 
+            ComposerSkillModePill(mode: skillMode) { actions.setSkillMode($0) }
+
             Spacer(minLength: 0)
+
+            if hasDraft && isEditable {
+                ComposerCircleButton(
+                    icon: .clock, size: 26, isActive: false, help: ComposerCopy.backgroundTip
+                ) { sendToBackground() }
+            }
 
             ComposerMicButton(voice: voice, isEnabled: isEditable)
 
@@ -406,6 +420,14 @@ struct ComposerView: View {
         actions.send(edited)
     }
 
+    /// Session 2: hand the draft to a background run; the chat stays free.
+    private func sendToBackground() {
+        guard isEditable, hasDraft else { return }
+        explicitMenu = nil
+        actions.sendToBackground()
+        flash(.ok(ComposerCopy.backgroundSent))
+    }
+
     private func flash(_ banner: ComposerBanner) {
         toastTask?.cancel()
         toast = banner
@@ -428,6 +450,9 @@ struct ComposerView: View {
             return true
         case .commandShiftD:
             actions.toggleDeepThink()
+            return true
+        case .commandOptionReturn:
+            sendToBackground()
             return true
         default:
             break
@@ -1043,5 +1068,43 @@ struct ComposerFlowLayout: Layout {
             x += size.width + spacing
             rowHeight = max(rowHeight, size.height)
         }
+    }
+}
+
+/// Session 2 · The chat's skill set: skills tagged with `modes:` show only in theirs.
+struct ComposerSkillModePill: View {
+    let mode: SkillMode
+    let onSelect: @MainActor (SkillMode) -> Void
+
+    static func icon(_ mode: SkillMode) -> IconKey {
+        switch mode {
+        case .code: return .term
+        case .research: return .globe
+        case .assistant: return .spark
+        }
+    }
+
+    var body: some View {
+        Menu {
+            ForEach(SkillMode.allCases) { option in
+                Button {
+                    onSelect(option)
+                } label: {
+                    Label(option.label, systemImage: Self.icon(option).systemName)
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Icon(Self.icon(mode), size: 11, weight: .medium)
+                Text(mode.label)
+                    .font(Theme.Fonts.buttonSmall)
+            }
+            .foregroundStyle(Theme.fg2)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(ComposerCopy.skillModeTip)
+        .accessibilityLabel("Skills: \(mode.label)")
     }
 }

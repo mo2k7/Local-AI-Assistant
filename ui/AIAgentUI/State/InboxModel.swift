@@ -1,0 +1,140 @@
+//
+//  InboxModel.swift
+//  AIAgentUI
+//
+//  Session 2 · One list of every question, approval and finished result from all runs
+//  (docs/skills-inbox-protocol.md §2). `inbox` lifecycle events are refresh hints: the badge
+//  counts update at once and one coalesced `inbox.list` reload follows (the list is owner-only;
+//  hints carry no card content). Approvals are answered on the real approval card
+//  (`tool.confirm`), never here.
+//
+
+import Foundation
+
+@MainActor
+final class InboxModel: ObservableObject {
+    static let shared = InboxModel()
+
+    struct Group: Identifiable, Equatable {
+        let id: String
+        let title: String
+        let items: [InboxItemWire]
+    }
+
+    @Published private(set) var items: [InboxItemWire] = []
+    @Published private(set) var openCount = 0
+    @Published private(set) var runningBackground = 0
+    @Published var errorMessage: String?
+
+    private var transportOverride: SkillsInboxTransport?
+    private var transport: SkillsInboxTransport? {
+        transportOverride ?? AppState.shared.ipcClientForSkillsInbox
+    }
+    private let reloadDelay: Duration
+    private var pendingReload: Task<Void, Never>?
+    /// Called with the items after every successful reload (the notifier observes it).
+    var onItemsChanged: (@MainActor ([InboxItemWire]) async -> Void)?
+
+    init(transport: SkillsInboxTransport? = nil, reloadDelay: Duration = .milliseconds(250)) {
+        self.transportOverride = transport
+        self.reloadDelay = reloadDelay
+    }
+
+    // MARK: Reading
+
+    private static let order: [(kind: String, title: String)] = [
+        ("question", "Questions"), ("approval", "Approvals"), ("result", "Results"),
+    ]
+
+    var groups: [Group] {
+        Self.order.compactMap { entry in
+            let matching = items.filter { $0.kind == entry.kind }.sorted { $0.createdMs > $1.createdMs }
+            return matching.isEmpty ? nil : Group(id: entry.kind, title: entry.title, items: matching)
+        }
+    }
+
+    /// The real approval card for an Inbox approval: same risk and Touch ID rules; never
+    /// "Always Allow" from the Inbox.
+    static func approvalRequest(for item: InboxItemWire) -> ApprovalCardModel.Request? {
+        guard item.kind == "approval", let approval = item.approval,
+              approval.approvalID.hasPrefix("approval-") else { return nil }
+        return ApprovalCardModel.Request(
+            approvalId: approval.approvalID,
+            title: approval.title.isEmpty ? "Approval needed" : approval.title,
+            detail: approval.detail, reasons: [],
+            risk: ApprovalRisk(rawValue: approval.risk) ?? .high,
+            offersAlways: false, requiresOwnerAuth: approval.requiresOwnerAuth)
+    }
+
+    // MARK: Loading and events
+
+    func reload() async {
+        guard let transport else { return }
+        do {
+            let list = try await transport.listInbox()
+            items = list.items
+            openCount = list.openCount
+            runningBackground = list.runningBackground
+            errorMessage = nil
+            await onItemsChanged?(list.items)
+        } catch {
+            errorMessage = error.skillsInboxMessage
+        }
+    }
+
+    /// An `inbox` lifecycle event (`upsert` / `remove`).
+    func handle(action: String, payload: [String: Any]) {
+        guard action == "upsert" || action == "remove" else { return }
+        if let open = payload["open_count"] as? Int { openCount = open }
+        if let running = payload["running_background"] as? Int { runningBackground = running }
+        guard payload["id"] is String else { return }
+        scheduleReload()
+    }
+
+    private func scheduleReload() {
+        pendingReload?.cancel()
+        let delay = reloadDelay
+        pendingReload = Task { @MainActor [weak self] in
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            guard !Task.isCancelled else { return }
+            await self?.reload()
+        }
+    }
+
+    /// Tests: wait for the coalesced reload to finish.
+    func waitForPendingReload() async {
+        await pendingReload?.value
+    }
+
+    // MARK: Actions
+
+    func answer(id: String, choice: String) async {
+        await act(id: id, action: "answer", choice: choice)
+    }
+
+    func dismiss(id: String) async {
+        await act(id: id, action: "dismiss", choice: nil)
+    }
+
+    /// Starts the same task again in the background. Returns its run id.
+    @discardableResult
+    func runAgain(id: String) async -> String? {
+        await act(id: id, action: "run_again", choice: nil)
+    }
+
+    @discardableResult
+    private func act(id: String, action: String, choice: String?) async -> String? {
+        guard let transport else { return nil }
+        do {
+            let runID = try await transport.actOnInbox(id: id, action: action, choice: choice)
+            items.removeAll { $0.id == id }
+            errorMessage = nil
+            await reload()
+            return runID
+        } catch {
+            errorMessage = error.skillsInboxMessage
+            await reload()
+            return nil
+        }
+    }
+}

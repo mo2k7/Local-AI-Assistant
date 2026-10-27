@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import os
 import logging
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -294,6 +295,102 @@ def register_shell(
             hard_denied_writes=client.hard_denied_writes,
         ))
     return handlers
+
+
+def build_skill_service(config: Config, audit: Any, tool_executor: Any) -> Any:
+    """Skills (Session 2): global skills in ``~/.aiagent/skills`` plus each granted folder's
+    ``.aiagent/skills``, and the read-only ``skill`` tool. The owner's toggles and approvals
+    live beside the audit log, in the always-blocked state folder the agent can't write."""
+    from agent_host.adapters.skills.github import GitHubSkillFetcher
+    from agent_host.adapters.skills.library import FileSkillLibrary
+    from agent_host.adapters.skills.state_store import JsonSkillStateStore
+    from agent_host.adapters.tools.skill import SkillPlugin
+    from agent_host.core.skills.service import SkillService
+    from agent_host.memory.clock import SystemClock
+
+    library = FileSkillLibrary(Path.home() / ".aiagent" / "skills",
+                               lambda: list(config.allowed_roots))
+    store = JsonSkillStateStore(Path(config.audit_log_path).parent / "skills-state.json")
+    service = SkillService(library, store, clock=SystemClock(),
+                           audit=getattr(audit, "log_event", None),
+                           fetcher=GitHubSkillFetcher(client_factory=github_import_client))
+    tool_executor.register(SkillPlugin(service))
+    return service
+
+
+async def github_import_policy(url: str) -> None:
+    """``SSRFProxy`` policy for skill imports: GitHub's API and raw-file hosts only."""
+    from agent_host.adapters.skills.github import is_github_host
+    from agent_host.adapters.tools.browse_web.security import URLSecurityViolation
+
+    if not is_github_host(url):
+        raise URLSecurityViolation("Only GitHub is allowed for skill imports")
+
+
+@asynccontextmanager
+async def github_import_client() -> AsyncIterator[Any]:
+    """An HTTP client for skill imports behind the browse_web SSRF proxy (DNS over HTTPS,
+    private and metadata addresses refused, byte/request/time budgets, GitHub only)."""
+    import httpx
+
+    from agent_host.adapters.tools.browse_web.ssrf_proxy import SSRFProxy
+
+    async with SSRFProxy(policy_check=github_import_policy, max_bytes=4 * 1024 * 1024,
+                         total_bytes=12 * 1024 * 1024, timeout=15) as proxy:
+        async with httpx.AsyncClient(
+            proxy=httpx.Proxy(proxy.url, auth=(proxy.username, proxy.password)),
+            verify=True, trust_env=False, follow_redirects=False, timeout=10,
+            limits=httpx.Limits(max_connections=4, max_keepalive_connections=4),
+        ) as client:
+            yield client
+
+
+def build_background(config: Config, runs: Any, broadcast: Any, record_audit: Any, clock: Any
+                     ) -> tuple[Any, Any]:
+    """Background tasks and the Inbox (Session 2) over the run manager. The Inbox is kept
+    beside the audit log, in the always-blocked state folder."""
+    from agent_host.adapters.background.inbox_store import JsonInboxStore
+    from agent_host.core.background.inbox import Inbox
+    from agent_host.core.background.service import BackgroundService
+    from agent_host.core.use_cases.manage_background import BackgroundUseCases
+
+    async def record(event: str, data: dict[str, Any]) -> None:
+        if record_audit is not None:  # ids and counts only: never task text
+            await record_audit(event, {**data, "request_id": str(data.get("run_id", "inbox"))})
+
+    store = JsonInboxStore(Path(config.audit_log_path).parent / "inbox.json")
+    service = BackgroundService(runs, Inbox(clock=clock), store, clock=clock, audit=record)
+    use_cases = BackgroundUseCases(service=service, broadcast=broadcast)
+    service.set_publisher(use_cases.publish)
+    return service, use_cases
+
+
+def register_skills_and_background(*, server: Any, skill_service: Any, run_manager: Any,
+                                   orchestrator: Any, approval_port: Any, runtime: Any,
+                                   ipc_bridge: Any, timeout_seconds: float, config: Config,
+                                   record_audit: Any, clock: Any) -> Any:
+    """Session 2 (docs/skills-inbox-protocol.md): the SKILLS prompt block and skill.* handlers;
+    background tasks over the run manager with their 24 h approval window (owner decision) on
+    every approval wait; run.background and inbox.*. Returns the BackgroundService, which
+    main starts with the server and stops at shutdown."""
+    from agent_host.core.use_cases.manage_skills import SKILL_METHODS, SkillUseCases
+
+    orchestrator.set_skill_prompt_source(skill_service)
+    skills = SkillUseCases(service=skill_service, run_blocking=runtime.run_blocking_with_timeout,
+                           timeout_seconds=timeout_seconds,
+                           broadcast=ipc_bridge.broadcast_lifecycle)
+    for method in SKILL_METHODS:
+        server.register_handler(method, getattr(skills, "handle_" + method.split(".", 1)[1]))
+    background, inbox = build_background(config, run_manager, ipc_bridge.broadcast_lifecycle,
+                                         record_audit, clock)
+    approval_port.set_window_policy(background.approval_window_ms)
+    orchestrator.set_approval_window(background.approval_window_ms)
+    for method, handler in inbox.handlers().items():
+        server.register_handler(method, handler)
+    if callable(advertise := getattr(server, "advertise_feature", None)):
+        for feature in ("system.skill_events", "system.inbox_events"):
+            advertise(feature)
+    return background
 
 
 # ---------------------------------------------------------------------------

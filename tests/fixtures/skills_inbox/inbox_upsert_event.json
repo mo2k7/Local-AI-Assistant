@@ -1,0 +1,4 @@
+{"jsonrpc": "2.0", "id": "6f9a1c2e-0000-4000-8000-000000000002", "type": "system",
+ "system": {"event": "lifecycle", "domain": "inbox", "action": "upsert", "seq": 43,
+            "payload": {"id": "inbox-approval-approval-1", "kind": "approval",
+                        "open_count": 1, "running_background": 1}}}
