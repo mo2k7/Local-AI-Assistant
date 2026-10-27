@@ -52,7 +52,11 @@ extension WorkspaceEnvironment {
                 guard await auth.authorize(reason: grantReason) else { throw GrantRefused() }
                 try await permissions.addFolder(path, mode: .readWrite, ownerAuthenticated: true)
             },
-            mission: missionClient)
+            mission: missionClient,
+            // Session 2: the same shared Inbox and library the menu bar and Settings use.
+            skillsInbox: appState.ipcClientForSkillsInbox,
+            inboxFeed: .shared,
+            skillsLibrary: .shared)
         MissionEvents.sink = { [weak env] note in env?.receiveMission(note) }
         // The panel (⌥Space) and the window both read availability, so it follows the
         // connection itself rather than whichever window opened first.

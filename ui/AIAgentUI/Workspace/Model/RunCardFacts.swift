@@ -10,7 +10,7 @@ import Foundation
 
 struct RunCardFacts: Equatable, Sendable {
     struct Chip: Equatable, Sendable {
-        enum Kind: Sendable { case approval, question, pin }
+        enum Kind: Sendable { case approval, question, pin, background }
         let kind: Kind
         let text: String
     }
@@ -46,6 +46,7 @@ struct RunCardFacts: Equatable, Sendable {
             chips.append(Chip(kind: .question, text: "Question"))
         }
         chips += snapshot.pinnedRules.map { Chip(kind: .pin, text: $0.text) }
+        if snapshot.background { chips.append(Chip(kind: .background, text: "Background")) }
         return RunCardFacts(
             title: snapshot.spec.task,
             stateTitle: stateTitle(snapshot.state),

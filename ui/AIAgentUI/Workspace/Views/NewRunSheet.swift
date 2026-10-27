@@ -59,9 +59,10 @@ struct NewRunSheet: View {
             HStack(spacing: 16) {
                 Toggle("Deep Think", isOn: $draft.deepThink)
                 Toggle("Run in Background", isOn: $draft.background)
-                    .disabled(!backgroundAvailable)
-                    .help(backgroundAvailable ? "Keeps running when you close the window; results land in the Inbox"
-                                              : "Background runs need the background engine on the backend")
+                    .disabled(!backgroundAvailable || draft.bestOf > 1)
+                    .help(!backgroundAvailable ? "Background runs need the background engine on the backend"
+                          : draft.bestOf > 1 ? "Best of N runs while you compare; one run at a time works in the background"
+                          : "Keeps running when you close the window; results land in the Inbox")
             }
             .toggleStyle(.checkbox)
             .font(Theme.Fonts.secondaryBody)

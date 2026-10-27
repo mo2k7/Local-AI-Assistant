@@ -35,13 +35,19 @@ struct InboxRow: Identifiable, Equatable, Sendable {
     let choices: [String]
     let questionID: String?
     /// An approval-port card (answered on the card, owner auth as the chat does).
-    let approvalCard: ApprovalCardModel.Request?
+    var approvalCard: ApprovalCardModel.Request?
     /// A legacy confirm note (plain Allow / Deny only for `request_permission`).
-    let approvalNote: RunApprovalNote?
+    var approvalNote: RunApprovalNote?
     /// A result's outcome: done | failed | stopped | partial.
     let outcome: String?
     /// The journal-built receipt sentence (never model-written).
     let sentence: String?
+    /// The run works in the background (Session 2): its results wait here.
+    var background = false
+    /// The row comes from Session 2's `inbox.list`: answered, dismissed and run again with `inbox.act`.
+    var inboxBacked = false
+    /// Why a result failed or stopped, and why it wasn't retried.
+    var error: String? = nil
 }
 
 struct InboxGroup: Identifiable, Equatable, Sendable {
@@ -72,8 +78,12 @@ final class InboxListModel {
     }
 
     private var allRows: [InboxRow] { groups.flatMap(\.rows) }
+    /// Rows the owner dismissed, by id and when they appeared: a run that finishes again
+    /// (resumed, rewound) brings a new result.
+    @ObservationIgnored private var dismissed: Set<String> = []
 
     func update(_ rows: [InboxRow]) {
+        let rows = rows.filter { !dismissed.contains(Self.dismissKey($0)) }
         groups = InboxRowKind.allCases.compactMap { kind in
             let inGroup = rows.filter { $0.kind == kind }.sorted { ($0.createdMs, $0.id) > ($1.createdMs, $1.id) }
             return inGroup.isEmpty ? nil : InboxGroup(kind: kind, rows: inGroup)
@@ -81,6 +91,14 @@ final class InboxListModel {
         if let selectedID, allRows.contains(where: { $0.id == selectedID }) { return }
         selectedID = allRows.first?.id
     }
+
+    /// The owner dismissed `row`: it stays gone through later updates.
+    func dismiss(_ row: InboxRow) {
+        dismissed.insert(Self.dismissKey(row))
+        resolved(row.id)
+    }
+
+    private static func dismissKey(_ row: InboxRow) -> String { "\(row.id)@\(row.createdMs)" }
 
     /// The owner answered or dismissed `id`: select the next row in its group, else the
     /// first row of the next group, so the owner can keep going without reaching for the list.

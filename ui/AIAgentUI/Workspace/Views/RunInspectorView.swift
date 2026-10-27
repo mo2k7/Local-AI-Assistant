@@ -23,6 +23,9 @@ struct RunInspectorActions {
     var onCompare: @MainActor (_ otherRunID: String) -> Void = { _ in }
     var canExport = false
     var onExport: @MainActor (_ pdf: Bool) -> Void = { _ in }
+    /// Session 2: a live foreground run can keep working in the background.
+    var canMoveToBackground = false
+    var onMoveToBackground: @MainActor () -> Void = {}
     /// The run's approvals answer right here too (shared rule 3).
     var approvalResponder: (any ApprovalResponding)?
     var onConfirm: @MainActor (_ approvalID: String, _ approved: Bool) -> Void = { _, _ in }
@@ -92,8 +95,11 @@ struct RunInspectorView: View {
                 if RunPresentation.isLive(snapshot.state) {
                     StopConfirmButton(task: snapshot.spec.task, fill: false, onStop: actions.onStop)
                 }
-                if actions.canExport || !actions.compareCandidates.isEmpty {
+                if actions.canExport || !actions.compareCandidates.isEmpty || actions.canMoveToBackground {
                     Menu {
+                        if actions.canMoveToBackground {
+                            Button("Move to Background") { actions.onMoveToBackground() }
+                        }
                         if !actions.compareCandidates.isEmpty {
                             Menu("Compare With") {
                                 ForEach(actions.compareCandidates.prefix(20), id: \.id) { candidate in
@@ -110,7 +116,7 @@ struct RunInspectorView: View {
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
-                    .help("Compare this run or export its report")
+                    .help("Move to the background, compare this run or export its report")
                     .accessibilityLabel("More")
                 }
                 Button(action: actions.onFocus) { Image(systemName: "viewfinder") }

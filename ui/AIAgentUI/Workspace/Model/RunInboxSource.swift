@@ -8,6 +8,7 @@
 //  Approvals come from Session 1's store: approval-port cards answer on `ApprovalCardHost`
 //  (owner auth), legacy confirm notes by `confirmRunApproval` (plain Allow / Deny only for
 //  `request_permission`); a computer-use task answers on its own panel. Never `run.answer`.
+//  Ids are the backend Inbox's own (`InboxFeed`); cards never offer Always Allow here.
 //
 
 import Foundation
@@ -27,12 +28,13 @@ enum RunInboxSource {
                 events.last { $0.kind == .approval && $0.payload["approval_id"]?.string == id }?.atMs ?? snapshot.startedMs
             }
             for card in entry.approvalCards {
-                rows.append(InboxRow(id: card.approvalId, kind: .approval, runID: snapshot.id, workspaceID: workspace,
-                                     title: card.title, from: task, createdMs: approvalTime(card.approvalId), choices: [],
-                                     questionID: nil, approvalCard: card, approvalNote: nil, outcome: nil, sentence: nil))
+                rows.append(InboxRow(id: InboxFeed.approvalRowID(card.approvalId), kind: .approval, runID: snapshot.id,
+                                     workspaceID: workspace, title: card.title, from: task,
+                                     createdMs: approvalTime(card.approvalId), choices: [], questionID: nil,
+                                     approvalCard: InboxFeed.inboxCard(card), approvalNote: nil, outcome: nil, sentence: nil))
             }
             for note in entry.openApprovals where !entry.approvalCards.contains(where: { $0.approvalId == note.approvalID }) {
-                rows.append(InboxRow(id: note.approvalID, kind: .approval, runID: snapshot.id, workspaceID: workspace,
+                rows.append(InboxRow(id: InboxFeed.approvalRowID(note.approvalID), kind: .approval, runID: snapshot.id, workspaceID: workspace,
                                      title: note.title, from: task, createdMs: approvalTime(note.approvalID), choices: [],
                                      questionID: nil, approvalCard: nil, approvalNote: note, outcome: nil, sentence: nil))
             }
@@ -42,7 +44,7 @@ enum RunInboxSource {
                 let question = entry.openQuestion
                 let asked = events.last { $0.kind == .question && $0.payload["question_id"]?.string == question?.questionID }
                 rows.append(InboxRow(
-                    id: "question-\(snapshot.id)-\(question?.questionID ?? "open")", kind: .question, runID: snapshot.id,
+                    id: InboxFeed.questionRowID(run: snapshot.id, question: question?.questionID), kind: .question, runID: snapshot.id,
                     workspaceID: workspace, title: question?.text ?? RunCardFacts.stepLine(snapshot), from: task,
                     createdMs: asked?.atMs ?? snapshot.startedMs, choices: question?.choices ?? [],
                     questionID: question?.questionID, approvalCard: nil, approvalNote: nil, outcome: nil, sentence: nil))
@@ -51,7 +53,7 @@ enum RunInboxSource {
             if snapshot.state.isTerminal {
                 let finished = events.last { $0.kind == .finished }
                 rows.append(InboxRow(
-                    id: "result-\(snapshot.id)", kind: .result, runID: snapshot.id, workspaceID: workspace, title: task,
+                    id: InboxFeed.resultRowID(run: snapshot.id), kind: .result, runID: snapshot.id, workspaceID: workspace, title: task,
                     from: task, createdMs: snapshot.endedMs ?? snapshot.startedMs, choices: [], questionID: nil,
                     approvalCard: nil, approvalNote: nil, outcome: snapshot.state.rawValue,
                     sentence: finished?.payload["sentence"]?.string ?? RunCardFacts.stepLine(snapshot)))

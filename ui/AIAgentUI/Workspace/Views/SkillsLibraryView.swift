@@ -3,8 +3,9 @@
 //  AIAgentUI
 //
 //  Session 4 (Skills library). Every skill (a folder with a SKILL.md), enabled per
-//  workspace, with its scope, modes, review status and when it was last used. Import a
-//  folder or zip, import from a GitHub link, or start a new skill folder.
+//  workspace, with its scope, modes, review status and when it was last used. Import a zip
+//  or a GitHub link, or write a new skill; review, export or remove one (Session 2's
+//  `skill.*`: every import is previewed file by file and approved by its exact content).
 //
 
 import SwiftUI
@@ -14,6 +15,9 @@ struct SkillsActions {
     var onImportLink: @MainActor () -> Void = {}
     var onNewSkill: @MainActor () -> Void = {}
     var onReview: @MainActor (String) -> Void = { _ in }
+    var onExport: @MainActor (String) -> Void = { _ in }
+    /// Global skills go to the Trash (after the owner confirms); project skills stay in their folder.
+    var onRemove: @MainActor (SkillRow) -> Void = { _ in }
 }
 
 struct SkillsLibraryView: View {
@@ -22,6 +26,8 @@ struct SkillsLibraryView: View {
     let workspaceName: String
     /// Session 2's skills engine is on the backend.
     let engineAvailable: Bool
+    /// The library's own message (a refused import, a busy library).
+    var notice: String? = nil
     let actions: SkillsActions
 
     @Environment(\.staticSnapshotRendering) private var staticRendering
@@ -38,6 +44,7 @@ struct SkillsLibraryView: View {
                     search
                     Spacer(minLength: 8)
                     Button(action: actions.onImport) { Label("Import Skill…", systemImage: "square.and.arrow.down") }
+                        .help("A zipped skill folder with its SKILL.md. You see every file before it's saved.")
                     Button(action: actions.onImportLink) { Label("Import from Link…", systemImage: "link") }
                     Button(action: actions.onNewSkill) { Label("New Skill", systemImage: "folder.badge.plus") }
                 }
@@ -48,7 +55,7 @@ struct SkillsLibraryView: View {
                         .font(Theme.Fonts.caption)
                         .foregroundStyle(Theme.fg3)
                 }
-                if let error = model.lastError {
+                if let error = model.lastError ?? notice {
                     Text(verbatim: error).font(Theme.Fonts.caption).foregroundStyle(Theme.danger)
                 }
             }
@@ -131,12 +138,31 @@ struct SkillsLibraryView: View {
                     .disabled(!engineAvailable || !SkillsShelfModel.canToggle(skill.status))
                     .accessibilityLabel(Text(verbatim: "\(skill.name) enabled in \(workspaceName)"))
                 }
-                Text(verbatim: SkillsShelfModel.lastUsedLabel(skill.lastUsedMs, nowMs: now))
-                    .font(Theme.Fonts.caption)
-                    .foregroundStyle(Theme.fg3)
+                HStack(spacing: 4) {
+                    Text(verbatim: SkillsShelfModel.lastUsedLabel(skill.lastUsedMs, nowMs: now))
+                        .font(Theme.Fonts.caption)
+                        .foregroundStyle(Theme.fg3)
+                    if engineAvailable { more(skill) }
+                }
             }
         }
         .padding(10)
         .modifier(WorkspaceCardSurface())
+    }
+
+    private func more(_ skill: SkillRow) -> some View {
+        Menu {
+            Button("Review Files…") { actions.onReview(skill.id) }
+            Button("Export…") { actions.onExport(skill.id) }
+            if skill.scope == "global" {
+                Divider()
+                Button("Remove…") { actions.onRemove(skill) }
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .accessibilityLabel(Text(verbatim: "More for \(skill.name)"))
     }
 }

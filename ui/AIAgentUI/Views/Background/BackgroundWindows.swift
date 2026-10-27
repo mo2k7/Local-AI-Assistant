@@ -68,6 +68,8 @@ final class BackgroundWindows: NSObject, NSWindowDelegate {
     var isInboxKey: Bool { inbox?.isKeyWindow ?? false }
 
     func showInbox() {
+        // Session 4: the workspace window's sidebar Inbox replaces this window once it's up.
+        if AgentWindowController.shared.openWorkspaceDestination(.inbox) { return }
         if inbox == nil {
             let window = RedesignWindow.make(
                 title: "Inbox", size: CGSize(width: 620, height: 680),
@@ -81,6 +83,7 @@ final class BackgroundWindows: NSObject, NSWindowDelegate {
     }
 
     func showSkills() {
+        if AgentWindowController.shared.openWorkspaceDestination(.skills) { return }
         if skills == nil {
             let window = RedesignWindow.make(
                 title: "Skills", size: CGSize(width: 640, height: 720),

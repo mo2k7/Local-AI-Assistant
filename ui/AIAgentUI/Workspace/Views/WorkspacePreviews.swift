@@ -600,4 +600,58 @@ enum PreviewWorkspace {
         .redesignPreviewCanvas()
         .preferredColorScheme(.light).forceReducedMotion()
 }
+
+#Preview("WorkspaceSkillsHost · Light") {
+    WorkspaceSkillsHost(env: PreviewWorkspace.environment(), library: SkillsLibraryModel()).frame(width: 900, height: 500)
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.light)
+}
+
+#Preview("WorkspaceSkillsHost · Dark") {
+    WorkspaceSkillsHost(env: PreviewWorkspace.environment(), library: SkillsLibraryModel()).frame(width: 900, height: 500)
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.dark)
+}
+
+#Preview("WorkspaceSkillsHost · Reduce Motion") {
+    WorkspaceSkillsHost(env: PreviewWorkspace.environment(), library: SkillsLibraryModel()).frame(width: 900, height: 500)
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.light).forceReducedMotion()
+}
+
+#Preview("SkillLinkSheet · Light") {
+    SkillLinkSheet(link: .constant("https://github.com/acme/skills/tree/main/lab-report"), onCancel: {}, onPreview: {})
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.light)
+}
+
+#Preview("SkillLinkSheet · Dark") {
+    SkillLinkSheet(link: .constant("https://github.com/acme/skills/tree/main/lab-report"), onCancel: {}, onPreview: {})
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.dark)
+}
+
+#Preview("SkillLinkSheet · Reduce Motion") {
+    SkillLinkSheet(link: .constant("https://github.com/acme/skills/tree/main/lab-report"), onCancel: {}, onPreview: {})
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.light).forceReducedMotion()
+}
+
+#Preview("NewSkillSheet · Light") {
+    NewSkillSheet(draft: .constant(SkillDraft(name: "lab-report", description: "Writing a lab report from measurements", modes: ["research"], instructions: "Use the department template.")), onCancel: {}, onPreview: {})
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.light)
+}
+
+#Preview("NewSkillSheet · Dark") {
+    NewSkillSheet(draft: .constant(SkillDraft(name: "lab-report", description: "Writing a lab report from measurements", modes: ["research"], instructions: "Use the department template.")), onCancel: {}, onPreview: {})
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.dark)
+}
+
+#Preview("NewSkillSheet · Reduce Motion") {
+    NewSkillSheet(draft: .constant(SkillDraft(name: "lab-report", description: "Writing a lab report from measurements", modes: ["research"], instructions: "Use the department template.")), onCancel: {}, onPreview: {})
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.light).forceReducedMotion()
+}
 #endif

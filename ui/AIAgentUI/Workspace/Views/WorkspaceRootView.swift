@@ -59,6 +59,7 @@ struct WorkspaceRootView: View {
             NewRunSheet(draft: $env.newRunDraft, workspaceName: env.workspaceName(env.currentWorkspaceID),
                         availableSkills: env.skills.rows.filter { SkillsShelfModel.canToggle($0.status) }.map(\.name),
                         bestOfAvailable: env.bestOfAvailable,
+                        backgroundAvailable: env.skillsInboxAvailable,
                         onCancel: { env.isNewRunSheetPresented = false },
                         onStart: { draft in Task { await env.startNewRun(draft) } })
         }
@@ -155,9 +156,13 @@ struct WorkspaceRootView: View {
             case .inbox:
                 WorkspaceInboxView(model: env.inbox, responder: env.approvalResponder, actions: inboxActions)
             case .skills:
-                SkillsLibraryView(model: env.skills, workspaceID: env.currentWorkspaceID,
-                                  workspaceName: env.workspaceName(env.currentWorkspaceID),
-                                  engineAvailable: env.skillsEngineAvailable, actions: SkillsActions())
+                if let library = env.skillsLibrary {
+                    WorkspaceSkillsHost(env: env, library: library)
+                } else {
+                    SkillsLibraryView(model: env.skills, workspaceID: env.currentWorkspaceID,
+                                      workspaceName: env.workspaceName(env.currentWorkspaceID),
+                                      engineAvailable: env.skillsEngineAvailable, actions: SkillsActions())
+                }
             case .settings:
                 if let settings { settings() } else { Text("Settings").foregroundStyle(Theme.fg2) }
             }
@@ -201,6 +206,9 @@ struct WorkspaceRootView: View {
             onCompare: { other in Task { await env.compare(id, with: other) } },
             canExport: env.mission != nil && entry.snapshot.state.isTerminal,
             onExport: { pdf in Task { await exportReport(id, pdf: pdf) } },
+            canMoveToBackground: env.skillsInboxAvailable && !entry.snapshot.background
+                && RunPresentation.isLive(entry.snapshot.state),
+            onMoveToBackground: { Task { await env.moveToBackground(id) } },
             approvalResponder: env.approvalResponder,
             onConfirm: { approval, approved in Task { await env.confirm(approvalID: approval, approved: approved) } })
     }
@@ -225,16 +233,11 @@ struct WorkspaceRootView: View {
 
     private var inboxActions: InboxActions {
         InboxActions(
-            onAnswer: { row, choice in
-                guard let runID = row.runID, let question = row.questionID else { return }
-                Task { await env.answer(runID, questionID: question, choice: choice); env.inbox.resolved(row.id) }
-            },
+            onAnswer: { row, choice in Task { await env.answerInbox(row, choice: choice) } },
             onOpenRun: { env.openRun($0) },
-            onRetry: { runID in Task { await env.retry(runID) } },
-            onDismiss: { env.inbox.resolved($0.id) },
-            onConfirm: { row, approved in
-                Task { await env.confirm(approvalID: row.id, approved: approved); env.inbox.resolved(row.id) }
-            })
+            onRunAgain: { row in Task { await env.runAgain(row) } },
+            onDismiss: { row in Task { await env.dismissInbox(row) } },
+            onConfirm: { row, approved in Task { await env.confirmInbox(row, approved: approved) } })
     }
 
     // MARK: Keyboard

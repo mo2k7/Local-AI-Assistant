@@ -89,6 +89,7 @@ struct AgentRunCard: View {
                         case .approval: WorkspaceChip(chip.text, color: Theme.warning, symbol: "exclamationmark.triangle")
                         case .question: WorkspaceChip(chip.text, color: Theme.accent, symbol: "questionmark.bubble")
                         case .pin: WorkspaceChip(chip.text, color: Theme.fg2, symbol: "pin")
+                        case .background: WorkspaceChip(chip.text, color: Theme.info, symbol: "clock")
                         }
                     }
                 }

@@ -5,7 +5,9 @@
 //  Session 4 (Inbox pick A: list + detail). Everything that needs the owner across every
 //  agent: questions (one equal button per answer, or a reply), approvals (the approval card
 //  1b, unchanged: equal buttons, Esc = Deny, Return does nothing, host-owned 2:00 deny) and
-//  finished results (journal sentence, Retry / Open Run / Dismiss). ↑/↓ move the selection.
+//  finished results (journal sentence, why it failed, Run Again / Open Run / Dismiss). Rows
+//  from Session 2's `inbox.list` answer with `inbox.act`; approval cards share one model per
+//  approval with every other surface and never offer Always Allow. ↑/↓ move the selection.
 //
 
 import SwiftUI
@@ -13,7 +15,8 @@ import SwiftUI
 struct InboxActions {
     var onAnswer: @MainActor (InboxRow, String) -> Void = { _, _ in }
     var onOpenRun: @MainActor (String) -> Void = { _ in }
-    var onRetry: @MainActor (String) -> Void = { _ in }
+    /// Session 2 runs the task again in the background; without it, a retry of the run.
+    var onRunAgain: @MainActor (InboxRow) -> Void = { _ in }
     var onDismiss: @MainActor (InboxRow) -> Void = { _ in }
     /// A legacy `request_permission` note: plain Allow (true) / Deny (false).
     var onConfirm: @MainActor (InboxRow, Bool) -> Void = { _, _ in }
@@ -153,9 +156,12 @@ struct WorkspaceInboxView: View {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: Self.heading(row)).font(Theme.Fonts.panelTitle).foregroundStyle(Theme.fg1)
-                    Label { Text(verbatim: row.workspaceID) } icon: { Image(systemName: "folder") }
-                        .font(Theme.Fonts.caption)
-                        .foregroundStyle(Theme.fg2)
+                    HStack(spacing: 8) {
+                        Label { Text(verbatim: row.workspaceID) } icon: { Image(systemName: "folder") }
+                            .font(Theme.Fonts.caption)
+                            .foregroundStyle(Theme.fg2)
+                        if row.background { WorkspaceChip("Background", color: Theme.info, symbol: "clock") }
+                    }
                 }
                 switch row.kind {
                 case .question: question(row)
@@ -205,7 +211,7 @@ struct WorkspaceInboxView: View {
     @ViewBuilder private func approval(_ row: InboxRow) -> some View {
         if let card = row.approvalCard {
             if let responder, !staticRendering {
-                ApprovalCardHost(request: card, responder: responder, style: .inline)
+                ApprovalCardHost(model: WorkspaceApprovalCards.model(for: card, responder: responder), style: .inline)
                     .id(card.approvalId)
             } else {
                 approvalSummary(title: card.title, detail: card.detail, risk: card.risk.rawValue, row: row)
@@ -249,10 +255,19 @@ struct WorkspaceInboxView: View {
             if let sentence = row.sentence {
                 Text(verbatim: sentence).font(Theme.Fonts.body).foregroundStyle(Theme.fg1).textSelection(.enabled)
             }
+            if let error = row.error, !error.isEmpty {
+                Text(verbatim: ApprovalDisplayText.visible(error))
+                    .font(Theme.Fonts.secondaryBody)
+                    .foregroundStyle(Theme.fg2)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.insetFill, in: RoundedRectangle(cornerRadius: Theme.Radius.field))
+            }
             HStack(spacing: 8) {
-                if row.outcome == "failed", let runID = row.runID {
-                    Button { actions.onRetry(runID) } label: { Label("Retry", systemImage: "arrow.triangle.2.circlepath") }
+                if Self.offersRunAgain(row) {
+                    Button { actions.onRunAgain(row) } label: { Label("Run Again", systemImage: "arrow.triangle.2.circlepath") }
                         .buttonStyle(WorkspaceButtonStyle(fill: false))
+                        .help(row.inboxBacked ? "Runs the same task again in the background" : "Runs the same task again")
                 }
                 if let runID = row.runID {
                     Button { actions.onOpenRun(runID) } label: { Label("Open Run", systemImage: "arrow.right") }
@@ -262,6 +277,11 @@ struct WorkspaceInboxView: View {
                     .buttonStyle(WorkspaceButtonStyle(fill: false))
             }
         }
+    }
+
+    /// Session 2's Run Again applies to any result; a run's own retry only to a failure.
+    static func offersRunAgain(_ row: InboxRow) -> Bool {
+        row.kind == .result && (row.inboxBacked || row.outcome == "failed")
     }
 
     @ViewBuilder private func openRun(_ row: InboxRow) -> some View {

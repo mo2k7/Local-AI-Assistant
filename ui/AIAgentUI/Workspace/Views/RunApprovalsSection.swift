@@ -47,7 +47,8 @@ struct RunApprovalsSection: View {
                     switch item {
                     case .card(let request):
                         if let responder, !staticRendering {
-                            ApprovalCardHost(request: request, responder: responder, style: .inline, escapeTriggersDeny: false)
+                            ApprovalCardHost(model: WorkspaceApprovalCards.model(for: request, responder: responder),
+                                             style: .inline, escapeTriggersDeny: false)
                         } else {
                             WorkspaceChip("Approval waiting: \(request.title)", color: Theme.warning, symbol: "exclamationmark.triangle")
                         }

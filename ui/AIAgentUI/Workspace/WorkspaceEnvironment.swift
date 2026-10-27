@@ -7,8 +7,9 @@
 //  Mission Control totals, the Skills library and today's spend, plus the actions the views
 //  call (stop, answer, rewind, retry, open, start, continue, add a workspace).
 //
-//  Engines not on main yet enter through seams: skills (Session 2) through `SkillRowSource`,
-//  per-workspace access enforcement (Session 5) through `WorkspaceStore` only.
+//  Session 2's engines bind here: `inbox.*` feeds the Inbox (`InboxFeed`), `skill.*` the
+//  Skills library (`LibrarySkillSource`), `run.background` New Run's switch and Move to
+//  Background. Per-workspace access enforcement (Session 5) goes through `WorkspaceStore`.
 //
 
 import Combine
@@ -58,7 +59,9 @@ final class WorkspaceEnvironment {
     let totals = MissionTotalsModel()
     let skills: SkillsShelfModel
     let availability = RunsAvailability()
-    let skillsEngineAvailable: Bool
+    /// Session 2's `inbox.*` / `skill.*` / `run.background` answered on this connection.
+    private(set) var skillsInboxAvailable = false
+    var skillsEngineAvailable: Bool { skillsInboxAvailable }
 
     var spend: SpendInfo = .none
     var newRunDraft = NewRunDraft()
@@ -75,6 +78,12 @@ final class WorkspaceEnvironment {
     @ObservationIgnored private let grantFolder: @MainActor (String) async throws -> Void
     /// Session 3's mission client (spend, layouts, Best-of-N, compare, report); nil in previews.
     @ObservationIgnored let mission: MissionClient?
+    /// Session 2's wire, its Inbox (reloaded on `inbox` hints) and its skills library; nil in previews.
+    @ObservationIgnored let skillsInbox: SkillsInboxTransport?
+    @ObservationIgnored let inboxFeed: InboxModel?
+    @ObservationIgnored let skillsLibrary: SkillsLibraryModel?
+    @ObservationIgnored private var backendItems: [InboxItemWire] = []
+    @ObservationIgnored private var inboxWatch: AnyCancellable?
 
     private(set) var spendStatus: SpendStatus?
     private(set) var bestOfGroups: [BestOfGroup] = []
@@ -84,22 +93,40 @@ final class WorkspaceEnvironment {
     init(store: RunStore, client: RunsClient, workspaces: WorkspaceStore,
          skillSource: SkillRowSource? = nil,
          grantFolder: @escaping @MainActor (String) async throws -> Void,
-         mission: MissionClient? = nil) {
+         mission: MissionClient? = nil,
+         skillsInbox: SkillsInboxTransport? = nil, inboxFeed: InboxModel? = nil,
+         skillsLibrary: SkillsLibraryModel? = nil) {
         self.store = store
         self.client = client
         self.workspaces = workspaces
         self.grantFolder = grantFolder
         self.mission = mission
+        self.skillsInbox = skillsInbox
+        self.inboxFeed = inboxFeed
+        self.skillsLibrary = skillsLibrary
         self.index = BoardIndex(store: store)
         self.layout = mission.map { MissionLayoutProvider(client: $0) } ?? LocalLayoutProvider()
-        self.skills = SkillsShelfModel(source: skillSource ?? EmptySkillSource())
-        self.skillsEngineAvailable = skillSource != nil
+        var library: LibrarySkillSource?
+        if skillSource == nil, let skillsLibrary, let skillsInbox {
+            library = LibrarySkillSource(library: skillsLibrary, transport: skillsInbox,
+                                         workspaceIDs: { workspaces.workspaces.map(\.id) })
+        }
+        let shelf = SkillsShelfModel(source: skillSource ?? library ?? EmptySkillSource())
+        self.skills = shelf
+        library?.onChange = { [weak shelf] in shelf?.reload() }
         let sender = RunsSteeringSender(client: client, store: store, currentWorkspace: { Workspace.generalID })
         self.sender = sender
         self.steering = SteeringController(sender: sender)
         self.navigation = WorkspaceNavigation(steering: steering)
         sender.currentWorkspace = { [weak self] in self?.currentWorkspaceID ?? Workspace.generalID }
         steering.workspaceName = workspaceName(Workspace.generalID)
+        // `@Published` sends the new list before it's stored, on the main actor that set it.
+        inboxWatch = inboxFeed?.$items.dropFirst().sink { [weak self] items in
+            MainActor.assumeIsolated {
+                self?.backendItems = items
+                self?.refreshInbox()
+            }
+        }
     }
 
     // MARK: Where the owner is
@@ -124,8 +151,25 @@ final class WorkspaceEnvironment {
     func connect() async {
         subscribed.removeAll()
         await availability.probe { _ = try await client.listRuns() }
+        await connectSkillsInbox()
         guard availability.isAvailable else { return }
         await sync()
+    }
+
+    /// Probes Session 2's engine, then loads its Inbox and skills library.
+    private func connectSkillsInbox() async {
+        guard let skillsInbox else { return }
+        do {
+            _ = try await skillsInbox.listInbox()
+            skillsInboxAvailable = true
+        } catch {
+            skillsInboxAvailable = false
+        }
+        if skillsInboxAvailable {
+            await inboxFeed?.reload()
+            await skillsLibrary?.reload()
+        }
+        refreshInbox()
     }
 
     func load() async { await sync() }
@@ -152,7 +196,13 @@ final class WorkspaceEnvironment {
             if fresh != target { steering.select(fresh) }
         }
         steering.workspaceName = workspaceName(currentWorkspaceID)
-        inbox.update(RunInboxSource.rows(store: store))
+        refreshInbox()
+    }
+
+    /// The Inbox: Session 2's list when it answers (local rows fill its gaps), else the runs.
+    func refreshInbox() {
+        let backend = skillsInboxAvailable && inboxFeed != nil ? backendItems : nil
+        inbox.update(InboxFeed.rows(backend: backend, local: RunInboxSource.rows(store: store)))
     }
 
     /// Opening a finished run's events (its timeline) needs a subscription replay.
@@ -259,6 +309,65 @@ final class WorkspaceEnvironment {
         await perform { try await self.client.confirmRunApproval(approvalID, approved: approved) }
     }
 
+    // MARK: Inbox actions (`inbox.act` for the list's rows, the run's own path otherwise)
+
+    func answerInbox(_ row: InboxRow, choice: String) async {
+        if row.inboxBacked, let inboxFeed {
+            await inboxFeed.answer(id: row.id, choice: choice)
+            if let message = inboxFeed.errorMessage { toast = message }
+        } else if let runID = row.runID, let question = row.questionID {
+            await answer(runID, questionID: question, choice: choice)
+        }
+        inbox.resolved(row.id)
+    }
+
+    func dismissInbox(_ row: InboxRow) async {
+        inbox.dismiss(row)
+        guard row.inboxBacked, let inboxFeed else { return }
+        await inboxFeed.dismiss(id: row.id)
+        if let message = inboxFeed.errorMessage { toast = message }
+    }
+
+    /// A result's Run Again: Session 2 starts the same task in the background; without it,
+    /// a retry of the run (`retry_of`).
+    func runAgain(_ row: InboxRow) async {
+        if row.inboxBacked, let inboxFeed {
+            if await inboxFeed.runAgain(id: row.id) != nil {
+                toast = "Started again in the background. Its result lands here."
+                await sync()
+            } else {
+                toast = inboxFeed.errorMessage ?? "That didn't go through. Try again."
+            }
+        } else if let runID = row.runID {
+            await retry(runID)
+        }
+    }
+
+    /// A `request_permission` note's plain Allow / Deny, by its approval id.
+    func confirmInbox(_ row: InboxRow, approved: Bool) async {
+        guard let note = row.approvalNote else { return }
+        await confirm(approvalID: note.approvalID, approved: approved)
+        inbox.resolved(row.id)
+    }
+
+    /// The run keeps working without the window; its questions, approvals (24 hours each)
+    /// and result wait in the Inbox (Session 2).
+    func moveToBackground(_ id: RunID) async {
+        guard let skillsInbox else { return }
+        await perform {
+            try await skillsInbox.setRunBackground(id: id, on: true)
+            self.toast = "Moved to the background. Its questions and result land in the Inbox."
+        }
+        await sync()
+    }
+
+    /// New Skill: the owner's SKILL.md goes through the import preview like any skill.
+    func previewNewSkill(_ draft: SkillDraft) async {
+        guard draft.problem == nil, let skillsLibrary else { return }
+        await skillsLibrary.preview(zip: draft.zip())
+        if let message = skillsLibrary.errorMessage { toast = message }
+    }
+
     func unpin(_ id: RunID, ruleID: String) async {
         await perform { try await self.client.unpinRule(id, ruleID: ruleID) }
     }
@@ -272,6 +381,15 @@ final class WorkspaceEnvironment {
         spec.budget = original.budget
         spec.retryOf = id
         await perform { _ = try await self.sender.start(spec) }
+    }
+
+    /// The menus' Inbox and Skills land in this window's sidebar once `run.*` answers (the
+    /// window shows); before that, Session 2's own windows open instead.
+    @discardableResult
+    func open(_ destination: WorkspaceDestination) -> Bool {
+        guard availability.isAvailable else { return false }
+        navigation.destination = destination
+        return true
     }
 
     func openRun(_ id: RunID) {
@@ -311,7 +429,10 @@ final class WorkspaceEnvironment {
             return
         }
         await perform {
-            _ = try await self.sender.start(draft.spec(workspaceID: self.currentWorkspaceID))
+            let id = try await self.sender.start(draft.spec(workspaceID: self.currentWorkspaceID))
+            if draft.background, let skillsInbox = self.skillsInbox {
+                try await skillsInbox.setRunBackground(id: id, on: true)
+            }
             self.newRunDraft = NewRunDraft()
         }
     }
