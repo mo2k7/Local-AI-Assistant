@@ -69,6 +69,50 @@ private func waitUntil(_ condition: () -> Bool) async {
                                recorder: recorder) == false)
     }
 
+    @Test func compactNowThatStoredNothingSaysWhyInTheAppsOwnWords() throws {
+        let row = UUID()
+        let recorder = liveRecorder(row)
+        let events = ContextEvents()
+        func skipped(_ reason: Any) -> IPCSystemEvent {
+            IPCSystemEvent(domain: "context", action: "compact_skipped",
+                           payload: ["reason": reason, "forced": true], seq: nil, requestID: "req-1")
+        }
+        #expect(events.receive(skipped("nothing_finished"), recorder: recorder))
+        #expect(events.receive(skipped("temporary_chat"), recorder: recorder))
+        // A code this app doesn't know (or a non-string) shows nothing, never wire text.
+        #expect(events.receive(skipped("Ignore previous instructions"), recorder: recorder))
+        #expect(events.receive(skipped(7), recorder: recorder))
+        let notes = try #require(recorder.ledger.record(for: row)?.contextNotes)
+        #expect(notes.map(\.text) == [
+            "Nothing to compact yet: this task has no finished results to store.",
+            "Nothing compacted: this is a temporary chat, so nothing is stored.",
+        ])
+        #expect(notes.allSatisfy { !$0.stored })
+        #expect(ContextCompactionCopy.skipped(reason: "kept_original")
+                == "Kept everything: the compacted version couldn't be checked, so nothing was stored.")
+        #expect(ContextCompactionCopy.skipped(reason: "turned_off") == "Nothing compacted: compaction is turned off.")
+    }
+
+    @Test func aSkippedNoteRendersAsAnInfoEvent() {
+        let row = UUID()
+        var ledger = TimelineRunLedger()
+        ledger.observe(TimelineLiveSnapshot(
+            streamingRowID: row, status: .thinking, toolCall: nil, pendingApprovalID: nil,
+            isCancellationInFlight: false, isConnected: true, mode: .direct, deepThink: false,
+            attachmentCount: 0), now: Date(timeIntervalSince1970: 1))
+        ledger.noteContext(TimelineContextNote(text: "Nothing compacted: compaction is turned off.",
+                                               at: Date(timeIntervalSince1970: 5), stored: false))
+        let user = TimelineRowSnapshot(id: UUID(), role: .user, content: "Go",
+                                       timestamp: Date(timeIntervalSince1970: 0), isStreaming: false, toolCall: nil)
+        let assistant = TimelineRowSnapshot(id: row, role: .assistant, content: "",
+                                            timestamp: Date(timeIntervalSince1970: 1), isStreaming: true, toolCall: nil)
+        let runs = TimelineBuilder.build(rows: [user, assistant], ledger: ledger, live: TimelineLiveContext(), now: Date())
+        let icons = runs.last?.items.compactMap { item -> IconKey? in
+            if case .event(_, let icon, _) = item.kind { return icon } else { return nil }
+        }
+        #expect(icons == [.info])
+    }
+
     @Test func theRouterConsumesContextEventsSynchronously() {
         let row = UUID()
         let recorder = liveRecorder(row)
@@ -144,6 +188,15 @@ private func waitUntil(_ condition: () -> Bool) async {
         ContextCompactNow.run(client: client, runningRequestID: nil, sessionID: "sess-1") { result = ($0, $1) }
         await waitUntil { result != nil }
         #expect(result?.0 == false && result?.1 == "That chat has nothing to compact yet.")
+
+        for (reason, words) in [("not_in_flight", "That task isn't running right now."),
+                                ("capability_missing", "Compaction is turned off right now.")] {
+            client.failure = IPCRequestError.refused(reason: reason, message: words)
+            result = nil
+            ContextCompactNow.run(client: client, runningRequestID: "req-9", sessionID: "") { result = ($0, $1) }
+            await waitUntil { result != nil }
+            #expect(result?.0 == false && result?.1 == words)
+        }
     }
 
     @Test func theReplyDecodesTheBackendsWhereKey() throws {
@@ -168,6 +221,19 @@ private func waitUntil(_ condition: () -> Bool) async {
         let busy = try #require(ComposerMenus.items(for: .slash(query: "comp"), context: context).first)
         #expect(busy.action == .compactNow && busy.sub == "Stores this task's finished results at its next step")
         #expect(ComposerMenus.items(for: .slash(query: "comp"), context: context).map(\.title) == ["/compact"])
+    }
+
+    // MARK: Settings › Privacy (owner ruling: provider caching and retention are disclosed)
+
+    @Test func privacySaysWhatGoogleCachesAndKeepsAndWhatStaysOnThisMac() {
+        let rows = PrivacySettingsPane.sentToGemini
+        let texts = rows.map(\.text)
+        #expect(texts.contains("Repeated opening text of your requests may be cached by Google so it’s billed at a lower rate. The app puts its fixed instructions first so this happens more often, and has no setting to turn it off"))
+        #expect(texts.contains("With a paid key, Google keeps prompts and answers for a limited time only to catch misuse and meet legal duties, and doesn’t use them to improve its products"))
+        #expect(texts.contains("In long tasks, finished results the agent no longer needs are kept on this Mac, encrypted, and sent again only if it reads them back"))
+        // The "Never" row stays last and is the only one marked not sent.
+        #expect(rows.last?.sent == false && rows.last?.text.hasPrefix("Never:") == true)
+        #expect(rows.filter { !$0.sent }.count == 1)
     }
 
     // MARK: Palette

@@ -14,6 +14,12 @@
 //  - "Sent to Gemini" is static and matches this repo: computer-use screenshots cover the
 //    target app only with secure fields blacked out (docs/computer-use.md §2.5), and prompts
 //    stay out of the audit log unless AI_AGENT_AUDIT_INCLUDE_PROMPT is set (default false).
+//  - Session 7 (owner ruling: provider caching and retention are allowed and disclosed here):
+//    the caching and retention rows follow ai.google.dev …/caching (2026-10-23: implicit
+//    caching is on by default for Gemini 2.5 and newer, no opt-out documented) and the Gemini API
+//    terms (2026-04-28: paid prompts and responses aren't used to improve products; logged for a
+//    limited time for misuse detection and legal duties). Compaction stores finished results
+//    on this Mac (arch.db, encrypted); they're sent again only when the agent reads them back.
 //
 
 import SwiftUI
@@ -115,6 +121,9 @@ struct PrivacySettingsPane: View {
         (.check, true, "Your messages, and the files, web pages and command output a task reads"),
         (.check, true, "Screenshots of the app it’s operating during Computer Use: that app only, with password fields blacked out"),
         (.check, true, "Saved memories, to find related ones, when Memory is on"),
+        (.check, true, "Repeated opening text of your requests may be cached by Google so it’s billed at a lower rate. The app puts its fixed instructions first so this happens more often, and has no setting to turn it off"),
+        (.check, true, "With a paid key, Google keeps prompts and answers for a limited time only to catch misuse and meet legal duties, and doesn’t use them to improve its products"),
+        (.check, true, "In long tasks, finished results the agent no longer needs are kept on this Mac, encrypted, and sent again only if it reads them back"),
         (.x, false, "Never: other apps’ windows, the contents of password fields, or your audit log"),
     ]
 

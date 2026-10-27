@@ -4,6 +4,7 @@ result back byte for byte; the decision is logged."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -65,3 +66,57 @@ async def test_finished_results_are_archived_and_read_back_exactly(monkeypatch, 
     original = readback["result"]["output"]["archived_result"]
     assert original["name"] == "blackboard"
     assert "finding 0 " + "x" * 3900 in original["response"]["output"]["text"]
+
+
+async def test_compact_now_with_nothing_finished_says_so_in_the_chat_and_on_the_run(
+        monkeypatch, tmp_path):
+    """The owner asked; nothing was big and finished enough to store. The chat gets a
+    `context.compact_skipped` event (the app shows why) and a run's card a plain status line;
+    neither pretends something was stored."""
+    import threading
+
+    from agent_host.ipc.protocol import IncomingRequest
+    from tests.unit.runs_harness import RecordingClient
+
+    asked = threading.Event()
+
+    def script(c: ModelCall) -> dict[str, Any]:
+        if not c.function_responses():
+            asked.wait(10)                      # Compact Now arrives while this step runs
+            return call("blackboard", action="read")
+        return text("done")
+
+    async with RunHarness(monkeypatch, tmp_path, script) as h:
+        owner = RecordingClient()
+        owner.is_local_owner = True
+        session = h.orchestrator._memory_manager.create_session(title="Tidy").session_id
+        prompt = asyncio.ensure_future(h.server.handlers["prompt"](IncomingRequest(
+            id="p-1", method="prompt", params={"prompt": "Tidy my notes", "session_id": session}),
+            h.client))
+        await h.wait_for(lambda: len(h.model_calls) >= 1, timeout=10)
+        reply = await h.call("context.compact", {"request_id": "p-1"}, client=owner)
+        assert reply["where"] == "running"
+        asked.set()
+        await prompt
+        await h.wait_for(lambda: h.completed("p-1"), timeout=10)
+        events = [m["system"] for m in h.sent_for("p-1") if isinstance(m.get("system"), dict)
+                  and m["system"].get("domain") == "context"]
+        assert [(e["action"], e["payload"]) for e in events] == [
+            ("compact_skipped", {"reason": "nothing_finished", "forced": True})]
+
+        asked.clear()
+        run_id = (await h.call("run.start", {"task": "Tidy my notes"}))["run"]["id"]
+        await h.wait_for(lambda: h.model_calls and len(h.model_calls) >= 3, timeout=10)
+        await h.call("context.compact", {"run_id": run_id}, client=owner)
+        asked.set()
+        await h.wait_for(lambda: h.run_manager.get(run_id).state.value == "done", timeout=10)
+        notes = [e.payload.get("text", "") for e in h.run_manager._runs[run_id].events
+                 if e.kind.value == "status"]
+        assert "Nothing to compact yet: this task has no finished results to store." in notes
+        assert not any(n.startswith("Stored ") for n in notes)
+
+        # An agent that isn't working is refused, never "scheduled" into nothing, and a press
+        # is tied to the prompt it was made for: a resumed run's new prompt never inherits it.
+        ended = await h.call("context.compact", {"run_id": run_id}, client=owner)
+        assert ended["error"]["data"]["reason"] == "not_in_flight"
+        assert h.orchestrator._memory_arch.forced == set()

@@ -343,6 +343,8 @@ struct TimelinePauseNote: Equatable, Sendable {
 struct TimelineContextNote: Equatable, Sendable {
     let text: String
     let at: Date
+    /// False when the owner asked and nothing was stored (the note says why).
+    var stored = true
 }
 
 /// What the recorder looks at, once per change of the live state.
@@ -744,7 +746,7 @@ enum TimelineBuilder {
         for (index, note) in (record?.contextNotes ?? []).enumerated() {
             timed.append((note.at, TimelineItem(
                 id: runID + "-context-\(index)",
-                kind: .event(text: note.text, icon: .summary, tone: .idle))))
+                kind: .event(text: note.text, icon: note.stored ? .summary : .info, tone: .idle))))
         }
 
         for correction in record?.corrections ?? [] {

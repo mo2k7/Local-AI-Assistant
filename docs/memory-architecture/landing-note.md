@@ -39,9 +39,20 @@ KnowledgeService (L3, 12 tests), Retriever (11), SpendReservations (10), Executi
   when the backend lists `context.compact`). A running task compacts at its next step (economics
   skipped, protections never), and the marker then reads *"Compacted as you asked: …"*. An idle chat
   starts a fresh context window from its next message, and earlier messages stay in the chat. The
-  toast shows the backend's note, or its refusal ("That chat has nothing to compact yet.").
+  toast shows the backend's note, or its refusal ("That chat has nothing to compact yet.", "That
+  task isn't running right now.", "Compaction is turned off right now."). When the owner asked and
+  nothing could be stored, the timeline says why (for example "Nothing to compact yet: this task has
+  no finished results to store." or "Nothing compacted: this is a temporary chat, so nothing is
+  stored."). A press belongs to that prompt only, so a resumed run never compacts by surprise.
 - A temporary chat (memory off or ephemeral) never writes an archive.
 - Wire contract: `docs/memory-architecture/protocol.md` §3.
+
+Settings › Privacy › "Sent to Gemini" now also says (owner ruling; checked against the Gemini
+caching page of 2026-10-23 and the Gemini API terms of 2026-04-28):
+- repeated opening text may be cached by Google and billed at a lower rate (no off switch in the app);
+- with a paid key Google keeps prompts and answers for a limited time only for misuse and legal duties,
+  and doesn't use them to improve its products;
+- finished results in long tasks stay on this Mac, encrypted, and are sent again only if read back.
 
 ## 3. Flags and their defaults
 

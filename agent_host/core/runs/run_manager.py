@@ -468,6 +468,14 @@ class RunManager:
         if run is not None and not run.state.is_terminal:
             self._emit(run, RunEventKind.STATUS, {"text": text[:MAX_STEP_CHARS]})
 
+    def current_prompt_id(self, run_id: RunId) -> str | None:
+        """The request id of a working run's current prompt (Session 7: Compact Now is tied to
+        that prompt, so a later resume never inherits it), else None."""
+        run = self._runs.get(run_id)
+        if run is None or run.state.is_terminal:
+            return None
+        return run_prompt_id(run.id, run.attempts)
+
     def set_durability(self, durable: Any | None) -> None:
         """``RunDurabilityPort``: every checkpoint and every run end is handed to it (it only
         enqueues; it persists off the loop)."""

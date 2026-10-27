@@ -50,13 +50,19 @@ Owner's ruling: compaction is automatic, and the owner can force it. Nothing is 
 
 | Param | Type | Meaning |
 |---|---|---|
-| `request_id` / `run_id` | string | A running task: at its next step it stores its finished tool results (`RECOVERY` trigger, so the economics gate is skipped) and keeps going. |
+| `request_id` / `run_id` | string | A running task: at its next step it stores its finished tool results (`RECOVERY` trigger, so the economics gate is skipped) and keeps going. A `run_id` is resolved to the run's current prompt request id, so the press belongs to that prompt only (a later `run.resume` never inherits it). |
 | `session_id` | string | An idle chat: from its next message the window starts fresh (`window-floor:<session>` in `arch.db`). Earlier messages stay in the chat and are still recalled when they matter. |
 
 Reply: `{"scheduled": true, "where": "running" | "chat", "note": "<plain words for a toast>"}`.
-Refusals: `store_unavailable` (no archive store), `not_found` ("That chat has nothing to compact
-yet."), `invalid_params` (neither target given). A temporary chat (memory off or ephemeral) never
-writes an archive, so a forced compaction of one does nothing.
+Refusals (all from the stable D-24 set): `store_unavailable` (no archive store), `not_found`
+("That chat has nothing to compact yet."), `not_in_flight` ("That task isn't running right now."),
+`capability_missing` ("Compaction is turned off right now.": the `adaptive_compaction` flag is off
+or forced off), `invalid_params` (neither target given).
+
+When the owner asked and nothing was stored, the backend sends `action: "compact_skipped"` with a
+reason code only: `{"reason": "nothing_finished" | "kept_original" | "temporary_chat" |
+"turned_off", "forced": true}`. A race or a pending tool call re-arms the request for the next step
+instead (no event). An automatic compaction that keeps everything stays quiet.
 
 When a prompt or run compacts (automatically or because the owner asked), the backend sends a
 request-scoped lifecycle event, `domain: "context"`, `action: "compacted"`, with counts and ids only:
@@ -74,6 +80,9 @@ The Mac app (`ui/AIAgentUI/Memory/ContextCompaction.swift`):
 - `SystemEventRouter` hands `context` events to `ContextEvents` synchronously. The live chat run
   gets a timeline event node ("Stored 3 finished results to keep this task light. The agent can
   read them back."; "Compacted as you asked: …" when forced). Nothing archived means no marker.
+  `compact_skipped` shows the app's own words for the reason code (an unknown code shows nothing),
+  e.g. "Nothing to compact yet: this task has no finished results to store." A run's card gets
+  the same words as a status line.
 - Compact Now is `/compact` in the composer and a pinned **Compact Now** row in the palette. Both
   appear only when the backend lists `context.compact`. A running prompt is compacted by its
   request id, an idle chat by its session id. The toast shows the backend's note or refusal.

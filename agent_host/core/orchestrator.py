@@ -1607,6 +1607,14 @@ class PromptOrchestrator:
                                 payload=memory_arch.note_compaction(str(request_id),
                                                                     compaction)).to_bytes(),
                             require_in_flight=True)
+                    elif (skip := memory_arch.forced_skip(str(request_id))) is not None:
+                        # The owner asked and nothing was stored: say why (a reason code).
+                        await self._ipc_bridge.send_request_message(
+                            client=client, request_id=request_id,
+                            payload=SystemMessage.lifecycle_event(
+                                request_id, domain="context", action="compact_skipped",
+                                payload=memory_arch.note_skip(str(request_id), skip)).to_bytes(),
+                            require_in_flight=True)
                 try:
                     # The first call sends the prompt unless the owner's notes (or a rewind)
                     # already changed the conversation; then the whole conversation goes.

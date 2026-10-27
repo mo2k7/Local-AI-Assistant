@@ -23,7 +23,7 @@ _MAX_REQUEST_ID: Final = 160
 class MemoryArchUseCases:
     def __init__(self, *, manifests: ManifestLog | None, flags: Any = None,
                  on_flag: Callable[[str, bool], None] | None = None,
-                 compact_running: Callable[[str], None] | None = None,
+                 compact_running: Callable[[str], bool] | None = None,
                  fresh_window: Callable[[str], bool] | None = None) -> None:
         self._manifests = manifests
         self._flags, self._on_flag = flags, on_flag
@@ -49,7 +49,10 @@ class MemoryArchUseCases:
         if isinstance(target, str) and 0 < len(target) <= _MAX_REQUEST_ID:
             if self._compact_running is None:
                 raise RequestRefused("store_unavailable", "Compaction is unavailable.")
-            self._compact_running(target)
+            if self._flags is not None and not self._flags.enabled("adaptive_compaction"):
+                raise RequestRefused("capability_missing", "Compaction is turned off right now.")
+            if not self._compact_running(target):
+                raise RequestRefused("not_in_flight", "That task isn't running right now.")
             return {"scheduled": True, "where": "running",
                     "note": "At its next step, this task stores its finished results and keeps "
                             "going. It can read any of them back."}

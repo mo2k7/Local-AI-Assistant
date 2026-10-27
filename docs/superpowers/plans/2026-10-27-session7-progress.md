@@ -258,8 +258,8 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | 20.2 | Controls: inspect provenance, correct, supersede, forget, invalidate derived, undo | planned | M10 |
 | 20.3 | Deletion propagates to derived memory, indexes, reusable results | planned | M10 tests |
 | 20.4 | Audit log never rewritten; removable payloads separated; retention limits documented | planned | ADR-0001 |
-| 20.5 | Provider retention/cache deletion limits disclosed; "local encryption ≠ on-Mac inference" | planned | Privacy "What's sent to Gemini" |
-| 20.6 | No provider-side persistence without checking privacy config and explaining | planned | owner ruling + disclosure |
+| 20.5 | Provider retention/cache deletion limits disclosed; "local encryption ≠ on-Mac inference" | tested | Settings › Privacy "Sent to Gemini": implicit caching (no off switch), paid-key retention for misuse/legal only and no product use (Gemini API terms 2026-04-28, caching page 2026-10-23), compaction keeps results on this Mac; `privacySaysWhatGoogleCachesAndKeepsAndWhatStaysOnThisMac` |
+| 20.6 | No provider-side persistence without checking privacy config and explaining | completed | owner ruling (provider caching allowed) + the disclosure above; explicit cached contents not built (`provider_caching` `available: false`) |
 
 ### §21 Native UI integration
 | ID | Requirement | Status | Evidence |
@@ -318,8 +318,8 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | 25.2 | Start with request-preserving/deterministic | tested | defaults (ADR-0007): on = structured_context, adaptive_compaction, procedures, incremental_recompute, artifact_capture, durable_runs; off = semantic_reuse (disabled pending evidence); off and not built = provider_caching (explicit), prefix_scheduling (M9) |
 | 25.3 | Semantic changes evaluated offline/shadow first; shadow costs accounted, bounded | planned | M11 |
 | 25.4 | Failure: disable optimization, preserve run/evidence, same model/effort fallback, keep permissions, record reason, no retry storms | tested | circuit breaker `trip()` → `stopped_reason`; `a_broken_store_never_blocks_a_permitted_effect` |
-| 25.5 | Unsupported capabilities fail explicitly | planned | M1 |
-| 25.6 | DB rollback never destroys user data; feature vs schema rollback separate | planned | runbook |
+| 25.5 | Unsupported capabilities fail explicitly | tested | `UNSUPPORTED_PROVIDERS`; flags `available: false`; `capability_missing` refusal for Compact Now while compaction is off |
+| 25.6 | DB rollback never destroys user data; feature vs schema rollback separate | tested | runbook §6; a newer schema is refused, never rewritten (`reopening_keeps_data_and_schema_version`) |
 
 ### §26 Deliverables
 | # | Deliverable | Status | Where |
@@ -336,7 +336,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | 10 | Native UI integration | planned | |
 | 11 | Evaluation fixtures and benchmark runner | planned | |
 | 12 | Cost/quality report with honest labels | planned | |
-| 13 | Operational runbook (recovery, disabling features) | planned | `docs/memory-architecture/runbook.md` |
+| 13 | Operational runbook (recovery, disabling features) | completed | `docs/memory-architecture/runbook.md` |
 | 14 | System-prompt routing entries for new tools | tested | `artifact` entry in `system_prompt.py` |
 | 15 | Final status: completed / tested / disabled pending evidence / blocked | planned | this file, final section |
 
@@ -379,3 +379,10 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
   replaced by an empty 3.14 env (Homebrew `python3` is now 3.14); rebuilt on 3.13 and pinned.
 - 2026-10-27: Lock queue: Session 2 → Session 5 → Session 4 folders → Session 6 → Session 7 → Session 1.
   On release ping `personal-ai-agent-4b` first, then the integrator. Swift only through swift-slot.sh.
+- 2026-10-27: Compact Now made honest end to end: a press is tied to the prompt it was made for (a run
+  resolves to its current prompt id; an ended run is refused `not_in_flight`); with compaction off it
+  is refused `capability_missing`; when nothing could be stored the chat gets `context.compact_skipped`
+  (reason code; the app's own words) and a run its status line; a race re-arms it. Tests failed first.
+  Runbook written (`docs/memory-architecture/runbook.md`).
+- 2026-10-27: Queue now: Session 5 → Session 6 → Session 3 (landing 1) → Session 7 → Session 1.
+  Merge main after Session 6. On release ping `personal-ai-agent-4b` first, then the integrator.

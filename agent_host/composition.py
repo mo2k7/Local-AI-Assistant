@@ -661,6 +661,7 @@ class MemoryArchServices:
         self.compactor: Any = None
         self.persist_allowed: Any = None
         self.forced: set[str] = set()                # request or run ids: compact next step
+        self.skips: dict[str, str] = {}              # why an asked-for compaction stored nothing
         self.runs: Any = None
         self.cache_ratio: dict[str, float] = {}      # measured cached share per model
         self.finished_steps: list[int] = []          # model calls of finished runs (forecast)
@@ -694,20 +695,51 @@ class MemoryArchServices:
         except Exception:
             return
 
-    def request_compaction(self, target: str) -> None:
+    def request_compaction(self, target: str) -> bool:
         """Compact Now (owner): the running prompt or run ``target`` compacts at its next step,
-        whatever the economics say (protected content and validation still apply)."""
+        whatever the economics say (protected content and validation still apply). A run is
+        resolved to its current prompt's request id, so a resumed run never inherits an old
+        press; False when that run isn't working."""
+        from agent_host.contracts.types.runs import run_id_of
+
+        run_id = run_id_of(target)
+        if run_id is not None:
+            current = getattr(self.runs, "current_prompt_id", None)
+            live = current(run_id) if callable(current) else None
+            if live is None:
+                return False
+            target = live
         self.forced.add(target)
+        return True
 
     def _take_forced(self, request_id: str) -> bool:
+        hit = request_id in self.forced
+        self.forced.discard(request_id)
+        return hit
+
+    # What a run's card says when the owner asked and nothing was stored (the app has the
+    # same words for the chat, keyed by reason).
+    SKIP_NOTES: dict[str, str] = {
+        "nothing_finished": "Nothing to compact yet: this task has no finished results to store.",
+        "kept_original": "Kept everything: the compacted version couldn't be checked, so "
+                         "nothing was stored.",
+        "temporary_chat": "Nothing compacted: this is a temporary chat, so nothing is stored.",
+        "turned_off": "Nothing compacted: compaction is turned off.",
+    }
+
+    def forced_skip(self, request_id: str) -> str | None:
+        """Why Compact Now stored nothing for ``request_id`` (said once), or None."""
+        return self.skips.pop(request_id, None)
+
+    def note_skip(self, request_id: str, reason: str) -> dict[str, Any]:
+        """The chat event's payload (a reason code only) and a plain status for a run."""
         from agent_host.contracts.types.runs import run_id_of
 
         run_id = run_id_of(request_id)
-        hit = request_id in self.forced or (run_id is not None and run_id in self.forced)
-        self.forced.discard(request_id)
-        if run_id is not None:
-            self.forced.discard(run_id)
-        return hit
+        note = getattr(self.runs, "note_status", None)
+        if run_id is not None and callable(note) and reason in self.SKIP_NOTES:
+            note(run_id, self.SKIP_NOTES[reason])
+        return {"reason": reason, "forced": True}
 
     def note_compaction(self, request_id: str, decision: Any) -> dict[str, Any]:
         """What the timeline shows (counts and ids only), and a plain status for a run."""
@@ -744,16 +776,26 @@ class MemoryArchServices:
         )
 
         from agent_host.contracts.types.accounting import current_prompt_identity
+        from agent_host.contracts.types.memory_arch import CompactionOutcome
+
+        # Compact Now is used up here, whatever happens, so it never fires later by surprise;
+        # when the owner asked and nothing is stored, the reason is kept for the timeline.
+        forced = self._take_forced(request_id)
+
+        def skipped(reason: str) -> tuple[list[Any], Any] | None:
+            if forced:
+                self.skips[request_id] = reason
+            return None
 
         flags = self.flags
         if self.compactor is None or flags is None or not flags.enabled("adaptive_compaction"):
-            return None
+            return skipped("turned_off")
         identity = current_prompt_identity()
         if identity is not None and identity.memory_mode != "on":
-            return None     # a temporary or this-chat-only chat: nothing archived to disk
+            return skipped("temporary_chat")   # nothing archived to disk for such a chat
         persist = getattr(self, "persist_allowed", None)
         if callable(persist) and not await asyncio.to_thread(persist):
-            return None     # the chat's stored mode is stricter than the request's
+            return skipped("temporary_chat")   # the chat's stored mode is stricter
         name = (model or getattr(self._gemini, "model_name", "") or "").strip()
         if not name:
             return None
@@ -775,13 +817,13 @@ class MemoryArchServices:
                                 cache_hit_ratio=ratio, remaining_calls=remaining,
                                 assumptions=(f"forecast: {why}",)),
             input_limit_tokens=self.input_limit(name), reserve_tokens=8_000,
-            trigger_hint=CompactionTrigger.RECOVERY if self._take_forced(request_id) else None,
+            trigger_hint=CompactionTrigger.RECOVERY if forced else None,
             current_revision=revision, current_length=lambda: len(history))
         try:
             result = await asyncio.to_thread(self.compactor.compact_context, request)
         except Exception as exc:
             flags.trip("adaptive_compaction", f"{type(exc).__name__} while compacting")
-            return None
+            return skipped("kept_original")
         if self.store is not None:
             try:
                 import time as _time
@@ -789,8 +831,16 @@ class MemoryArchServices:
                                         result.decision, _time.time_ns() // 1_000_000)
             except Exception:
                 logger.warning("compaction decision not logged", exc_info=True)
-        if not result.decision.committed or len(history) != request.snapshot_event_seq:
+        raced = result.decision.committed and len(history) != request.snapshot_event_seq
+        if raced or (not result.decision.committed
+                     and result.decision.outcome is CompactionOutcome.DEFER):
+            if forced:
+                self.forced.add(request_id)    # a race or a pending call: the next step tries
             return None
+        if not result.decision.committed:
+            return skipped("nothing_finished"
+                           if result.decision.outcome is CompactionOutcome.KEEP
+                           else "kept_original")
         return result.history, result.decision
 
 

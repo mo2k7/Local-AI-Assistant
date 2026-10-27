@@ -23,6 +23,18 @@ enum ContextCompactionCopy {
     static let verb = "Compact"
     static let keywords = "compact compaction context room memory light fresh"
 
+    /// Compact Now stored nothing: why, by the backend's reason code (`context.compact_skipped`).
+    /// An unknown code shows nothing rather than text from the wire.
+    static func skipped(reason: String) -> String? {
+        switch reason {
+        case "nothing_finished": return "Nothing to compact yet: this task has no finished results to store."
+        case "kept_original": return "Kept everything: the compacted version couldn't be checked, so nothing was stored."
+        case "temporary_chat": return "Nothing compacted: this is a temporary chat, so nothing is stored."
+        case "turned_off": return "Nothing compacted: compaction is turned off."
+        default: return nil
+        }
+    }
+
     /// The timeline marker for an automatic or requested compaction.
     static func compacted(count: Int, forced: Bool) -> String {
         let what = count == 1 ? "1 finished result" : "\(count) finished results"
@@ -77,8 +89,10 @@ enum ContextCompactNow {
                     sessionId: runningRequestID == nil && !sessionID.isEmpty ? sessionID : nil)
                 done(reply.scheduled, reply.note)
             } catch IPCRequestError.refused(let reason, let message, _)
-                        where ["not_found", "store_unavailable"].contains(reason) && !message.isEmpty {
-                // The handler's own words ("That chat has nothing to compact yet.").
+                        where ["not_found", "store_unavailable", "capability_missing",
+                               "not_in_flight"].contains(reason) && !message.isEmpty {
+                // The handler's own words ("That chat has nothing to compact yet.",
+                // "Compaction is turned off right now.", "That task isn't running right now.").
                 done(false, TimelineFormat.display(message, limit: 160))
             } catch {
                 done(false, ContextCompactionCopy.notSent)
@@ -96,12 +110,20 @@ final class ContextEvents {
     @discardableResult
     func receive(_ event: IPCSystemEvent, recorder: TimelineRunRecorder) -> Bool {
         guard event.domain == "context" else { return false }
-        guard event.action == "compacted" else { return true }
-        let count = (event.payload["archived"] as? NSNumber)?.intValue ?? 0
-        guard count > 0 else { return true }
-        let forced = (event.payload["forced"] as? NSNumber)?.boolValue ?? false
-        recorder.noteContext(TimelineContextNote(
-            text: ContextCompactionCopy.compacted(count: count, forced: forced), at: Date()))
+        switch event.action {
+        case "compacted":
+            let count = (event.payload["archived"] as? NSNumber)?.intValue ?? 0
+            guard count > 0 else { return true }
+            let forced = (event.payload["forced"] as? NSNumber)?.boolValue ?? false
+            recorder.noteContext(TimelineContextNote(
+                text: ContextCompactionCopy.compacted(count: count, forced: forced), at: Date()))
+        case "compact_skipped":
+            guard let reason = event.payload["reason"] as? String,
+                  let text = ContextCompactionCopy.skipped(reason: reason) else { return true }
+            recorder.noteContext(TimelineContextNote(text: text, at: Date(), stored: false))
+        default:
+            break
+        }
         return true
     }
 }

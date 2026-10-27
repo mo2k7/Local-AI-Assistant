@@ -199,6 +199,73 @@ def test_optimizations_not_built_yet_read_off_and_cannot_be_turned_on(tmp_path):
     assert refused["error"]["data"]["reason"] == "invalid_params"
 
 
+def _forcing_services(outcome_name: str = "KEEP") -> MemoryArchServices:
+    from agent_host.contracts.types.memory_arch import CompactionOutcome
+    from agent_host.core.knowledge.flags import ArchFlags
+
+    services = MemoryArchServices(store=None, gemini_client=SimpleNamespace(
+        model_name="gemini-3.6-flash"))
+    services.flags = ArchFlags(None, env={})
+    decision = SimpleNamespace(committed=False, outcome=CompactionOutcome[outcome_name],
+                               archived=())
+    services.compactor = SimpleNamespace(compact_context=lambda request: SimpleNamespace(
+        history=request.history, decision=decision))
+    return services
+
+
+@pytest.mark.parametrize("outcome, reason, rearmed", [
+    ("KEEP", "nothing_finished", False),
+    ("CANNOT_VALIDATE", "kept_original", False),
+    ("DEFER", None, True),               # a race or a pending call: tried again next step
+])
+def test_compact_now_says_why_nothing_was_stored_or_tries_again(outcome, reason, rearmed):
+    services = _forcing_services(outcome)
+    services.request_compaction("r1")
+    assert asyncio.run(services.compact("r1", [], "gemini-3.6-flash")) is None
+    assert services.forced_skip("r1") == reason
+    assert services.forced_skip("r1") is None                  # said once
+    assert ("r1" in services.forced) is rearmed
+    services.forced.clear()                                     # automatic, not asked for:
+    assert asyncio.run(services.compact("r2", [], "gemini-3.6-flash")) is None
+    assert services.forced_skip("r2") is None                   # it stays quiet
+
+
+def test_compact_now_in_a_temporary_chat_or_with_compaction_off_says_so():
+    from agent_host.contracts.types.accounting import (
+        PromptIdentity, bind_prompt_identity, reset_prompt_identity,
+    )
+
+    services = _forcing_services()
+    services.request_compaction("r1")
+    token = bind_prompt_identity(PromptIdentity("s1", "gemini-3.6-flash", memory_mode="off"))
+    try:
+        assert asyncio.run(services.compact("r1", [], "gemini-3.6-flash")) is None
+    finally:
+        reset_prompt_identity(token)
+    assert services.forced_skip("r1") == "temporary_chat"
+    assert "r1" not in services.forced         # used up: it never fires later by surprise
+    services.flags.set("adaptive_compaction", False)
+    services.request_compaction("r2")
+    assert asyncio.run(services.compact("r2", [], "gemini-3.6-flash")) is None
+    assert services.forced_skip("r2") == "turned_off" and "r2" not in services.forced
+
+
+def test_compact_now_on_a_running_task_is_refused_while_compaction_is_off():
+    from agent_host.core.knowledge.flags import ArchFlags
+
+    flags = ArchFlags(None, env={"AI_AGENT_ARCH_DISABLE": "adaptive_compaction"})
+    asked: list[str] = []
+    uc = MemoryArchUseCases(manifests=None, flags=flags, on_flag=None,
+                            compact_running=asked.append, fresh_window=lambda _s: True)
+    refused = _call(uc.handlers()["context.compact"], {"request_id": "req-1"})
+    assert refused["error"]["data"]["reason"] == "capability_missing"   # D-24 stable set
+    assert refused["error"]["message"] == "Compaction is turned off right now."
+    assert asked == []
+    chat = json.loads(_call(uc.handlers()["context.compact"], {"session_id": "s-1"})[
+        "result"]["content"])
+    assert chat["where"] == "chat"     # a fresh window archives nothing: still allowed
+
+
 def test_compact_now_schedules_a_running_task_or_freshens_an_idle_chat(manager, tmp_path):
     registered: dict[str, object] = {}
     server = SimpleNamespace(register_handler=lambda name, fn: registered.__setitem__(name, fn))
