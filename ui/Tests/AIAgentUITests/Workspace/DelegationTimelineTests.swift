@@ -21,6 +21,14 @@ private func collectCall(_ ids: [String], status: ToolCallStatus = .executing) -
     ToolCall(name: "collect", arguments: ["ids": .array(ids.map { .string($0) })], status: status)
 }
 
+/// A tool_call message exactly as the backend sends it (orchestrator `_run_delegation_tool`):
+/// no per-call id, and the success message carries host-added arguments.
+private func wire(_ name: String, _ arguments: String, _ status: String, result: String? = nil) throws -> ToolCall {
+    let resultJSON = result.map { #","result":"\#($0)""# } ?? ""
+    let json = #"{"jsonrpc":"2.0","id":"req-1","type":"tool_call","tool":{"name":"\#(name)","arguments":\#(arguments),"status":"\#(status)"\#(resultJSON)}}"#
+    return try JSONDecoder().decode(ToolCallResponse.self, from: Data(json.utf8)).toToolCall()
+}
+
 @MainActor
 private func snap(_ id: String, _ state: RunState, step: String = "Reading 10-Q", cost: Double = 0.02) -> RunSnapshot {
     RunSnapshot(id: id, spec: RunSpec(task: "Read the Q3 filings", workspaceID: "general"), state: state, step: step,
@@ -101,6 +109,89 @@ struct DelegationTimelineTests {
                                                                   auth: DelegationAllowAuth()),
                                        grantFolder: { _ in })
         #expect(!(await env.reveal(child1)))
+    }
+
+    /// The owner's report: each delegate showed a "Starting agent" step spinning forever beside
+    /// a separate "Started agent" step, because the success message adds `run_id`/`cap_usd` (and
+    /// collect's adds `cut_short`), so it never matched its own call. The real sequence: two
+    /// delegates in parallel, collect, the children end, collect returns; the lead still writes.
+    @Test func eachCallIsOneStepThatStopsRunningWhenItsCallReturns() throws {
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        let rowID = UUID()
+        let a = #"{"task":"Find the biggest CSV"}"#, b = #"{"task":"Find the newest PDF"}"#
+        let events: [(TimeInterval, ToolCall)] = try [
+            (0.0, wire("delegate", a, "executing")),
+            (0.1, wire("delegate", b, "executing")),
+            (0.2, wire("delegate", #"{"task":"Find the newest PDF","run_id":"\#(child2)","cap_usd":0.5}"#,
+                       "success", result: "Started agent: Find the newest PDF")),
+            (0.3, wire("delegate", #"{"task":"Find the biggest CSV","run_id":"\#(child1)","cap_usd":0.5}"#,
+                       "success", result: "Started agent: Find the biggest CSV")),
+            (0.4, wire("collect", #"{"ids":["\#(child1)","\#(child2)"]}"#, "executing")),
+            (300.4, wire("collect", #"{"ids":["\#(child1)","\#(child2)"],"cut_short":["\#(child2)"]}"#,
+                         "success", result: "Collected 2 agents, 1 cut short by its budget")),
+        ]
+        var lanes: [ToolCall] = []
+        var ledger = TimelineRunLedger()
+        for (seconds, incoming) in events {
+            lanes = ToolLaneBoard.apply(lanes, incoming: incoming)
+            ledger.observe(TimelineLiveSnapshot(
+                streamingRowID: rowID, status: .callingTool(toolName: incoming.name), toolCall: incoming,
+                pendingApprovalID: nil, isCancellationInFlight: false, isConnected: true, mode: .direct,
+                deepThink: false, attachmentCount: 0, toolCalls: lanes), now: t0.addingTimeInterval(seconds))
+        }
+        #expect(lanes.count == 3)
+        let rows = [TimelineRowSnapshot(id: UUID(), role: .user, content: "Find my files", timestamp: t0,
+                                        isStreaming: false, toolCall: nil),
+                    TimelineRowSnapshot(id: rowID, role: .assistant, content: "", timestamp: t0,
+                                        isStreaming: true, toolCall: nil)]
+        let run = try #require(TimelineBuilder.build(rows: rows, ledger: ledger, live: TimelineLiveContext(status: .streaming),
+                                                     now: t0.addingTimeInterval(400)).last)
+        #expect(run.isLive)                                     // the lead is still answering
+        let nodes = run.items.compactMap { item -> TimelineToolNode? in
+            if case .tool(let node) = item.kind { return node }
+            return nil
+        }
+        #expect(nodes.map(\.call.name) == ["delegate", "delegate", "collect"])
+        #expect(nodes.map(\.status) == [.done, .done, .done])  // no spinner once a call returned
+        let durations = nodes.map { $0.duration ?? -1 }
+        #expect(abs(durations[0] - 0.3) < 0.001 && abs(durations[1] - 0.1) < 0.001 && abs(durations[2] - 300) < 0.001)
+        #expect(TimelineDelegation.childRunID(nodes[0].call) == child1)
+        #expect(TimelineDelegation.budgetUSD(nodes[0].call) == 0.5)
+        #expect(TimelineDelegation.childRunID(nodes[1].call) == child2)
+        #expect(TimelineDelegation.cutShortRunIDs(nodes[2].call) == [child2])
+        #expect(!TimelineDelegation.showsResultLine(nodes[0].call))   // its agent's card says it
+        #expect(TimelineDelegation.showsResultLine(nodes[2].call))
+    }
+
+    /// Only the keys the host adds to these two tools are ignored when matching; any other
+    /// difference is another call, for every tool.
+    @Test func onlyTheHostsOwnKeysAreIgnoredWhenMatchingACall() {
+        let running = ToolCall(name: "delegate", arguments: ["task": .string("A")], status: .executing)
+        let otherTask = ToolCall(name: "delegate", arguments: ["task": .string("B"), "run_id": .string(child1)],
+                                 status: .success)
+        #expect(ToolLaneBoard.apply([running], incoming: otherTask).count == 2)
+        let shell = ToolCall(name: "shell", arguments: ["command": .string("ls")], status: .executing)
+        let shellDone = ToolCall(name: "shell", arguments: ["command": .string("ls"), "run_id": .string(child1)],
+                                 status: .success)
+        #expect(ToolLaneBoard.apply([shell], incoming: shellDone).count == 2)
+        let started = ToolCall(name: "delegate", arguments: ["task": .string("A"), "run_id": .string(child1),
+                                                             "cap_usd": .double(0.5)], status: .success)
+        let merged = running.merged(with: started)
+        #expect(merged.id == running.id && merged.status == .success)
+        #expect(merged.arguments == started.arguments)            // the card reads the host's run id
+    }
+
+    /// The collect step doesn't repeat the agents' cards (each delegate step has its own): while it
+    /// waits it says how many are still going.
+    @Test func collectWaitsWithACompactCount() {
+        #expect(TimelineDelegation.waitingLine([.working, .done, .done]) == "1 working, 2 done")
+        #expect(TimelineDelegation.waitingLine([nil, .paused, .needsYou, .stopped, .failed, .queued])
+                == "2 working, 1 needs you, 1 stopped, 1 failed, 1 starting")
+        #expect(TimelineDelegation.waitingLine([]) == "")
+        let store = RunStore()
+        store.upsert(snap(child1, .working))
+        store.upsert(snap(child2, .done, step: "Done"))
+        #expect(TimelineDelegation.waitingLine(for: [child1, child2], in: store) == "1 working, 1 done")
     }
 
     @Test func delegateAndCollectStepsRenderWithLiveChildren() throws {

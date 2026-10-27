@@ -840,12 +840,11 @@ struct TimelineToolContent: View {
             if let child = TimelineDelegation.childRunID(node.call) {
                 DelegatedAgentRow(runID: child, budgetUSD: TimelineDelegation.budgetUSD(node.call))
             }
+            // Collect doesn't repeat the agents' cards (each delegate step shows its own): while
+            // it waits, a count; once it returns, its result line says what it collected.
             let collected = TimelineDelegation.collectedRunIDs(node.call)
-            if !collected.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    let cutShort = TimelineDelegation.cutShortRunIDs(node.call)
-                    ForEach(collected, id: \.self) { DelegatedAgentRow(runID: $0, cutShort: cutShort.contains($0)) }
-                }
+            if !collected.isEmpty, node.status == .running {
+                DelegatedAgentsWaiting(runIDs: collected)
             }
 
             if let reviewPlan {
@@ -904,6 +903,7 @@ struct TimelineToolContent: View {
             return TimelineFormat.display(TimelineFormat.resultLine(node.call.error, failed: true), limit: 160)
         case .done:
             if let used = TimelinePastChats.usedLine(node.call) { return used }
+            if !TimelineDelegation.showsResultLine(node.call) { return "" }
             return TimelineFormat.display(TimelineFormat.resultLine(node.call.result, failed: false), limit: 120)
         }
     }
