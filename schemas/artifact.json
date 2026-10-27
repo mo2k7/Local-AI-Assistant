@@ -1,0 +1,259 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "$id": "artifact",
+    "title": "artifact",
+    "description": "Exact work on tables the app keeps for you (a CSV/TSV or spreadsheet you read with `files` comes back as an artifact id with its columns and first rows). Use it instead of reading a whole table or redoing arithmetic yourself: read exact rows, filter, project/sort, join two tables, total or count by group, diff two versions, patch values, render as a Markdown/CSV table or bar chart, or run a typed plan of these steps. Results are new artifacts with exact values. A plan step that needs judgment (SEMANTIC_CLASSIFY) comes back to you as a list of distinct values to decide; answer with action=resume. To save a table to Notes, call manage_notes with from_artifact.",
+    "type": "object",
+    "properties": {
+        "action": {
+            "type": "string",
+            "enum": [
+                "describe",
+                "read",
+                "create",
+                "append",
+                "filter",
+                "project",
+                "join",
+                "aggregate",
+                "diff",
+                "patch",
+                "render",
+                "pipeline",
+                "resume",
+                "procedures",
+                "save_procedure",
+                "run_procedure",
+                "read_archived"
+            ],
+            "description": "describe: columns, counts, first rows. read: exact rows (start, count, columns). create/append: a table from rows or csv you have. filter: rows matching where (exact; empty values never match a comparison). project: columns, sort, distinct. join: id with other_id on columns (inner|left; every matching pair kept). aggregate: metrics by group_by (exact decimal sums; empty values skipped and reported). diff: other_id against id by key. patch: set values where. render: markdown|csv|json|bar_chart. pipeline/resume: a typed plan. procedures/save_procedure/run_procedure: reusable plans for recurring tasks. read_archived: the exact original of a finished tool result that was stored to keep a long task light (its id is in the stored result)."
+        },
+        "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "description": "The artifact id."
+        },
+        "other_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "description": "The second artifact (join, diff)."
+        },
+        "title": {
+            "type": "string",
+            "maxLength": 120
+        },
+        "start": {
+            "type": "integer",
+            "minimum": 0
+        },
+        "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+        },
+        "columns": {
+            "type": "array",
+            "items": {
+                "type": "string",
+                "maxLength": 120
+            },
+            "maxItems": 100
+        },
+        "rows": {
+            "type": "array",
+            "items": {
+                "type": "object"
+            },
+            "maxItems": 500
+        },
+        "csv": {
+            "type": "string",
+            "maxLength": 200000
+        },
+        "complete": {
+            "type": "boolean"
+        },
+        "where": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "column": {
+                        "type": "string",
+                        "maxLength": 120
+                    },
+                    "op": {
+                        "type": "string",
+                        "enum": [
+                            "=",
+                            "!=",
+                            "<",
+                            "<=",
+                            ">",
+                            ">=",
+                            "contains",
+                            "starts_with",
+                            "in",
+                            "not_in",
+                            "is_null",
+                            "not_null"
+                        ]
+                    },
+                    "value": {}
+                },
+                "required": [
+                    "column",
+                    "op"
+                ],
+                "additionalProperties": false
+            }
+        },
+        "mode": {
+            "type": "string",
+            "enum": [
+                "all",
+                "any"
+            ]
+        },
+        "sort": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "column": {
+                        "type": "string"
+                    },
+                    "descending": {
+                        "type": "boolean"
+                    }
+                },
+                "required": [
+                    "column"
+                ],
+                "additionalProperties": false
+            }
+        },
+        "distinct": {
+            "type": "boolean"
+        },
+        "on": {
+            "type": "array",
+            "items": {
+                "type": "string",
+                "maxLength": 120
+            },
+            "minItems": 1,
+            "maxItems": 5
+        },
+        "how": {
+            "type": "string",
+            "enum": [
+                "inner",
+                "left"
+            ]
+        },
+        "group_by": {
+            "type": "array",
+            "items": {
+                "type": "string",
+                "maxLength": 120
+            },
+            "maxItems": 5
+        },
+        "metrics": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "fn": {
+                        "type": "string",
+                        "enum": [
+                            "count",
+                            "count_rows",
+                            "sum",
+                            "min",
+                            "max",
+                            "avg",
+                            "count_distinct"
+                        ]
+                    },
+                    "column": {
+                        "type": "string",
+                        "maxLength": 120
+                    },
+                    "as": {
+                        "type": "string",
+                        "maxLength": 120
+                    }
+                },
+                "required": [
+                    "fn"
+                ],
+                "additionalProperties": false
+            }
+        },
+        "key": {
+            "type": "array",
+            "items": {
+                "type": "string",
+                "maxLength": 120
+            },
+            "minItems": 1,
+            "maxItems": 5
+        },
+        "set": {
+            "type": "object"
+        },
+        "format": {
+            "type": "string",
+            "enum": [
+                "markdown",
+                "csv",
+                "json",
+                "bar_chart"
+            ]
+        },
+        "max_rows": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2000
+        },
+        "plan": {
+            "type": "object",
+            "description": "{steps: [{id, op, input|inputs, ...params}]} with op one of SOURCE_READ (artifact), EXACT_FILTER (where), PROJECT (columns, sort, distinct, limit), JOIN (on, how), AGGREGATE (group_by, metrics), SEMANTIC_CLASSIFY (column, labels, instructions), RENDER (format), VALIDATE (row_count, columns, not_null), EFFECT (effect: note, title). Optional family names the recurring task."
+        },
+        "decisions": {
+            "type": "object",
+            "description": "For resume: {step id: {value: label}} for every value the plan asked about."
+        },
+        "independent": {
+            "type": "boolean",
+            "description": "True when the owner asked for a fresh or independent judgment: no earlier decision is reused."
+        },
+        "family": {
+            "type": "string",
+            "maxLength": 60
+        },
+        "inputs": {
+            "type": "object",
+            "description": "save_procedure: {name: {columns: [...]}}; run_procedure: {name: artifact id}."
+        },
+        "procedure_id": {
+            "type": "string",
+            "maxLength": 80
+        }
+    },
+    "required": [
+        "action"
+    ],
+    "additionalProperties": false,
+    "security": {
+        "tier": "T0",
+        "note": "Exact computation over tables already in the app's encrypted store (the caller's own scope). No files, shell, network or notes are written here: effects come back as a manage_notes call that follows the notes tool's own rules."
+    }
+}
