@@ -231,7 +231,10 @@ final class HiddenMacTests {
         machine.runDelay = 300_000_000
         let mac = hiddenMac()
         async let reply = mac.run(runId: "vm-run-1", argv: ["sleep", "100"], cwd: nil, stdin: Data(), roots: [])
-        try await Task.sleep(nanoseconds: 100_000_000)
+        let deadline = Date().addingTimeInterval(5)
+        while !machine.events.contains("start:vm-run-1"), Date() < deadline {  // the command is running
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
         await mac.stop(vmRunId: "vm-run-2")  // another run: untouched
         #expect(machine.signals.isEmpty)
         await mac.stop(vmRunId: "vm-run-1")
