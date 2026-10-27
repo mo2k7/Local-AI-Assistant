@@ -1749,3 +1749,13 @@ extension IPCClient {
         try await sendRPC(method: method, params: params)
     }
 }
+
+// MARK: - Skills and the Inbox (Session 2, docs/skills-inbox-protocol.md)
+
+extension IPCClient {
+    /// `skill.*`, `inbox.*` and `run.background` requests for `SkillsInboxTransport`
+    /// (IPC/IPCClient+SkillsInbox.swift); the reply's `result.content`.
+    func sendSkillsInboxRPC(method: String, params: [String: AnyCodable]) async throws -> String {
+        try await sendRPC(method: method, params: params)
+    }
+}
