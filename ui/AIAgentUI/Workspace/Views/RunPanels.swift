@@ -83,8 +83,11 @@ struct RunEmptyPanel: View {
 }
 
 /// The run's shell commands, newest last.
-struct RunTerminalPanel: View {
-    let items: [RunTimelineItem]
+struct RunTerminalPanel: View, Equatable {
+    let lines: [Line]
+
+    init(lines: [Line]) { self.lines = lines }
+    init(items: [RunTimelineItem]) { self.lines = Self.lines(items) }
 
     struct Line: Equatable { let id: String; let status: String; let summary: String }
 
@@ -97,7 +100,6 @@ struct RunTerminalPanel: View {
     }
 
     var body: some View {
-        let lines = Self.lines(items)
         if lines.isEmpty {
             RunEmptyPanel(kind: "terminal")
         } else {

@@ -207,13 +207,47 @@ struct RunAnswerText: View {
         return attributed
     }
 
+    /// Paragraphs (split on blank lines); while streaming only the last one changes.
+    static func paragraphs(_ text: String) -> [String] {
+        let parts = text.components(separatedBy: "\n\n")
+        return parts.count > 1 ? parts.filter { !$0.isEmpty } + (text.hasSuffix("\n\n") ? [] : []) : [text]
+    }
+
+    /// Each paragraph is its own selectable, Equatable text: a streaming answer re-lays out
+    /// only the paragraph being written, never the finished ones.
     var body: some View {
-        Text(Self.attributed(text))
+        let paragraphs = Self.paragraphs(text)
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(paragraphs.enumerated()), id: \.offset) { index, paragraph in
+                // The paragraph being written changes every token, and SwiftUI drops a text
+                // selection whenever its text changes, so it becomes selectable once finished.
+                AnswerParagraph(text: paragraph, selectable: !(isStreaming && index == paragraphs.count - 1))
+                    .equatable()
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(isStreaming ? Text("Writing") : Text(""))
+    }
+}
+
+private struct AnswerParagraph: View, Equatable {
+    let text: String
+    let selectable: Bool
+
+    var body: some View {
+        if selectable {
+            paragraph.textSelection(.enabled)
+        } else {
+            paragraph
+        }
+    }
+
+    private var paragraph: some View {
+        Text(RunAnswerText.attributed(text))
             .environment(\.openURL, OpenURLAction { _ in .discarded })
             .font(Theme.Fonts.body)
             .foregroundStyle(Theme.fg1)
-            .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityValue(isStreaming ? Text("Writing") : Text(""))
     }
 }

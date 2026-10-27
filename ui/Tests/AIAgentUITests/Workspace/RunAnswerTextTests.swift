@@ -25,6 +25,12 @@ struct RunAnswerTextTests {
         #expect(attributed.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
     }
 
+    @Test func paragraphsSplitOnBlankLines() {
+        #expect(RunAnswerText.paragraphs("one") == ["one"])
+        #expect(RunAnswerText.paragraphs("one\n\ntwo\n\nthr") == ["one", "two", "thr"])
+        #expect(RunAnswerText.paragraphs("one\ntwo") == ["one\ntwo"])
+    }
+
     @Test func veryLongAnswersAreCapped() {
         let attributed = RunAnswerText.attributed(String(repeating: "a", count: RunAnswerText.maxCharacters + 500))
         #expect(attributed.characters.count <= RunAnswerText.maxCharacters + 1)

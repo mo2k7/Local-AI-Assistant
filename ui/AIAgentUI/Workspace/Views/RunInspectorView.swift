@@ -197,6 +197,8 @@ private struct RunTerminalEvents: View {
     let entry: RunEntry
 
     var body: some View {
-        RunTerminalPanel(items: RunPresentation.timeline(events: entry.events, isLive: false))
+        // Only the shell rows reach the panel, and it re-renders only when they change.
+        RunTerminalPanel(lines: RunTerminalPanel.lines(RunPresentation.timeline(events: entry.events, isLive: false)))
+            .equatable()
     }
 }

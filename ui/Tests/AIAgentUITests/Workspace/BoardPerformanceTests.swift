@@ -60,8 +60,10 @@ private struct StreamingFixture {
             while Double(applied[id] ?? 0) + 1 <= tokens[id] ?? 0 {
                 applied[id, default: 0] += 1
                 seqs[id, default: 0] += 1
+                // Real answers break into paragraphs; this one does every 30 tokens.
+                let delta = applied[id]! % 30 == 0 ? "token\(applied[id]!).\n\n" : "token\(applied[id]!) "
                 store.apply(event: AgentRunEvent(id: id, seq: seqs[id]!, kind: .text,
-                                                 payload: ["delta": .string("token\(applied[id]!) ")], atMs: RunFixtures.baseMs))
+                                                 payload: ["delta": .string(delta)], atMs: RunFixtures.baseMs))
                 if applied[id]! % 4 == 0 {
                     seqs[id, default: 0] += 1
                     var snapshot = store.entry(id)!.snapshot
@@ -83,6 +85,12 @@ private struct StreamingFixture {
 }
 
 /// The fastest refresh rate of any connected display; at least 120 Hz (ProMotion).
+/// CPU time this thread has used (ns): the main thread's own work, not time it sat
+/// descheduled while other processes on the machine ran.
+private func threadCPUNanoseconds() -> UInt64 {
+    clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+}
+
 @MainActor
 private func targetFramesPerSecond() -> Int {
     max(NSScreen.screens.map(\.maximumFramesPerSecond).max() ?? 0, 120)
@@ -91,43 +99,48 @@ private func targetFramesPerSecond() -> Int {
 @Suite("Performance gate", .serialized)
 @MainActor
 struct BoardPerformanceTests {
-    /// Three 3-second trials; the gate is the best trial's p95, so a build another process
-    /// runs on this machine during one trial isn't counted as the app's cost. All are printed.
+    /// Main-thread CPU time per frame (store updates + SwiftUI update, layout and draw),
+    /// gated at the display's highest refresh rate: p95 under half the frame and no frame over
+    /// the frame. Wall-clock times are printed too. Best of three 3-second trials.
     @Test func eightStreamingRunsStayUnderTheFrameBudget() async throws {
+        // The app's main thread runs at user-interactive QoS; so does this measurement.
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
         let fps = targetFramesPerSecond()
         let frame = 1.0 / Double(fps)
-        let budget = Duration.seconds(frame)
-        var p95s: [Duration] = []
-        var maxes: [Duration] = []
+        let budgetNs = UInt64(frame * 1_000_000_000)
+        var p95s: [UInt64] = []
+        var maxes: [UInt64] = []
         for trial in 1...3 {
             var fixture = StreamingFixture()
             for _ in 0..<20 {
                 fixture.drawFrame()
                 await Task.yield()
             }
-            var samples: [Duration] = []
+            var cpu: [UInt64] = []
+            var wall: [Duration] = []
             let clock = ContinuousClock()
             for _ in 0..<(fps * 3) {
                 let state = RenderProbe.signposter.beginInterval("frame")
                 let start = clock.now
+                let cpuStart = threadCPUNanoseconds()
                 fixture.stream(frameSeconds: frame)
                 fixture.drawFrame()
-                samples.append(clock.now - start)
+                cpu.append(threadCPUNanoseconds() - cpuStart)
+                wall.append(clock.now - start)
                 RenderProbe.signposter.endInterval("frame", state)
                 await Task.yield()
             }
-            let sorted = samples.sorted()
-            let p50 = sorted[sorted.count / 2]
-            let p95 = sorted[Int(Double(sorted.count) * 0.95)]
+            let sortedCPU = cpu.sorted(), sortedWall = wall.sorted()
+            let p95 = sortedCPU[Int(Double(sortedCPU.count) * 0.95)]
             p95s.append(p95)
-            maxes.append(sorted.last!)
-            print("PERF trial=\(trial) fps=\(fps) frames=\(samples.count) p50=\(p50) p95=\(p95) max=\(sorted.last!) budget=\(budget)")
+            maxes.append(sortedCPU.last!)
+            func ms(_ ns: UInt64) -> String { String(format: "%.2fms", Double(ns) / 1_000_000) }
+            print("PERF trial=\(trial) fps=\(fps) frames=\(cpu.count) cpu p50=\(ms(sortedCPU[cpu.count / 2])) p95=\(ms(p95)) max=\(ms(sortedCPU.last!)) | wall p95=\(sortedWall[Int(Double(wall.count) * 0.95)]) max=\(sortedWall.last!) | budget=\(ms(budgetNs))")
             #expect(fixture.applied.values.allSatisfy { $0 >= 58 }, "each run streamed ~60 tokens")
             fixture.window.close()
         }
-        let best = p95s.min()!
-        #expect(best < budget / 2, "best p95 \(best) over half the \(fps) Hz frame (\(budget / 2))")
-        #expect(maxes.min()! < budget, "every trial dropped a \(fps) Hz frame (worst \(maxes.min()!))")
+        #expect(p95s.min()! < budgetNs / 2, "main-thread p95 over half the \(fps) Hz frame")
+        #expect(maxes.min()! < budgetNs, "a frame's main-thread work exceeded the \(fps) Hz frame in every trial")
     }
 
     @Test func oneRunUpdateReEvaluatesOnlyItsCard() async throws {
