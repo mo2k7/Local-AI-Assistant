@@ -1,50 +1,116 @@
 # Session 6: desktop speed, parallel chats, usage meter (status)
 
 Branch `feat/desktop-perf` (worktree `~/Developer/ai-agent-desktop-perf`). Coordinator
-`personal-ai-agent-da`. Offline verification only: the app is never launched, no live tests.
+`personal-ai-agent-da`. Offline verification only: the app was never launched, no live tests,
+no live model calls. Landed as one slice (approved: the pieces interlock).
 
-## Findings that shape the work (2026-10-27)
+## Goals and where they stand
 
-- **Two model calls at a time, total.** `RuntimeServices` runs every blocking model call
-  (streaming included) in a `model` worker lane of capacity 2 with 8 waiters. A third chat or
-  run streaming at once waits in that queue, and the wait counts against its own model timeout.
-  Neither parallel chats nor Session 4's 8 streaming runs can be real until the lane follows
-  the concurrency governor.
-- **Owner chat prompts have their own fixed cap** (`MAX_CLIENT_PROMPTS = 2` per connection,
-  8 total) beside the RunManager's governor: two systems.
-- **The app tracks one prompt.** `IPCClient.currentRequestId` gates every status, stream, tool
-  call, usage and completion; any other request's events are dropped. `ChatState` holds one
-  `currentToolCall`. The legacy sidebar disables switching while a chat works.
-- **Usage**: per-prompt `UsageMeter` (sink) + Session 3's process-wide observers and price
-  table (`core/mission/pricing.py`); Session 1's runs fold usage into `cost_usd` through the
-  same table. Nothing counts cached tokens, nothing is per chat or persisted, and the app sees
-  usage only once, in the final `result.usage`.
-- After Session 4 lands, the main window is the Workspaces → Runs window whenever the
-  backend speaks `run.*`; there a "chat" is a run thread (follow-ups continue it). The
-  single-chat surface (`DesktopTaskSurface`) stays as the fallback and as the document of
-  record for `IPCClient`'s request tracking.
+| Goal | State |
+|---|---|
+| 1 Speed and reliability | Done. Gates below pass on the merged branch. |
+| 2 Several chats at once | Done: backend admission, app per-chat state, live dots, notifications, both windows. |
+| 3 Live usage meter | Done: cached tokens priced, persisted ledger, live meter, chat totals, Usage page. |
+| 4 Desktop UI and session chats | Done for this slice: sidebar Chats (Session 4's window), meters, Usage page, chat dots; polish follow-ups listed below. |
+| 5 Time to first token | Done: model catalog off the request path, overlapped embeddings, warm connection. |
 
-## Plan (slices land in this order)
+## What was found (measured, not guessed)
 
-1. **Perf gates + reliability.** Model lane sized from the governor; Swift perf gates
-   (`AI_AGENT_PERF_GATE=1`): keystroke < 16 ms with no main-thread stall > 8 ms while
-   replies stream, streaming several chats at the display's rate, chat switch < 100 ms,
-   long chats lazy and bounded, warm launch to ready < 1.5 s; reliability fixes found on the way.
-2. **Parallel chats.** Backend: one prompt per chat session at a time, owner chats admitted
-   on the RunManager's governor (runs yield to the owner's chats), no fixed per-connection cap.
-   App: `IPCClient` tracks every prompt by request id; per-chat state; switching while a chat
-   works; live dots; notifications when a chat finishes or needs you; approvals stay per chat.
-3. **Usage meter.** Cached tokens counted and priced; live per-request usage events; a
-   persisted per-chat, per-model, per-day ledger (counts only); `usage.*` UI-only RPCs; meter
-   under the streaming reply, chat totals in the header, Usage page (today, this month, by
-   model, by chat).
-4. **UI polish** in Session 4's window once `feat/runs-redesign` is on `main`.
+- **Two model calls at a time, total.** The `model` worker lane had capacity 2; a third chat or
+  run queued while its own model timeout ran down. Now sized from the governor (17).
+- **One prompt per connection, two at most.** `IPCClient.currentRequestId` dropped every other
+  request's events; switching chats *cancelled* the answering prompt. Backend capped owner
+  prompts at 2 per connection beside the RunManager's governor.
+- **Every token and keystroke redrew the chat window.** `ChatState.streamingText` and
+  `currentInput` were `@Published`; every view observing the chat re-rendered. Streaming the
+  visible chat cost p95 13 ms per frame; a keystroke ~12 ms.
+- **Chat switch rendered twice** (before and after the history page) and the list drew from
+  the top, then jumped to the bottom 80 ms later. Hot spots in sampled stacks: a main-thread
+  `UserDefaults` write three times per switch, `DebugLogger.isEnabled` copying the whole
+  environment per IPC log, `SkillModeStore` reading `UserDefaults` in the composer's body.
+- **~0.9 s of our own overhead before the model (owner's log).** A stale model catalog fetched
+  `GET /models` on the request path (every prompt after 10 idle minutes); memory recall made two
+  embedding round trips back to back; httpx closed the provider connection after 5 s idle, so a
+  prompt after a pause paid a new TCP + TLS handshake.
+- **A follow-up right after an answer bounced** (`chat_busy`) once one prompt per chat applied:
+  the answer reaches the app before its prompt finishes saving the turn.
 
-## Status
+## Gates (offline, real code paths)
 
-| Slice | State | Landed |
+| Gate | Budget | Measured (merged branch) |
 |---|---|---|
-| 1 Perf gates + reliability | in progress | |
-| 2 Parallel chats | | |
-| 3 Usage meter | | |
-| 4 UI polish | waits for Session 4 | |
+| Five chats streaming, owner typing (`ChatPerformanceTests`, real window, keystrokes through AppKit) | streaming p95 < 4.17 ms, no frame > 8 ms, keystroke frame < 16 ms | p95 1.6 ms, max 3.9 ms, keystroke max 10.6 ms (best of 3, 120 Hz) |
+| Chat switch, click to first frame (20 switches, answering and idle chats, 50-message histories) | p95 < 100 ms | p95 88 ms |
+| Session 4's 8 runs streaming (`BoardPerformanceTests`, with the usage meter in) | p95 < 4.17 ms, max < 8.33 ms | p95 3.3 ms, max 6.9 ms |
+| Long chat (always on) | 100 turns stay ≤ 50 rendered rows, no tracks left | pass |
+| Send → model request (real server, fake model, `PERF_GATE=1`) | p95 < 100 ms | p50 8.5 ms, p95 17–21 ms |
+| Backend first token → client | p95 < 50 ms | p50 2.4 ms, p95 2.9–6.7 ms |
+| Provider connection after a 6 s pause (mock API, 150 ms per handshake) | no new handshake | 5.3 ms (156 ms with the old 5 s keep-alive) |
+| Stale model catalog | no blocking fetch | < 50 ms for 5 prompts with a slow provider |
+| Memory recall with 0.3 s embedding latency | one round trip | ~0.33 s (was 0.65 s) |
+
+Swift timing gates: `AI_AGENT_PERF_GATE=1 swift test --package-path ui --filter <name>`, run
+alone. Python: `PERF_GATE=1` (conftest scrubs `AI_AGENT_*`). Diagnostics: `AI_AGENT_PERF_PROFILE`
+(Swift) / `PERF_PROFILE=1` (Python) print per-source and per-step costs.
+
+## What shipped
+
+**Backend**
+- `runtime_services.MODEL_LANE_CAPACITY` (governor ceiling + owner reserve).
+- `core/services/chat_admission.py`: owner chats admitted on the RunManager's governor (one
+  system), one prompt per chat (`chat_busy`, new stable reason), runs count the owner's working
+  chats as load (`RunManager(external_load=)`, `capacity_changed()`); a follow-up to a chat whose
+  answer already went out waits for its saving tail (bridge `terminal_sent`).
+- Stale-while-revalidate model catalog; overlapped query embedding with a 2 s budget; one HTTP
+  client with 240 s keep-alive; `model.warm` (UI-only) when the owner types.
+- Usage: `ModelCallUsage.cached_tokens` (+ suspect-count guard), per-row cached rates
+  (`CACHED_PRICES_AS_OF`, agreed with Session 3), run cost uses them too (told Session 1);
+  `core/services/usage_ledger.py` (observer, memory-only under a lock, async pump),
+  `<state>/usage/usage.json` (counts only), `usage.summary` / `usage.chat` (UI-only),
+  `usage.changed` broadcast, streaming progress from the provider's per-chunk counts.
+  Wire: `docs/usage-protocol.md`.
+
+**App**
+- `IPCClient` tracks every prompt by request id; the visible chat's prompt is the foreground;
+  `focus(requestId:)` replays a chat's track on return; `cancel(requestId:)`; disconnect ends
+  off-screen chats as failures.
+- `AppState` parks an answering chat when the owner switches or starts a new chat (rows, tool
+  call, approval card, run-event mapper) and restores it; approvals stay in their chat.
+- `ParallelChats` (per-chat activity entries) → `ChatActivityDot` in the chat sidebar;
+  `ChatNotifier` / `RunChatNotifier` (title and state only, never model text; clicks open the
+  chat or reveal the run).
+- Session 4's window: sidebar **Chats** (ids from the board index, each row observes its own
+  run), **Usage** destination, meter under a run's latest answer, usage chip in the inspector.
+- Usage meter: `UsageMeterStore` (fed synchronously by `SystemEventRouter`), `UsageMeterLine`,
+  `UsageTotalLabel`, `UsagePageView` (today / this month, by model and by chat).
+- Perf: `ComposerDraft`, non-published `streamingText`, prefetched one-turn chat switch,
+  `defaultScrollAnchor(.bottom)`, coalesced bootstrap write, cached logger flag and skill mode.
+
+## Decisions made for the owner (cost if wrong)
+
+- **HTTP/2 not enabled.** It needs the `h2` package; adding it changes the lockfile of the venv
+  every session shares, and it can't be verified against Google offline. Keep-alive + warm-up
+  remove the handshake from the prompt path; HTTP/2 would add multiplexing of parallel chats
+  over one connection. Follow-up: `poetry add h2` and `client_args={"http2": True}`.
+- **No explicit provider context cache.** The static prefix (system instruction + tool
+  declarations) is pinned byte-identical across a chat's prompts, so Gemini's implicit cache
+  applies; the ledger reports `tokens_cached` to show it.
+- **DB writes before the model call stay.** Measured ~6 ms total here. The request checkpoint
+  is part of the prompt's own context (moving it changes the model input); delivery retention
+  must settle before the first frame (a memory-off chat's frames never reach the durable
+  outbox); memory-mode re-reads honour a mode switched off mid-request.
+- **No speculative context prep while typing.** It would send unsent draft text to Google's
+  embedding API. Needs the owner's say-so.
+- **One prompt per chat.** A second prompt to an answering chat is refused (`chat_busy`); the
+  owner corrects a working chat with `prompt.steer`.
+- **Run meters key on the run's prompt ids** (`run-…`, `run-….n`); the run card's cost stays
+  Session 1's snapshot (same price table), so card and inspector never disagree.
+
+## Follow-ups
+
+- Switching to a never-opened chat still costs one full window render (~70 ms of SwiftUI layout
+  in the legacy window); keeping the last few chats' views alive would make it near-zero.
+- HTTP/2 (above). Explicit context caching if implicit hits turn out low in the ledger.
+- The always-on suites include two load-sensitive shell timing tests
+  (`test_sudo_with_touch_id_and_argv_injection`, `test_ten_megabytes_of_mixed_ansi_output`) that
+  fail only under heavy machine load, identically on pristine `main`.

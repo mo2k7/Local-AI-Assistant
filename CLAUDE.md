@@ -166,6 +166,14 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   only results; an open card's or question's text is never written to disk.
   State: `skills-state.json` and `inbox.json` in the always-blocked state folder.
 
+- Parallel chats and the usage meter (Session 6; `docs/usage-protocol.md`): the owner's chats are
+  admitted on the run manager's governor (one system), one prompt per chat (`chat_busy`); a chat
+  keeps answering off screen, its events wait in `IPCClient`'s per-request track and replay on
+  return, and its approval cards show only in that chat. The usage ledger is a usage observer
+  (memory only under a lock, async flush) priced by `core/mission/pricing.py` (cached input at each
+  row's dated cached rate; unknown models at the highest full rate); it stores counts only, never
+  prompt text, titles or request ids. `usage.*` and `model.warm` are UI-only.
+
 ## Code Style
 
 - Python 3.13, `ruff` line-length 100, target `py313`.
