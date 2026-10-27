@@ -17,7 +17,8 @@ pytestmark = pytest.mark.asyncio
 
 
 class _Client:
-    def __init__(self) -> None:
+    def __init__(self, owner: bool = True) -> None:
+        self.is_local_owner = owner
         self.sent: list[dict] = []
 
     async def send(self, data: bytes) -> None:
@@ -105,3 +106,17 @@ async def test_moving_needs_a_known_chat_and_a_valid_project(setup) -> None:
     await use_case.handle_set_project(_request("session.set_project", session_id=session.session_id), client)
     assert "error" in client.last
     assert memory.get_session(session.session_id).project_id is None
+
+
+async def test_a_paired_device_cant_put_a_chat_in_a_project(setup) -> None:
+    memory, use_case, _ = setup
+    phone = _Client(owner=False)
+    await use_case.handle_create(_request("session.create", title="x", project_id="ledger-app"), phone)
+    assert phone.last["error"]["data"]["reason"] == "owner_auth_required"
+    await use_case.handle_create(_request("session.create", title="Phone chat"), phone)
+    created = _result(phone)
+    assert created["project_id"] is None  # normal chats still work from a paired device
+    await use_case.handle_set_project(_request("session.set_project", session_id=created["session_id"],
+                                               project_id="ledger-app"), phone)
+    assert phone.last["error"]["data"]["reason"] == "owner_auth_required"
+    assert memory.get_session(created["session_id"]).project_id is None

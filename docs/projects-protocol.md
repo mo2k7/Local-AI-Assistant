@@ -30,8 +30,8 @@ owner's general memory. Ring 0 names: `agent_host/contracts/types/projects.py`.
 
 | Method | Params | Reply |
 |---|---|---|
-| `session.create` | + `project_id`? | SessionPayload |
-| `session.set_project` | `session_id`, `project_id` (a project id or `null`) | SessionPayload, plus `session` lifecycle `updated` |
+| `session.create` | + `project_id`? (a project needs the owner's Mac app connection) | SessionPayload |
+| `session.set_project` | `session_id`, `project_id` (a project id or `null`); owner-only | SessionPayload, plus `session` lifecycle `updated` |
 | `session.list` / `session.list_since` | — | every SessionPayload carries `project_id` (null for a normal chat) |
 
 **Projects:** owner-only, and a paired device gets `owner_auth_required`.
@@ -65,8 +65,9 @@ Lifecycle broadcast `project` / `changed` `{project_id}`: ids only. The app relo
 ## 4. Instructions in the prompt
 
 A prompt's project is:
-- its `workspace_id` when that names a project (runs, and project chats);
-- else its chat's own project.
+- its `workspace_id` when that names a project, which counts only from the owner's Mac app
+  connection (runs, and project chats);
+- else its chat's own signed project.
 
 **The block:**
 - The project's current instructions go into the system instruction as a fenced, labelled

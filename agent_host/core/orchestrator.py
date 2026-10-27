@@ -834,15 +834,18 @@ class PromptOrchestrator:
         """Projects (Session 4): where a project's owner-written instructions come from."""
         self._project_store = store
 
-    async def _project_block(self, request: Any, session_id: str | None) -> str:
+    async def _project_block(self, request: Any, session_id: str | None, client: Any = None) -> str:
         """The PROJECT INSTRUCTIONS block for this prompt, or "" (no project, none set, a slow or
-        broken store: the prompt goes on without it)."""
+        broken store: the prompt goes on without it). Only the local owner's prompt may name a
+        project by workspace_id; anyone else gets only its chat's own (signed) project."""
         from agent_host.core.projects.instructions import project_for_prompt, project_instructions_block
         store = getattr(self, "_project_store", None)
         if store is None:
             return ""
         params = getattr(request, "params", None)
         workspace_id = params.get("workspace_id") if isinstance(params, dict) else None
+        if not getattr(client, "is_local_owner", False):
+            workspace_id = None
         session_project: str | None = None
         if session_id and self._memory_manager is not None:
             try:
@@ -1341,7 +1344,7 @@ class PromptOrchestrator:
                     system_instruction = f"{_skill_block}\n\n{system_instruction}"
             # Projects (Session 4): the project's owner-written instructions, for every chat and
             # agent run in it (never memory, never permissions).
-            _project_block = await self._project_block(request, session_id)
+            _project_block = await self._project_block(request, session_id, client)
             if _project_block:
                 system_instruction = f"{_project_block}\n\n{system_instruction}"
 

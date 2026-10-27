@@ -26,8 +26,12 @@ def world(tmp_path, monkeypatch):
     return memory, store, owner
 
 
-async def _block(owner, session_id: str | None, **params) -> str:
-    return await PromptOrchestrator._project_block(owner, SimpleNamespace(params=params), session_id)  # noqa: SLF001
+_OWNER = SimpleNamespace(is_local_owner=True)
+_PAIRED = SimpleNamespace(is_local_owner=False)
+
+
+async def _block(owner, session_id: str | None, client=_OWNER, **params) -> str:
+    return await PromptOrchestrator._project_block(owner, SimpleNamespace(params=params), session_id, client)  # noqa: SLF001
 
 
 async def test_a_project_chat_gets_its_instructions_even_from_the_legacy_composer(world) -> None:
@@ -74,3 +78,15 @@ async def test_a_broken_store_never_blocks_the_prompt(world) -> None:
     chat = memory.create_session(title="Plan", project_id="ledger-app").session_id
     assert await _block(owner, chat) == ""
     assert await _block(SimpleNamespace(_project_store=None, _memory_manager=memory), chat) == ""
+
+
+async def test_only_the_owner_can_name_a_project_by_workspace(world) -> None:
+    # A paired device naming a project it isn't chatting in gets nothing; its own chat's
+    # project (placed there by the owner) still applies.
+    memory, _store, owner = world
+    normal = memory.create_session(title="Phone chat").session_id
+    assert await _block(owner, normal, client=_PAIRED, workspace_id="ledger-app") == ""
+    assert await _block(owner, None, client=_PAIRED, workspace_id="ledger-app") == ""
+    assert "British" in await _block(owner, normal, client=_OWNER, workspace_id="ledger-app")
+    placed = memory.create_session(title="Owner placed", project_id="ledger-app").session_id
+    assert "British" in await _block(owner, placed, client=_PAIRED, workspace_id="general")

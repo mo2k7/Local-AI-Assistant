@@ -20,6 +20,7 @@ from agent_host.contracts.types.ipc_messages import ErrorMessage, IncomingReques
 from agent_host.contracts.ports.client_connection import ClientConnectionPort as ClientConnection
 from agent_host.contracts.types.errors import MemoryStoreError
 from agent_host.contracts.types.domain import MemoryMode
+from agent_host.contracts.types.ipc_errors import reason_error
 from agent_host.contracts.types.projects import is_project_id
 
 logger = logging.getLogger(__name__)
@@ -67,6 +68,12 @@ class SessionUseCases:
         title = title_raw if isinstance(title_raw, str) else None
         # Projects (Session 4): a chat can start inside a project; without one it's a normal chat.
         project_id = request.params.get("project_id")
+        if project_id is not None and not getattr(client, "is_local_owner", False):
+            # Putting a chat in a project changes what the agent is told and which memory it
+            # reads: project management is the Mac app's (owner-only), like project.*.
+            await client.send(reason_error(request.id, "owner_auth_required",
+                                           "Projects are managed in the Mac app.").to_bytes())
+            return
         if project_id is not None and not is_project_id(project_id):
             await client.send(ErrorMessage.invalid_request(
                 request.id, "project_id must be a project id (1-64 of A-Z a-z 0-9 . _ -, not general)",
@@ -97,7 +104,11 @@ class SessionUseCases:
     # ------------------------------------------------------------------
 
     async def handle_set_project(self, request: IncomingRequest, client: ClientConnection) -> None:
-        """Move a chat into a project, or out to the normal chats (``project_id: null``)."""
+        """Move a chat into a project, or out to the normal chats (``project_id: null``). Owner-only."""
+        if not getattr(client, "is_local_owner", False):
+            await client.send(reason_error(request.id, "owner_auth_required",
+                                           "Projects are managed in the Mac app.").to_bytes())
+            return
         session_id = request.params.get("session_id")
         if not isinstance(session_id, str) or not session_id or "project_id" not in request.params:
             await client.send(ErrorMessage.invalid_request(
