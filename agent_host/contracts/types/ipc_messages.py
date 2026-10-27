@@ -29,6 +29,7 @@ BROADCAST_DOMAINS: frozenset[str] = frozenset({
     "permissions", "rules", "folders", "privacy", "notes", "owner_auth",
     "skill", "inbox",  # Session 2 (docs/skills-inbox-protocol.md)
     "mission",  # Session 3: mission.changed (docs/mission-protocol.md)
+    "usage",  # Session 6: usage.changed (docs/usage-protocol.md)
     "project",  # Session 4: project.changed {project_id} (docs/projects-protocol.md)
 })
 REQUEST_DOMAINS: frozenset[str] = frozenset({"task", "step", "plan", "approval", "doc"})

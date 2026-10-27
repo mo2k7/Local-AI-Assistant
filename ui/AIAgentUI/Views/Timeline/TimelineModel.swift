@@ -480,14 +480,51 @@ struct TimelineRunLedger: Equatable, Sendable {
         if live.streamingRowID != rowID { end(rowID, live: live, now: now) }
     }
 
-    private mutating func end(_ rowID: UUID, live: TimelineLiveSnapshot, now: Date) {
-        guard var record = records[rowID], record.endedAt == nil else { return }
-        record.usage = live.usage
+    /// Parallel chats (Session 6): the live run's chat went off screen while it answers. Its
+    /// run stays open (not ended) until its prompt ends; `resume` makes it live again.
+    mutating func park(_ rowID: UUID) {
+        if liveRowID == rowID { liveRowID = nil }
+    }
+
+    /// The chat of a parked run is on screen again: its run is the live one, unless it ended.
+    mutating func resume(_ rowID: UUID) {
+        guard let record = records[rowID], record.endedAt == nil else { return }
+        liveRowID = rowID
+    }
+
+    /// A parked run's prompt ended off screen: it ends now, with that prompt's outcome.
+    mutating func endParked(_ rowID: UUID, outcome: TimelineRunOutcome, usage: ResultUsage?, now: Date) {
+        guard liveRowID != rowID, var record = records[rowID], record.endedAt == nil else { return }
+        Self.close(&record, usage: usage, now: now)
+        record.outcome = record.stopRequested ? .stoppedByYou : outcome
+        records[rowID] = record
+    }
+
+    /// A pause or continue of one run (a chat answering off screen keeps its own notes).
+    mutating func noteContext(_ note: TimelineContextNote, rowID: UUID) {
+        guard var record = records[rowID] else { return }
+        record.contextNotes = Array((record.contextNotes + [note]).suffix(20))
+        records[rowID] = record
+    }
+
+    mutating func notePause(_ note: TimelinePauseNote, rowID: UUID) {
+        guard var record = records[rowID] else { return }
+        record.pauseNotes = Array((record.pauseNotes + [note]).suffix(20))
+        records[rowID] = record
+    }
+
+    private static func close(_ record: inout TimelineRunRecord, usage: ResultUsage?, now: Date) {
+        record.usage = usage
         record.endedAt = now
         record.thoughtSummaryIsRunning = false
         if record.thinkingStartedAt != nil, record.thinkingEndedAt == nil { record.thinkingEndedAt = now }
         record.approvalID = nil
         record.approvalSeenAt = nil
+    }
+
+    private mutating func end(_ rowID: UUID, live: TimelineLiveSnapshot, now: Date) {
+        guard var record = records[rowID], record.endedAt == nil else { return }
+        Self.close(&record, usage: live.usage, now: now)
         if record.stopRequested {
             record.outcome = .stoppedByYou
         } else if case .error(let message) = live.status {
@@ -526,6 +563,42 @@ final class TimelineRunRecorder: ObservableObject {
 
     func noteContext(_ note: TimelineContextNote) {
         ledger.noteContext(note)
+    }
+
+    /// A context note for one run: a chat answering off screen (Session 6, parallel chats).
+    func noteContext(_ note: TimelineContextNote, rowID: UUID) {
+        ledger.noteContext(note, rowID: rowID)
+    }
+
+    /// A pause note for one run: a chat answering off screen (Session 6, parallel chats).
+    func notePause(_ note: TimelinePauseNote, rowID: UUID) {
+        ledger.notePause(note, rowID: rowID)
+    }
+
+    /// Parallel chats (Session 6): the chat on screen goes off screen while it answers. Its run
+    /// stays open, not ended, so its timeline is whole when the owner comes back.
+    func park(_ rowID: UUID?) {
+        guard let rowID else { return }
+        flushThoughtSummaries()
+        var next = ledger
+        next.park(rowID)
+        if next != ledger { ledger = next }
+    }
+
+    /// The chat of a parked run is on screen again.
+    func resume(_ rowID: UUID?) {
+        guard let rowID else { return }
+        var next = ledger
+        next.resume(rowID)
+        if next != ledger { ledger = next }
+    }
+
+    /// A parked run's prompt ended off screen.
+    func endParked(_ rowID: UUID?, outcome: TimelineRunOutcome, usage: ResultUsage?) {
+        guard let rowID else { return }
+        var next = ledger
+        next.endParked(rowID, outcome: outcome, usage: usage, now: clock())
+        if next != ledger { ledger = next }
     }
 
     func updateCorrection(_ id: String, _ change: (inout TimelineCorrection) -> Void) {

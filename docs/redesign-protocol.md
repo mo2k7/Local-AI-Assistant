@@ -114,6 +114,7 @@ no method or backend feature.
 | `outside_ceiling` | -32600 | The path is outside `AI_AGENT_ALLOWED_ROOTS`. |
 | `cap` | -32600 | A count or size cap was reached. |
 | `spend_limit_reached` | -32600 | Today's model spend reached the owner's daily limit (Session 3, [mission-protocol.md](mission-protocol.md)). |
+| `chat_busy` | -32600 | The chat is still answering an earlier prompt: one prompt per chat at a time (Session 6). Correct it with `prompt.steer`, stop it, or wait. |
 
 Extra `data` fields by reason:
 
@@ -249,6 +250,9 @@ Names each completed phase adds to `auth.hello.features`.
 | `run.compare` | Session 3 | Compare two runs. |
 | `run.report` | Session 3 | Markdown run reports. |
 | `bestof.*` | Session 3 | Best-of-N runs (with the run manager). |
+| `prompt.prepare` | Session 6 | Recall prepared while the owner types (`docs/usage-protocol.md` counts it as speculative). |
+| `model.warm` | Session 6 | Pre-warm the provider connection while the owner types (no tokens). |
+| `usage.live` | Session 6 | `usage.summary`, `usage.chat` and live `usage.changed` broadcasts ([usage-protocol.md](usage-protocol.md)). |
 
 ## 6. UI-only methods (D-21)
 
@@ -287,10 +291,18 @@ that constant. Listing a method family here reserves its boundary; it does not a
 - `run.background`
 - `context.*`
 - `arch.*`
+- `usage.*`
+- `model.warm`
+- `prompt.prepare`
 
 Session 3's methods above are specified in [mission-protocol.md](mission-protocol.md); Session 2's
 (`skill.*`, `inbox.*`, `run.background`) in [skills-inbox-protocol.md](skills-inbox-protocol.md).
-The model-facing `skill` tool is a separate name: it reads skill text only.
+The model-facing `skill` tool is a separate name: it reads skill text only. Session 6's
+`usage.*` (the usage meter) is in [usage-protocol.md](usage-protocol.md); `model.warm` (no params,
+reply `{"warmed": bool}`) opens the provider connection ahead of a prompt and costs no tokens;
+`prompt.prepare` (`{text, session_id?}`, reply `{"prepared": bool}`) embeds a draft after the owner
+paused typing, while their "Prepare answers while I type" setting is on, so recall is ready at Send;
+the draft is held in memory until Send or 120 s, never stored, and its cost is counted (speculative).
 Session 7's (`context.*`, `arch.*`) are in [memory-architecture/protocol.md](memory-architecture/protocol.md).
 
 ## 7. Enums

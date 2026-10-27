@@ -111,6 +111,7 @@ struct WorkspaceRootView: View {
         case .project(let id): return env.projectName(id)
         case .chat(let id): return env.sidebarChats.first { $0.id == id }?.title ?? "Chat"
         case .allChats(let id): return id.map { env.projectName($0) } ?? "Recents"
+        case .usage: return "Usage"
         }
     }
 
@@ -178,6 +179,10 @@ struct WorkspaceRootView: View {
                 if let chat { chat(id) } else { Text("This chat opens in the chat window.").foregroundStyle(Theme.fg2) }
             case .allChats(let id):
                 AllChatsView(env: env, projectID: id)
+            case .usage:
+                UsagePageView(model: env.usage, chatTitle: { id in
+                    env.legacySessions.first { $0.sessionId == id }?.title
+                })
             }
         }
     }

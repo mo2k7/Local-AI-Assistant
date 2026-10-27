@@ -49,6 +49,8 @@ from agent_host.contracts.ports.owner_auth import (
     OwnerAuthVerifier,
     verify_asserted_claim,
 )
+from agent_host.core.services.chat_admission import ChatAdmission
+from agent_host.core.services.runtime_services import MODEL_LANE_CAPACITY
 from agent_host.core.reliability import (
     TimeoutBudget,
     exempt_from_prompt_timeout,
@@ -210,6 +212,8 @@ class InfrastructureHandlers:
         # orchestrator's cancellation handler. The host owns that terminal reply.
         self._started_prompt_tasks: set[asyncio.Task[Any]] = set()
         self._prompt_admissions: dict[str, int] = {}
+        # Parallel chats: one prompt per chat, the owner's chats on the runs' governor.
+        self._chat_admission = ChatAdmission()
         self._preparing_prompts: dict[str, tuple[str, asyncio.Task[Any]]] = {}
         self._cancelled_prompt_requests = cancelled_prompt_requests
         self._client_prompt_index = client_prompt_index
@@ -261,15 +265,45 @@ class InfrastructureHandlers:
         # Background computer.start sessions → owning client address.
         self._computer_start_tasks: dict[asyncio.Task[Any], str] = {}
 
-    MAX_ACTIVE_PROMPTS = 8
-    MAX_CLIENT_PROMPTS = 2
+    # Every prompt in flight, chats and runs: what the model lane can stream at once.
+    MAX_ACTIVE_PROMPTS = MODEL_LANE_CAPACITY
 
-    def _release_prompt_admission(self, address: str) -> None:
+    @property
+    def chat_admission(self) -> ChatAdmission:
+        return self._chat_admission
+
+    # The tail after an answer's last frame (saving the turn, indexing it) is short; a
+    # follow-up waits that long for the chat instead of being refused.
+    CHAT_HANDOFF_WAIT_S = 5.0
+
+    async def _await_chat_handoff(self, session_id: str, request_id: str) -> bool:
+        """True once the chat's previous prompt finished and this one holds the chat."""
+        holder = self._chat_admission.holder(session_id)
+        task = self._active_prompt_tasks.get(holder) if holder is not None else None
+        if holder is None or task is None or task.done():
+            return self._chat_admission.claim_session(session_id, request_id)
+        if not self._ipc_bridge_finished(holder):
+            return False  # still answering: refuse at once
+        await asyncio.wait({task}, timeout=self.CHAT_HANDOFF_WAIT_S)
+        await asyncio.sleep(0)  # let its done callbacks release the chat
+        return self._chat_admission.claim_session(session_id, request_id)
+
+    def _ipc_bridge_finished(self, request_id: str) -> bool:
+        """The request already sent its answer (result or error) and only finishes up."""
+        finished = getattr(self._ipc_bridge, "terminal_sent", None)
+        return bool(finished(request_id)) if callable(finished) else False
+
+    def _release_prompt_admission(self, address: str, *, owner: bool = False,
+                                  session: tuple[str, str] | None = None) -> None:
         remaining = self._prompt_admissions.get(address, 0) - 1
         if remaining > 0:
             self._prompt_admissions[address] = remaining
         else:
             self._prompt_admissions.pop(address, None)
+        if session is not None:
+            self._chat_admission.release_session(*session)
+        if owner:
+            self._chat_admission.release_owner()
 
     def set_nlp_preload_task(self, task: asyncio.Task[None] | None) -> None:
         """Set the NLP preload task reference (created after handler construction)."""
@@ -317,6 +351,7 @@ class InfrastructureHandlers:
         )
         admitted = False
         transferred = False
+        claimed_session: tuple[str, str] | None = None
         preparing_task = asyncio.current_task()
         try:
             if (request_id in self._preparing_prompts
@@ -342,8 +377,9 @@ class InfrastructureHandlers:
                 return
             admission_key = f"{client.address}#runs" if run_admitted else client.address
             count = self._prompt_admissions.get(admission_key, 0)
-            if ((not run_admitted and count >= self.MAX_CLIENT_PROMPTS)
-                    or sum(self._prompt_admissions.values()) >= self.MAX_ACTIVE_PROMPTS):
+            # The owner's chats are admitted on the runs' governor (owner reserve included).
+            if (sum(self._prompt_admissions.values()) >= self.MAX_ACTIVE_PROMPTS
+                    or (not run_admitted and not self._chat_admission.admit_owner())):
                 await client.send(reason_error(request_id, "busy",
                                                "Too many active prompts; retry later.").to_bytes())
                 return
@@ -386,6 +422,17 @@ class InfrastructureHandlers:
                         ErrorMessage.invalid_request(request_id, "Invalid session_id").to_bytes()
                     )
                     return
+                # One prompt per chat at a time, claimed before the first await. A prompt
+                # sent right after the last answer waits for that prompt to finish saving its
+                # turn (so its context includes it); a chat still answering refuses.
+                if (not self._chat_admission.claim_session(session_id, str(request_id))
+                        and not await self._await_chat_handoff(session_id, str(request_id))):
+                    await client.send(reason_error(
+                        request_id, "chat_busy",
+                        "This chat is still answering. Wait for it, stop it, or correct it.",
+                    ).to_bytes())
+                    return
+                claimed_session = (session_id, str(request_id))
                 existing_session = await self._runtime.run_blocking_with_timeout(
                     label="db.get_session",
                     timeout_seconds=self._db_timeout_seconds,
@@ -775,7 +822,9 @@ class InfrastructureHandlers:
             task.add_done_callback(self._started_prompt_tasks.discard)
             # A pre-entry cancelled task never executes its coroutine finally.
             # The done callback owns admission through actual final cleanup.
-            task.add_done_callback(lambda _: self._release_prompt_admission(admission_key))
+            owner_slot, session_claim = not run_admitted, claimed_session
+            task.add_done_callback(lambda _: self._release_prompt_admission(
+                admission_key, owner=owner_slot, session=session_claim))
             transferred = True
             self._preparing_prompts.pop(request_id, None)
             task_start_gate.set()
@@ -783,7 +832,8 @@ class InfrastructureHandlers:
             if self._preparing_prompts.get(request_id) == (client.address, preparing_task):
                 self._preparing_prompts.pop(request_id, None)
             if admitted and not transferred:
-                self._release_prompt_admission(admission_key)
+                self._release_prompt_admission(admission_key, owner=not run_admitted,
+                                               session=claimed_session)
             reset_request_context(context_tokens)
 
     # ------------------------------------------------------------------

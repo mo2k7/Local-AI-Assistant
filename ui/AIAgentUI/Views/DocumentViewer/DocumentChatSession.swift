@@ -156,7 +156,7 @@ final class DocumentChatSession: ObservableObject {
         self.appState = appState
         self.chatState = chatState
         chatState.$status
-            .combineLatest(chatState.$streamingText, chatState.$statusDetail)
+            .combineLatest(chatState.streamingTextPublisher, chatState.$statusDetail)
             .receive(on: RunLoop.main)
             .sink { [weak self] status, streaming, detail in
                 MainActor.assumeIsolated { self?.update(status: status, streaming: streaming, detail: detail) }

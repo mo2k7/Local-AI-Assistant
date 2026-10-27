@@ -35,6 +35,14 @@ private func liveRecorder(_ row: UUID) -> TimelineRunRecorder {
     return recorder
 }
 
+/// Events placed on the live run (tests never depend on an AppState another test installed).
+@MainActor
+private func liveEvents() -> ContextEvents {
+    let events = ContextEvents()
+    events.place = { _ in .live }
+    return events
+}
+
 @MainActor
 private func waitUntil(_ condition: () -> Bool) async {
     for _ in 0..<200 where !condition() { await Task.yield() }
@@ -47,7 +55,7 @@ private func waitUntil(_ condition: () -> Bool) async {
     @Test func aCompactionEventMarksTheLiveRunInPlainWords() throws {
         let row = UUID()
         let recorder = liveRecorder(row)
-        let events = ContextEvents()
+        let events = liveEvents()
         #expect(events.receive(compactedEvent(archived: 3, forced: false), recorder: recorder))
         #expect(events.receive(compactedEvent(archived: 1, forced: true), recorder: recorder))
         let notes = try #require(recorder.ledger.record(for: row)?.contextNotes)
@@ -60,7 +68,7 @@ private func waitUntil(_ condition: () -> Bool) async {
     @Test func nothingArchivedLeavesNoMarkerAndOtherDomainsPassThrough() {
         let row = UUID()
         let recorder = liveRecorder(row)
-        let events = ContextEvents()
+        let events = liveEvents()
         #expect(events.receive(compactedEvent(archived: 0, forced: false), recorder: recorder))
         #expect(events.receive(IPCSystemEvent(domain: "context", action: "other", payload: [:], seq: nil),
                                recorder: recorder))
@@ -72,7 +80,7 @@ private func waitUntil(_ condition: () -> Bool) async {
     @Test func compactNowThatStoredNothingSaysWhyInTheAppsOwnWords() throws {
         let row = UUID()
         let recorder = liveRecorder(row)
-        let events = ContextEvents()
+        let events = liveEvents()
         func skipped(_ reason: Any) -> IPCSystemEvent {
             IPCSystemEvent(domain: "context", action: "compact_skipped",
                            payload: ["reason": reason, "forced": true], seq: nil, requestID: "req-1")
@@ -113,12 +121,47 @@ private func waitUntil(_ condition: () -> Bool) async {
         #expect(icons == [.info])
     }
 
+    @Test func aMarkerGoesIntoItsOwnChatNeverTheOneOnScreen() throws {
+        // Session 6's parallel chats: a chat can answer off screen (parked). Its compaction note
+        // goes into its own run, like its pause notes; an unknown prompt's goes nowhere.
+        let onScreen = UUID(), parked = UUID()
+        let recorder = TimelineRunRecorder(clock: { Date(timeIntervalSince1970: 1) })
+        recorder.observe(TimelineLiveSnapshot(
+            streamingRowID: parked, status: .thinking, toolCall: nil, pendingApprovalID: nil,
+            isCancellationInFlight: false, isConnected: true, mode: .direct, deepThink: false,
+            attachmentCount: 0))
+        recorder.park(parked)
+        recorder.observe(TimelineLiveSnapshot(
+            streamingRowID: onScreen, status: .thinking, toolCall: nil, pendingApprovalID: nil,
+            isCancellationInFlight: false, isConnected: true, mode: .direct, deepThink: false,
+            attachmentCount: 0))
+        let events = ContextEvents()
+        events.place = { requestID in
+            switch requestID {
+            case "req-live": return .live
+            case "req-parked": return .row(parked)
+            default: return .nowhere
+            }
+        }
+        func compacted(_ request: String) -> IPCSystemEvent {
+            IPCSystemEvent(domain: "context", action: "compacted",
+                           payload: ["archived": 2, "forced": false], seq: nil, requestID: request)
+        }
+        #expect(events.receive(compacted("req-parked"), recorder: recorder))
+        #expect(events.receive(compacted("req-other"), recorder: recorder))
+        #expect(recorder.ledger.record(for: parked)?.contextNotes.count == 1)
+        #expect(recorder.ledger.record(for: onScreen)?.contextNotes.isEmpty == true)
+        #expect(events.receive(compacted("req-live"), recorder: recorder))
+        #expect(recorder.ledger.record(for: onScreen)?.contextNotes.count == 1)
+        #expect(recorder.ledger.record(for: parked)?.contextNotes.count == 1)
+    }
+
     @Test func theRouterConsumesContextEventsSynchronously() {
         let row = UUID()
         let recorder = liveRecorder(row)
         var others: [String] = []
         let router = SystemEventRouter(computer: { _ in }, other: { others.append($0.domain) },
-                                       context: ContextEvents(), recorder: recorder)
+                                       context: liveEvents(), recorder: recorder)
         router.receive(compactedEvent(archived: 2, forced: false))
         // Applied before receive returns (no queue), and never handed to the lifecycle handler.
         #expect(recorder.ledger.record(for: row)?.contextNotes.count == 1)

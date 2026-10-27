@@ -240,10 +240,13 @@ def register_shell(
                                         purpose_key("access"), shared_roots=roots)
         access = AccessIPCHandlers(access_store, build_owner_auth_verifier(), audit=audit,
                                    broadcast=getattr(server, "broadcast", None),
-                                   granted_roots=lambda: roots)
+                                   granted_roots=lambda: roots, blocked=lambda: blocked)
         server.register_handler("access.get", access.handle_get)
         server.register_handler("access.list", access.handle_list)
         server.register_handler("access.set", access.handle_set)
+        server.register_handler("access.add_folder", access.handle_add_folder)
+        server.register_handler("access.remove_folder", access.handle_remove_folder)
+        server.register_handler("access.set_folder", access.handle_set_folder)
         plugin.configure(access=access_store)
         files_plugin = async_plugins.get("files")
         if files_plugin is not None:
@@ -400,6 +403,116 @@ def register_skills_and_background(*, server: Any, skill_service: Any, run_manag
         for feature in ("system.skill_events", "system.inbox_events", "system.project_events"):
             advertise(feature)
     return background
+
+
+# ---------------------------------------------------------------------------
+# Session 6: the usage meter (docs/usage-protocol.md)
+# ---------------------------------------------------------------------------
+
+
+class UsageServices:
+    """The usage ledger as a usage (and progress) observer, its ``usage.*`` handlers and its
+    ``usage.changed`` broadcasts. ``start`` / ``stop`` install and remove the observers."""
+
+    def __init__(self, ledger: Any) -> None:
+        self.ledger = ledger
+
+    async def start(self) -> None:
+        from agent_host.contracts.types.usage import (
+            add_usage_observer, add_usage_progress_observer,
+        )
+
+        await self.ledger.start()
+        add_usage_observer(self.ledger.record)
+        add_usage_progress_observer(self.ledger.progress)
+
+    async def stop(self) -> None:
+        from agent_host.contracts.types.usage import (
+            remove_usage_observer, remove_usage_progress_observer,
+        )
+
+        remove_usage_progress_observer(self.ledger.progress)
+        remove_usage_observer(self.ledger.record)
+        await self.ledger.stop()
+
+
+def build_session6(*, config: Any, server: Any, ipc_bridge: Any, clock: Any, gemini_client: Any,
+                   memory_manager: Any) -> UsageServices:
+    """Session 6 in one call from ``main``: the usage meter (``usage.*``, ``usage.changed``),
+    ``model.warm`` and speculative recall (``prompt.prepare``). Returns the usage services
+    (``start`` / ``stop``)."""
+    usage = build_usage_meter(state_dir=config.memory_root.parent / "usage", clock=clock,
+                              server=server, ipc_bridge=ipc_bridge)
+    register_model_warm(server, gemini_client)
+    register_speculative_recall(server, memory_manager)
+    return usage
+
+
+def register_model_warm(server: Any, gemini_client: Any) -> None:
+    """``model.warm`` (Session 6, UI-only): the app asks for it when the owner starts typing, so
+    the first prompt after a pause doesn't wait on a TCP + TLS handshake. Rate-limited by the
+    client; costs no tokens; never fails the caller."""
+    import asyncio
+    import json
+
+    from agent_host.contracts.types.ipc_messages import ResultMessage
+
+    async def handle_model_warm(request: Any, client: Any) -> None:
+        warm = getattr(gemini_client, "warm_connection", None)
+        warmed = bool(await asyncio.to_thread(warm)) if callable(warm) else False
+        await client.send(ResultMessage.create(request.id, json.dumps({"warmed": warmed})).to_bytes())
+
+    server.register_handler("model.warm", handle_model_warm)
+    if callable(advertise := getattr(server, "advertise_feature", None)):
+        advertise("model.warm")
+
+
+def register_speculative_recall(server: Any, memory_manager: Any) -> Any:
+    """``prompt.prepare`` (Session 6, UI-only): a draft after the owner paused typing; its query
+    embedding is computed so recall is ready at Send (``SpeculativeRecall``). The app sends it
+    only while the owner's "Prepare answers while I type" setting is on."""
+    import json
+
+    from agent_host.contracts.types.ipc_errors import reason_error
+    from agent_host.contracts.types.ipc_messages import ResultMessage
+    from agent_host.core.services.speculative_recall import MAX_CHARS, SpeculativeRecall
+
+    recall = SpeculativeRecall(lambda: getattr(memory_manager, "_embedding_service", None))
+    set_recall = getattr(memory_manager, "set_speculative_recall", None)
+    if callable(set_recall):
+        set_recall(recall)
+
+    async def handle_prompt_prepare(request: Any, client: Any) -> None:
+        params = request.params if isinstance(request.params, dict) else {}
+        text, session_id = params.get("text"), params.get("session_id", "")
+        if not isinstance(text, str) or len(text) > MAX_CHARS or not isinstance(session_id, str):
+            await client.send(reason_error(request.id, "invalid_params",
+                                           "text must be a string of at most 8000 characters").to_bytes())
+            return
+        prepared = await recall.prepare(text, session_id[:128])
+        await client.send(ResultMessage.create(request.id, json.dumps({"prepared": prepared})).to_bytes())
+
+    server.register_handler("prompt.prepare", handle_prompt_prepare)
+    if callable(advertise := getattr(server, "advertise_feature", None)):
+        advertise("prompt.prepare")
+    return recall
+
+
+def build_usage_meter(*, state_dir: Path, clock: Any, server: Any, ipc_bridge: Any) -> UsageServices:
+    """``<state>/usage/usage.json``; registers ``usage.summary`` / ``usage.chat``."""
+    from agent_host.adapters.storage.usage_store import JsonUsageStore
+    from agent_host.core.services.usage_ledger import UsageLedger
+    from agent_host.core.use_cases.manage_usage import UsageUseCases
+
+    async def publish(event: dict[str, Any]) -> None:
+        await ipc_bridge.broadcast_lifecycle("usage", "changed", event)
+
+    ledger = UsageLedger(JsonUsageStore(state_dir / "usage.json"), clock, publish=publish)
+    for method, handler in UsageUseCases(ledger).handlers().items():
+        server.register_handler(method, handler)
+    if callable(advertise := getattr(server, "advertise_feature", None)):
+        advertise("usage.live")
+    return UsageServices(ledger)
 
 
 # ---------------------------------------------------------------------------
@@ -579,6 +692,9 @@ def build_agent_runs(*, config: Config, infra: Any, orchestrator: Any, memory_ma
         )
         return isinstance(result, dict) and result.get("ok") is True
 
+    # Session 6: the owner's parallel chats and the runs share one governor. Runs count the
+    # owner's working chats as load; a chat finishing admits the next queued run.
+    chat_admission = infra.chat_admission
     run_manager = RunManager(
         executor=PromptRunExecutor(
             handle_prompt=infra.handle_prompt, handle_cancel=infra.handle_cancel,
@@ -586,7 +702,9 @@ def build_agent_runs(*, config: Config, infra: Any, orchestrator: Any, memory_ma
         governor=ConcurrencyGovernor(), clock=clock, audit=record_run_audit,
         computer_steer=infra.steer_live_computer, undo_file=undo_run_file,
         spend_gate=spend_gate,  # Session 3's daily cap parks working runs
+        external_load=chat_admission.load,
     )
+    chat_admission.bind(run_manager.governor, on_release=run_manager.capacity_changed)
     orchestrator.set_run_hooks(run_manager.hooks_for)
 
     def blackboard_run(request_id: str) -> tuple[str, str] | None:

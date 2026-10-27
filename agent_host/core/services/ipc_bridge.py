@@ -10,6 +10,7 @@ import asyncio
 import itertools
 import json
 import logging
+import re
 import uuid
 import weakref
 from collections.abc import Awaitable, Callable, Mapping
@@ -29,6 +30,11 @@ from agent_host.core.reliability import (
 )
 
 from agent_host.core.services.blocking_workers import BlockingWorkers
+
+# The envelope's own "type" comes before any content (jsonrpc, id, type, ...).
+_TERMINAL_FRAME = re.compile(rb'"type":\s*"(?:result|error)"')
+_TERMINAL_SCAN_BYTES = 512
+_TERMINAL_KEPT = 4096
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +62,9 @@ class IPCBridge:
         self._task_locks: dict[str, asyncio.Lock] = {}
         self._task_users: dict[str, int] = {}
         self._task_idle: dict[str, asyncio.Event] = {}
+        # Requests whose answer (result or error) went out, newest kept (parallel chats:
+        # a follow-up waits for such a prompt's saving tail instead of being refused).
+        self._terminal_sent: dict[str, None] = {}
         self._delivery_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
             weakref.WeakValueDictionary()
         )
@@ -354,6 +363,10 @@ class IPCBridge:
             return False
         try:
             await client.send(prepared_payload)
+            if _TERMINAL_FRAME.search(payload[:_TERMINAL_SCAN_BYTES]):
+                self._terminal_sent[request_id] = None
+                while len(self._terminal_sent) > _TERMINAL_KEPT:
+                    del self._terminal_sent[next(iter(self._terminal_sent))]
             if self._outbox is not None and message_id:
                 await self._storage_workers.run(self._outbox.mark_sent, message_id)
             return True
@@ -369,6 +382,10 @@ class IPCBridge:
                 extra={"request_id": request_id},
             )
             return False
+
+    def terminal_sent(self, request_id: str) -> bool:
+        """The request's answer (its result or error frame) reached the client."""
+        return request_id in self._terminal_sent
 
     @staticmethod
     def _delivery_is_valid(check: Callable[[], bool] | None) -> bool:

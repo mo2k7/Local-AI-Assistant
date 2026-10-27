@@ -279,6 +279,18 @@ final class SystemEventRouter {
         // Session 4: access.changed also reaches the workspace pill (not consumed).
         WorkspaceAccessEvents.observe(event)
         ProjectEvents.observe(event)  // Session 4: project.changed reloads the window's projects
+        // Session 6: usage.changed moves the usage meters, synchronously like runs.
+        if UsageMeterStore.shared.receive(event) { return }
+        // Session 6: a run (the workspace window's chat) that finishes or needs you notifies.
+        if event.domain == "run", event.action == "state",
+           let id = (event.payload["run"] as? [String: Any])?["id"] as? String {
+            let before = runs.entry(id)?.snapshot.state
+            _ = runs.receive(event)
+            #if os(macOS)
+            if let after = runs.entry(id)?.snapshot { RunChatNotifier.shared.observe(id, from: before, to: after) }
+            #endif
+            return
+        }
         if runs.receive(event) { return }
         if pause.receive(event, recorder: recorder) { return }  // before corrections: both are `steer`
         if corrections.receive(event, recorder: recorder) { return }
@@ -294,6 +306,51 @@ final class SystemEventRouter {
             self?.draining = false
         }
     }
+}
+
+/// How a prompt ended.
+enum PromptTerminal {
+    case completed(content: String?)
+    case failed(message: String, code: Int?, data: [String: Any]?)
+    case cancelled
+}
+
+/// One prompt this client sent and still follows (Session 6: parallel chats). Its text,
+/// status and usage track every event; the visible chat's prompt (the foreground,
+/// `currentRequestId`) is also delivered through the live callbacks, while a prompt whose chat
+/// is off screen keeps the tool-call updates and ending it receives. Switching back replays
+/// those through the same callbacks (`focus`) onto the chat as the app left it, so a chat
+/// rebuilt after a switch is exactly the chat that never left the screen.
+struct PromptTrack {
+    /// Tool-call updates kept while a chat is off screen (the oldest are dropped past this).
+    static let maxToolCalls = 256
+
+    let requestId: String
+    let sessionId: String?
+    var streamingText = ""
+    var streamDone = false
+    var status: AgentStatus?
+    var statusDetail: String?
+    var toolCalls: [ToolCall] = []
+    var usage: ResultUsage?
+    var cancellationPending = false
+    var terminal: PromptTerminal?
+
+    var isInFlight: Bool { terminal == nil }
+
+    mutating func record(_ call: ToolCall) {
+        toolCalls.append(call)
+        if toolCalls.count > Self.maxToolCalls { toolCalls.removeFirst(toolCalls.count - Self.maxToolCalls) }
+    }
+}
+
+/// A background chat's prompt changed (its chat is not on screen).
+enum BackgroundPromptEvent {
+    case status(AgentStatus, String?)
+    case text(String)
+    case toolCall(ToolCall)
+    case usage(ResultUsage)
+    case finished(PromptTerminal)
 }
 
 struct IPCRequestTimeoutPayload {
@@ -434,12 +491,29 @@ final class IPCClient: ObservableObject {
         "system.memory_events",
     ]
     
-    /// Current request ID being tracked
+    /// The foreground prompt: the visible chat's request, delivered through the live callbacks.
     private(set) var currentRequestId: String?
 
-    /// Request ID currently waiting for cancellation acknowledgement from the backend.
-    private var cancellationPendingRequestId: String?
-    
+    /// Every prompt this client sent and still follows, by request id (parallel chats).
+    /// Finished prompts of chats not on screen stay until their chat is focused (newest kept).
+    private(set) var prompts: [String: PromptTrack] = [:]
+    private var finishedOrder: [String] = []
+    static let maxFinishedBackgroundPrompts = 32
+
+    /// A prompt of a chat that is not on screen changed: (request id, session id, event).
+    var onBackgroundPrompt: ((String, String?, BackgroundPromptEvent) -> Void)?
+    /// A prompt this client followed ended for good, on screen or not (done, stopped, failed,
+    /// its connection lost, or never sent): once per prompt, with its request id.
+    var onPromptEnded: ((String) -> Void)?
+
+    /// The in-flight prompt of `sessionId`, if one is running or finished unseen.
+    func promptRequest(forSession sessionId: String) -> String? {
+        prompts.values.first { $0.sessionId == sessionId }?.requestId
+    }
+
+    /// Request ids of prompts still running, any chat.
+    var inFlightRequestIds: [String] { prompts.values.filter(\.isInFlight).map(\.requestId) }
+
     /// Cancellables for Combine subscriptions
     private var cancellables = Set<AnyCancellable>()
     
@@ -452,7 +526,8 @@ final class IPCClient: ObservableObject {
     /// Pending non-streaming RPC requests (session/memory methods).
     private var pendingRPCContinuations: [String: CheckedContinuation<String, Error>] = [:]
     private var pendingRPCTimeoutTasks: [String: Task<Void, Never>] = [:]
-    private let defaultRPCTimeoutNanoseconds: UInt64 = 3_000_000_000
+    let defaultRPCTimeout: Duration
+    private let defaultRPCTimeoutNanoseconds: UInt64
     private let sessionDeleteRPCTimeoutNanoseconds: UInt64 = 45_000_000_000
     private let bridgeRedeemRPCTimeoutNanoseconds: UInt64 = 150_000_000_000
     private var requestStartTimes: [String: Date] = [:]
@@ -496,8 +571,14 @@ final class IPCClient: ObservableObject {
     
     // MARK: - Initialization
     
-    init(socketManager: SocketManager? = nil) {
+    /// `rpcTimeout` is the default wait for a reply (3 s; some methods have their own). Tests that
+    /// drive a fake backend on a busy machine pass a longer one; the app always uses 3 s.
+    init(socketManager: SocketManager? = nil, rpcTimeout: Duration = .seconds(3)) {
         self.socketManager = socketManager ?? SocketManager()
+        self.defaultRPCTimeout = rpcTimeout
+        let parts = rpcTimeout.components
+        self.defaultRPCTimeoutNanoseconds = UInt64(max(0, parts.seconds)) * 1_000_000_000
+            + UInt64(max(0, parts.attoseconds) / 1_000_000_000)
         setupCallbacks()
     }
     
@@ -537,7 +618,7 @@ final class IPCClient: ObservableObject {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self, self.currentRequestId == requestId,
-                          self.cancellationPendingRequestId != requestId else { return }
+                          self.prompts[requestId]?.cancellationPending != true else { return }
                     self.onThoughtSummary?(delta, done)
                 }
             }
@@ -550,10 +631,7 @@ final class IPCClient: ObservableObject {
         }
         socketManager.dispatcher.onResultUsage = { [weak self] requestId, usage in
             DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    guard let self, self.currentRequestId == requestId else { return }
-                    self.lastResultUsage = self.supports("result.usage") ? usage : nil
-                }
+                MainActor.assumeIsolated { self?.handleResultUsage(requestId: requestId, usage: usage) }
             }
         }
         socketManager.dispatcher.onComplete = { [weak self] requestId, content in
@@ -632,7 +710,7 @@ final class IPCClient: ObservableObject {
         negotiatedProtocolVersion = nil
         isConnected = false
         isCancellationPending = false
-        cancellationPendingRequestId = nil
+        endAllPrompts()
         if let pendingPingId = pendingPingId {
             ignoredPingIds.insert(pendingPingId)
             completePingIfNeeded(requestId: pendingPingId, success: false)
@@ -681,10 +759,10 @@ final class IPCClient: ObservableObject {
         streamingText = ""
         isStreaming = true
         isCancellationPending = false
-        cancellationPendingRequestId = nil
         lastDeliveredStatusSignature = nil
         let requestId = UUID().uuidString
         currentRequestId = requestId
+        prompts[requestId] = PromptTrack(requestId: requestId, sessionId: sessionId)
         lastResultUsage = nil
         requestStartTimes[requestId] = Date()
         DebugLogger.log(
@@ -723,11 +801,10 @@ final class IPCClient: ObservableObject {
             )
             return sentRequestId
         } catch {
+            prompts.removeValue(forKey: requestId)
+            onPromptEnded?(requestId)
             if currentRequestId == requestId {
                 currentRequestId = nil
-            }
-            if cancellationPendingRequestId == requestId {
-                cancellationPendingRequestId = nil
                 isCancellationPending = false
             }
             requestStartTimes.removeValue(forKey: requestId)
@@ -1055,7 +1132,8 @@ final class IPCClient: ObservableObject {
     /// The agent environment's owner controls (access modes, landing undo, conflicts): UI-only
     /// RPCs, named here so nothing else can be sent through this door.
     static let agentEnvironmentMethods: Set<String> = [
-        "access.list", "access.get", "access.set", "shell.landing_undo", "shell.conflict_resolve",
+        "access.list", "access.get", "access.set", "access.add_folder", "access.remove_folder", "access.set_folder",
+        "shell.landing_undo", "shell.conflict_resolve",
     ]
 
     func sendAgentEnvironmentRPC(method: String, params: [String: AnyCodable]) async throws -> String {
@@ -1133,22 +1211,110 @@ final class IPCClient: ObservableObject {
         )
     }
 
-    /// Cancels the current request
+    /// Cancels the foreground request (the visible chat's).
     func cancel() async {
-        guard isConnected else { return }
         guard let requestId = currentRequestId else { return }
-        guard cancellationPendingRequestId == nil else { return }
-        
-        do {
-            cancellationPendingRequestId = requestId
+        await cancel(requestId: requestId)
+    }
+
+    /// Cancels one prompt, on screen or not (Stop on a chat that is working in the background).
+    func cancel(requestId: String) async {
+        guard isConnected else { return }
+        guard var track = prompts[requestId], track.isInFlight, !track.cancellationPending else { return }
+        let foreground = requestId == currentRequestId
+        track.cancellationPending = true
+        prompts[requestId] = track
+        if foreground {
             isCancellationPending = true
             isStreaming = false
+        }
+        do {
             try await socketManager.sendCancel(targetRequestId: requestId)
         } catch {
-            cancellationPendingRequestId = nil
-            isCancellationPending = false
-            handleError(error.localizedDescription)
+            if var current = prompts[requestId] {
+                current.cancellationPending = false
+                prompts[requestId] = current
+            }
+            if requestId == currentRequestId { isCancellationPending = false }
+            if foreground { handleError(error.localizedDescription) }
         }
+    }
+
+    /// Makes `requestId` the foreground prompt (its chat is now on screen) and replays what
+    /// it has received so far through the live callbacks, in order: status, text, tool calls,
+    /// usage, then its ending if it already ended. `nil` puts every prompt in the background.
+    func focus(requestId: String?) {
+        currentRequestId = requestId
+        lastDeliveredStatusSignature = nil
+        guard let requestId, let track = prompts[requestId] else {
+            currentRequestId = nil
+            streamingText = ""
+            isStreaming = false
+            isCancellationPending = false
+            lastResultUsage = nil
+            return
+        }
+        streamingText = track.streamingText
+        isStreaming = track.isInFlight && !track.streamDone && !track.cancellationPending
+        isCancellationPending = track.cancellationPending
+        lastResultUsage = track.usage
+        if let status = track.status { emitStatusChange(status, track.statusDetail) }
+        if !track.streamingText.isEmpty || track.streamDone {
+            onStreamUpdate?("", track.streamingText, track.streamDone)
+        }
+        prompts[requestId]?.toolCalls.removeAll()
+        for call in track.toolCalls { onToolCall?(call) }
+        guard let terminal = track.terminal else { return }
+        forget(requestId)
+        currentRequestId = nil
+        isStreaming = false
+        isCancellationPending = false
+        switch terminal {
+        case .completed(let content):
+            onComplete?(content)
+            emitStatusChange(.complete, nil)
+        case .cancelled:
+            onCancelled?()
+            emitStatusChange(.idle, nil)
+        case .failed(let message, _, _):
+            lastError = message
+            onError?(message)
+            emitStatusChange(.error(message: message), message)
+        }
+    }
+
+    /// Drops a finished prompt the app no longer needs (its chat was deleted or reloaded).
+    func forget(_ requestId: String) {
+        prompts.removeValue(forKey: requestId)
+        finishedOrder.removeAll { $0 == requestId }
+    }
+
+    /// A prompt not on screen ended: keep it for its chat's next focus, newest 32 only.
+    private func finishInBackground(_ requestId: String, _ terminal: PromptTerminal) {
+        guard var track = prompts[requestId] else { return }
+        track.terminal = terminal
+        prompts[requestId] = track
+        finishedOrder.append(requestId)
+        while finishedOrder.count > Self.maxFinishedBackgroundPrompts {
+            prompts.removeValue(forKey: finishedOrder.removeFirst())
+        }
+        onBackgroundPrompt?(requestId, track.sessionId, .finished(terminal))
+        onPromptEnded?(requestId)
+    }
+
+    /// The connection is gone: every prompt ends. Background chats hear it as a failure; the
+    /// foreground chat is reset by the app's disconnect handling, as before.
+    private func endAllPrompts() {
+        let lost = "The connection to the backend was lost before this answer finished."
+        let inFlight = prompts.values.filter(\.isInFlight).map(\.requestId)
+        let background = prompts.values.filter { $0.isInFlight && $0.requestId != currentRequestId }
+        prompts.removeAll()
+        finishedOrder.removeAll()
+        for track in background {
+            onBackgroundPrompt?(track.requestId, track.sessionId,
+                                .finished(.failed(message: lost, code: nil, data: nil)))
+        }
+        for requestId in inFlight { onPromptEnded?(requestId) }
     }
     
     /// Sends a ping to verify the backend is responsive
@@ -1252,7 +1418,7 @@ final class IPCClient: ObservableObject {
             isConnected = false
             isStreaming = false
             isCancellationPending = false
-            cancellationPendingRequestId = nil
+            endAllPrompts()
             currentRequestId = nil
             if let pendingPingId = pendingPingId {
                 ignoredPingIds.insert(pendingPingId)
@@ -1270,21 +1436,27 @@ final class IPCClient: ObservableObject {
             isConnected = false
             isStreaming = false
             isCancellationPending = false
-            cancellationPendingRequestId = nil
             if let pendingPingId = pendingPingId {
                 ignoredPingIds.insert(pendingPingId)
                 completePingIfNeeded(requestId: pendingPingId, success: false)
             }
             failAllPendingRPCs(IPCRequestError.backend(message: error, code: nil))
             handleError(error)
+            endAllPrompts()
         }
     }
     
     private func handleStatusUpdate(_ status: AgentStatus, requestId: String, detail: String?) {
-        // Only handle updates for our current request
-        guard let activeRequestId = currentRequestId, requestId == activeRequestId else { return }
-        guard cancellationPendingRequestId != requestId else { return }
-        
+        // Only this client's own prompts; a prompt being cancelled reports nothing more.
+        guard var track = prompts[requestId], track.isInFlight, !track.cancellationPending else { return }
+        track.status = status
+        track.statusDetail = detail
+        prompts[requestId] = track
+        guard requestId == currentRequestId else {
+            onBackgroundPrompt?(requestId, track.sessionId, .status(status, detail))
+            return
+        }
+
         emitStatusChange(status, detail)
         
         // Update streaming state based on status
@@ -1299,8 +1471,15 @@ final class IPCClient: ObservableObject {
     }
     
     private func handleStreamingUpdate(requestId: String, delta: String, text: String, isDone: Bool) {
-        guard let activeRequestId = currentRequestId, requestId == activeRequestId else { return }
-        guard cancellationPendingRequestId != requestId else { return }
+        guard var track = prompts[requestId], track.isInFlight, !track.cancellationPending else { return }
+        let trackChanged = track.streamingText != text
+        track.streamingText = text
+        track.streamDone = track.streamDone || isDone
+        prompts[requestId] = track
+        guard requestId == currentRequestId else {
+            if trackChanged { onBackgroundPrompt?(requestId, track.sessionId, .text(text)) }
+            return
+        }
 
         let isTextChanged = streamingText != text
         if isTextChanged {
@@ -1320,9 +1499,14 @@ final class IPCClient: ObservableObject {
         if toolCall.status == .pending, RunStore.shared.receiveApproval(toolCall, requestID: requestId) {
             return
         }
-        guard let activeRequestId = currentRequestId, requestId == activeRequestId else { return }
-        guard cancellationPendingRequestId != requestId else { return }
-        
+        guard var track = prompts[requestId], track.isInFlight, !track.cancellationPending else { return }
+        guard requestId == currentRequestId else {
+            track.record(toolCall)
+            prompts[requestId] = track
+            onBackgroundPrompt?(requestId, track.sessionId, .toolCall(toolCall))
+            return
+        }
+
         onToolCall?(toolCall)
         switch toolCall.status {
         case .pending, .executing:
@@ -1351,25 +1535,42 @@ final class IPCClient: ObservableObject {
         
         // Log completion to cleanup timing tracking regardless of active status
         logRequestCompletion(requestId: requestId, kind: "prompt", error: nil)
-        
-        guard let activeRequestId = currentRequestId, requestId == activeRequestId else { return }
 
-        if cancellationPendingRequestId == requestId {
+        guard let track = prompts[requestId], track.isInFlight else { return }
+        guard requestId == currentRequestId else {
+            finishInBackground(requestId, track.cancellationPending ? .cancelled : .completed(content: content))
+            return
+        }
+        forget(requestId)
+        onPromptEnded?(requestId)
+
+        if track.cancellationPending {
             isStreaming = false
             isCancellationPending = false
-            cancellationPendingRequestId = nil
             currentRequestId = nil
             onCancelled?()
             emitStatusChange(.idle, nil)
             return
         }
-        
+
         isStreaming = false
         isCancellationPending = false
-        cancellationPendingRequestId = nil
         currentRequestId = nil
         onComplete?(content)
         emitStatusChange(.complete, nil)
+    }
+
+    private func handleResultUsage(requestId: String, usage: ResultUsage?) {
+        guard var track = prompts[requestId], track.isInFlight else { return }
+        let reported = supports("result.usage") ? usage : nil
+        guard reported != nil || track.usage != nil else { return }
+        track.usage = reported
+        prompts[requestId] = track
+        guard requestId == currentRequestId else {
+            if let reported { onBackgroundPrompt?(requestId, track.sessionId, .usage(reported)) }
+            return
+        }
+        lastResultUsage = reported
     }
 
     private func emitStatusChange(_ status: AgentStatus, _ detail: String?) {
@@ -1492,9 +1693,18 @@ final class IPCClient: ObservableObject {
         }
 
         let isGlobalError = requestId == nil || requestId == "" || requestId == "global"
-        // Ignore request-scoped errors unless they target the current request.
+        let normalizedLower = normalizedMessage.lowercased()
+        let isCancellation = code == -32800
+            || normalizedLower.contains("request cancelled by user")
+            || normalizedLower.contains("request canceled by user")
+
+        // A request-scoped error ends that prompt only. One of a chat not on screen is kept
+        // for that chat; one of no prompt this client follows is ignored.
         if let requestId = requestId, !isGlobalError {
-            guard let activeRequestId = currentRequestId, requestId == activeRequestId else {
+            guard let track = prompts[requestId], track.isInFlight else { return }
+            guard requestId == currentRequestId else {
+                finishInBackground(requestId, isCancellation || track.cancellationPending
+                    ? .cancelled : .failed(message: userVisibleMessage, code: code, data: data))
                 return
             }
         }
@@ -1503,16 +1713,16 @@ final class IPCClient: ObservableObject {
             onRequestTimeout?(timeoutPayload)
         }
 
-        let normalizedLower = normalizedMessage.lowercased()
-        let isCancellation = code == -32800
-            || normalizedLower.contains("request cancelled by user")
-            || normalizedLower.contains("request canceled by user")
-
         if isGlobalError || requestId == currentRequestId {
+            if let foreground = currentRequestId {
+                let ended = prompts[foreground]?.isInFlight == true
+                forget(foreground)
+                if ended { onPromptEnded?(foreground) }
+            }
             currentRequestId = nil
+            isCancellationPending = false
         }
-        if requestId == cancellationPendingRequestId || isCancellation {
-            cancellationPendingRequestId = nil
+        if isCancellation {
             isCancellationPending = false
         }
         if isCancellation {

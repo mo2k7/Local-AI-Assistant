@@ -18,6 +18,8 @@ import UIKit
 struct MainInputAreaView: View {
     @ObservedObject var appState: AppState
     @ObservedObject var chatState: ChatState = .shared
+    /// Session 6: the draft has its own observable (typing redraws the composer only).
+    @ObservedObject private var draft: ComposerDraft = .shared
     @ObservedObject var recorder: TimelineRunRecorder
     /// Session 2: the chat's skill-mode pill.
     @ObservedObject private var skillModes: SkillModeStore = .shared
@@ -28,7 +30,7 @@ struct MainInputAreaView: View {
 
     var body: some View {
         ComposerView(
-            text: $chatState.currentInput,
+            text: $draft.text,
             state: agentState,
             mode: appState.executionMode,
             deepThink: appState.deepThinkEnabled,
@@ -43,9 +45,8 @@ struct MainInputAreaView: View {
             externalFocusRequest: chatState.composerFocusRequest,
             pausedLabel: chatState.status.isBusy ? ChatPause.shared.label(for: appState.currentPromptRequestID) : nil
         )
-        .onChange(of: chatState.status.isBusy) { _, busy in
-            if !busy { ChatPause.shared.promptEnded(nil) }  // a prompt that ended isn't paused
-        }
+        // A pause ends with its own prompt (AppState.installChatPause), not when the chat on
+        // screen goes idle: switching to another chat leaves a paused one paused.
         #if os(iOS)
         .padding(.bottom, ThemeConstants.spacingXS) // Extra clearance above the home indicator
         #endif

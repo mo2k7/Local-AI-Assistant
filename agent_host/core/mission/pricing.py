@@ -38,4 +38,6 @@ def call_cost(call: ModelCallUsage, *, on: date | None = None) -> CallCost:
                                        on=on or date.today())
     except Exception:  # pricing must never break a model call or the cap
         return CallCost(0.0, True)
-    return CallCost(float(priced.total), priced.status != UsageStatus.ACTUAL or bool(reasons))
+    # Session 6: a suspect cached count (a reason) or speculative work is never "actual".
+    return CallCost(float(priced.total), priced.status != UsageStatus.ACTUAL or bool(reasons)
+                    or bool(getattr(call, "speculative", False)))

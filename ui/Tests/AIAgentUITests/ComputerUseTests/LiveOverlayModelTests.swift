@@ -2589,7 +2589,7 @@ private final class HandAuthContext: OwnerAuthContext {
     #expect(firstInvalidated)
     contexts[0].reply?(true)
     contexts[1].reply?(true)
-    for _ in 0..<50 where results.isEmpty { try await Task.sleep(nanoseconds: 2_000_000) }
+    _ = await eventually(60) { !(results.isEmpty) }
     try await Task.sleep(nanoseconds: 10_000_000)
     #expect(results == ["B:true"])
     // cancel() dismisses the prompt in flight; its reply is dropped.

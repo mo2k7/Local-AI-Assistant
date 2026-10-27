@@ -107,6 +107,10 @@ enum ContextCompactNow {
 final class ContextEvents {
     static let shared = ContextEvents()
 
+    /// Where a prompt's note goes (Session 6's parallel chats): the same answer as for its pause
+    /// notes, so a chat answering off screen gets its own marker, never the one on screen's.
+    var place: @MainActor (String) -> ChatPause.NotePlace = { ChatPause.shared.place($0) }
+
     @discardableResult
     func receive(_ event: IPCSystemEvent, recorder: TimelineRunRecorder) -> Bool {
         guard event.domain == "context" else { return false }
@@ -115,15 +119,23 @@ final class ContextEvents {
             let count = (event.payload["archived"] as? NSNumber)?.intValue ?? 0
             guard count > 0 else { return true }
             let forced = (event.payload["forced"] as? NSNumber)?.boolValue ?? false
-            recorder.noteContext(TimelineContextNote(
-                text: ContextCompactionCopy.compacted(count: count, forced: forced), at: Date()))
+            note(TimelineContextNote(text: ContextCompactionCopy.compacted(count: count, forced: forced),
+                                     at: Date()), event.requestID, recorder)
         case "compact_skipped":
             guard let reason = event.payload["reason"] as? String,
                   let text = ContextCompactionCopy.skipped(reason: reason) else { return true }
-            recorder.noteContext(TimelineContextNote(text: text, at: Date(), stored: false))
+            note(TimelineContextNote(text: text, at: Date(), stored: false), event.requestID, recorder)
         default:
             break
         }
         return true
+    }
+
+    private func note(_ note: TimelineContextNote, _ requestID: String?, _ recorder: TimelineRunRecorder) {
+        switch requestID.map(place) ?? .live {
+        case .live: recorder.noteContext(note)
+        case .row(let row): recorder.noteContext(note, rowID: row)
+        case .nowhere: break
+        }
     }
 }

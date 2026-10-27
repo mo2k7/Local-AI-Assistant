@@ -8,6 +8,8 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +31,12 @@ from ..response_sanitizer import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Time to first token (Session 6): the query's embedding is fetched beside the recovery
+# batch instead of after it, and a stalled embedding service costs a prompt its semantic
+# recall (as an outage already does), never the send.
+QUERY_EMBEDDING_BUDGET_S = 2.0
+_QUERY_EMBEDDINGS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="memory-query-embed")
 
 
 @dataclass(frozen=True)
@@ -115,6 +123,10 @@ class MemoryManager:
     def set_embedding_service(self, service: object | None) -> None:
         """Late-bind the embedding service (created after GeminiClient init)."""
         self._embedding_service = service
+
+    def set_speculative_recall(self, recall: object | None) -> None:
+        """Session 6: drafts embedded while the owner typed (``SpeculativeRecall``)."""
+        self._speculative_recall = recall
 
     # ------------------------------------------------------------------
     # session lifecycle
@@ -881,7 +893,29 @@ class MemoryManager:
         date_fragment = time.strftime("%Y%m%d")
         return f"session_{sequence}_{date_fragment}"
 
+    def _prefetch_query_embedding(self, query: str) -> Future[object] | None:
+        """Start the query's embedding now; ranking later reads it from the service's cache.
+        A draft prepared while the owner typed (exactly this text) is used instead, with no
+        network call; if it is still computing, it is awaited within the budget."""
+        service = self._embedding_service
+        embed = getattr(service, "embed", None)
+        if not callable(embed) or not query.strip():
+            return None
+        recall = getattr(self, "_speculative_recall", None)
+        prime = getattr(service, "prime", None)
+
+        def fetch() -> object:
+            if recall is not None and callable(prime):
+                vector = recall.take(query, wait_s=QUERY_EMBEDDING_BUDGET_S)
+                if vector is not None:
+                    prime(query, task_type="RETRIEVAL_QUERY", vector=vector)
+                    return vector
+            return embed(query, task_type="RETRIEVAL_QUERY")
+
+        return _QUERY_EMBEDDINGS.submit(fetch)
+
     def _retrieve_semantic_hits(self, *, session_id: str, query: str) -> list[MemoryHit]:
+        prefetch = self._prefetch_query_embedding(query)
         self._backfill_conversation_memories()
         # Projects (Session 4): only the caller's scope is ever a candidate, filtered before
         # ranking: a project reads itself plus the owner's general preferences / profile facts,
@@ -941,6 +975,16 @@ class MemoryManager:
         service = cast("EmbeddingService | None", self._embedding_service)
         if service is None:
             raise RuntimeError("Embedding service is not initialized.")
+        if prefetch is not None:
+            try:
+                prefetch.result(timeout=QUERY_EMBEDDING_BUDGET_S)
+            except FutureTimeout:
+                logger.warning("Semantic memory retrieval skipped for session %s: the query "
+                               "embedding took longer than %.1fs", session_id,
+                               QUERY_EMBEDDING_BUDGET_S)
+                return []
+            except Exception:  # ranking embeds again and reports the outage itself
+                pass
         try:
             ranked = rank_candidates(
                 query=query,

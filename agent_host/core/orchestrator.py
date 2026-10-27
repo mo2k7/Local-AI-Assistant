@@ -927,9 +927,13 @@ class PromptOrchestrator:
             browse_profile=browse_profile,
         )
         from agent_host.core.services.usage_meter import UsageMeter
-        from agent_host.contracts.types.usage import bind_usage_sink, reset_usage_sink
+        from agent_host.contracts.types.usage import (
+            bind_usage_attribution, bind_usage_sink, reset_usage_attribution, reset_usage_sink,
+        )
         usage_meter = UsageMeter(key=request_id, mode=execution_mode.value, deep_think=deep_think)
         usage_token = bind_usage_sink(usage_meter)
+        # Session 6: the usage ledger counts this prompt's model calls toward its chat.
+        attribution_token = bind_usage_attribution(session_id, str(request_id))
         # Session 7: the chat and the exact selected configuration, for tools in this prompt.
         from agent_host.contracts.types.accounting import (
             PromptIdentity, bind_prompt_identity, reset_prompt_identity,
@@ -3493,6 +3497,7 @@ class PromptOrchestrator:
                 logger.warning("Memory request cleanup failed: request_id=%s", request_id)
             usage_meter.freeze()
             approval_budget_context.__exit__(None, None, None)
+            reset_usage_attribution(attribution_token)
             reset_usage_sink(usage_token)
             reset_prompt_identity(identity_token)
             reset_request_context(context_tokens)

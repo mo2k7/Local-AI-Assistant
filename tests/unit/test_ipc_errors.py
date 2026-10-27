@@ -23,6 +23,7 @@ EXPECTED = {
     "locked", "version_conflict", "store_unavailable", "not_owner", "not_in_flight", "busy",
     "expired", "superseded", "capability_missing", "blocked_path", "outside_ceiling", "cap",
     "spend_limit_reached",  # Session 3: the daily spend cap
+    "chat_busy",  # Session 6: one prompt per chat at a time
 }
 
 
