@@ -78,6 +78,13 @@ extension WorkspaceEnvironment {
         // Session 3's delegated agents in the chat: live rows and Open in Run Board.
         DelegatedAgentLinks.follow = { [weak env] id in Task { await env?.follow(id) } }
         DelegatedAgentLinks.open = { id in Task { _ = await AgentWindowController.shared.revealRun(id) } }
+        // ...and the owner's controls on them (mission-protocol §10).
+        DelegatedAgentLinks.stop = { [weak env] ids, withChat in
+            Task { await env?.stopHelpers(ids, withChat: withChat) }
+        }
+        DelegatedAgentLinks.steer = { [weak env] id, text in await env?.steerHelper(id, text: text) ?? false }
+        DelegatedAgentLinks.togglePause = { [weak env] id in Task { await env?.togglePause(id) } }
+        DelegatedAgentLinks.continueWithout = { [weak env] ids in Task { await env?.continueWithoutHelpers(ids) } }
         // The panel (⌥Space) and the window both read availability, so it follows the
         // connection itself rather than whichever window opened first.
         env.connectionWatch = ConnectionState.shared.$isConnected

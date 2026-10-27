@@ -127,6 +127,14 @@ enum DelegatedAgentLinks {
     static var open: ((String) -> Void)?
     /// Subscribes a child the window hasn't synced yet, so its row goes live.
     static var follow: ((String) -> Void)?
+    /// The owner's Stop on helpers; `true` when stopping them with their chat (audited).
+    static var stop: (([String], Bool) -> Void)?
+    /// A note the helper reads at its next step; false when nothing was sent.
+    static var steer: ((String, String) async -> Bool)?
+    /// Session 1's one pause control (Pause, Don't Pause, Continue).
+    static var togglePause: ((String) -> Void)?
+    /// Continue Without the Rest on a waiting collect.
+    static var continueWithout: (([String]) -> Void)?
 }
 
 private struct DelegatedAgentStoreKey: EnvironmentKey {
@@ -165,11 +173,77 @@ struct DelegatedAgentRow: View {
     var budgetUSD: Double? = nil
     /// Stopped at its budget, on the collect step.
     var cutShort = false
+    /// Stop / Steer / Pause on the card (the chat's delegate steps).
+    var controls = false
     @Environment(\.delegatedAgentStore) private var injected
+    @State private var steering = false
+    @State private var note = ""
 
     var body: some View {
         let store = injected ?? RunStore.shared
-        let facts = DelegatedAgentFacts.make(store.entry(runID), budgetUSD: budgetUSD, cutShort: cutShort)
+        let entry = store.entry(runID)
+        let facts = DelegatedAgentFacts.make(entry, budgetUSD: budgetUSD, cutShort: cutShort)
+        let offered = controls ? HelperControls.available(entry?.snapshot.state) : []
+        let stuck = offered.isEmpty ? nil : entry.flatMap {
+            HelperControls.looksStuck($0.snapshot, nowMs: Int(Date().timeIntervalSince1970 * 1000))
+        }
+        let task = entry?.snapshot.spec.task ?? "this agent"
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                summary(facts)
+                controlButtons(offered, entry: entry, task: task)
+                if let open = DelegatedAgentLinks.open {
+                    Button { open(runID) } label: {
+                        Label("Open in Run Board", systemImage: "rectangle.split.3x1")
+                    }
+                    .buttonStyle(WorkspaceButtonStyle(fill: false))
+                    .fixedSize()
+                    .help("Show this agent on the Run Board")
+                }
+            }
+            if let stuck {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .foregroundStyle(Theme.warning.ink)
+                        .accessibilityHidden(true)
+                    Text(verbatim: stuck)
+                        .font(Theme.Fonts.caption)
+                        .foregroundStyle(Theme.warning.ink)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if DelegatedAgentLinks.steer != nil, !steering {
+                        Button("Steer") { steering = true }
+                            .buttonStyle(WorkspaceButtonStyle(fill: false))
+                    }
+                    if let stop = DelegatedAgentLinks.stop {
+                        StopConfirmButton(task: task, fill: false) { stop([runID], false) }
+                    }
+                }
+            }
+            if steering, offered.contains(.steer) {
+                HStack(spacing: 6) {
+                    TextField("Tell this agent what to change…", text: $note)
+                        .textFieldStyle(.roundedBorder)
+                        .font(Theme.Fonts.caption)
+                        .onSubmit(sendNote)
+                    Button("Send", action: sendNote)
+                        .buttonStyle(WorkspaceButtonStyle(kind: .accent))
+                        .disabled(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("Cancel") { steering = false; note = "" }
+                        .buttonStyle(WorkspaceButtonStyle(fill: false))
+                        .keyboardShortcut(.cancelAction)
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Theme.insetFill, in: RoundedRectangle(cornerRadius: Theme.Radius.field))
+        .task(id: runID) {
+            if store.entry(runID) == nil { DelegatedAgentLinks.follow?(runID) }
+        }
+    }
+
+    /// State, step and cost, read as one element.
+    private func summary(_ facts: DelegatedAgentFacts) -> some View {
         HStack(spacing: 8) {
             Circle()
                 .fill(facts.state.map(RunStateStyle.color) ?? Theme.statusIdle)
@@ -196,23 +270,90 @@ struct DelegatedAgentRow: View {
                     .foregroundStyle(Theme.fg3)
                     .fixedSize()
             }
-            if let open = DelegatedAgentLinks.open {
-                Button { open(runID) } label: {
-                    Label("Open in Run Board", systemImage: "rectangle.split.3x1")
-                }
-                .buttonStyle(WorkspaceButtonStyle(fill: false))
-                .fixedSize()
-                .help("Show this agent on the Run Board")
-            }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(Theme.insetFill, in: RoundedRectangle(cornerRadius: Theme.Radius.field))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(Text(verbatim: "Agent, \(facts.stateTitle), \(facts.detail)"
                                  + (facts.cost.map { ", \($0)" } ?? "")))
-        .task(id: runID) {
-            if store.entry(runID) == nil { DelegatedAgentLinks.follow?(runID) }
+    }
+
+    /// Steer, Pause / Continue (Session 1's one pause control) and Stop (asks first).
+    @ViewBuilder
+    private func controlButtons(_ offered: [HelperControl], entry: RunEntry?, task: String) -> some View {
+        if offered.contains(.steer), DelegatedAgentLinks.steer != nil {
+            Button { steering.toggle() } label: { Image(systemName: "steeringwheel") }
+                .buttonStyle(WorkspaceButtonStyle(fill: false))
+                .help("Steer this agent: it reads your note at its next step")
+                .accessibilityLabel(Text("Steer"))
+        }
+        if offered.contains(.pause) || offered.contains(.resume), let snapshot = entry?.snapshot,
+           let control = RunCardActions.pauseControl(state: snapshot.state, reason: snapshot.reason),
+           let toggle = DelegatedAgentLinks.togglePause {
+            Button { toggle(runID) } label: { Icon(RunCardActions.icon(control), size: 11) }
+                .buttonStyle(WorkspaceButtonStyle(fill: false))
+                .help(RunCardActions.help(control))
+                .accessibilityLabel(Text(verbatim: RunCardActions.title(control)))
+        }
+        if offered.contains(.stop), let stop = DelegatedAgentLinks.stop {
+            StopConfirmButton(task: task, fill: false) { stop([runID], false) }
+        }
+    }
+
+    private func sendNote() {
+        guard let steer = DelegatedAgentLinks.steer else { return }
+        let text = note
+        Task { @MainActor in
+            if await steer(runID, text) {
+                note = ""
+                steering = false
+            }
+        }
+    }
+}
+
+/// The collect step's controls while it waits: Continue Without the Rest (the lead answers with
+/// what finished; the rest are stopped) and Stop All Helpers (asks first).
+struct DelegatedAgentsCollectActions: View {
+    let runIDs: [String]
+    @Environment(\.delegatedAgentStore) private var injected
+    @State private var confirming = false
+
+    var body: some View {
+        let store = injected ?? RunStore.shared
+        let live = runIDs.filter { store.entry($0)?.snapshot.state.isTerminal != true }
+        if !live.isEmpty {
+            HStack(spacing: 8) {
+                if let go = DelegatedAgentLinks.continueWithout {
+                    Button { go(runIDs) } label: { Label("Continue Without the Rest", systemImage: "arrow.right") }
+                        .buttonStyle(WorkspaceButtonStyle(fill: false))
+                        .help("Stop the agents still going; the lead answers with what's finished")
+                }
+                if let stop = DelegatedAgentLinks.stop {
+                    Button { confirming = true } label: { Label("Stop All Helpers", systemImage: "stop.fill") }
+                        .buttonStyle(WorkspaceButtonStyle(kind: .danger, fill: false))
+                        .help("Stop every agent still going (asks first)")
+                        .popover(isPresented: $confirming, arrowEdge: .bottom) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text(verbatim: live.count == 1 ? "Stop the agent still going?"
+                                                               : "Stop all \(live.count) agents still going?")
+                                    .font(Theme.Fonts.sheetTitle)
+                                    .foregroundStyle(Theme.fg1)
+                                Text("The steps they're on stop now. What they already did is kept.")
+                                    .font(Theme.Fonts.secondaryBody)
+                                    .foregroundStyle(Theme.fg2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                HStack(spacing: 8) {
+                                    Button(RunCardActions.keepRunning) { confirming = false }
+                                        .buttonStyle(WorkspaceButtonStyle(small: false))
+                                        .keyboardShortcut(.cancelAction)
+                                    Button("Stop All") { confirming = false; stop(live, false) }
+                                        .buttonStyle(WorkspaceButtonStyle(kind: .danger, small: false))
+                                }
+                            }
+                            .padding(Theme.Spacing.l)
+                            .frame(width: 300)
+                        }
+                }
+            }
         }
     }
 }

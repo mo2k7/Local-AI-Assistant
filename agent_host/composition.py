@@ -710,7 +710,8 @@ def build_mission_control(*, spend: Any, state_dir: Path, server: Any, ipc_bridg
                                   helper_caps=helper_caps)
     uc = MissionUseCases(spend=spend, owner_auth=owner_auth, audit=audit_logger, clock=clock,
                          runs=run_manager, layouts=layouts, mission=mission, facts=facts,
-                         best_of=best_of, helper_caps=helper_caps, history=history)
+                         best_of=best_of, helper_caps=helper_caps, history=history,
+                         delegation=delegation)
     return MissionServices(spend=spend, handlers=uc.handlers(), runs=run_manager,
                            layout_store=layout_store, layouts=layouts, mission=mission,
                            facts=facts, best_of=best_of, delegation=delegation,
@@ -743,6 +744,11 @@ def _wire_delegation(run_manager: Any, *, spend: Any, clock: Any, audit_logger: 
         permission_classifier.register("delegate", lambda _request: PermissionClass(
             required=False, note="Starting an agent needs no permission: each agent asks "
                                  "before its own changes. Call delegate now."))
+        # Reading or stopping only the caller's own agents changes nothing outside them.
+        for name in ("status", "cancel"):
+            permission_classifier.register(name, lambda _request, name=name: PermissionClass(
+                required=False, note=f"{name} reaches only the agents you started and needs "
+                                     f"no permission. Call {name} now."))
     return delegation
 
 

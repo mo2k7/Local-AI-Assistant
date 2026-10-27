@@ -838,13 +838,15 @@ struct TimelineToolContent: View {
 
             // Session 3's Lead + workers: each child agent's live state, linked to the Run Board.
             if let child = TimelineDelegation.childRunID(node.call) {
-                DelegatedAgentRow(runID: child, budgetUSD: TimelineDelegation.budgetUSD(node.call))
+                DelegatedAgentRow(runID: child, budgetUSD: TimelineDelegation.budgetUSD(node.call),
+                                  controls: true)
             }
             // Collect doesn't repeat the agents' cards (each delegate step shows its own): while
             // it waits, a count; once it returns, its result line says what it collected.
             let collected = TimelineDelegation.collectedRunIDs(node.call)
             if !collected.isEmpty, node.status == .running {
                 DelegatedAgentsWaiting(runIDs: collected)
+                DelegatedAgentsCollectActions(runIDs: collected)
             }
 
             if let reviewPlan {

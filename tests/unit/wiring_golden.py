@@ -7,6 +7,8 @@ GOLDEN_METHODS = [
     'spend.helper_caps',
     'spend.set_helper_caps',
     'mission.snapshot',
+    'mission.helpers_continue',
+    'mission.helpers_stop',
     'layout.get',
     'layout.pin',
     'layout.unpin',
