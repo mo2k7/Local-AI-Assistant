@@ -373,9 +373,13 @@ def test_strip_is_idempotent_and_fast() -> None:
 
     line = f"{ESC}[01;34mdir{ESC}[0m {ESC}]0;t\x07{ESC}(Bfile 50%\rdir file 100%\r\n"
     big = line * 25_000  # ~1 MB
-    started = time.perf_counter()
-    once = redact(big)
-    elapsed = time.perf_counter() - started
+    # The redaction's own CPU time, the fastest of 3: a loaded machine's scheduler waits can't
+    # fail the 2 s bound.
+    elapsed = float("inf")
+    for _ in range(3):
+        started = time.thread_time()
+        once = redact(big)
+        elapsed = min(elapsed, time.thread_time() - started)
     expected = "dir file 100%\n" * 25_000
     assert once == expected, "wrong output"  # no 1 MB diff on failure
     assert strip_controls(once) == once and redact(once) == once, "not idempotent"

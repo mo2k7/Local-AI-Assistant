@@ -214,7 +214,12 @@ Any run (`docs/runs-protocol.md`) can work in the background. The composer's **R
 Background** (⌘⌥Return) sends `run.start` and then `run.background{id}` on the same connection;
 the draft's attached files go in the spec's `input_paths` (checked at prompt time exactly like a
 chat's: blocked set, allowed roots), and attachments alone are the task "See attached". A Run
-board card's **Background** button sends `run.background{id}`. A background run:
+board card's **Background** button sends `run.background{id}`. A run that ended in between
+(a task that finished at once, or Background pressed as its last step landed) still moves: its
+result goes in the Inbox as a background result, and it is never counted as running, so a later
+launch never calls it "The app quit before it finished". The Inbox answers `run.background`,
+`inbox.list` and `inbox.act` only after it restored its saved state and watches runs. A
+background run:
 
 - gets **24 hours** for each approval card instead of the default 2 minutes (owner decision),
   then the card expires as denied. The card is the same card, with the same risk levels and
@@ -315,5 +320,5 @@ prompt's count stay right.
 ### 2.5 Errors
 
 Like §1.9: `owner_auth_required` (not the Mac app's local connection), `invalid_params`,
-`not_found` (no such run), `expired` (the item was answered or dismissed, or the run already
+`not_found` (no such run), `expired` (the item was answered or dismissed, or its run already
 ended), `capability_missing` (no run engine).

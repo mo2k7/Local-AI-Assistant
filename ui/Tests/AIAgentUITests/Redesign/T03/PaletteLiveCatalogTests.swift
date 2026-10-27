@@ -203,6 +203,7 @@ struct PaletteLiveCatalogTests {
         let catalog = PaletteLiveCatalog.build(input(.running), actions: a)
         let pause = catalog.items.first { $0.id == "pause" }!
         #expect(pause.isEnabled && pause.title == "Pause After This Step" && pause.subtitle == "Finishes this step, then waits")
+        #expect(pause.shortcut == "\u{2318}\u{2325}P")
         #expect(run(pause, in: catalog).toast?.text == "Pauses after this step" && asked == ["pause"])
 
         var paused = input(.running)
@@ -211,6 +212,12 @@ struct PaletteLiveCatalogTests {
         let goOn = waiting.items.first { $0.id == "pause" }!
         #expect(goOn.title == "Continue" && goOn.subtitle == "Paused after step 2" && goOn.isEnabled)
         #expect(run(goOn, in: waiting).toast?.text == "Continued" && asked == ["pause", "continue"])
+        #expect(goOn.shortcut == "\u{2318}\u{2325}P")
+
+        var pausing = input(.running)  // about to pause: the row takes the pause back
+        pausing.pauseLabel = "Pauses after this step"
+        let about = PaletteLiveCatalog.build(pausing, actions: a).items.first { $0.id == "pause" }!
+        #expect(about.title == "Don't Pause" && about.subtitle == "Pauses after this step" && about.isEnabled)
 
         answer = false  // refused: the toast says so
         #expect(run(pause, in: catalog).toast?.text == "Pause not sent")
@@ -286,7 +293,7 @@ struct PaletteLiveCatalogTests {
     @Test func shortcutsAreOnlyTheOnesTheAppBinds() {
         let catalog = PaletteLiveCatalog.build(input(.running), actions: actions(Recorder()))
         let shown = Set(catalog.items.compactMap(\.shortcut))
-        #expect(shown.isSubset(of: ["⌘.", "⌘1–3", "⌘⇧D"]))
+        #expect(shown.isSubset(of: ["⌘.", "⌘1–3", "⌘⇧D", "⌘⌥P"]))  // ⌘⌥P: ComposerKey.commandOptionP
     }
 
     @Test func modelTextIsEscapedForDisplay() {

@@ -272,21 +272,39 @@ class InfrastructureHandlers:
     def chat_admission(self) -> ChatAdmission:
         return self._chat_admission
 
-    # The tail after an answer's last frame (saving the turn, indexing it) is short; a
-    # follow-up waits that long for the chat instead of being refused.
-    CHAT_HANDOFF_WAIT_S = 5.0
+    # A follow-up sent right after an answer waits for the previous prompt to finish up
+    # (saving its turn, closing its request), however long that takes on a busy Mac: once its
+    # answer went out it can't answer again, so the wait is never a race. Only a tail still
+    # running after this long is treated as wedged and the follow-up refused.
+    CHAT_HANDOFF_DEADLINE_S = 120.0
+    CHAT_STILL_ANSWERING = "This chat is still answering. Wait for it, stop it, or correct it."
+    CHAT_STILL_SAVING = "This chat is still saving its last answer. Try again in a moment."
 
-    async def _await_chat_handoff(self, session_id: str, request_id: str) -> bool:
-        """True once the chat's previous prompt finished and this one holds the chat."""
+    async def _await_chat_handoff(self, session_id: str, request_id: str) -> str | None:
+        """None once the chat's previous prompt let go and this one holds the chat; else the
+        refusal's words. Only a previous prompt still answering refuses at once. One that sent
+        its answer, or whose task already ended, only finishes up and releases the chat (from
+        its task's done-callback): wait for that release. Stop on this follow-up (a preparing
+        prompt) cancels only this wait."""
         holder = self._chat_admission.holder(session_id)
-        task = self._active_prompt_tasks.get(holder) if holder is not None else None
-        if holder is None or task is None or task.done():
-            return self._chat_admission.claim_session(session_id, request_id)
-        if not self._ipc_bridge_finished(holder):
-            return False  # still answering: refuse at once
-        await asyncio.wait({task}, timeout=self.CHAT_HANDOFF_WAIT_S)
-        await asyncio.sleep(0)  # let its done callbacks release the chat
-        return self._chat_admission.claim_session(session_id, request_id)
+        if holder is None or holder == request_id:
+            claimed = self._chat_admission.claim_session(session_id, request_id)
+            return None if claimed else self.CHAT_STILL_ANSWERING
+        if self._holder_still_answering(session_id, holder):
+            return self.CHAT_STILL_ANSWERING  # two prompts racing in one chat: refuse at once
+        released = await self._chat_admission.wait_released(
+            session_id, holder, self.CHAT_HANDOFF_DEADLINE_S)
+        if self._chat_admission.claim_session(session_id, request_id):
+            return None
+        return self.CHAT_STILL_ANSWERING if released else self.CHAT_STILL_SAVING
+
+    def _holder_still_answering(self, session_id: str, holder: str) -> bool:
+        """The chat's prompt has sent no answer and is still preparing (no task bound yet) or
+        running. Once its task ends only its done-callbacks remain, one of which lets go."""
+        if self._ipc_bridge_finished(holder):
+            return False
+        task = self._chat_admission.holder_task(session_id)
+        return task is None or not task.done()
 
     def _ipc_bridge_finished(self, request_id: str) -> bool:
         """The request already sent its answer (result or error) and only finishes up."""
@@ -425,13 +443,11 @@ class InfrastructureHandlers:
                 # One prompt per chat at a time, claimed before the first await. A prompt
                 # sent right after the last answer waits for that prompt to finish saving its
                 # turn (so its context includes it); a chat still answering refuses.
-                if (not self._chat_admission.claim_session(session_id, str(request_id))
-                        and not await self._await_chat_handoff(session_id, str(request_id))):
-                    await client.send(reason_error(
-                        request_id, "chat_busy",
-                        "This chat is still answering. Wait for it, stop it, or correct it.",
-                    ).to_bytes())
-                    return
+                if not self._chat_admission.claim_session(session_id, str(request_id)):
+                    busy_words = await self._await_chat_handoff(session_id, str(request_id))
+                    if busy_words is not None:
+                        await client.send(reason_error(request_id, "chat_busy", busy_words).to_bytes())
+                        return
                 claimed_session = (session_id, str(request_id))
                 existing_session = await self._runtime.run_blocking_with_timeout(
                     label="db.get_session",
@@ -809,6 +825,8 @@ class InfrastructureHandlers:
                         await release(request_id)
 
             task = asyncio.create_task(_run_prompt_with_timeout())
+            if claimed_session is not None:
+                self._chat_admission.bind_task(*claimed_session, task)
             self._runtime.track_prompt_task(
                 request_id,
                 client,

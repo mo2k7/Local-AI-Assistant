@@ -102,13 +102,29 @@ Reply: `{"steer_id": "steer-…"}`. Delivery is reported by `run.steer.status` (
 | `id` | string | The run. |
 | `checkpoint` | string | A `checkpoint` id from the snapshot or a `checkpoint` event. |
 
-Undoes every file change the run made after the checkpoint (through the task journal's
-undo, so files go to the Trash, never a hard delete), cuts the conversation back to that
-point and resumes the run from there. Reply: `{"run": RunSnapshot, "undone": <int>}`.
-A change that can't be undone any more (the file changed or moved since) is left as it
-is and reported: it is missing from `undone` and named in an `error` event, as are shell
-commands and approved plans after the checkpoint (a rewind can't undo those). Rewinding an
-ended run starts it again (`queued`, same id): subscribe again to follow it.
+Undoes the file changes the run made after the checkpoint, newest first by when each
+landed, cuts the conversation back to that point and resumes the run from there. Reply:
+`{"run": RunSnapshot, "undone": <int>}`. Rewinding an ended run starts it again (`queued`,
+same id): subscribe again to follow it.
+
+- **Direct changes** (`files` create_folder / rename / copy) go back through their
+  `undo_token`.
+- **Approved plans** go back op by op through the files engine's owner-side undo: Phase 2's
+  `FileUndoPort`, a strict subset of docs/backend-plan/03 §6.3.2 (`adapters/tools/files/
+  plan_undo.py`). Each op is captured right after it ran (how to reverse it, plus a
+  fingerprint: kind, dev, ino, size, mtime and a SHA-256 under a per-call hash budget) and
+  re-checked at undo time in a fixed order: still undoable and within 24 h; the item where
+  the op left it, inside the folders the agent may change and not blocked; exactly as the
+  op left it; its old place inside those folders, its folder there, nothing in its place.
+  A move goes back through the engine's one move primitive (staged, fd-relative, never
+  replacing anything, the item's identity checked right before the rename), a trashed item
+  comes back out of the Trash the same way, and a copy goes to the Trash. Nothing is ever
+  hard-deleted, and a protected place (Ruling 81a) is never undone without its own card.
+  The model never sees any of this: undoing an approved plan is an owner action.
+- What can't be undone is left as it is, missing from `undone` and named in an `error`
+  event ("Can't undo notes.txt: it changed since."). Shell commands are reported the same
+  way. The plan ledger is in memory for now: after a backend restart, a plan from before it
+  reports "the agent restarted since this change", never nothing.
 
 ### 2.8 `run.budget`
 

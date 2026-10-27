@@ -19,11 +19,13 @@ struct RunInspectorTests {
         #expect(PanelCopy.of("mystery").title == "Panel")
     }
 
-    @Test func rewindOnlyOnCheckpointsOfLiveRuns() {
+    /// `run.rewind` of an ended run starts it again (runs protocol §2.7), so an ended run's
+    /// checkpoints offer Rewind too: that's when an owner most wants to go back.
+    @Test func rewindOnEveryCheckpointLiveOrEnded() {
         let checkpoint = RunTimelineItem.checkpoint(id: "ckpt-1", label: "After files", step: 2)
         let tool = RunTimelineItem.tool(id: "e1", name: "shell", status: "success", summary: "")
         #expect(RunTimelineRow.canRewind(checkpoint, runIsLive: true))
-        #expect(!RunTimelineRow.canRewind(checkpoint, runIsLive: false))
+        #expect(RunTimelineRow.canRewind(checkpoint, runIsLive: false))
         #expect(!RunTimelineRow.canRewind(tool, runIsLive: true))
     }
 

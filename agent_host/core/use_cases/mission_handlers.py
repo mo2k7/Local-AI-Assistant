@@ -23,14 +23,16 @@ from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.errors import AdapterError, SpendLimitReachedError
 from agent_host.contracts.types.ipc_errors import RequestRefused, reason_error, refusal_error
 from agent_host.contracts.types.ipc_messages import ResultMessage
-from agent_host.contracts.types.mission import Approach
+from agent_host.contracts.types.mission import Approach, HelperCaps
 from agent_host.contracts.types.runs import (
     DEFAULT_WORKSPACE_ID, RunBudget, RunId, RunSpec, is_run_id,
 )
 from agent_host.contracts.types.workspace_layout import LayoutIntent
 from agent_host.core.mission.compare import compare_runs
 from agent_host.core.mission.facts import RunFactsBook
-from agent_host.core.mission.report import render_report
+from agent_host.core.mission.helper_caps import HelperCapsSettings
+from agent_host.core.mission.history import RunHistory
+from agent_host.core.mission.report import HelperResult, render_group_report, render_report
 from agent_host.core.mission.service import MissionControl
 from agent_host.core.mission.spend import SpendLedger, spend_limit_error_data
 from agent_host.core.orchestration.best_of_n import BestOfN, GroupNotFoundError, is_group_id
@@ -71,14 +73,20 @@ class MissionUseCases:
                  clock: Clock, runs: RunManagerPort | None = None,
                  layouts: LayoutService | None = None, mission: MissionControl | None = None,
                  facts: RunFactsBook | None = None, best_of: BestOfN | None = None,
-                 receipt_paths: ReceiptPaths | None = None) -> None:
+                 receipt_paths: ReceiptPaths | None = None,
+                 helper_caps: HelperCapsSettings | None = None,
+                 history: RunHistory | None = None) -> None:
         self._spend, self._owner_auth, self._audit, self._clock = spend, owner_auth, audit, clock
+        self._helper_caps, self._history = helper_caps, history
         self._runs, self._layouts, self._mission = runs, layouts, mission
         self._facts, self._best_of, self._receipt_paths = facts, best_of, receipt_paths
 
     def handlers(self) -> dict[str, Handler]:
         table: dict[str, Callable[[Mapping[str, Any], Any], Awaitable[Any]]] = {
             "spend.status": self._spend_status, "spend.set_limit": self._spend_set_limit}
+        if self._helper_caps is not None:
+            table.update({"spend.helper_caps": self._helper_caps_get,
+                          "spend.set_helper_caps": self._helper_caps_set})
         if self._runs is not None and self._mission is not None:
             table["mission.snapshot"] = self._mission_snapshot
         if self._layouts is not None:
@@ -92,6 +100,8 @@ class MissionUseCases:
                           "bestof.list": self._bestof_list, "bestof.choose": self._bestof_choose,
                           "bestof.cancel": self._bestof_cancel,
                           "bestof.compare": self._bestof_compare})
+            if self._runs is not None and self._facts is not None:
+                table["bestof.report"] = self._bestof_report
         return {name: self._wrap(method) for name, method in table.items()}
 
     # -- plumbing ---------------------------------------------------------------------------
@@ -174,6 +184,38 @@ class MissionUseCases:
             body["audit"] = "store_unavailable"
         return body
 
+    async def _helper_caps_get(self, params: Mapping[str, Any], client: Any) -> Any:
+        assert self._helper_caps is not None
+        return self._helper_caps.get().to_wire()
+
+    async def _helper_caps_set(self, params: Mapping[str, Any], client: Any) -> Any:
+        assert self._helper_caps is not None
+        if "per_helper_usd" not in params or "per_request_usd" not in params:
+            raise _invalid("per_helper_usd and per_request_usd are required (a number, or null "
+                           "for no cap)")
+        wanted = HelperCaps(params["per_helper_usd"], params["per_request_usd"])
+        loosening = self._helper_caps.is_loosening(wanted)  # validates → invalid_params
+        auth_fields: dict[str, Any] = {"owner_authenticated": False}
+        if loosening:
+            result = self._verify("spend.set_helper_caps", params, client)
+            reason = owner_auth_error_reason(result)
+            if reason is not None:
+                raise RequestRefused(reason, "Raising an agent budget needs Touch ID.")
+            auth_fields = result.audit_fields()
+        new = self._helper_caps.validate(wanted)
+        audited = self._audit_event("mission.helper_caps", {
+            "from": self._helper_caps.get().to_wire(), "to": new.to_wire(),
+            "loosening": loosening, **auth_fields})
+        if loosening and not audited:
+            raise RequestRefused("store_unavailable", "The audit log couldn't record this.")
+        try:
+            body = self._helper_caps.set(new).to_wire()
+        except AdapterError:
+            raise RequestRefused("store_unavailable", "The caps couldn't be saved.") from None
+        if not audited:
+            body["audit"] = "store_unavailable"
+        return body
+
     # -- mission ------------------------------------------------------------------------------
 
     async def _mission_snapshot(self, params: Mapping[str, Any], client: Any) -> Any:
@@ -224,8 +266,11 @@ class MissionUseCases:
 
     async def _side(self, run_id: RunId) -> Any:
         assert self._runs is not None and self._facts is not None
-        snap = self._runs.get(run_id)
-        return snap, self._facts.get(run_id), await self._paths(snap.task_id)
+        if self._history is not None:            # also after a restart (the run index)
+            snap, facts = await self._history.side(run_id)
+        else:
+            snap, facts = self._runs.get(run_id), self._facts.get(run_id)
+        return snap, facts, await self._paths(snap.task_id)
 
     async def _run_compare(self, params: Mapping[str, Any], client: Any) -> Any:
         a, b = await self._side(_run_id(params, "a")), await self._side(_run_id(params, "b"))
@@ -235,7 +280,17 @@ class MissionUseCases:
         if params.get("format", "markdown") != "markdown":
             raise _invalid("format must be markdown")
         snap, facts, paths = await self._side(_run_id(params))
-        return render_report(snap, facts, paths=paths, now_ms=self._clock.wall_ms()).to_wire()
+        return render_report(snap, facts, paths=paths, now_ms=self._clock.wall_ms(),
+                             helpers=await self._helpers_of(snap.id)).to_wire()
+
+    async def _helpers_of(self, lead: RunId) -> tuple[HelperResult, ...]:
+        """The agents this run started (lead + workers), oldest first."""
+        assert self._runs is not None and self._facts is not None
+        if self._history is not None:
+            return await self._history.helpers_of(lead)
+        children = sorted((s for s in self._runs.list() if s.spec.parent == lead),
+                          key=lambda s: (s.started_ms, s.id))
+        return tuple(HelperResult.of(s, self._facts.get(s.id)) for s in children)
 
     # -- best-of-N ------------------------------------------------------------------------------
 
@@ -295,6 +350,18 @@ class MissionUseCases:
         group_id = _group_id(params)
         return {"group_id": group_id,
                 "comparisons": [c.to_wire() for c in self._best().compare(group_id)]}
+
+    async def _bestof_report(self, params: Mapping[str, Any], client: Any) -> Any:
+        assert self._runs is not None and self._facts is not None
+        group = self._best().get(_group_id(params))
+        sides = []
+        for variant in group.variants:
+            try:
+                snap = self._runs.get(variant.run_id)
+            except RunNotFoundError:
+                snap = None
+            sides.append((variant, snap, self._facts.get(variant.run_id)))
+        return render_group_report(group, tuple(sides), now_ms=self._clock.wall_ms()).to_wire()
 
 
 def _choose_message(code: str) -> str:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from agent_host.adapters.tools._helpers import (
@@ -53,9 +54,30 @@ async def handle(ctx: NoteToolContext, arguments: dict[str, Any]) -> dict[str, o
         return {"ok": False, "output": f"Unknown action: '{action}'"}
 
 
+# Session 7: an artifact table rendered exactly by the app (direct handoff between tools; the
+# model never retypes the rows). Set at the composition root; None means not available.
+ArtifactRenderer = Callable[[str, str, str], "str | None"]   # (session_id, artifact id, format)
+_ARTIFACT_RENDERER: ArtifactRenderer | None = None
+
+
+def set_note_artifact_renderer(renderer: ArtifactRenderer | None) -> None:
+    global _ARTIFACT_RENDERER
+    _ARTIFACT_RENDERER = renderer
+
+
 async def _handle_create(ctx: NoteToolContext, arguments: dict[str, Any]) -> dict[str, object]:
     raw_note_content = arguments.get("content", "")
     note_content = str(raw_note_content) if raw_note_content is not None else ""
+    source = arguments.get("from_artifact")
+    if isinstance(source, dict) and source.get("id"):
+        renderer = _ARTIFACT_RENDERER
+        rendered = renderer(ctx.session_id, str(source["id"]), str(source.get("format",
+                                                                              "markdown"))) \
+            if renderer is not None else None
+        if rendered is None:
+            return {"ok": False, "output": "That table isn't available here."}
+        note_content = f"{note_content.rstrip()}\n\n{rendered}" if note_content.strip() \
+            else rendered
 
     raw_note_title = arguments.get("title", "")
     note_title = str(raw_note_title).strip() if isinstance(raw_note_title, str) else ""

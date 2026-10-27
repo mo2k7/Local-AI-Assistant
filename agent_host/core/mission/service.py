@@ -91,7 +91,8 @@ class MissionControl:
             background=snap.background,
             intent=self._layouts.intent_of(snap.id) if self._layouts is not None else None,
             group_id=None if group is None else group[0],
-            variant=None if group is None else group[1])
+            variant=None if group is None else group[1],
+            parent=snap.spec.parent, lead_session=snap.spec.lead_session)
 
     # -- change events ----------------------------------------------------------------------
 

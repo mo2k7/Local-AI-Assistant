@@ -561,6 +561,18 @@ final class WorkspaceEnvironment {
         reconcile()
     }
 
+    /// Session 1's one pause control: Pause after this step, Don't Pause while it's about to,
+    /// Continue once it waits.
+    func togglePause(_ id: RunID) async {
+        await perform { try await self.store.togglePause(id) }
+    }
+
+    /// ⌘⌥P: the agent the composer steers.
+    func togglePauseOfTarget() async {
+        guard let id = steering.target?.id else { return }
+        await togglePause(id)
+    }
+
     /// A legacy `request_permission` note: `tool.confirm` by approval id (Session 1).
     func confirm(approvalID: String, approved: Bool) async {
         await perform { try await self.client.confirmRunApproval(approvalID, approved: approved) }

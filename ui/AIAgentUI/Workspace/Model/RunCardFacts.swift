@@ -87,7 +87,7 @@ struct RunCardFacts: Equatable, Sendable {
         case .failed:
             let why = snapshot.error ?? snapshot.reason
             return why.isEmpty ? "Failed" : "Failed · \(why)"
-        case .stopped: return "Stopped by you"
+        case .stopped: return snapshot.reason.isEmpty ? "Stopped" : snapshot.reason  // who stopped it (Session 1)
         }
     }
 

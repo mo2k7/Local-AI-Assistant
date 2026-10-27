@@ -69,6 +69,28 @@
             "minItems": 2,
             "maxItems": 50,
             "description": "Required for 'reorder'. The ordered list of note IDs."
+        },
+        "from_artifact": {
+            "type": "object",
+            "description": "For 'create': fill the note with an artifact table rendered exactly by the app (instead of retyping it in content). content, if given, goes above the table.",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                },
+                "format": {
+                    "type": "string",
+                    "enum": [
+                        "markdown",
+                        "csv"
+                    ]
+                }
+            },
+            "required": [
+                "id"
+            ],
+            "additionalProperties": false
         }
     },
     "additionalProperties": false,
@@ -87,7 +109,9 @@
         },
         "upgrade_when": {
             "bulk_threshold": 10,
-            "irreversible_actions": ["delete"]
+            "irreversible_actions": [
+                "delete"
+            ]
         }
     }
 }

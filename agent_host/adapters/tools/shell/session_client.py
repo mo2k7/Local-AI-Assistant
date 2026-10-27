@@ -445,7 +445,16 @@ class ShellSessionClient:
             # immediately after done, before this coroutine resumes.
             session.jobs[run_id] = ShellJob(command=command, started_at=time.time(), running=None)
         try:
-            if not await send_event("run", payload):
+            try:
+                sent = await send_event("run", payload)
+            except asyncio.CancelledError:
+                # The app may already have the run while the send finishes its own
+                # bookkeeping: stop it, or it runs on with nothing waiting. The app ignores
+                # a stop for a run it never got (shell protocol §2.2).
+                await self._send_quietly(send_control, "stop",
+                                         {"run_id": run_id, "session_id": session.session_id})
+                raise
+            if not sent:
                 return RunOutcome(run_id, error=(
                     "The command was not sent: the app is not connected or this request "
                     "is no longer active."))

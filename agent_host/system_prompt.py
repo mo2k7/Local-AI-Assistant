@@ -186,6 +186,13 @@ def format_tool_belt(tools: Sequence[dict[str, Any]]) -> str:
         lines.append(
             "- Use `manage_notes` for ALL note-taking requests. If the user asks you to format, summarize, or generate a quiz, compose the content yourself and then use `action=\"update\"` or `action=\"create\"` to save it."
         )
+    if "artifact" in available_tool_names:
+        lines.extend([
+            "- A large table you read (CSV, TSV, a sheet) comes back as an artifact: its columns, row count and first rows, plus an id. Don't page through it or add numbers up yourself: use `artifact` (filter, aggregate, join, project, diff, render) for exact rows and totals. Read more rows with action=read only when you need to see them.",
+            "- For several exact steps over tables, send one `artifact` action=pipeline plan. If a step needs judgment (SEMANTIC_CLASSIFY), it returns the distinct values: decide them yourself and call action=resume with the same plan and your decisions. Set independent=true when the owner asks for a fresh look.",
+            "- To put a table in Notes, call `manage_notes` action=create with from_artifact {id} instead of retyping the rows.",
+            "- `artifact` action=procedures lists saved procedures for recurring tasks here. Run one with run_procedure only when it clearly fits this request; if it reports a fallback, do the task directly. Save a working pipeline for a task the owner repeats with save_procedure.",
+        ])
     if "blackboard" in available_tool_names:
         lines.extend([
             "- `blackboard` is the shared notes page of the current workspace: other agents working in it post there too. Use action=read before work another agent may have covered, and action=post to share a finding, decision or open question in a few lines (never secrets or personal data).",

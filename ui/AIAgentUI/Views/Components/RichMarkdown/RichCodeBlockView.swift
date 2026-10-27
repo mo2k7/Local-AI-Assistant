@@ -81,16 +81,50 @@ struct RichCodeBlockView: View {
     }
 }
 
-/// A Mermaid flowchart drawn natively; anything else Mermaid can draw shows as its source.
+/// A Mermaid diagram drawn natively, with Copy as Image and Copy Source; anything else
+/// Mermaid can draw shows as its source.
 struct RichDiagramView: View {
     let source: String
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var copied: String?
+    @ReducedMotion private var reduceMotion
 
     var body: some View {
-        switch MermaidDiagram.parse(source) {
-        case .flowchart(let graph)?: MermaidView(graph: graph)
-        case .sequence(let diagram)?: MermaidSequenceView(diagram: diagram)
-        case .pie(let pie)?: MermaidPieView(pie: pie)
-        case nil: RichCodeBlockView(language: "mermaid", code: source, closed: true)
+        if let diagram = MermaidDiagram.parse(source) {
+            VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                #if os(macOS)
+                HStack(spacing: Theme.Spacing.s) {
+                    Text(verbatim: "mermaid").font(Theme.Fonts.capsLabel).foregroundStyle(Theme.fg3)
+                    Spacer(minLength: 0)
+                    copyButton(DiagramImage.copyImageTitle,
+                               help: "Copy the diagram as a picture, in this appearance") {
+                        DiagramImage.copy(diagram, colorScheme: colorScheme)
+                    }
+                    copyButton(DiagramImage.copySourceTitle, help: "Copy the diagram's Mermaid text") {
+                        NSPasteboard.general.clearContents()
+                        return NSPasteboard.general.setString(source, forType: .string)
+                    }
+                }
+                #endif
+                MermaidDiagramDrawing(diagram: diagram)
+            }
+            .animation(reduceMotion ? nil : Motion.hover, value: copied)
+        } else {
+            RichCodeBlockView(language: "mermaid", code: source, closed: true)
         }
     }
+
+    #if os(macOS)
+    private func copyButton(_ title: String, help: String, action: @escaping () -> Bool) -> some View {
+        Button {
+            guard action() else { return }
+            copied = title
+            Task { try? await Task.sleep(for: .seconds(1.5)); if copied == title { copied = nil } }
+        } label: {
+            Label(copied == title ? DiagramImage.copiedTitle : title, systemImage: IconKey.copy.systemName)
+        }
+        .buttonStyle(SmallNeutralButtonStyle())
+        .help(help)
+    }
+    #endif
 }

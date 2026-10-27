@@ -222,6 +222,36 @@ async def test_cancelling_the_prompt_stops_the_run():
     assert not client.handle_output(ADDR, {"run_id": run_id, "text": "late"})
 
 
+class _SlowDelivery(FakeApp):
+    """The app already has ``shell.run`` while the backend's send still finishes its own
+    bookkeeping (the outbox's mark_sent hop, slow on a loaded machine)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hold = asyncio.Event()
+
+    async def send_event(self, action: str, payload: dict[str, Any]) -> bool:
+        self.events.append((action, payload))
+        await self.hold.wait()
+        return True
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_while_the_run_is_still_being_sent_stops_it():
+    """An interrupt, the owner's Stop or a prompt cancel that lands after the app received
+    ``shell.run`` but before the send returned must still send ``shell.stop``: otherwise the
+    command keeps running in the app with nothing waiting for it. (A stop for a run the app
+    never got is ignored, shell protocol §2.2.)"""
+    client, app = make_client(), _SlowDelivery()
+    session = client.session("chat-1", ADDR)
+    task, run_id = await start_run(client, app, session, timeout_s=60)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert app.controls == [("stop", {"run_id": run_id, "session_id": "chat-1"})]
+    assert not client.handle_output(ADDR, {"run_id": run_id, "text": "late"})
+
+
 @pytest.mark.asyncio
 async def test_end_session_sends_shell_end_and_fails_runs():
     client, app = make_client(), FakeApp()
