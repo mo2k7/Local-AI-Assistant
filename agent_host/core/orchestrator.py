@@ -547,22 +547,52 @@ class PromptOrchestrator:
             if send_card is not None:
                 await send_card(payload.to_bytes())
 
-        async def run_one(call: Any) -> tuple[dict[str, Any], str]:
+        async def run_blocking(name: str, args: dict[str, Any]) -> dict[str, Any]:
+            result: dict[str, Any] = await self._run_blocking(
+                label="tool.execute",
+                timeout_seconds=self._tool_timeout_seconds,
+                func=self._tool_executor.execute,
+                args=(name, args),
+                request_id=request_id,
+                method=method,
+            )
+            return result
+
+        async def run_files(call: Any, index: int) -> dict[str, Any]:
+            """The serial ``files`` path: a sensitive read asks on its own card first."""
+            from agent_host.contracts.types.tool_context import FileToolContext
+
+            async def execute_files(args: dict[str, Any]) -> dict[str, Any]:
+                await _card(ToolCallNotification.executing(request_id, "files", call.arguments))
+                return await run_blocking("files", args)
+
+            files_plugin = self._tool_executor.get("files")
+            if files_plugin is None:
+                return await run_blocking("files", dict(call.arguments or {}))
+            arguments = dict(call.arguments or {})
+            arguments["_request_id"] = request_id
+            arguments["_tool_call_id"] = f"{request_id}:p{index}:files"
+            result: dict[str, Any] = await files_plugin.execute_scoped(
+                arguments,
+                ctx=FileToolContext(
+                    request_approval=self.approval_requester(client=client, request_id=request_id),
+                    execute=execute_files,
+                ),
+            )
+            return result
+
+        async def run_one(call: Any, index: int) -> tuple[dict[str, Any], str]:
             try:
                 self._validator.validate_tool_call(call.name, call.arguments)
             except (SchemaNotFoundError, ValidationFailedError) as exc:
                 text = f"Tool call validation failed: {exc}"
                 return {"tool": call.name, "ok": False, "output": {"error": text}}, text
-            await _card(ToolCallNotification.executing(request_id, call.name, call.arguments))
             try:
-                execution = await self._run_blocking(
-                    label="tool.execute",
-                    timeout_seconds=self._tool_timeout_seconds,
-                    func=self._tool_executor.execute,
-                    args=(call.name, call.arguments),
-                    request_id=request_id,
-                    method=method,
-                )
+                if call.name == "files":
+                    execution = await run_files(call, index)
+                else:
+                    await _card(ToolCallNotification.executing(request_id, call.name, call.arguments))
+                    execution = await run_blocking(call.name, call.arguments)
             except ToolExecutionError as exc:
                 execution = {"tool": call.name, "ok": False, "output": {"error": str(exc)},
                              "error": str(exc)}
@@ -575,7 +605,8 @@ class PromptOrchestrator:
             )
             return execution, content
 
-        jobs = [(parallel_invocation(call, index), (lambda call=call: run_one(call)))
+        jobs = [(parallel_invocation(call, index),
+                 (lambda call=call, index=index: run_one(call, index)))
                 for index, call in enumerate(calls)]
         scheduled = await self._tool_scheduler.run(jobs)
         parts: list[types.Part] = []
@@ -1764,7 +1795,8 @@ class PromptOrchestrator:
 
                 all_tool_calls = _all_tool_calls(parser_instance, response, tool_call)
                 if self._parallel_tools and is_parallel_batch(all_tool_calls):
-                    browse_web_called_this_turn = True
+                    batch_browses = any(c.name == "browse_web" for c in all_tool_calls)
+                    browse_web_called_this_turn = browse_web_called_this_turn or batch_browses
                     if show_tool_call_card:
                         await self._ipc_bridge.send_request_message(
                             client=client,
@@ -1774,7 +1806,8 @@ class PromptOrchestrator:
                             require_in_flight=True,
                         )
                     else:
-                        await _send_mode_status("Fetching live web sources...")
+                        await _send_mode_status("Fetching live web sources..." if batch_browses
+                                                else "Reading files...")
                     try:
                         async with self._step_scope(run_hooks):
                             batch_parts, batch_content = await self._run_parallel_batch(

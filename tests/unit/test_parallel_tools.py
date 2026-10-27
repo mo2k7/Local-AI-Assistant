@@ -48,13 +48,24 @@ def test_all_tool_calls_guards_against_mismatch() -> None:
     assert all_tool_calls(object(), response, first) == [first]
 
 
-def test_only_all_web_batches_run_in_parallel() -> None:
+def test_only_web_and_files_looks_run_in_parallel() -> None:
     parser = ToolCallParser()
     web = parser.parse_response({"function_call": WEB})
     shell = parser.parse_response({"function_call": {"name": "shell", "args": {}}})
+    read = parser.parse_response({"function_call": {
+        "name": "files", "args": {"action": "read", "path": "/w/a.txt"}}})
+    find = parser.parse_response({"function_call": {
+        "name": "files", "args": {"action": "find", "query": "invoice"}}})
+    info = parser.parse_response({"function_call": {
+        "name": "files", "args": {"action": "info", "path": "/w"}}})
     assert is_parallel_batch([web, web])
+    assert is_parallel_batch([read, find, info, web])
     assert not is_parallel_batch([web])
     assert not is_parallel_batch([web, shell])
+    for action in ("create_folder", "rename", "copy", "propose", "apply", "undo"):
+        change = parser.parse_response({"function_call": {
+            "name": "files", "args": {"action": action}}})
+        assert not is_parallel_batch([read, change]), action
 
 
 def test_invocation_claims_the_host_and_dedupes_identical_calls() -> None:
@@ -215,3 +226,116 @@ def test_batch_isolates_validation_failures_and_crashes() -> None:
     assert responses[0]["ok"] is False and "validation failed" in responses[0]["output"]["error"]
     assert responses[1]["ok"] is False and "network exploded" in responses[1]["output"]["error"]
     assert responses[2]["ok"] is True
+
+
+def test_files_invocations_claim_their_path_for_reading() -> None:
+    from agent_host.contracts.types.agent_environment import ClaimMode
+
+    parser = ToolCallParser()
+    read = parser.parse_response({"function_call": {
+        "name": "files", "args": {"action": "read", "path": "/w/a.txt"}}})
+    find = parser.parse_response({"function_call": {
+        "name": "files", "args": {"action": "find", "query": "q", "folder_hint": "/w"}}})
+    anywhere = parser.parse_response({"function_call": {
+        "name": "files", "args": {"action": "find", "query": "q"}}})
+    for call, key in ((read, "/w/a.txt"), (find, "/w"), (anywhere, "/")):
+        inv = parallel_invocation(call, 0)
+        assert inv.kind is ToolKind.FILES
+        assert [(c.kind, c.key, c.mode) for c in inv.claims] == [
+            (ClaimKind.PATH, key, ClaimMode.READ)]
+
+
+class _FilesPlugin:
+    """Stands in for the files plugin: a sensitive path asks on a card, then runs."""
+
+    def __init__(self) -> None:
+        self.contexts: list[Any] = []
+
+    async def execute_scoped(self, args: dict[str, Any], *, ctx: Any) -> dict[str, Any]:
+        from agent_host.contracts.types.approval import ApprovalRequest
+
+        self.contexts.append(ctx)
+        if args["path"].startswith("/secret"):
+            decision = await ctx.request_approval(ApprovalRequest(
+                tool="files", title="Read a sensitive file", detail=args["path"],
+                reasons=("sensitive",), risk="medium", offers_always=False,
+                requires_owner_auth=False))
+            if decision not in ("once", "always"):
+                return {"tool": "files", "ok": False, "output": {"error": "denied"}}
+        return await ctx.execute(args)
+
+
+class _ApprovalPort:
+    """Cards stay up until both have arrived: they must be shown at the same time."""
+
+    def __init__(self, expected: int) -> None:
+        self.cards: list[str] = []
+        self.both_up = asyncio.Event()
+        self.expected = expected
+
+    def requester(self, *, client: Any, request_id: str) -> Any:
+        async def ask(request: Any) -> str:
+            self.cards.append(request.detail)
+            if len(self.cards) == self.expected:
+                self.both_up.set()
+            await asyncio.wait_for(self.both_up.wait(), 2)
+            return "once"
+        return ask
+
+
+def _files_orchestrator(execute: Any, port: Any) -> tuple[PromptOrchestrator, _Bridge, _FilesPlugin]:
+    orch, bridge = _orchestrator(execute)
+    plugin = _FilesPlugin()
+
+    class _Executor:
+        def execute(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+            return execute(name, args)
+
+        def get(self, name: str) -> Any:
+            return plugin if name == "files" else None
+
+    orch._tool_executor = _Executor()
+    orch._approval_port = port
+    return orch, bridge, plugin
+
+
+def test_parallel_files_reads_card_each_sensitive_path() -> None:
+    ran: list[str] = []
+
+    def execute(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        ran.append(args["path"])
+        return {"tool": name, "ok": True, "output": {"path": args["path"]}}
+
+    port = _ApprovalPort(expected=2)
+    orch, bridge, plugin = _files_orchestrator(execute, port)
+    parser = ToolCallParser()
+    calls = [parser.parse_response({"function_call": {
+        "name": "files", "args": {"action": "read", "path": path}}})
+        for path in ("/secret/a", "/w/plain.txt", "/secret/b")]
+    parts, _ = asyncio.run(orch._run_parallel_batch(
+        calls, client=None, request_id="r1", method="prompt", show_tool_call_card=True))
+    assert sorted(port.cards) == ["/secret/a", "/secret/b"]  # both up together, one each
+    assert sorted(ran) == ["/secret/a", "/secret/b", "/w/plain.txt"]
+    assert [p.function_response.response["output"]["path"] for p in parts] == [
+        "/secret/a", "/w/plain.txt", "/secret/b"]
+    # The executing card follows the approval (inside execute), once per call.
+    assert sum('"executing"' in c for c in bridge.cards) == 3
+    assert len(plugin.contexts) == 3
+
+
+def test_parallel_batch_mixed_web_and_files() -> None:
+    def execute(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        return {"tool": name, "ok": True, "output": {"seen": args.get("path") or args.get("url")}}
+
+    orch, _, plugin = _files_orchestrator(execute, _ApprovalPort(expected=0))
+    parser = ToolCallParser()
+    calls = [parser.parse_response({"function_call": WEB}),
+             parser.parse_response({"function_call": {
+                 "name": "files", "args": {"action": "info", "path": "/w/report.pdf"}}})]
+    assert is_parallel_batch(calls)
+    parts, _ = asyncio.run(orch._run_parallel_batch(
+        calls, client=None, request_id="r1", method="prompt", show_tool_call_card=False))
+    assert [p.function_response.name for p in parts] == ["browse_web", "files"]
+    assert [p.function_response.response["output"]["seen"] for p in parts] == [
+        "https://example.com/a", "/w/report.pdf"]
+    assert len(plugin.contexts) == 1  # only the files call went through the card path
