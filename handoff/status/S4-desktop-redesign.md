@@ -39,12 +39,16 @@ no shortcuts that weaken the picked designs.
 
 ## Verification (offline; the app was not launched)
 
-`swift build --package-path ui` ✓ · `scripts/start_latest_app.sh frontend --assemble-only` ✓ (signed, verified) ·
-ruff ✓ · mypy ✓ (276 files) · workspace/runs/mission/QA suites 349/349 ✓ · full `swift test`: the only failures
-are 13 pre-existing environment tests (AX window without Accessibility permission, `auth.hello` timeouts, a
-15 s probe) that fail identically on pristine `main` (baseline run in a separate worktree).
-Final review: self-review (the owner asked for no subagents) — it found and fixed approval routing by kind,
-the availability probe tied to the window, and approvals hidden from the inspector.
+Landed on `main` 74b5bc15 (2026-10-27 07:31, merge lock held 07:31–07:43), verified in the main checkout:
+full Python suite 8314 passed, 8 skipped, 0 failed (10:57) · `swift build` ✓ · `swift test` 2246 tests: the only
+failures were load flakes (the machine's load average was 135–155; `ShellFinalWave`, `ShellIPCHandler`,
+`BackendFeatureSet`, `LiveActionExecutorRound2` re-run at load 6: 117/117 pass) and the 8 `AXElementMap` tests,
+which need the Accessibility permission this process doesn't have and fail identically on pristine `main`
+15e0c0a5 in the same process · 120 Hz gate on `main` at low load: p95 3.77 ms, max 6.69 ms (budget 8.33 ms)
+· ruff ✓ · mypy ✓ (309 files) · `frontend --assemble-only` ✓ (signed, verified). Under load 135–155 the gate
+read p95 ≈ 8 ms; an interleaved A/B (with / without the last bind's line) showed the load, not the code.
+Final review: self-review (the owner asked for no subagents) plus the automated security review, whose two
+findings were fixed with regression tests.
 
 ## Bound peer engines (all on `main` before this landing)
 
