@@ -63,6 +63,8 @@ alone. Python: `PERF_GATE=1` (conftest scrubs `AI_AGENT_*`). Diagnostics: `AI_AG
   system), one prompt per chat (`chat_busy`, new stable reason), runs count the owner's working
   chats as load (`RunManager(external_load=)`, `capacity_changed()`); a follow-up to a chat whose
   answer already went out waits for its saving tail (bridge `terminal_sent`).
+- `main.py` wires all of Session 6 with one `composition.build_session6(...)` call (usage
+  meter, `model.warm`, `prompt.prepare`), 1,488 of the 1,500-line guard.
 - Stale-while-revalidate model catalog; overlapped query embedding with a 2 s budget; one HTTP
   client with 240 s keep-alive; `model.warm` (UI-only) when the owner types.
 - Speculative recall (`core/services/speculative_recall.py`, `prompt.prepare`, UI-only): after
@@ -151,3 +153,7 @@ alone. Python: `PERF_GATE=1` (conftest scrubs `AI_AGENT_*`). Diagnostics: `AI_AG
   first handshake and wait up to 30 s. The always-on Python suites include load-sensitive shell timing tests
   (`test_sudo_with_touch_id_and_argv_injection`, `test_ten_megabytes_of_mixed_ansi_output`) that
   fail only under heavy machine load, identically on pristine `main`.
+  The one Session 6 test that missed its deadline in a full run at load 109
+  (`twoChatsStreamAtOnceAndNeitherAnswerLeaksIntoTheOther`, 30 s) is starved, not serialized: both
+  chats share one socket and its one ordered receive loop by design (one main-actor hop per frame,
+  no per-chat lock or actor), and the five-chat gate on that same path draws at p95 1.6 ms a frame.
