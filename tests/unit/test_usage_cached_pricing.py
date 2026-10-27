@@ -101,3 +101,13 @@ def test_a_prompts_usage_counts_its_cached_tokens():
     plain = UsageMeter(key="r2", mode="direct", deep_think=False, monotonic_ms=lambda: 0)
     plain.record(ModelCallUsage.from_counters("gemini-3-flash-preview", 10, 5, 0))
     assert "tokens_cached" not in plain.freeze().to_wire(), "unknown stays absent"
+
+
+def test_a_runs_cost_on_the_board_matches_the_meter_with_cached_tokens():
+    """One price for one call: the run card's cost (Session 1) uses the cached rate too."""
+    from agent_host.core.runs.pricing import estimate_cost_usd
+
+    assert estimate_cost_usd("gemini-3-flash-preview", 1_000_000, 100_000, 0, 600_000) \
+        == pytest.approx(0.53)
+    assert estimate_cost_usd("gemini-3-flash-preview", 1_000_000, 100_000, 0) \
+        == pytest.approx(0.8), "no cached count: priced as before"

@@ -117,7 +117,7 @@ class _Run:
     question: _Question | None = None
     current_tool: str | None = None
     rewinding: asyncio.Lock = field(default_factory=asyncio.Lock)
-    meter_seen: tuple[int, int, int] = (0, 0, 0)
+    meter_seen: tuple[int, int, int, int] = (0, 0, 0, 0)  # in, out, thinking, cached
     last_publish: int | None = None
     publish_pending: bool = False
 
@@ -191,24 +191,24 @@ class RunHandle:
         """A new prompt starts for this run: a fresh request id, and its usage meter starts
         from zero."""
         self._run.attempts += 1
-        self._run.meter_seen = (0, 0, 0)
+        self._run.meter_seen = (0, 0, 0, 0)
 
     def record_usage(self, usage: Usage) -> None:
         """Fold in the current prompt's cumulative usage (counts only what is new)."""
         self.record_usage_counts(usage.models[-1] if usage.models else "",
                                  usage.tokens_in or 0, usage.tokens_out or 0,
-                                 usage.tokens_thinking or 0)
+                                 usage.tokens_thinking or 0, usage.tokens_cached or 0)
 
     def record_usage_counts(self, model: str, tokens_in: int, tokens_out: int,
-                            tokens_thinking: int) -> None:
-        current = (tokens_in, tokens_out, tokens_thinking)
+                            tokens_thinking: int, tokens_cached: int = 0) -> None:
+        current = (tokens_in, tokens_out, tokens_thinking, tokens_cached)
         delta = tuple(max(0, now - seen) for now, seen in zip(current, self._run.meter_seen))
         self._run.meter_seen = tuple(max(now, seen) for now, seen in  # type: ignore[assignment]
                                      zip(current, self._run.meter_seen))
         if not any(delta):
             return
         model = model or self._run.spec.model or "default"
-        self._run.tokens += sum(delta)
+        self._run.tokens += sum(delta[:3])  # cached tokens are already part of the input
         self._run.cost_usd += estimate_cost_usd(model, *delta)
         self._manager._publish(self._run)
 
