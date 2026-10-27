@@ -164,5 +164,20 @@ final class FakeRunsClient: BackgroundRunStarting {
         #expect(NSImage(systemSymbolName: BackgroundEntryPoints.skillsSymbol,
                         accessibilityDescription: nil) != nil)
     }
+
+    /// The panel's Carbon hotkeys (⌘K, ⌘⇧K, ⌘⌥K; `PanelHotkeyRouter`) take their keys before
+    /// any menu sees them, so the Window menu's Inbox and Skills keys must be other keys.
+    @Test func windowMenuKeysStayClearOfThePanelHotkeys() throws {
+        #expect(BackgroundEntryPoints.inboxKey.character == "i")
+        #expect(BackgroundEntryPoints.skillsKey.character == "l")
+        #expect(BackgroundEntryPoints.menuModifiers == [.command, .shift])
+        let app = try IntegrationSource.read("App/AIAgentUIApp.swift")
+        let shiftK = ".keyboardShortcut(\"k\", modifiers: [.command, .shift])"
+        #expect(app.components(separatedBy: shiftK).count - 1 == 1)   // only Show / Hide Panel
+        #expect(app.contains(".keyboardShortcut(BackgroundEntryPoints.inboxKey, "
+                             + "modifiers: BackgroundEntryPoints.menuModifiers)"))
+        #expect(app.contains(".keyboardShortcut(BackgroundEntryPoints.skillsKey, "
+                             + "modifiers: BackgroundEntryPoints.menuModifiers)"))
+    }
 }
 #endif
