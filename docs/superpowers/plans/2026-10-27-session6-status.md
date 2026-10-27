@@ -48,6 +48,8 @@ no live model calls. Landed as one slice (approved: the pieces interlock).
 | Provider connection after a 6 s pause (mock API, 150 ms per handshake) | no new handshake | 5.3 ms (156 ms with the old 5 s keep-alive) |
 | Stale model catalog | no blocking fetch | < 50 ms for 5 prompts with a slow provider |
 | Memory recall with 0.3 s embedding latency | one round trip | ~0.33 s (was 0.65 s) |
+| Recall at Send for a draft prepared while typing (real MemoryManager + EmbeddingService, 0.3 s latency) | no round trip | 16 ms (317 ms unprepared): ~0.3 s saved per prompt |
+| A reply's first words in the app (real AppState + IPC) | no coalescing frame | applied in the same main-actor hop (< 16 ms) |
 
 Swift timing gates: `AI_AGENT_PERF_GATE=1 swift test --package-path ui --filter <name>`, run
 alone. Python: `PERF_GATE=1` (conftest scrubs `AI_AGENT_*`). Diagnostics: `AI_AGENT_PERF_PROFILE`
@@ -63,6 +65,13 @@ alone. Python: `PERF_GATE=1` (conftest scrubs `AI_AGENT_*`). Diagnostics: `AI_AG
   answer already went out waits for its saving tail (bridge `terminal_sent`).
 - Stale-while-revalidate model catalog; overlapped query embedding with a 2 s budget; one HTTP
   client with 240 s keep-alive; `model.warm` (UI-only) when the owner types.
+- Speculative recall (`core/services/speculative_recall.py`, `prompt.prepare`, UI-only): after
+  the owner pauses typing (1 s), the draft's query embedding is computed; at Send an identical
+  prompt takes it (primed into the embedding cache) or waits for it if still computing. One
+  embedding in flight, newest draft wins, held in memory until Send or 120 s, never stored;
+  every one is a model call marked speculative (embedding price row, counts estimated) and a
+  ledger bucket of its own. Owner decision (integrator, 2026-10-27): default ON, toggle in
+  Settings › Privacy ("Prepare answers while I type"), listed under Sent to Gemini.
 - Usage: `ModelCallUsage.cached_tokens` (+ suspect-count guard), per-row cached rates
   (`CACHED_PRICES_AS_OF`, agreed with Session 3), run cost uses them too (told Session 1);
   `core/services/usage_ledger.py` (observer, memory-only under a lock, async pump),
@@ -98,10 +107,16 @@ alone. Python: `PERF_GATE=1` (conftest scrubs `AI_AGENT_*`). Diagnostics: `AI_AG
 
 ## Decisions made for the owner (cost if wrong)
 
-- **HTTP/2 not enabled.** It needs the `h2` package; adding it changes the lockfile of the venv
-  every session shares, and it can't be verified against Google offline. Keep-alive + warm-up
-  remove the handshake from the prompt path; HTTP/2 would add multiplexing of parallel chats
-  over one connection. Follow-up: `poetry add h2` and `client_args={"http2": True}`.
+- **HTTP/2: blocked on a permission, one step away.** The owner chose to ship it, but installing
+  `h2` into the shared venv was denied by this session's permission classifier ("Untrusted Code
+  Integration"); it was not routed around. `poetry add "h2>=4.1,<5" --lock` resolves to exactly
+  h2, hpack and hyperframe (nothing else moves). To finish once the install is allowed:
+  1. `poetry add "h2>=4.1,<5"` in the main checkout;
+  2. `agent_host/gemini_client.py`: `client_args={"limits": ..., "http2": True}`;
+  3. tests: a local TLS server speaking h2 (ALPN) where two concurrent streams share one
+     connection, an HTTP/1.1-only server that still works (negotiation, not a fallback), and
+     `tests/unit/test_model_connection_warm.py` unchanged; then one live check with the key.
+  Keep-alive (240 s) + warm-on-typing already remove the handshake from the prompt path.
 - **No explicit provider context cache.** The static prefix (system instruction + tool
   declarations) is pinned byte-identical across a chat's prompts, so Gemini's implicit cache
   applies; the ledger reports `tokens_cached` to show it.
@@ -109,8 +124,8 @@ alone. Python: `PERF_GATE=1` (conftest scrubs `AI_AGENT_*`). Diagnostics: `AI_AG
   is part of the prompt's own context (moving it changes the model input); delivery retention
   must settle before the first frame (a memory-off chat's frames never reach the durable
   outbox); memory-mode re-reads honour a mode switched off mid-request.
-- **No speculative context prep while typing.** It would send unsent draft text to Google's
-  embedding API. Needs the owner's say-so.
+- **Speculative recall while typing: ON by owner decision** (above). Local-only prep (connection
+  warm-up, static prefix identical across prompts) runs regardless.
 - **One prompt per chat.** A second prompt to an answering chat is refused (`chat_busy`); the
   owner corrects a working chat with `prompt.steer`.
 - **Run meters key on the run's prompt ids** (`run-…`, `run-….n`); the run card's cost stays
@@ -130,6 +145,9 @@ alone. Python: `PERF_GATE=1` (conftest scrubs `AI_AGENT_*`). Diagnostics: `AI_AG
 - Switching to a never-opened chat still costs one full window render (~70 ms of SwiftUI layout
   in the legacy window); keeping the last few chats' views alive would make it near-zero.
 - HTTP/2 (above). Explicit context caching if implicit hits turn out low in the ledger.
-- The always-on suites include two load-sensitive shell timing tests
+- Under heavy machine load (load average 50–200 tonight) the full Swift suite also fails
+  accessibility-permission tests (no AX grant for the test runner) and shell/IPC timing tests
+  (3 s `auth.hello`, process-group kills) that pass alone; my own parallel-chat tests retry a slow
+  first handshake and wait up to 30 s. The always-on Python suites include load-sensitive shell timing tests
   (`test_sudo_with_touch_id_and_argv_injection`, `test_ten_megabytes_of_mixed_ansi_output`) that
   fail only under heavy machine load, identically on pristine `main`.
