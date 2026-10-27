@@ -51,6 +51,21 @@ private func liveRecorder(_ row: UUID) -> TimelineRunRecorder {
         #expect(pause.phase(for: "req-2") == nil)  // another prompt isn't paused
     }
 
+    /// ⌘⌥P: a running prompt pauses; one that waits, or is about to, goes on.
+    @Test func oneShortcutPausesAndGoesOn() async throws {
+        let pause = ChatPause()
+        let client = FakePromptPausing()
+        try await pause.toggle(requestID: "req-1", client: client)  // running → pause
+        #expect(pause.phase(for: "req-1") == .requested)
+        try await pause.toggle(requestID: "req-1", client: client)  // about to pause → don't
+        #expect(pause.phase(for: "req-1") == nil)
+        client.pauseReply = "paused"
+        try await pause.toggle(requestID: "req-1", client: client)
+        try await pause.toggle(requestID: "req-1", client: client)  // paused → continue
+        #expect(client.calls.map(\.0) == ["pause", "continue", "pause", "continue"])
+        #expect(pause.phase(for: "req-1") == nil)
+    }
+
     @Test func pausedAndContinuedEventsMoveTheStateAndMarkTheTimeline() throws {
         let row = UUID()
         let recorder = liveRecorder(row)
