@@ -48,7 +48,7 @@ from agent_host.contracts.types.runs import (
 from agent_host.contracts.types.usage import Usage, current_usage_snapshot
 from agent_host.core.reliability import exempt_from_prompt_timeout
 from agent_host.core.runs.control import RunControl
-from agent_host.core.runs.executor import RunExecutor, RunOutcome
+from agent_host.core.runs.executor import RESTARTED_REASON, RunExecutor, RunOutcome
 from agent_host.core.runs.pricing import estimate_cost_usd
 from agent_host.core.runs.rewind import changes_not_undoable, proposed_plans_after, undo_tokens_after
 from agent_host.core.tool_scheduler import ConcurrencyGovernor
@@ -601,8 +601,8 @@ class RunManager:
         handle = RunHandle(self, run)
         try:
             outcome = await self._executor.execute(handle)
-        except asyncio.CancelledError:
-            outcome = RunOutcome(RunState.STOPPED, reason="Stopped by you")
+        except asyncio.CancelledError:  # an owner's stop sets stop_reason, which _finish prefers
+            outcome = RunOutcome(RunState.STOPPED, reason=RESTARTED_REASON)
         except Exception as exc:  # an executor bug must not take the manager down
             logger.warning("run %s: executor failed (%s)", run.id, type(exc).__name__)
             outcome = RunOutcome(RunState.FAILED, error=str(exc) or type(exc).__name__)
