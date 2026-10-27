@@ -103,7 +103,7 @@ from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.errors import AgentError, ErrorCode
 from agent_host.contracts.types.result import Failure, Result, Success
 from agent_host.contracts.types.task_context import current_task
-from agent_host.contracts.ports.access import AccessModes, current_workspace, inside_any
+from agent_host.contracts.ports.access import AccessModes, current_workspace, folder_mode, inside_any
 from agent_host.contracts.types.agent_environment import AccessMode, HarmGuard
 from agent_host.core.access_policy import classify_command_harm
 from agent_host.core.mac_bridge import DynamicMacCall, TicketBook
@@ -832,6 +832,8 @@ class ShellPlugin:
             try:
                 if install:  # the agent's own environment: no workspace, nothing to land
                     raise _InstallRun
+                if not edit_roots:
+                    raise ValueError("this workspace has no folder it may change")
                 # Held from the clone's refresh until its changes have landed.
                 await vm_locks.enter_async_context(self._workspace_lock(workspace_id))
                 refresh = await asyncio.to_thread(self._registry().prepare, workspace_id, edit_roots)
@@ -1029,15 +1031,24 @@ class ShellPlugin:
         return decision in ("once", "always")
 
     def _edit_roots(self, workspace: str | None) -> list[str]:
-        """An edit run may write only its workspace's folder when it has one."""
+        """The folders an edit run may write: a workspace with folders, exactly its editable
+        ones inside a granted folder (a folder marked Read Only never; none when all are);
+        a workspace without folders (general), the granted folders as before."""
         roots = self._vm_roots()
-        folder = (self._access.folder_for(workspace)
-                  if self._access is not None and workspace is not None else None)
-        if folder is None:
+        folders = (self._access.folders_for(workspace)
+                   if self._access is not None and workspace is not None else [])
+        if not folders:
             return roots
-        real = os.path.realpath(folder)
-        inside = [r for r in roots if real == r or real.startswith(r.rstrip("/") + "/")]
-        return [real] if inside and vm_mount_point_ok(real) else roots
+        mode = (self._access.mode_for(workspace) if self._access is not None and workspace else None) \
+            or AccessMode.EDIT
+        editable: set[str] = set()
+        for folder in folders:
+            if folder_mode(mode, read_only=folder.read_only) == AccessMode.READ_ONLY:
+                continue
+            real = os.path.realpath(folder.path)
+            if any(real == r or real.startswith(r.rstrip("/") + "/") for r in roots) and vm_mount_point_ok(real):
+                editable.add(real)
+        return sorted(editable)
 
     def _vm_roots(self) -> list[str]:
         """The granted folders the app shares with the VM, as it computes them (real paths,
