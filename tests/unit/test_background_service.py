@@ -14,7 +14,9 @@ from agent_host.adapters.background.inbox_store import JsonInboxStore
 from agent_host.contracts.types.inbox import (
     BACKGROUND_APPROVAL_WINDOW_MS, InboxChange, InboxItem, InboxKind, InboxSnapshot, TrackedRun,
 )
-from agent_host.contracts.types.runs import RunBudget, RunEventKind, RunId, RunSpec, RunState
+from agent_host.contracts.types.runs import (
+    RunBudget, RunEventKind, RunId, RunSpec, RunState, run_prompt_id,
+)
 from agent_host.core.background.inbox import Inbox
 from agent_host.core.background.service import BackgroundService, InboxItemGone
 from tests.unit.fake_run_manager import FakeRunManager
@@ -248,6 +250,16 @@ async def test_approval_window_only_for_background_runs(env: Env) -> None:
     assert env.service.approval_window_ms(foreground) is None
     assert env.service.approval_window_ms("req-123") is None
     assert env.service.approval_window_ms("run-" + "f" * 32) is None
+
+
+@pytest.mark.asyncio
+async def test_approval_window_covers_a_resumed_or_rewound_attempt(env: Env) -> None:
+    # Each restart of a run's prompt asks its cards under "<run id>.<n>" (runs protocol §1).
+    background = await env.service.start_background(RunSpec(task="a"), env.client)
+    assert env.service.approval_window_ms(run_prompt_id(background, 2)) == \
+        BACKGROUND_APPROVAL_WINDOW_MS
+    assert env.service.approval_window_ms(background + ".0") is None
+    assert env.service.approval_window_ms(background + ".x") is None
 
 
 @pytest.mark.asyncio

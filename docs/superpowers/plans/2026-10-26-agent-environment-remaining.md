@@ -740,7 +740,7 @@ Decisions made in this session (the owner can revisit):
 3. Phase checkpoints after B and E (launch the app, edit a file in a granted folder, switch modes).
 
 Requests to other sessions:
-- **Session 1 / Session 2:** `PromptRunExecutor` doesn't pass a run's `skill_mode` and `skills` yet (docs/skills-inbox-protocol.md §1.3 says it does), so a background task's skill mode is dropped. Its `workspace_id` is passed (Session 5, for access modes).
+- **Session 1:** done (f07c8613): `PromptRunExecutor` passes a run's `skill_mode`, `skills` and `workspace_id`; the prompt handler binds the workspace.
 - **Session 4:** bind the workspace pill to `AccessModesModel`; place `LandingUndoRow`/`ConflictCard` in the run inspector.
 
 Known gaps:

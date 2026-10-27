@@ -48,6 +48,26 @@ def is_run_id(value: object) -> bool:
     return isinstance(value, str) and bool(_RUN_ID_RE.fullmatch(value))
 
 
+_RUN_PROMPT_RE: Final = re.compile(r"^(run-[a-f0-9]{32})(?:\.[1-9][0-9]{0,5})?$")
+
+
+def run_prompt_id(run_id: RunId, attempt: int) -> str:
+    """The request id of a run's ``attempt``-th prompt: the run id, then ``<run id>.<n>``.
+
+    A rewind or resume starts the run's prompt again in the same conversation, and the
+    conversation store refuses a request's event id reused with new content.
+    """
+    return run_id if attempt <= 1 else f"{run_id}.{attempt}"
+
+
+def run_id_of(request_id: object) -> RunId | None:
+    """The run a prompt request id belongs to, or None (a chat prompt)."""
+    if not isinstance(request_id, str):
+        return None
+    match = _RUN_PROMPT_RE.fullmatch(request_id)
+    return RunId(match.group(1)) if match else None
+
+
 class RunState(StrEnum):
     QUEUED = "queued"          # admitted, waiting for a free run slot
     WORKING = "working"

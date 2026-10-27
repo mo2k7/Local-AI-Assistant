@@ -38,7 +38,7 @@ from agent_host.contracts.types.computer_shell import ComputerShellContext
 from agent_host.contracts.ports.access import AccessModes, bind_workspace, current_workspace
 from agent_host.contracts.types.agent_environment import AccessMode
 from agent_host.contracts.types.ipc_errors import reason_error
-from agent_host.contracts.types.runs import MAX_SKILLS, is_run_id
+from agent_host.contracts.types.runs import MAX_SKILLS, run_id_of
 from agent_host.contracts.types.skills import (
     DEFAULT_SKILL_WORKSPACE, SkillContext, SkillMode, bind_skill_context, is_skill_name,
 )
@@ -847,7 +847,7 @@ class InfrastructureHandlers:
         else:
             # "Cancel everything" is the chat's Stop: agent runs stop only through run.stop.
             for request_id in owned_requests:
-                if not is_run_id(request_id):
+                if run_id_of(request_id) is None:
                     _cancel_request(request_id)
 
         if not cancelled_request_ids:

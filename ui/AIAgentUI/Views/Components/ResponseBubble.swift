@@ -515,7 +515,14 @@ struct ResponseBubble: View {
     /// The rendered text blocks, extracted so the reveal mask can wrap them.
     @ViewBuilder
     private var textBlocks: some View {
-        if showPlainTextStreamingContent || parsedBlocks.isEmpty {
+        if message.role == .assistant,
+           RichMarkdownRouting.wantsRich(displayedText, streaming: message.isStreaming) {
+            // Rich chat (Session 1): math, code and diagrams render natively.
+            VStack(alignment: .leading, spacing: blockSpacing) {
+                RichMarkdownView(text: displayedText, isStreaming: message.isStreaming)
+                if !message.isStreaming { RichMarkdownCopyMenu(source: message.content) }
+            }
+        } else if showPlainTextStreamingContent || parsedBlocks.isEmpty {
             Text(displayedText)
                 .font(paragraphFont)
                 .foregroundColor(primaryTextColor)

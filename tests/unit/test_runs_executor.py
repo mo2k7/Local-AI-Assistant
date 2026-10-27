@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from typing import Any
 
@@ -305,3 +306,66 @@ async def test_worker_capacity_errors_requeue_instead_of_failing(monkeypatch, tm
         run_id = await manager.start(RunSpec(task="Summarize later"), client=h.client)
         await _until(manager, run_id, RunState.DONE)
         assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_the_run_prompt_carries_its_skills_and_workspace():
+    from agent_host.contracts.types.runs import RunId
+    seen: list[dict[str, Any]] = []
+
+    async def handle_prompt(request: Any, client: Any) -> None:
+        seen.append(dict(request.params))
+
+    class Memory:
+        def create_session(self, **_kw: Any) -> Any:
+            return type("S", (), {"session_id": "s-1"})()
+
+        def get_session(self, _sid: str) -> Any:
+            return object()
+
+    class Handle:
+        run_id = RunId("run-" + "e" * 32)
+        prompt_id = run_id
+        spec = RunSpec(task="Summarize", workspace_id="laptops", skills=("pdf", "charts"),
+                       skill_mode="research")
+        client = None
+        background = False
+        stopping = False
+        session_id = None
+
+        def begin_invocation(self) -> None:
+            pass
+
+    executor = PromptRunExecutor(handle_prompt=handle_prompt, handle_cancel=handle_prompt,
+                                 memory=Memory(), active_tasks={})
+    await executor.execute(Handle())  # type: ignore[arg-type]
+    assert seen[0]["skill_mode"] == "research" and seen[0]["skills"] == ["pdf", "charts"]
+    assert seen[0]["workspace_id"] == "laptops" and seen[0]["session_id"] == "s-1"
+
+
+@pytest.mark.asyncio
+async def test_the_run_mirror_never_fails_the_prompt():
+    from agent_host.core.runs.run_client import RunClient
+
+    class Handle:
+        run_id = "run-" + "f" * 32
+        prompt_id = run_id
+        client = None
+        background = False
+        stopping = False
+
+        def emit(self, kind: Any, payload: Any) -> None:
+            raise ValueError("payload keys do not match the protocol")
+
+        def set_step(self, text: str) -> None:
+            raise RuntimeError("boom")
+
+    client = RunClient(Handle())  # type: ignore[arg-type]
+    for message in (
+        {"id": Handle.run_id, "type": "status", "status": "thinking", "detail": "x"},
+        {"id": Handle.run_id, "type": "tool_call", "tool": "not-a-dict"},
+        {"id": Handle.run_id, "type": "stream", "delta": "hi"},
+        {"id": Handle.run_id, "type": "result", "result": {"content": "done", "usage": "bad"}},
+    ):
+        await client.send(json.dumps(message).encode())  # must not raise
+    assert client.outcome().state.value in {"done", "failed"}

@@ -496,7 +496,7 @@ struct DocCitedText: View {
             switch segment {
             case .text(let text):
                 var word = ""
-                for character in text {
+                for character in RichMarkdownText.unicodeMath(text) {  // inline TeX as Unicode math
                     if character.isWhitespace {
                         word.append(character)
                     } else if let last = word.last, last.isWhitespace {

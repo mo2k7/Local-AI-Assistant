@@ -33,6 +33,13 @@ stopped    done | failed | stopped          (terminal)
 - Runs in the same workspace never share a shell session: each run has its own chat
   session (`run-…` session id), and the app keeps one shell session per chat session.
 - Writes from different runs still serialize through the tool scheduler's path claims.
+- **Prompt ids.** A run's work is a prompt, and each prompt a run starts has its own
+  request id: the run id for the first, then `<run id>.<n>` (`.2`, `.3`, …) each time a
+  rewind of an ended run or a `run.resume` starts it again. (The conversation store keys
+  its progress by request id and refuses an id reused with new content.) The raw messages
+  the app acts on for a run (approval cards, shell / computer / screen / device events)
+  carry the prompt id, and `tool.confirm{request_id}` answers a card with it. Every `run.*`
+  method and notification uses the run id.
 
 ## 2. Requests (app → backend)
 
@@ -125,6 +132,35 @@ Answers the run's own question. Today the only question is "Budget reached" with
 `Continue` (each cap that was reached is raised by its original amount) and `Stop`.
 Approval cards are **not** answered here: they keep using `tool.confirm`. Reply: `{}`.
 
+### 2.10 `run.resume`
+
+| Param | Type | Meaning |
+|---|---|---|
+| `id` | string | A `stopped` or `failed` run. |
+
+The run goes on from where it ended with its **whole** conversation: nothing is undone
+(`run.rewind` is for going back). A model turn left without its answer when it stopped is
+asked again, and the model is told `[Owner steering] Go on from where you stopped.` before
+its next call. The run is `queued` again under the same id (subscribe again to follow it);
+its prompt gets the next prompt id (§1). A run that is still going or finished `done` is
+refused with `invalid_params`. Reply: `{"run": RunSnapshot}`.
+
+### 2.11 `prompt.steer` (the owner's chat)
+
+The owner's ordinary chat prompt is steered the same way as a run, at its step boundaries.
+
+| Param | Type | Meaning |
+|---|---|---|
+| `request_id` | string | The running chat prompt's request id. |
+| `text` | string | 1–4,000 characters. |
+| `how` | string | `next_step` (default), `queue` or `interrupt` (§5). |
+
+Only the connection that sent the prompt may steer it (`not_owner` otherwise); a prompt
+that has finished is `not_in_flight`. A note is the owner's own words, framed as
+`[Owner steering] …`: it never answers an approval card, and every later tool call meets
+every gate as before. Audited as `prompt.steer` with the request id, `how` and a SHA-256
+of the text. Reply: `{"steer_id": "steer-…"}`. Statuses arrive as `steer.status` (§3.4).
+
 ## 3. Notifications (backend → app)
 
 Every backend→app message uses the system lifecycle-event envelope (Ruling 45), domain
@@ -173,6 +209,13 @@ Every other timeline item (§4.6).
 | `steer_id` | string | From the `run.steer` reply. |
 | `status` | string | `sent`, `queued`, `interrupted`, `applied` or `dropped`. |
 | `step` | integer or null | For `applied`: the step index the note landed before. Else null. |
+
+### 3.4 `steer.status` (chat prompts)
+
+A system lifecycle message whose envelope `id` is the chat prompt's request id: domain
+`steer`, action `status`, payload `{"steer_id", "status", "step"}` with the statuses of §5
+(`step` is null until `applied`). It may arrive before the `prompt.steer` reply. A note
+still waiting when the prompt ends is reported `dropped`.
 
 ## 4. Objects
 
@@ -307,9 +350,10 @@ Errors are JSON-RPC `error` messages with a stable `error.data.reason`
 
 | Reason | When |
 |---|---|
-| `invalid_params` | A param is missing, has the wrong type or breaks a limit above; `continues` names a run that is still going; `continues_session` names no conversation. |
+| `invalid_params` | A param is missing, has the wrong type or breaks a limit above; `continues` names a run that is still going; `continues_session` names no conversation; `run.resume` on a run that isn't `stopped` or `failed`. |
 | `not_found` | No such run (or it was evicted), checkpoint or open question / choice. `error.data.what` is `run`, `checkpoint` or `question`. |
-| `not_in_flight` | `run.steer`, `run.pin`, `run.unpin`, `run.budget` or `run.answer` on a run that has ended. |
+| `not_in_flight` | `run.steer`, `run.pin`, `run.unpin`, `run.budget` or `run.answer` on a run that has ended; `prompt.steer` on a prompt that has finished. |
+| `not_owner` | `prompt.steer` on another connection's prompt. |
 | `cap` | More than 50 live runs (`queued` + `working` + `needs_you` + `paused`). |
 
 ## 7. Reserved names
@@ -321,5 +365,5 @@ Session 2. This protocol never uses them.
 ## 8. Rate limits
 
 Per connection (Rulings 76h/76i): `run.subscribe` shares the 2,000-per-10 s run-reply
-bucket; `run.stop`, `run.steer` and `run.answer` use the owner-control bucket; every other
-`run.*` method keeps 30 per 10 s.
+bucket; `run.stop`, `run.steer`, `run.answer` and `prompt.steer` use the owner-control
+bucket; every other `run.*` method (`run.resume` among them) keeps 30 per 10 s.
