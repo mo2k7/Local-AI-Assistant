@@ -48,7 +48,7 @@ private func openAgent(_ ipc: FakeLiveIPC, provider: ScreenStateProvider = fakeA
 
 @MainActor
 private func waitUntil(_ condition: @MainActor () -> Bool) async {
-    for _ in 0..<200 where !condition() { try? await Task.sleep(nanoseconds: 5_000_000) }
+    _ = await eventually(60) { condition() }
 }
 
 @Test @MainActor func perceiveCancelledByTakeOverReplies() async throws {

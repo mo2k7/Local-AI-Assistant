@@ -151,6 +151,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PlanReviewCoordinator.shared.dismiss = { PlanReviewWindowController.shared.close() }
 
         AppNotificationRouter.shared.install()
+        // Session 6: a chat off screen that finishes or needs you posts a notification.
+        appState.installChatNotifications(ChatNotifier.shared)
+        appState.installModelWarmup()
 
         notesShortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if Self.isNotesShortcut(keyCode: event.keyCode, modifiers: event.modifierFlags) {

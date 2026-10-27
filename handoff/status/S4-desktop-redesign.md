@@ -94,3 +94,44 @@ Answers and diffs are model text: links stripped, `openURL` discarded, invisible
 whole answer capped (100 000 chars, 2 000 paragraphs). Skills: only reviewed skills toggle (backend enforces
 too, Session 2). Access pill loosening asks for Touch ID (Session 5's `AccessModesModel`, the backend verifies);
 folder grants go through the Settings `PermissionStore` path with owner auth. No new agent tools; no security invariant changed.
+
+## Projects and normal chats (2026-10-27)
+
+**Owner brief, via the integrator:** Claude.ai-style Projects and Recents, project instructions,
+private memory per project, and past-chat search that never crosses projects. The plan and its
+status are in `docs/superpowers/plans/2026-10-27-projects.md`; the wire is in
+`docs/projects-protocol.md`.
+
+**Backend:**
+- memory is scoped per project (a signed `sessions.project_id`, a scope filter before ranking, a
+  signed-row recheck);
+- `session.create project_id` and `session.set_project` (owner-only);
+- a project store with versioned instructions, and `project.*` (owner-only);
+- a PROJECT INSTRUCTIONS block in every project prompt;
+- `search_past_chats` (T0, schema-validated through `tools/executor.py`);
+- runs and delegated agents take their project;
+- migration from older stores (tested on a realistic pre-Projects store).
+
+**App:**
+- sidebar Projects / Recents, project pages (instructions editor with versions, folder and access,
+  chats, Run Board);
+- chats open in the window;
+- move, rename and delete (Undo), and project trash (Undo);
+- workspaces migrate to projects;
+- a project chat's prompts run in its project;
+- the "Used: …" step in the timeline.
+
+**Security reviews:** six findings, each fixed with a regression test that failed first.
+1. Live-owner request lookup.
+2. Delegated agents' scope.
+3. Titles policy-checked.
+4. Owner-only project binding.
+5. Schema validation of the search tool through the executor.
+6. Instructions can't change enforcement.
+
+**Ruling:** memory belongs to the chat that taught it, so a move moves it (Session 7 re-scopes its
+L3 / L4 layers via `set_session_move_listener`).
+
+**Ruling:** one folder per project for now, because Session 5's access store binds one folder per
+workspace. More folders per project is a follow-up with Session 5.
+\n

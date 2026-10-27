@@ -73,6 +73,8 @@ struct TimelineHeaderView<MoreMenu: View>: View {
             isContextPopoverOpen: $isContextPopoverOpen,
             leadingAccessory: {
                 if !permissionsManager.allPermissionsGranted { PermissionIndicator() }
+                // Session 6: this chat's usage so far.
+                UsageTotalLabel(entry: UsageMeterStore.shared.chat(appState.activeSessionId))
             },
             moreMenu: moreMenu
         )

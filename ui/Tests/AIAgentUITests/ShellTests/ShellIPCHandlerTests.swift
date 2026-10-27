@@ -28,7 +28,7 @@ final class ShellBridgeHarness {
         self.fx = fx
         backend = try FakeShellBackend(features: backendFeatures)
         url = try await backend.start()
-        client = IPCClient()
+        client = IPCClient(rpcTimeout: FakeShellBackend.rpcTimeout)
         client.configureAuthToken("test-token")
         shell = ShellState(stopRetryDelay: 60)
         let tempRoot = fx.tempRoot
@@ -50,7 +50,7 @@ final class ShellBridgeHarness {
         handler.connectionLost()
         client.disconnect()
         backend.stop()
-        _ = await eventually(5) { self.handler.isIdle }
+        _ = await eventually(20) { self.handler.isIdle }
         fx.cleanup()
     }
 
@@ -113,7 +113,7 @@ private let fakeToken = "ghp_" + "FaKe0123456789abcdefXYZFaKe012345678"
 @Suite(.serialized) @MainActor
 struct ShellIPCHandlerTests {
     @Test @MainActor func backendInstallProtectionFeaturesFollowAuthenticatedConnection() async throws {
-        #expect(!IPCClient().supports("shell.install_protection.v1"))
+        #expect(!IPCClient(rpcTimeout: FakeShellBackend.rpcTimeout).supports("shell.install_protection.v1"))
         let h = try await ShellBridgeHarness()
         #expect(h.client.supports("shell.install_protection.v1"))
         await h.close()

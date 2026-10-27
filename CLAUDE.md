@@ -177,6 +177,17 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   only results; an open card's or question's text is never written to disk.
   State: `skills-state.json` and `inbox.json` in the always-blocked state folder.
 
+- Parallel chats and the usage meter (Session 6; `docs/usage-protocol.md`): the owner's chats are
+  admitted on the run manager's governor (one system), one prompt per chat (`chat_busy`); a chat
+  keeps answering off screen, its events wait in `IPCClient`'s per-request track and replay on
+  return, and its approval cards show only in that chat. Pause after this step is per prompt
+  (`ChatPause`): only that prompt's end clears it (`IPCClient.onPromptEnded`), never a chat switch,
+  and its notes go into its own chat's run; a run whose chat goes off screen stays open in the
+  timeline (`TimelineRunRecorder.park`/`resume`, `endParked` when it ends off screen). The usage ledger is a usage observer
+  (memory only under a lock, async flush) priced by `core/mission/pricing.py` (cached input at each
+  row's dated cached rate; unknown models at the highest full rate); it stores counts only, never
+  prompt text, titles or request ids. `usage.*`, `model.warm` and `prompt.prepare` are UI-only.
+
 ## Code Style
 
 - Python 3.13, `ruff` line-length 100, target `py313`.
@@ -245,6 +256,17 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   runs in General, and `WorkspaceStore` only mirrors. Model text (answers, diffs) is untrusted and
   fail-closed: no link opens anything, invisibles escaped, capped in characters, paragraphs and lines
   (`RunAnswerText` in front of Session 1's `RichMarkdownView`).
+- **Projects** (Session 4, `docs/projects-protocol.md`): a project is a workspace (same id) with its own chats,
+  runs, owner-written instructions and private memory; normal chats (Recents) use general memory. A chat's
+  `project_id` is signed with its session row (HMAC covers it when set); recall filters by scope in SQL before
+  ranking and re-checks each candidate's signed source (`MemoryManager.scope_may_read`; a project reads general
+  only for preferences / profile facts; nothing reads another project). A run's project is its `workspace_id`;
+  a delegated agent's is its lead chat's. Binding a chat or prompt to a project (`session.create project_id`,
+  `session.set_project`, a prompt's `workspace_id`) and `project.*` are owner-only. The PROJECT INSTRUCTIONS
+  block is guidance only (never access, cards or blocked paths; no enforcement module reads it).
+  `search_past_chats` (T0) searches only the caller's exact scope; the audit gets the query's length and digest.
+  The app: sidebar Projects / Recents (`SidebarModel`), `.project` / `.chat` / `.allChats`, the composer sends a
+  project chat's project as `workspace_id` (`ChatProjects`), deletes wait behind Undo.
 - **120 Hz gate** (`BoardPerformanceTests`): 8 runs at 20 tokens/s each into the real `RunStore` with the open
   run streaming; main-thread CPU per frame at the display's max rate (≥120 Hz): best-of-3 p95 < half a frame
   and worst < a frame. It runs alone: `AI_AGENT_PERF_GATE=1 swift test --package-path ui --filter

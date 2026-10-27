@@ -283,8 +283,10 @@ actor ShellSession {
          tempRoot: URL = FileManager.default.temporaryDirectory, graceSeconds: TimeInterval = 2,
          outputCap: Int = 1_048_576, modelCaptureCap: Int? = nil,
          disclaim: @escaping DisclaimedSpawn.Disclaim = DisclaimedSpawn.systemDisclaim,
-         privilegedProgram: String = "/usr/bin/sudo") {
+         privilegedProgram: String = "/usr/bin/sudo",
+         backgroundSettleSteps: Int = ShellSession.backgroundSettleSteps) {
         self.privilegedProgram = privilegedProgram
+        self.backgroundSettleWindow = max(0, backgroundSettleSteps)
         self.sessionId = sessionId
         self.allowedRoots = allowedRoots
         self.writeRoots = writeRoots
@@ -561,7 +563,7 @@ actor ShellSession {
             job.cwd = cwd
             backgroundJobs.adopt(job, process: process)
             // Preserve early-failure reporting, using the owned child's real status.
-            for _ in 0..<Self.backgroundSettleSteps {
+            for _ in 0..<backgroundSettleWindow {
                 if backgroundJobs.job(runId: r.runId)?.running == false || stopRequested || terminated { break }
                 try? await Task.sleep(nanoseconds: 50_000_000)
             }
@@ -697,6 +699,9 @@ actor ShellSession {
 
     /// Ruling 82f: 50 ms steps a just-started background job gets to show it failed at once.
     static let backgroundSettleSteps = 4
+    /// This session's early-exit window, in 50 ms steps (the app: 4, 200 ms). A test that must see
+    /// an immediate failure as exited on a loaded machine passes a longer one; it ends at the exit.
+    private let backgroundSettleWindow: Int
     /// Ruling 82f: how much of a job's log end is shown when it exited at once.
     static let logTailBytes = 16_384
 

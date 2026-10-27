@@ -2574,8 +2574,21 @@ def test_denial_withdraws_task_allowance_for_collapsed_key() -> None:
     assert not guard.is_preallowed(click) and guard.is_denied(click)
 
 
-def test_guard_check_600_nested_elements_under_200ms() -> None:
+def _cpu_seconds(work, runs: int = 5) -> float:
+    """The work's own CPU time, the fastest of ``runs``. A performance gate measured on the wall
+    clock fails whenever a loaded machine doesn't schedule the thread; CPU time counts only the
+    work, so the gate's real bound (200 ms) holds on any machine."""
     import time
+
+    best = float("inf")
+    for _ in range(runs):
+        start = time.thread_time()
+        work()
+        best = min(best, time.thread_time() - start)
+    return best
+
+
+def test_guard_check_600_nested_elements_under_200ms() -> None:
 
     nested = [
         el(10 + i, "AXGroup", "", (i * 0.5, i * 0.5, 1400.0 - i, 880.0 - i)) for i in range(598)
@@ -2586,11 +2599,8 @@ def test_guard_check_600_nested_elements_under_200ms() -> None:
         url="https://x.example/", bundle="com.google.Chrome",
     )
     action = plan("click", {"element_id": 10}, state)
-    start = time.perf_counter()
-    for _ in range(3):
-        Guard().check(action, state)
-    elapsed = (time.perf_counter() - start) / 3
-    assert elapsed < 0.5, f"{elapsed:.3f}s per check"
+    elapsed = _cpu_seconds(lambda: Guard().check(action, state))
+    assert elapsed < 0.2, f"{elapsed:.3f}s of CPU per check"
 
 
 def _launcher(bundle: str, *rows: Element) -> ScreenState:
@@ -2689,13 +2699,11 @@ def test_runner_version_not_purchase() -> None:
 )
 def test_huge_label_classifies_fast(label: str) -> None:
     assert len(label) < 20_000
-    import time
 
     state = _open_with_state(label)
     action = plan("click", {"element_id": 10}, state)
-    start = time.perf_counter()
-    Guard().check(action, state)
-    assert time.perf_counter() - start < 0.2
+    elapsed = _cpu_seconds(lambda: Guard().check(action, state))
+    assert elapsed < 0.2, f"{elapsed:.3f}s of CPU per check"
 
 
 def test_huge_label_keeps_its_end_for_extension_rules() -> None:

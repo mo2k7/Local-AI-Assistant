@@ -49,7 +49,11 @@ def _drawer(world, turn) -> dict:
 def test_ten_megabytes_of_mixed_ansi_output(world, outdir, chat) -> None:
     text = mixed_output(10 * 1024 * 1024) + "\n" + END_LINE
     (outdir / "build.log").write_text(text)
+    # The pipeline's own CPU (the harness app's shell engine plus this process's backend), not
+    # the wall clock, which a loaded machine stretched to 24 s against the 10 s budget.
+    cpu = world.app.cpu_seconds() + time.process_time()
     turn = run_one(world.app, chat, "cat build.log")
+    cpu = world.app.cpu_seconds() + time.process_time() - cpu
     response = turn.response
     assert turn.cards == [] and response["exit_code"] == 0
     output = response["output"]
@@ -82,7 +86,8 @@ def test_ten_megabytes_of_mixed_ansi_output(world, outdir, chat) -> None:
     world.record("large_output", "10MB_model_chars", len(output))
     world.record("large_output", "10MB_drawer_received_bytes", drawer["output_bytes"])
     world.record("large_output", "10MB_drawer_held_bytes", held_bytes)
-    assert rt < 10_000
+    world.record("large_output", "10MB_pipeline_cpu_ms", round(cpu * 1000, 1))
+    assert cpu < 10.0, f"{cpu:.2f} s of pipeline CPU for 10 MB (wall {rt / 1000:.1f} s)"
 
 
 def test_one_300_kb_line(world, outdir, chat) -> None:

@@ -241,7 +241,10 @@ struct TerminalOpenInTerminalTests {
     /// under full-suite load can start the 50 ms timer seconds late. The wall limit is only a
     /// backstop well under the fail-safe.
     @Test func aSlowProbeTimesOutToTheGenericWarning() async {
-        let probe = GatedProbe(failSafe: 30)
+        // The gate stays shut far longer than the 50 ms timeout: a check that waited for the probe
+        // could only return at the 120 s fail-safe, so both checks below still catch it, and a
+        // loaded machine (33 s once) can't.
+        let probe = GatedProbe(failSafe: 120)
         let started = Date()
         let result = await TerminalAutoRun.check(path: "/Users/mo/a/b", home: "/Users/mo", probe: probe,
                                                  timeout: .milliseconds(50))
@@ -249,7 +252,7 @@ struct TerminalOpenInTerminalTests {
         probe.open()   // let the abandoned scan finish at once, so it holds no thread
         #expect(result == .notChecked)
         #expect(gateWasShut, "check returned only after the probe was let go")
-        #expect(Date().timeIntervalSince(started) < 15)
+        #expect(Date().timeIntervalSince(started) < 60)
     }
 
     @Test func drawingTheButtonNeverTouchesTheFileSystem() throws {

@@ -205,7 +205,7 @@ class RunClient:
             self._run.record_usage_counts(
                 str(models[-1]) if models else "", *(
                     int(usage[key]) if isinstance(usage.get(key), int) else 0
-                    for key in ("tokens_in", "tokens_out", "tokens_thinking")))
+                    for key in ("tokens_in", "tokens_out", "tokens_thinking", "tokens_cached")))
 
     async def _on_system(self, message: dict[str, Any], raw: bytes) -> None:
         system = _obj(message.get("system"))

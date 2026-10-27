@@ -902,6 +902,7 @@ struct TimelineToolContent: View {
         case .failed:
             return TimelineFormat.display(TimelineFormat.resultLine(node.call.error, failed: true), limit: 160)
         case .done:
+            if let used = TimelinePastChats.usedLine(node.call) { return used }
             return TimelineFormat.display(TimelineFormat.resultLine(node.call.result, failed: false), limit: 120)
         }
     }
@@ -987,6 +988,10 @@ struct TimelineTextContent: View {
     var body: some View {
         if let row {
             ResponseBubble(row: row, animate: row.isStreaming, presentation: Self.presentation)
+            // Session 6: the live usage meter under the reply while it streams.
+            if row.isStreaming, let requestID = UsageMeterStore.shared.foregroundRequestID {
+                UsageMeterLine(entry: UsageMeterStore.shared.request(requestID))
+            }
         }
     }
 

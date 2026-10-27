@@ -7,7 +7,9 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +20,7 @@ from typing import TYPE_CHECKING, cast
 from .keychain import KeychainError, get_or_create_master_key
 from .retriever import Candidate, rank_candidates
 from .store import MemoryStore, MemoryStoreError
+from agent_host.contracts.types.projects import GENERAL_SCOPE, MemoryScope
 if TYPE_CHECKING:
     from .embeddings import EmbeddingService
 from .types import MemoryCandidate, MemoryContextBundle, MemoryHit, MemoryKind, MemoryMode, SessionRecord
@@ -27,6 +30,12 @@ from ..response_sanitizer import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Time to first token (Session 6): the query's embedding is fetched beside the recovery
+# batch instead of after it, and a stalled embedding service costs a prompt its semantic
+# recall (as an outage already does), never the send.
+QUERY_EMBEDDING_BUDGET_S = 2.0
+_QUERY_EMBEDDINGS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="memory-query-embed")
 
 
 @dataclass(frozen=True)
@@ -102,12 +111,45 @@ class MemoryManager:
         """Late-bind the embedding service (created after GeminiClient init)."""
         self._embedding_service = service
 
+    def set_speculative_recall(self, recall: object | None) -> None:
+        """Session 6: drafts embedded while the owner typed (``SpeculativeRecall``)."""
+        self._speculative_recall = recall
+
     # ------------------------------------------------------------------
     # session lifecycle
     # ------------------------------------------------------------------
-    def create_session(self, *, title: str | None = None, memory_mode: MemoryMode = MemoryMode.ON) -> SessionRecord:
+    def create_session(self, *, title: str | None = None, memory_mode: MemoryMode = MemoryMode.ON,
+                       project_id: str | None = None) -> SessionRecord:
         session_title = title.strip() if title and title.strip() else self._default_session_title()
-        return self.store.create_session(title=session_title, memory_mode=memory_mode)
+        return self.store.create_session(title=session_title, memory_mode=memory_mode, project_id=project_id)
+
+    def set_session_project(self, session_id: str, *, project_id: str | None) -> SessionRecord:
+        """Move a chat into a project, or out to the normal chats (None). Its memory goes with it;
+        a move listener (Session 7's memory layers) re-scopes what the chat taught."""
+        before = self.scope_of_session(session_id)
+        try:
+            record = self.store.set_session_project(session_id, project_id)
+        except MemoryStoreError as exc:
+            raise ValueError(str(exc)) from exc
+        after = MemoryScope(record.project_id) if record.project_id else GENERAL_SCOPE
+        listener = self._session_move_listener
+        if listener is not None and before != after:
+            try:
+                listener(session_id, before.wire, after.wire)
+            except Exception:  # noqa: BLE001 - a listener never undoes the committed move
+                logger.exception("Session move listener failed for %s", session_id)
+        return record
+
+    _session_move_listener: Callable[[str, str, str], None] | None = None
+
+    def set_session_move_listener(self, listener: Callable[[str, str, str], None] | None) -> None:
+        """fn(session_id, old_scope_wire, new_scope_wire), called after a move commits."""
+        self._session_move_listener = listener
+
+    def scope_of_session(self, session_id: str) -> MemoryScope:
+        """The memory scope a chat reads and writes (general for unknown or normal chats)."""
+        session = self.get_session(session_id)
+        return MemoryScope(session.project_id) if session is not None and session.project_id else GENERAL_SCOPE
 
     def get_session(self, session_id: str) -> SessionRecord | None:
         return self.store.get_session(session_id)
@@ -739,15 +781,82 @@ class MemoryManager:
     # ------------------------------------------------------------------
     # private helpers
     # ------------------------------------------------------------------
+    # Projects (Session 4): past-chat search, within one scope only.
+    _SEARCH_SESSIONS = 150
+    _SEARCH_MESSAGES = 200
+
+    def search_past_chats(
+        self, *, scope: MemoryScope, query: str, exclude_session_id: str | None = None, limit: int = 5,
+    ) -> list[dict[str, object]]:
+        """Past chats in exactly ``scope`` (a project's own chats, or normal chats), most relevant
+        first. Only chats with memory on are searched; snippets are sanitized and short."""
+        tokens = self._query_tokens(query)
+        if not tokens:
+            return []
+        in_scope = [
+            session for session in self.list_sessions(limit=2000)
+            if session.session_id != exclude_session_id and session.memory_mode == MemoryMode.ON
+            and (MemoryScope(session.project_id) if session.project_id else GENERAL_SCOPE) == scope
+        ][: self._SEARCH_SESSIONS]
+        scored: list[tuple[float, float, dict[str, object]]] = []
+        for session in in_scope:
+            title_overlap = len(tokens & self._query_tokens(session.title))
+            best_overlap, best_text = 0, ""
+            for message in self.store.list_messages(session.session_id, limit=self._SEARCH_MESSAGES):
+                overlap = len(tokens & self._query_tokens(message.content))
+                if overlap > best_overlap:
+                    best_overlap, best_text = overlap, message.content
+            score = best_overlap * 3.0 + title_overlap * 4.0
+            if score <= 0:
+                continue
+            flags = assess_text_for_policy_flags(best_text).flags
+            snippet = "" if "secret_like" in flags or should_quarantine(flags) \
+                else sanitize_memory_snippet(best_text, max_chars=300)
+            title_flags = assess_text_for_policy_flags(session.title).flags
+            title = "Untitled chat" if "secret_like" in title_flags or should_quarantine(title_flags) \
+                else sanitize_memory_snippet(session.title, max_chars=120)
+            scored.append((score, session.last_activity, {
+                "session_id": session.session_id, "title": title, "snippet": snippet,
+                "last_activity": session.last_activity, "score": score,
+            }))
+        scored.sort(key=lambda row: (row[0], row[1]), reverse=True)
+        return [row[2] for row in scored[: max(1, min(limit, 8))]]
+
     def _default_session_title(self) -> str:
         sequence = self.store.next_session_sequence()
         date_fragment = time.strftime("%Y%m%d")
         return f"session_{sequence}_{date_fragment}"
 
+    def _prefetch_query_embedding(self, query: str) -> Future[object] | None:
+        """Start the query's embedding now; ranking later reads it from the service's cache.
+        A draft prepared while the owner typed (exactly this text) is used instead, with no
+        network call; if it is still computing, it is awaited within the budget."""
+        service = self._embedding_service
+        embed = getattr(service, "embed", None)
+        if not callable(embed) or not query.strip():
+            return None
+        recall = getattr(self, "_speculative_recall", None)
+        prime = getattr(service, "prime", None)
+
+        def fetch() -> object:
+            if recall is not None and callable(prime):
+                vector = recall.take(query, wait_s=QUERY_EMBEDDING_BUDGET_S)
+                if vector is not None:
+                    prime(query, task_type="RETRIEVAL_QUERY", vector=vector)
+                    return vector
+            return embed(query, task_type="RETRIEVAL_QUERY")
+
+        return _QUERY_EMBEDDINGS.submit(fetch)
+
     def _retrieve_semantic_hits(self, *, session_id: str, query: str) -> list[MemoryHit]:
+        prefetch = self._prefetch_query_embedding(query)
         self._backfill_conversation_memories()
+        # Projects (Session 4): only the caller's scope is ever a candidate, filtered before
+        # ranking: a project reads itself plus the owner's general preferences / profile facts,
+        # a normal chat reads general only, nothing reads another project.
+        scope = self.scope_of_session(session_id)
         rows = self.store.semantic_index_candidates(
-            limit=600, query_tokens=tuple(sorted(self._query_tokens(query))),
+            limit=600, query_tokens=tuple(sorted(self._query_tokens(query))), scope=scope,
         )
         if not rows:
             return []
@@ -756,6 +865,7 @@ class MemoryManager:
         records_by_id = {record.memory_id: record for record in self.store.load_records_by_ids(memory_ids)}
         candidates: list[Candidate] = []
         source_modes: dict[str, MemoryMode | None] = {}
+        source_scopes: dict[str, MemoryScope | None] = {}
 
         for row in rows:
             memory_id = row["memory_id"]
@@ -763,11 +873,20 @@ class MemoryManager:
             if record is None:
                 continue
             if record.session_id != session_id:
-                if record.session_id not in source_modes:
-                    source_session = self.store.get_session(record.session_id)
-                    source_modes[record.session_id] = (
-                        source_session.memory_mode if source_session is not None else None
+                # One signed read per source chat: the SQL prefilter trusts the raw column, the
+                # signed session row decides both its scope and its memory mode.
+                if record.session_id not in source_scopes:
+                    try:
+                        source = self.store.get_session(record.session_id)
+                    except MemoryStoreError:
+                        source = None
+                    source_scopes[record.session_id] = (
+                        None if source is None
+                        else MemoryScope(source.project_id) if source.project_id else GENERAL_SCOPE
                     )
+                    source_modes[record.session_id] = source.memory_mode if source is not None else None
+                if not self.scope_may_read(scope, source_scopes[record.session_id], record.kind):
+                    continue
                 if source_modes[record.session_id] != MemoryMode.ON:
                     continue
             if "secret_like" in assess_text_for_policy_flags(record.content).flags:
@@ -790,6 +909,16 @@ class MemoryManager:
         service = cast("EmbeddingService | None", self._embedding_service)
         if service is None:
             raise RuntimeError("Embedding service is not initialized.")
+        if prefetch is not None:
+            try:
+                prefetch.result(timeout=QUERY_EMBEDDING_BUDGET_S)
+            except FutureTimeout:
+                logger.warning("Semantic memory retrieval skipped for session %s: the query "
+                               "embedding took longer than %.1fs", session_id,
+                               QUERY_EMBEDDING_BUDGET_S)
+                return []
+            except Exception:  # ranking embeds again and reports the outage itself
+                pass
         try:
             ranked = rank_candidates(
                 query=query,
@@ -813,6 +942,17 @@ class MemoryManager:
                 continue
             filtered.append(hit)
         return filtered
+
+    @staticmethod
+    def scope_may_read(reader: MemoryScope, source: MemoryScope | None, kind: MemoryKind) -> bool:
+        """The read rule for one record: its own scope, or a project reading the owner's general
+        preferences / profile facts. Never another project; never an unknown source."""
+        if source is None or source not in reader.readable():
+            return False
+        if source == reader:
+            return True
+        # A project reads general memory only for the owner's own preferences and profile facts.
+        return kind in (MemoryKind.PREFERENCE, MemoryKind.PROFILE_FACT)
 
     def _backfill_conversation_memories(self) -> None:
         """Advance a bounded, durable recovery queue over all eligible history."""

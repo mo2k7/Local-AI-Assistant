@@ -61,7 +61,7 @@ private func click(_ op: String, _ scene: FakeScene) -> IPCSystemEvent {
             done.resume()
         }
     }
-    for _ in 0..<400 where got.count < count { try await Task.sleep(nanoseconds: 5_000_000) }
+    _ = await eventually(60) { !(got.count < count) }
     #expect(got == expected)
 }
 
@@ -102,9 +102,7 @@ private func click(_ op: String, _ scene: FakeScene) -> IPCSystemEvent {
         panels.shown.last?.respond(true)                       // session running
         agent.handle(approval("shell-1", kind: "action"))      // a per-action card is up
         if ending == "stop" { agent.sendControl("stop") } else { agent.handle(event("ui", ["kind": "done"])) }
-        for _ in 0..<50 where !ipc.confirms.contains(where: { $0.requestId == "shell-1" }) {
-            try await Task.sleep(nanoseconds: 5_000_000)
-        }
+        _ = await eventually(60) { ipc.confirms.contains(where: { $0.requestId == "shell-1" }) }
         let shellAnswers = ipc.confirms.filter { $0.requestId == "shell-1" }.map(\.approved)
         #expect(shellAnswers == [false], "\(ending)")
         // The stale card's late click sends nothing more (never a true).
