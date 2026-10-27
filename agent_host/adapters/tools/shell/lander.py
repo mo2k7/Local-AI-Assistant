@@ -27,9 +27,11 @@ Every landed change gets an undo token (`LandingUndo`); a build output folder
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import fcntl
 import os
 import stat
+import sys
 import threading
 import unicodedata
 import time
@@ -160,6 +162,7 @@ class UndoStep:
     backup: str | None              # where its original went
     after: Fingerprint | None       # the real item's state right after landing
     root: str = ""                  # the granted folder it landed in (real path)
+    kept: Fingerprint | None = None  # the kept original's state when it was kept
 
 
 @dataclass
@@ -383,22 +386,68 @@ class Lander:
                 raise ValueError(f"Cannot undo: {step.path} changed after it landed")
         elif current is not None:
             raise ValueError(f"Cannot undo: {step.path} exists again")
-        if step.backup is not None and _lstat(step.backup) is None:
-            raise ValueError(f"Cannot undo: the kept original of {step.path} is gone")
+        if step.backup is not None:
+            folder, name = self._kept_folder(step)
+            os.close(folder)
+
+    def _kept_folder(self, step: UndoStep) -> tuple[int, str]:
+        """The kept original's folder (fd) and name, reached one real folder at a time from
+        where the landing keeps originals (the Trash, or the granted folder's own Trash);
+        it must still be the file that was kept (same fingerprint), never a stand-in."""
+        assert step.backup is not None
+        backup = step.backup
+        trash = os.fspath(self.trash_dir)
+        local = step.root.rstrip("/") + "/" + ROOT_TRASH_NAME
+        if backup.startswith(trash.rstrip("/") + "/"):
+            base, rest = trash, backup[len(trash.rstrip("/")) + 1:]
+        elif step.root and backup.startswith(local + "/"):
+            base, rest = step.root, backup[len(step.root.rstrip("/")) + 1:]
+        else:
+            raise ValueError(f"Cannot undo: the kept original of {step.path} is gone (not where it was kept)")
+        try:
+            parts = _parts(rest)
+            base_fd = os.open(base, _DIR_FLAGS)
+        except (ValueError, OSError):
+            raise ValueError(f"Cannot undo: the kept original of {step.path} is gone") from None
+        try:
+            folder = _open_chain(base_fd, parts[:-1], create=False)
+        except OSError:
+            raise ValueError(f"Cannot undo: the kept original of {step.path} is gone") from None
+        finally:
+            os.close(base_fd)
+        kept = _stat_at(parts[-1], folder)
+        if kept is None or not stat.S_ISREG(kept.st_mode) \
+                or (step.kept is not None and fingerprint_of(kept) != step.kept):
+            os.close(folder)
+            raise ValueError(f"Cannot undo: the kept original of {step.path} is gone or changed")
+        return folder, parts[-1]
 
     def undo_step(self, step: UndoStep, trash: Path, task_id: str) -> None:
         """Reverses one checked step, fd-relative: the landed item to the Trash, a kept
         original back in its place, a folder the landing made removed when empty."""
         root_fd, parent, name = self._undo_parent(step)
         try:
+            # Judged again on the very folder fd it acts on: nothing changed since the check.
+            current = _stat_at(name, parent)
             if step.kind == "folder":
-                with contextlib.suppress(OSError):  # only an empty folder the landing made
-                    os.rmdir(name, dir_fd=parent)
+                if current is not None and stat.S_ISDIR(current.st_mode):
+                    with contextlib.suppress(OSError):  # only an empty folder the landing made
+                        os.rmdir(name, dir_fd=parent)
                 return
             if step.kind in ("created", "replaced"):
+                if current is None or fingerprint_of(current) != step.after:
+                    raise ValueError(f"Cannot undo: {step.path} changed after it landed")
                 _trash_at(parent, root_fd, name, trash, task_id)
+            elif current is not None:
+                raise ValueError(f"Cannot undo: {step.path} exists again")
             if step.backup is not None:
-                os.rename(step.backup, name, dst_dir_fd=parent)
+                folder, kept = self._kept_folder(step)
+                try:  # never over anything: an item planted since makes the undo fail
+                    _rename_exclusive(folder, kept, parent, name)
+                except FileExistsError:
+                    raise ValueError(f"Cannot undo: {step.path} exists again") from None
+                finally:
+                    os.close(folder)
         finally:
             os.close(parent)
             os.close(root_fd)
@@ -509,7 +558,8 @@ class Lander:
                         raise
                     backup = _trash_name(_trash_folder(Path(real) / ROOT_TRASH_NAME, task_id), name)
                     os.rename(name, backup, src_dir_fd=parent)
-                record.steps.append(UndoStep("deleted", real_path, os.fspath(backup), None, real))
+                kept = fingerprint_of(os.stat(backup, follow_symlinks=False))
+                record.steps.append(UndoStep("deleted", real_path, os.fspath(backup), None, real, kept))
                 return Landed(change.relative, "deleted", record.token, None, backup=os.fspath(backup))
             finally:
                 os.close(parent)
@@ -606,9 +656,25 @@ class Lander:
             raise
         after = fingerprint_of(os.stat(name, dir_fd=parent, follow_symlinks=False))
         action: Literal["created", "replaced"] = "replaced" if backup else "created"
-        record.steps.append(UndoStep(action, real_path, backup, after, real))
+        kept = fingerprint_of(os.stat(backup, follow_symlinks=False)) if backup else None
+        record.steps.append(UndoStep(action, real_path, backup, after, real, kept))
         return Landed(change.relative, action, record.token, after, exec_stripped=stripped,
                       backup=backup)
+
+
+_RENAME_EXCL = 0x00000004  # renameatx_np: fail with EEXIST rather than replace
+
+
+def _rename_exclusive(src_dir: int, src: str, dst_dir: int, dst: str) -> None:
+    """Renames src (in src_dir) to dst (in dst_dir) only when dst doesn't exist, atomically."""
+    if sys.platform == "darwin":
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.renameatx_np(src_dir, os.fsencode(src), dst_dir, os.fsencode(dst), _RENAME_EXCL) != 0:
+            err = ctypes.get_errno()
+            raise OSError(err, os.strerror(err))
+        return
+    os.link(src, dst, src_dir_fd=src_dir, dst_dir_fd=dst_dir, follow_symlinks=False)
+    os.unlink(src, dir_fd=src_dir)
 
 
 def _trash_at(parent: int, root_fd: int, name: str, trash: Path, task_id: str) -> None:
