@@ -227,7 +227,7 @@ def test_the_model_is_told_how_to_reach_the_mac_from_the_shell() -> None:
              "parameters": {"type": "object", "properties": {"command": {"type": "string"}}}}
     belt = format_tool_belt([shell])
     line = next(text for text in belt.splitlines() if "`mac <command>`" in text)
-    for words in ("`mac xcodebuild -version`", "hidden Mac", "read-only",
-                  "/Volumes/My Shared Files/<folder>", "Full Access", "literally"):
+    for words in ("`mac xcodebuild -version`", "hidden Mac", "read-only unless the command is an approved edit",
+                  "/Volumes/My Shared Files/<folder>-<id>", "Full Access", "literally"):
         assert words in line, words
     assert "`mac <command>`" not in format_tool_belt([{**shell, "name": "files"}])
