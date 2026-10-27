@@ -162,7 +162,7 @@ struct SpendLimitControl: View {
                         .buttonStyle(WorkspaceButtonStyle(kind: .accent, small: false))
                         .disabled((draft ?? 0) <= 0)
                 }
-                HelperCapsSection(mission: env.mission)   // Session 3: budgets for a chat's agents
+                HelperCapsSection(mission: env.mission) { env.toast = $0 }   // Session 3: a chat's agent budgets
             }
             .padding(Theme.Spacing.l)
             .frame(width: 300)

@@ -14,14 +14,17 @@ import SwiftUI
 @Observable
 final class HelperCapsEditor {
     @ObservationIgnored private let client: MissionClient?
+    /// Also says what happened as a toast: the popover may close while Touch ID is up.
+    @ObservationIgnored private let onMessage: @MainActor (String) -> Void
     private(set) var caps: HelperCaps?
     private(set) var message: String?
     private(set) var saving = false
     var draftPerHelper: Double?
     var draftPerRequest: Double?
 
-    init(client: MissionClient?) {
+    init(client: MissionClient?, onMessage: @escaping @MainActor (String) -> Void = { _ in }) {
         self.client = client
+        self.onMessage = onMessage
     }
 
     func load() async {
@@ -45,6 +48,7 @@ final class HelperCapsEditor {
             draftPerRequest = current.perRequestUSD
             message = "Nothing changed. The budgets stay as they were."
         }
+        if let message { onMessage(message) }
     }
 
     static func summary(_ caps: HelperCaps) -> String {
@@ -65,8 +69,8 @@ final class HelperCapsEditor {
 struct HelperCapsSection: View {
     @State private var editor: HelperCapsEditor
 
-    init(mission: MissionClient?) {
-        _editor = State(initialValue: HelperCapsEditor(client: mission))
+    init(mission: MissionClient?, onMessage: @escaping @MainActor (String) -> Void = { _ in }) {
+        _editor = State(initialValue: HelperCapsEditor(client: mission, onMessage: onMessage))
     }
 
     var body: some View {

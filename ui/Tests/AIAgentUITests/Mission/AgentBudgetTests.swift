@@ -121,7 +121,9 @@ func editorLoadsSavesAndSaysWhatHappened() async throws {
     let transport = BudgetTransport()
     transport.replies["spend.helper_caps"] = capsReply(0.5, 2.0)
     transport.replies["spend.set_helper_caps"] = capsReply(0.25, 1.0)
-    let editor = HelperCapsEditor(client: MissionClient(transport: transport, ownerAuth: {}))
+    var toasts: [String] = []
+    let editor = HelperCapsEditor(client: MissionClient(transport: transport, ownerAuth: {}),
+                                  onMessage: { toasts.append($0) })
     await editor.load()
     #expect(editor.caps == defaults)
     #expect(editor.draftPerHelper == 0.5 && editor.draftPerRequest == 2.0)
@@ -130,6 +132,8 @@ func editorLoadsSavesAndSaysWhatHappened() async throws {
     await editor.save()
     #expect(editor.caps == HelperCaps(perHelperUSD: 0.25, perRequestUSD: 1.0))
     #expect(editor.message == "Each agent up to $0.25, one request's agents up to $1.00.")
+    // Also as a toast: the popover may have closed while Touch ID was up.
+    #expect(toasts == ["Each agent up to $0.25, one request's agents up to $1.00."])
 }
 
 @Test @MainActor
