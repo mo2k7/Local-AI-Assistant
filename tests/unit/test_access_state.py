@@ -49,7 +49,7 @@ def test_unchosen_workspaces_keep_todays_behaviour(tmp_path) -> None:
     store = _store(tmp_path)
     assert store.mode_for("site") is None
     assert store.view("site") == {"workspace_id": "site", "mode": "edit", "last_non_full_mode": "edit",
-                                  "enforced": False, "folder": None}
+                                  "enforced": False, "folders": [], "folder": None}
     assert store.view("general")["mode"] == "read_only"
     assert default_mode("general") == AccessMode.READ_ONLY and default_mode("x") == AccessMode.EDIT
 
@@ -110,9 +110,13 @@ def _handlers(tmp_path: Path, audits: list, events: list) -> tuple[AccessIPCHand
     async def broadcast(data: bytes) -> None:
         events.append(json.loads(data))
 
+    from agent_host.contracts.ports.roots import BlockedEntry, BlockedSet, fold_path
+
+    blocked = BlockedSet((BlockedEntry(fold_path(str(tmp_path / "keys")), "keys"),))
     handlers = AccessIPCHandlers(store, AssertedOwnerAuth(),
                                  audit=lambda event, data: audits.append((event, data)),
-                                 broadcast=broadcast, granted_roots=lambda: [granted])
+                                 broadcast=broadcast, granted_roots=lambda: [granted],
+                                 blocked=lambda: blocked)
     return handlers, store
 
 
@@ -151,7 +155,8 @@ def test_tightening_is_instant(tmp_path) -> None:
 def test_folder_must_be_granted_and_never_for_general(tmp_path) -> None:
     handlers, store = _handlers(tmp_path, [], [])
     granted_site = tmp_path / "granted" / "site"
-    ok = _call(handlers.handle_set, {"workspace_id": "site", "mode": "edit", "folder": str(granted_site)})
+    ok = _call(handlers.handle_set, {"workspace_id": "site", "mode": "edit", "folder": str(granted_site),
+                                     "owner_authenticated": True})
     assert _body(ok)["folder"] == os.path.realpath(granted_site)
     outside = tmp_path / "elsewhere"
     outside.mkdir()

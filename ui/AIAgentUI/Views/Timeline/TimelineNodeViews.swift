@@ -988,6 +988,10 @@ struct TimelineTextContent: View {
     var body: some View {
         if let row {
             ResponseBubble(row: row, animate: row.isStreaming, presentation: Self.presentation)
+            // Session 6: the live usage meter under the reply while it streams.
+            if row.isStreaming, let requestID = UsageMeterStore.shared.foregroundRequestID {
+                UsageMeterLine(entry: UsageMeterStore.shared.request(requestID))
+            }
         }
     }
 

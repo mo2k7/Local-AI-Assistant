@@ -118,6 +118,32 @@ class EmbeddingService:
 
         return vector
 
+    def embed_uncached(self, text: str, *, task_type: str = TASK_QUERY) -> tuple[float, ...]:
+        """One embedding that never enters the cache (Session 6: a draft prepared while the
+        owner types is not kept)."""
+        if not text or not text.strip():
+            raise ValueError("Embedding text must be non-empty.")
+        try:
+            response = self._client.models.embed_content(
+                model=MODEL, contents=[text],
+                config={"task_type": task_type, "output_dimensionality": DIMENSION},
+            )
+            values = response.embeddings[0].values if response and response.embeddings else None
+            if not values:
+                raise RuntimeError("Embedding API returned empty vector values.")
+            return tuple(float(v) for v in values)
+        except Exception as exc:
+            raise RuntimeError("Embedding API call failed.") from exc
+
+    def prime(self, text: str, *, task_type: str, vector: tuple[float, ...]) -> None:
+        """Put a vector computed ahead of time (for the prompt being sent) into the cache."""
+        cache_key = f"{task_type}::{text}"
+        with self._cache_lock:
+            self._cache[cache_key] = tuple(vector)
+            self._cache.move_to_end(cache_key)
+            while len(self._cache) > MAX_CACHE_SIZE:
+                self._cache.popitem(last=False)
+
     def embed_batch(
         self,
         texts: list[str],

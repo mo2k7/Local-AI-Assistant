@@ -24,6 +24,8 @@ enum WorkspaceDestination: Hashable, Sendable {
     case chat(String)
     /// View all: every chat of a project, or every normal chat (nil).
     case allChats(String?)
+    /// Session 6: the Usage page (today and this month, by model and by chat).
+    case usage
 }
 
 @MainActor

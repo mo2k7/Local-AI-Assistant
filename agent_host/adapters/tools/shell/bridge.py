@@ -20,8 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from agent_host.contracts.ports.access import AccessModes
-from agent_host.contracts.ports.roots import BlockedSet, fold_path
+from agent_host.contracts.ports.access import GENERAL_WORKSPACE_ID, AccessModes
+from agent_host.contracts.ports.roots import BlockedSet
 from agent_host.contracts.types.agent_environment import (
     AccessMode, BridgeRoute, BridgeTicket, PathFacts, Verdict,
 )
@@ -102,21 +102,28 @@ class BridgeService:
         inside = any(real == g or real.startswith(g.rstrip("/") + "/") for g in granted)
         return real if inside and os.path.isdir(real) else None
 
-    def share_roots(self) -> list[str]:
-        """The granted folders the hidden Mac may see (read-only). Its guest paths are beyond
-        the shell's checks, so a folder that is, or holds, an always-blocked location (keys,
-        ~/Library, the agent's own install and stores) is never shared; no blocked set, none."""
+    def share_roots(self, workspace: str | None = None) -> list[str]:
+        """The folders the hidden Mac may see for a run of `workspace`: exactly its folders
+        (inside a granted folder) when it has some, else the granted folders. Its guest paths
+        are beyond the shell's checks, so a folder that is, or holds, an always-blocked
+        location (keys, ~/Library, the agent's own install and stores) is never shared; no
+        blocked set, none."""
         blocked = self._blocked()
         if blocked is None:
             return []
+        granted = [os.path.realpath(r) for r in self._roots()]
+        access = self._access()
+        folders = access.folders_for(workspace) if access is not None and workspace else []
+        if not folders and access is not None and workspace and workspace != GENERAL_WORKSPACE_ID \
+                and access.mode_for(workspace) is not None:
+            return []  # a project left without folders shares nothing (fail closed)
+        candidates = [f.path for f in folders] if folders else [str(r) for r in self._roots()]
         shared: set[str] = set()
-        for root in self._roots():
-            real = os.path.realpath(root)
-            folded = fold_path(real).rstrip("/") or "/"
-            if blocked.match(real) is not None or blocked.match(str(root)) is not None:
-                continue
-            if any(entry.key == folded or entry.key.startswith(folded.rstrip("/") + "/")
-                   for entry in blocked.entries):
+        for path in candidates:
+            real = os.path.realpath(path)
+            if not any(real == g or real.startswith(g.rstrip("/") + "/") for g in granted):
+                continue  # a workspace folder no longer granted is never shared
+            if blocked.touches(real) or blocked.touches(path):
                 continue
             shared.add(real)
         return sorted(shared)
@@ -180,7 +187,7 @@ class BridgeService:
             "ok": True, "route": decision.route.value,
             "open": {"kind": plan.kind.value, "target": plan.target} if plan else None, "cwd": cwd}
         if hidden:
-            answer["share_roots"] = self.share_roots()
+            answer["share_roots"] = self.share_roots(run.workspace)
         return answer
 
     async def _ask(self, ctx: Any, argv: Sequence[str], *, owner_auth: bool,

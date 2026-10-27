@@ -970,6 +970,8 @@ struct CompactPanelView: View {
     @ObservedObject var appState: AppState
     @ObservedObject var connectionState: ConnectionState = .shared
     @ObservedObject var chatState: ChatState = .shared
+    /// Session 6: the draft has its own observable (typing redraws the composer only).
+    @ObservedObject private var draft: ComposerDraft = .shared
     
     var body: some View {
         VStack(spacing: 0) {
@@ -1000,7 +1002,7 @@ struct CompactPanelView: View {
             
             // Input
             SimpleInputField(
-                text: $chatState.currentInput,
+                text: $draft.text,
                 placeholder: "Ask...",
                 isDisabled: chatState.status.isBusy || appState.isSendingPrompt || appState.isSessionHistoryLoading,
                 onSubmit: {

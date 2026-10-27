@@ -153,6 +153,9 @@ struct MessageListView: View {
                         }
                     })
                 }
+                // Session 6: a chat opens at its newest messages from the first frame, so the
+                // lazy list realizes only what's on screen (no jump from the top a moment later).
+                .defaultScrollAnchor(.bottom)
                 .coordinateSpace(name: "message-list-scroll")
                 .overlay(alignment: .bottom) {
                     if showJumpPill {

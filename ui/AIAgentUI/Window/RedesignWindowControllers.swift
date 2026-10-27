@@ -91,6 +91,8 @@ final class AgentWindowController: NSObject, NSWindowDelegate {
     private(set) lazy var workspace = WorkspaceEnvironment.live(appState: .shared)
     private var window: NSWindow?
     var isVisible: Bool { window?.isVisible == true }
+    /// Session 6: whether the owner is looking at this window (run notifications).
+    var isWindowKey: Bool { window?.isKeyWindow == true }
 
     func show(tab: TerminalWindowTab, appState: AppState = .shared) {
         if FloatingPanelController.shared.isVisible && DesktopTaskPresentation.hasPendingApproval {

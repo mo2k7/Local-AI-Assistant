@@ -17,7 +17,7 @@ from websockets.asyncio.client import connect
 from websockets.protocol import State
 
 from agent_host.core.services.ipc_bridge import IPCBridge
-from agent_host.core.services.runtime_services import RuntimeServices
+from agent_host.core.services.runtime_services import MODEL_LANE_CAPACITY, RuntimeServices
 from agent_host.ipc.protocol import ResultMessage
 from agent_host.ipc.server import ClientConnection, IPCServer
 
@@ -87,16 +87,16 @@ async def test_mixed_overload_controls_and_recovery(tmp_path, cycle):
     for method in methods:
         server.register_handler(method, control)
     loads = [asyncio.create_task(run(lane, blocking, (lane,)))
-             for lane, count in (('model', 8), ('tool', 8), ('db', 3))
+             for lane, count in (('model', MODEL_LANE_CAPACITY + 6), ('tool', 8), ('db', 3))
              for _ in range(count)]
     ticker = asyncio.create_task(tick())
     await server.start()
     try:
         for _ in range(100):
-            if started == {'model': 2, 'tool': 3, 'db': 3}:
+            if started == {'model': MODEL_LANE_CAPACITY, 'tool': 3, 'db': 3}:
                 break
             await asyncio.sleep(.001)
-        assert started == {'model': 2, 'tool': 3, 'db': 3}
+        assert started == {'model': MODEL_LANE_CAPACITY, 'tool': 3, 'db': 3}
         async with connect(server.endpoint_url) as socket:
             # Registered local peer uses the same connection for blocked history
             # and Stop/approval/reverse replies, exercising real dispatch/writers.
