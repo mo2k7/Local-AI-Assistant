@@ -12,6 +12,16 @@ import SwiftUI
 import AppKit
 #endif
 
+/// The one run request the launcher needs (`IPCClient`'s `run.start`).
+@MainActor
+protocol BackgroundRunStarting: AnyObject {
+    func startRun(_ spec: RunSpec) async throws -> RunSnapshot
+}
+
+#if os(macOS)
+extension IPCClient: BackgroundRunStarting {}
+#endif
+
 @MainActor
 enum BackgroundTaskLauncher {
     enum Failure: Error, Equatable {
@@ -20,7 +30,7 @@ enum BackgroundTaskLauncher {
 
     /// Starts `task` as a run in the chat's skill mode and moves it to the background.
     /// Returns the run's id.
-    static func start(task: String, mode: SkillMode, runs: RunsClient,
+    static func start(task: String, mode: SkillMode, runs: BackgroundRunStarting,
                       transport: SkillsInboxTransport) async throws -> String {
         let text = task.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw Failure.emptyTask }

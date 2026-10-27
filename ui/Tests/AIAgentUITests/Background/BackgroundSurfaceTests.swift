@@ -127,7 +127,7 @@ import Testing
 }
 
 @MainActor
-final class FakeRunsClient: RunsClient {
+final class FakeRunsClient: BackgroundRunStarting {
     var started: [RunSpec] = []
 
     func startRun(_ spec: RunSpec) async throws -> RunSnapshot {
@@ -136,21 +136,5 @@ final class FakeRunsClient: RunsClient {
                            step: "", startedMs: 1, tokens: 0, costUSD: 0, filesTouched: 0,
                            approvalsWaiting: 0)
     }
-    func stopRun(_ id: RunID) async throws -> RunSnapshot { throw RunsClientError.malformedReply(method: "x") }
-    func listRuns() async throws -> [RunSnapshot] { [] }
-    func subscribeRun(_ id: RunID, fromSeq: Int) async throws -> RunSnapshot {
-        throw RunsClientError.malformedReply(method: "x")
-    }
-    func unsubscribeRun(_ id: RunID) async throws {}
-    func steerRun(_ id: RunID, text: String, how: SteerHow) async throws -> String { "" }
-    func pinRule(_ id: RunID, rule: String) async throws -> String { "" }
-    func unpinRule(_ id: RunID, ruleID: String) async throws {}
-    func rewindRun(_ id: RunID, checkpoint: String) async throws -> (run: RunSnapshot, undone: Int) {
-        throw RunsClientError.malformedReply(method: "x")
-    }
-    func setRunBudget(_ id: RunID, _ budget: RunBudget) async throws -> RunSnapshot {
-        throw RunsClientError.malformedReply(method: "x")
-    }
-    func answerRun(_ id: RunID, questionID: String, choice: String) async throws {}
 }
 #endif
