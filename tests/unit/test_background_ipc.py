@@ -105,8 +105,9 @@ async def test_inbox_list_and_events_follow_runs(env: Env) -> None:
     await env.wait(lambda: env.events)
     domain, action, payload = env.events[-1]
     assert (domain, action) == ("inbox", "upsert")
-    assert payload["item"]["kind"] == "approval" and payload["open_count"] == 1
-    assert payload["running_background"] == 1
+    # A refresh hint only: every connection gets it, so it carries no card content.
+    assert payload == {"id": "inbox-approval-approval-1", "kind": "approval",
+                       "open_count": 1, "running_background": 1}
     listed = await env.call("inbox.list")
     assert [i["kind"] for i in listed["items"]] == ["approval"] and listed["open_count"] == 1
     await env.runs.emit(run, RunEventKind.APPROVAL_RESOLVED,

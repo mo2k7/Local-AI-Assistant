@@ -275,11 +275,13 @@ most 200 items are kept (results go first).
 
 ### 2.4 Events (backend → app)
 
-Lifecycle broadcasts, domain `inbox` (global `seq`):
+Lifecycle broadcasts, domain `inbox` (global `seq`). They reach every connection, so they
+are **refresh hints** without card content: the app reloads with the owner-only `inbox.list`
+(coalescing bursts).
 
 | Action | Payload |
 |---|---|
-| `upsert` | `{"item": InboxItem, "open_count", "running_background"}` |
+| `upsert` | `{"id", "kind", "open_count", "running_background"}` |
 | `remove` | `{"id", "open_count", "running_background"}` |
 
 ### 2.5 Errors

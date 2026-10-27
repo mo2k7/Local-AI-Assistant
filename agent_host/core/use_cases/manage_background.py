@@ -56,9 +56,11 @@ class BackgroundUseCases:
         if self._broadcast is None:
             return
         for change in changes:
+            # Broadcasts reach every connection (paired devices too): a refresh hint without
+            # card content; the app reloads with the owner-only inbox.list.
             payload: dict[str, Any] = (
-                {"item": change.item.to_wire()} if change.action == "upsert"
-                else {"id": change.item.id})
+                {"id": change.item.id, "kind": change.item.kind.value}
+                if change.action == "upsert" else {"id": change.item.id})
             try:
                 await self._broadcast("inbox", change.action, {**payload, **self._counts()})
             except Exception as exc:  # pragma: no cover - a refresh hint only

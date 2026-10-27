@@ -115,7 +115,6 @@ def test_inbox_doc_lists_exactly_the_fields() -> None:
     assert tuple(methods) == BACKGROUND_METHODS
     event = _fixture("inbox_upsert_event.json")["system"]
     assert (event["domain"], event["action"]) == ("inbox", "upsert")
-    assert list(event["payload"]) == ["item", "open_count", "running_background"]
-    assert list(event["payload"]["item"]) == list(wire)
+    assert list(event["payload"]) == ["id", "kind", "open_count", "running_background"]
     actions = re.findall(r"^\| `([a-z]+)` \|", _section("### 2.4 Events"), flags=re.MULTILINE)
     assert actions == ["upsert", "remove"]
