@@ -115,7 +115,7 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   allowlisted `/dev`, so agentd, its secret and the consoles are unreachable; privileged (install) runs drop
   SYS_ADMIN/PTRACE/MODULE/MKNOD/… and see read-only kernel knobs. VM edits run on APFS workspace clones and land
   only through `shell/lander.py` (the files rules, fd-relative O_NOFOLLOW, no symlinks, protected paths and
-  planted HEADs refused, conflicts kept, originals to the Trash with undo); only the host observes clones. The VM
+  planted HEADs refused, conflicts kept, originals to the Trash with undo; an undo is judged by the same rules when it runs, fd-relative, and never puts an original over anything); only the host observes clones. The VM
   has no network device and each run has its own network namespace (loopback only, so runs can't reach each
   other's ports): a run reaches the internet only through its own `vm_egress` proxy (read-only mirrors
   free; upload-capable registries and other hosts ask once per task below Full; private/metadata/IP literals
