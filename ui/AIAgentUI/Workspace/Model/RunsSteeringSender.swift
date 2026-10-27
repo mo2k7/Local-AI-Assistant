@@ -16,7 +16,8 @@ final class RunsSteeringSender: SteeringSending {
 
     private let client: RunsClient
     private let store: RunStore
-    private let currentWorkspace: @MainActor () -> String
+    /// The workspace a new run starts in (set by the composition root).
+    var currentWorkspace: @MainActor () -> String
 
     init(client: RunsClient, store: RunStore, currentWorkspace: @escaping @MainActor () -> String) {
         self.client = client

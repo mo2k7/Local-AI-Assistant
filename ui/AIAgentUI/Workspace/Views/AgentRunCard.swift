@@ -72,7 +72,8 @@ struct AgentRunCard: View {
                 .foregroundStyle(Theme.fg2)
                 .lineLimit(1)
             StepStrip(count: facts.strip.count, live: facts.strip.live)
-            HStack(spacing: 8) {
+            // All four figures always; a narrow column wraps them onto a second line.
+            ChipFlow(spacing: 8) {
                 Text(verbatim: facts.elapsed)
                 Text(verbatim: facts.tokens)
                 Text(verbatim: facts.cost)

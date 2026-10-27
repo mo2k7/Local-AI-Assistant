@@ -18,17 +18,38 @@ struct WorkspaceBoardView: View {
 
     @Namespace private var cards
 
+    /// Wide enough for a whole Detailed card (labelled Steer and Stop; the meta figures wrap).
+    /// Narrower windows scroll the board sideways instead of squeezing cards.
+    static let minColumnWidth: CGFloat = 200
+
     var body: some View {
         let columns = index.columns(for: workspaceID)
+        // Decided from the space the board really has (ideal sizes would measure every title
+        // on one line): stretch when four columns fit, else scroll at the minimum width.
+        GeometryReader { proxy in
+            let needed = Self.minColumnWidth * 4 + Theme.Spacing.s * 3 + Theme.Spacing.m * 2
+            if proxy.size.width >= needed {
+                board(columns).frame(width: proxy.size.width, height: proxy.size.height)
+            } else {
+                ScrollView(.horizontal) {
+                    board(columns).frame(width: needed, height: proxy.size.height)
+                }
+                .scrollIndicators(.visible)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Run Board")
+    }
+
+    private func board(_ columns: [BoardColumn: [RunID]]) -> some View {
         HStack(alignment: .top, spacing: Theme.Spacing.s) {
             ForEach(BoardColumn.allCases, id: \.self) { column in
                 BoardColumnView(column: column, ids: columns[column] ?? [], store: store, workspaceID: workspaceID,
                                navigation: navigation, namespace: cards, onStop: onStop)
+                    .frame(minWidth: Self.minColumnWidth)
             }
         }
         .padding(Theme.Spacing.m)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Run Board")
     }
 }
 
