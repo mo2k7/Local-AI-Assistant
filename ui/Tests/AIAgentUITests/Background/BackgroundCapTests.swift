@@ -203,4 +203,22 @@ import Testing
                                                    runs: runs, transport: transport)
         #expect(runs.started.map(\.budget) == [RunBudget(maxCostUSD: 0.5), RunBudget()])
     }
+
+    /// Session 4's New Run sheet: turning on Run in Background fills in the new-task cap.
+    @Test func theNewRunSheetFillsInTheNewTaskCapOnlyWhenNoneIsSet() throws {
+        #expect(NewRunDraft.costCap(background: true, current: nil, newTaskCap: 0.5) == 0.5)
+        #expect(NewRunDraft.costCap(background: true, current: 2, newTaskCap: 0.5) == 2)  // typed
+        #expect(NewRunDraft.costCap(background: false, current: 0.5, newTaskCap: 1) == 0.5) // off
+        #expect(NewRunDraft.costCap(background: false, current: nil, newTaskCap: 1) == nil)
+        // No default spend limit: without a new-task cap the field stays empty.
+        #expect(NewRunDraft.costCap(background: true, current: nil, newTaskCap: nil) == nil)
+        var draft = NewRunDraft(task: "Compare laptop prices")
+        draft.background = true
+        draft.maxCostUSD = NewRunDraft.costCap(background: draft.background,
+                                               current: draft.maxCostUSD, newTaskCap: 1)
+        #expect(draft.spec(workspaceID: "general").budget.maxCostUSD == 1)   // it reaches the run
+        let sheet = try IntegrationSource.read("Workspace/Views/NewRunSheet.swift")
+        #expect(sheet.contains(".onChange(of: draft.background)"))
+        #expect(sheet.contains("NewRunDraft.costCap(background: on, current: draft.maxCostUSD,"))
+    }
 }
