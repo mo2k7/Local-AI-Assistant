@@ -91,24 +91,54 @@ final class ClonedWorkspace: @unchecked Sendable {
     /// Brings files the owner changed in the real folder into the clone (the backend sends
     /// the list before an edit run). A path the owner deleted goes from the clone too.
     /// Folders and symlinks are never refreshed.
+    ///
+    /// The guest can write the clone, so it could swap a folder there for a symlink to
+    /// somewhere else on the Mac: every step is fd-relative (openat with O_NOFOLLOW on each
+    /// component, unlinkat, mkdirat, clonefileat), never a path walk the kernel resolves.
     func refresh(relativePaths: [String], root: Int) throws {
         guard clones.indices.contains(root) else { throw Failure.refused("no folder \(root)") }
         let (real, clone) = clones[root]
         for relative in relativePaths {
             guard Self.isPlainRelative(relative) else { throw Failure.refused("bad path \(relative)") }
-            let source = real + "/" + relative
-            let target = clone + "/" + relative
+            let parts = relative.split(separator: "/").map(String.init)
+            let name = parts[parts.count - 1]
+            let folders = Array(parts.dropLast())
+            let targetParent = try Self.openChain(clone, folders, create: true)
+            defer { close(targetParent) }
             var info = stat()
-            let targetExists = lstat(target, &info) == 0
+            let targetExists = fstatat(targetParent, name, &info, AT_SYMLINK_NOFOLLOW) == 0
             if targetExists, (info.st_mode & S_IFMT) == S_IFDIR { continue }
-            let sourceExists = lstat(source, &info) == 0
-            if sourceExists, (info.st_mode & S_IFMT) != S_IFREG { continue }
-            if targetExists, unlink(target) != 0 { throw Failure.failed("refresh of \(relative) failed") }
-            guard sourceExists else { continue }
-            let parent = (target as NSString).deletingLastPathComponent
-            try FileManager.default.createDirectory(atPath: parent, withIntermediateDirectories: true)
-            guard cloner(source, target) == 0 else { throw Failure.failed("refresh of \(relative) failed") }
+            let sourceParent = try? Self.openChain(real, folders, create: false)
+            defer { if let sourceParent { close(sourceParent) } }
+            var sourceInfo = stat()
+            let sourceExists = sourceParent.map { fstatat($0, name, &sourceInfo, AT_SYMLINK_NOFOLLOW) == 0 } ?? false
+            if sourceExists, (sourceInfo.st_mode & S_IFMT) != S_IFREG { continue }
+            if targetExists, unlinkat(targetParent, name, 0) != 0 {
+                throw Failure.failed("refresh of \(relative) failed")
+            }
+            guard sourceExists, let sourceParent else { continue }
+            guard clonefileat(sourceParent, name, targetParent, name, UInt32(CLONE_NOFOLLOW | CLONE_NOOWNERCOPY)) == 0
+            else { throw Failure.failed("refresh of \(relative) failed") }
         }
+    }
+
+    /// Opens `top/parts…` one real folder at a time (O_NOFOLLOW: a symlinked component fails),
+    /// creating missing folders 0755 when asked. The caller closes the returned fd.
+    static func openChain(_ top: String, _ parts: [String], create: Bool) throws -> Int32 {
+        var fd = open(top, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw Failure.refused("\(top) is not a real folder") }
+        for part in parts {
+            var next = openat(fd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            if next < 0, errno == ENOENT, create {
+                if mkdirat(fd, part, 0o755) == 0 || errno == EEXIST {
+                    next = openat(fd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                }
+            }
+            close(fd)
+            guard next >= 0 else { throw Failure.refused("a folder on the way is a link or missing") }
+            fd = next
+        }
+        return fd
     }
 
     /// Removes every clone (task end); unlanded changes go with it.

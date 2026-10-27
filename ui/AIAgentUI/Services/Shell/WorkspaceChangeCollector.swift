@@ -56,7 +56,8 @@ final class WorkspaceChangeCollector: @unchecked Sendable {
         let callback: FSEventStreamCallback = { _, info, count, rawPaths, flags, _ in
             guard let info else { return }
             let collector = Unmanaged<WorkspaceChangeCollector>.fromOpaque(info).takeUnretainedValue()
-            let list = unsafeBitCast(rawPaths, to: NSArray.self) as? [String] ?? []
+            // kFSEventStreamCreateFlagUseCFTypes: the paths are a CFArray of CFStrings.
+            let list = Unmanaged<CFArray>.fromOpaque(rawPaths).takeUnretainedValue() as? [String] ?? []
             collector.receive(list, flags: Array(UnsafeBufferPointer(start: flags, count: count)))
         }
         let flags = UInt32(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer

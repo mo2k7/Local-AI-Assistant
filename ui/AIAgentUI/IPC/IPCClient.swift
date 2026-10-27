@@ -1733,3 +1733,12 @@ extension IPCClient: LiveComputerIPC {
 
 extension IPCClient: ShellIPCSending {}
 #endif
+
+// MARK: - Agent runs (docs/runs-protocol.md)
+
+extension IPCClient {
+    /// `run.*` requests for `RunsClient` (Runs/RunsClient.swift); the reply's `result.content`.
+    func sendRunRPC(method: String, params: [String: AnyCodable]) async throws -> String {
+        try await sendRPC(method: method, params: params)
+    }
+}

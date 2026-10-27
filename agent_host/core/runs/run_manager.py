@@ -1,0 +1,566 @@
+"""RunManager: many agent runs at once, each observable, steerable and stoppable.
+
+Admission follows the concurrency governor: a run is ``queued`` until it fits. Every change
+the board shows becomes a ``RunEvent`` in the run's own gapless sequence, kept (bounded) for
+replay. Budgets are checked before every model call through the run's ``RunControl`` gate.
+Event loop only. Wire: docs/runs-protocol.md.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+import uuid
+from collections import deque
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass, field, replace
+from typing import Any, Final
+
+from agent_host.contracts.ports.clock import Clock
+from agent_host.contracts.ports.runs import (
+    RunEndedError,
+    RunNotFoundError,
+    TooManyRunsError,
+    UnknownQuestionError,
+)
+from agent_host.contracts.types.runs import (
+    MAX_CHECKPOINTS_IN_SNAPSHOT,
+    MAX_ERROR_CHARS,
+    MAX_REASON_CHARS,
+    MAX_STEP_CHARS,
+    BudgetLimit,
+    PinnedRule,
+    QuestionChoice,
+    RunBudget,
+    RunEvent,
+    RunEventKind,
+    RunId,
+    RunSnapshot,
+    RunSpec,
+    RunState,
+    SteerHow,
+)
+from agent_host.contracts.types.usage import Usage, current_usage_snapshot
+from agent_host.core.reliability import exempt_from_prompt_timeout
+from agent_host.core.runs.control import RunControl
+from agent_host.core.runs.executor import RunExecutor, RunOutcome
+from agent_host.core.runs.pricing import estimate_cost_usd
+from agent_host.core.tool_scheduler import ConcurrencyGovernor
+
+logger = logging.getLogger(__name__)
+
+Audit = Callable[[str, dict[str, Any]], Awaitable[None]]
+
+PUBLISH_INTERVAL_MS: Final = 500
+MAX_SUBSCRIBER_BACKLOG: Final = 20_000
+BUDGET_REASON: Final = "Budget reached"
+APPROVAL_REASON: Final = "Waiting for your approval"
+_BUDGET_UNITS: Final = {BudgetLimit.TOKENS: "tokens", BudgetLimit.TIME: "seconds"}
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _budget_text(limit: BudgetLimit, used: float, cap: float) -> str:
+    if limit is BudgetLimit.COST:
+        return f"Budget reached: ${used:.2f} of ${cap:.2f}."
+    return f"Budget reached: {int(used):,} of {int(cap):,} {_BUDGET_UNITS[limit]}."
+
+
+@dataclass
+class _Question:
+    question_id: str
+    limit: BudgetLimit
+    future: asyncio.Future[str]
+    choices: tuple[str, ...] = (QuestionChoice.CONTINUE.value, QuestionChoice.STOP.value)
+
+
+@dataclass
+class _Run:
+    id: RunId
+    spec: RunSpec
+    budget: RunBudget
+    client: object | None
+    started_ms: int
+    control: RunControl = field(init=False)
+    state: RunState = RunState.QUEUED
+    step: str = "Queued"
+    ended_ms: int | None = None
+    working_since: int | None = None
+    tokens: int = 0
+    cost_usd: float = 0.0
+    files_touched: int = 0
+    approvals_waiting: int = 0
+    reason: str = ""
+    error: str | None = None
+    background: bool = False
+    task_id: str | None = None
+    session_id: str | None = None
+    seq: int = 0
+    events: deque[RunEvent] = field(default_factory=deque)
+    subscribers: set[asyncio.Queue[RunEvent | None]] = field(default_factory=set)
+    driver: asyncio.Task[None] | None = None
+    held: bool = False
+    stop_reason: str = ""
+    question: _Question | None = None
+    meter_seen: tuple[int, int, int] = (0, 0, 0)
+    last_publish: int | None = None
+    publish_pending: bool = False
+
+    @property
+    def occupies_slot(self) -> bool:
+        return self.driver is not None and not self.driver.done()
+
+
+class RunHandle:
+    """What an executor may do with the run it executes."""
+
+    def __init__(self, manager: RunManager, run: _Run) -> None:
+        self._manager, self._run = manager, run
+
+    @property
+    def run_id(self) -> RunId:
+        return self._run.id
+
+    @property
+    def spec(self) -> RunSpec:
+        return replace(self._run.spec, budget=self._run.budget)
+
+    @property
+    def client(self) -> object | None:
+        return self._run.client
+
+    @property
+    def control(self) -> RunControl:
+        return self._run.control
+
+    @property
+    def background(self) -> bool:
+        return self._run.background
+
+    @property
+    def stopping(self) -> bool:
+        return bool(self._run.stop_reason)
+
+    @property
+    def session_id(self) -> str | None:
+        return self._run.session_id
+
+    @session_id.setter
+    def session_id(self, value: str | None) -> None:
+        self._run.session_id = value
+
+    @property
+    def task_id(self) -> str | None:
+        return self._run.task_id
+
+    @task_id.setter
+    def task_id(self, value: str | None) -> None:
+        self._run.task_id = value
+        self._manager._publish(self._run, force=True)
+
+    def emit(self, kind: RunEventKind, payload: dict[str, Any]) -> None:
+        self._manager._emit(self._run, kind, payload)
+
+    def set_step(self, text: str) -> None:
+        step = " ".join(text.split())[:MAX_STEP_CHARS]
+        if step and step != self._run.step:
+            self._run.step = step
+            self._manager._publish(self._run)
+
+    def begin_invocation(self) -> None:
+        """A new prompt starts for this run: its usage meter starts from zero."""
+        self._run.meter_seen = (0, 0, 0)
+
+    def record_usage(self, usage: Usage) -> None:
+        """Fold in the current prompt's cumulative usage (counts only what is new)."""
+        current = (usage.tokens_in or 0, usage.tokens_out or 0, usage.tokens_thinking or 0)
+        delta = tuple(max(0, now - seen) for now, seen in zip(current, self._run.meter_seen))
+        self._run.meter_seen = current
+        if not any(delta):
+            return
+        model = usage.models[-1] if usage.models else (self._run.spec.model or "default")
+        self._run.tokens += sum(delta)
+        self._run.cost_usd += estimate_cost_usd(model, *delta)
+        self._manager._publish(self._run)
+
+    def approvals(self, delta: int) -> None:
+        run = self._run
+        run.approvals_waiting = max(0, run.approvals_waiting + delta)
+        if run.state.is_terminal:
+            return
+        if run.approvals_waiting and run.state is RunState.WORKING:
+            self._manager._set_state(run, RunState.NEEDS_YOU, APPROVAL_REASON)
+        elif not run.approvals_waiting and run.question is None and (
+                run.state is RunState.NEEDS_YOU):
+            self._manager._set_state(run, RunState.WORKING)
+        else:
+            self._manager._publish(run, force=True)
+
+    def set_files_touched(self, count: int) -> None:
+        if count != self._run.files_touched:
+            self._run.files_touched = max(0, count)
+            self._manager._publish(self._run, force=True)
+
+
+class RunManager:
+    """Implements ``RunManagerPort``."""
+
+    def __init__(self, *, executor: RunExecutor, governor: ConcurrencyGovernor, clock: Clock,
+                 audit: Audit | None = None, max_events: int = 5000, max_ended: int = 50,
+                 max_live: int = 50, requeue_delay_ms: int = 1000) -> None:
+        self._executor, self._governor, self._clock, self._audit = (
+            executor, governor, clock, audit)
+        self._max_events, self._max_ended, self._max_live = max_events, max_ended, max_live
+        self._requeue_delay_s = requeue_delay_ms / 1000
+        self._runs: dict[RunId, _Run] = {}
+        self._watchers: set[asyncio.Queue[RunEvent | None]] = set()
+
+    # -- RunManagerPort --------------------------------------------------------------
+
+    async def start(self, spec: RunSpec, *, client: object | None = None) -> RunId:
+        if sum(not r.state.is_terminal for r in self._runs.values()) >= self._max_live:
+            raise TooManyRunsError(f"At most {self._max_live} runs can be live at once")
+        run = _Run(id=RunId(f"run-{uuid.uuid4().hex}"), spec=spec, budget=spec.budget,
+                   client=client, started_ms=self._clock.wall_ms())
+        run.events = deque(maxlen=self._max_events)
+        run.control = RunControl(
+            run.id, emit=lambda kind, payload: self._emit(run, kind, payload),
+            clock=self._clock, gate=lambda step: self._gate(run))
+        self._runs[run.id] = run
+        self._set_state(run, RunState.QUEUED)
+        self._pump()
+        return run.id
+
+    async def stop(self, run_id: RunId) -> RunSnapshot:
+        run = self._get(run_id)
+        await self._stop(run, "Stopped by you")
+        return self._snapshot(run)
+
+    def list(self) -> list[RunSnapshot]:
+        return [self._snapshot(run) for run in self._runs.values()]
+
+    def get(self, run_id: RunId) -> RunSnapshot:
+        return self._snapshot(self._get(run_id))
+
+    async def subscribe(self, run_id: RunId, *, from_seq: int = 0) -> AsyncIterator[RunEvent]:
+        run = self._get(run_id)
+        queue: asyncio.Queue[RunEvent | None] = asyncio.Queue()
+        run.subscribers.add(queue)
+        last = from_seq
+        try:
+            for event in list(run.events):
+                if event.seq > last:
+                    last = event.seq
+                    yield event
+                    if event.kind is RunEventKind.FINISHED:
+                        return
+            if run.state.is_terminal and run.ended_ms is not None and not queue.qsize():
+                return
+            while True:
+                queued = await queue.get()
+                if queued is None:
+                    return
+                if queued.seq <= last:
+                    continue
+                last = queued.seq
+                yield queued
+                if queued.kind is RunEventKind.FINISHED:
+                    return
+        finally:
+            run.subscribers.discard(queue)
+
+    async def watch_all(self) -> AsyncIterator[RunEvent]:
+        queue: asyncio.Queue[RunEvent | None] = asyncio.Queue()
+        self._watchers.add(queue)
+        try:
+            while (event := await queue.get()) is not None:
+                yield event
+        finally:
+            self._watchers.discard(queue)
+
+    async def steer(self, run_id: RunId, text: str, how: SteerHow) -> str:
+        run = self._live(run_id)
+        steer_id = run.control.steer(text, how)
+        await self._audit_event("run.steer", {"run_id": run.id, "how": SteerHow(how).value,
+                                              "text_sha256": _sha256(text)})
+        return steer_id
+
+    async def pin(self, run_id: RunId, text: str) -> PinnedRule:
+        run = self._live(run_id)
+        rule = run.control.pin(text)
+        await self._audit_event("run.pin", {"run_id": run.id, "rule_id": rule.rule_id,
+                                            "text_sha256": _sha256(text)})
+        return rule
+
+    async def unpin(self, run_id: RunId, rule_id: str) -> None:
+        run = self._live(run_id)
+        if run.control.unpin(rule_id):
+            await self._audit_event("run.unpin", {"run_id": run.id, "rule_id": rule_id})
+
+    async def rewind(self, run_id: RunId, checkpoint: str) -> RunSnapshot:
+        raise NotImplementedError("rewind lands with Task 8")
+
+    async def set_budget(self, run_id: RunId, budget: RunBudget) -> RunSnapshot:
+        run = self._live(run_id)
+        run.budget = budget
+        question = run.question
+        if question is not None and not self._exceeded(run):
+            self._resolve(run, QuestionChoice.CONTINUE.value)
+        self._publish(run, force=True)
+        return self._snapshot(run)
+
+    async def set_background(self, run_id: RunId, on: bool = True) -> RunSnapshot:
+        run = self._get(run_id)
+        if run.background != bool(on):
+            run.background = bool(on)
+            self._publish(run, force=True)
+        return self._snapshot(run)
+
+    async def answer(self, run_id: RunId, question_id: str, choice: str) -> None:
+        run = self._live(run_id)
+        question = run.question
+        if question is None or question.question_id != question_id or (
+                choice not in question.choices):
+            raise UnknownQuestionError(question_id)
+        if choice == QuestionChoice.CONTINUE.value:
+            self._raise_reached_caps(run)
+        else:
+            run.stop_reason = "Stopped at the budget"
+        await self._audit_event("run.answer", {"run_id": run.id, "question_id": question_id,
+                                               "choice": choice})
+        self._resolve(run, choice)
+
+    # -- composition-root hooks ------------------------------------------------------
+
+    def hooks_for(self, request_id: str) -> RunControl | None:
+        """The orchestrator's lookup: a live run's steering hooks, else None (a chat)."""
+        run = self._runs.get(RunId(request_id))
+        return run.control if run is not None and not run.state.is_terminal else None
+
+    async def client_disconnected(self, client: object) -> None:
+        for run in list(self._runs.values()):
+            if run.client is client and not run.background and not run.state.is_terminal:
+                await self._stop(run, "The app disconnected")
+
+    # -- internals: lifecycle --------------------------------------------------------
+
+    def _get(self, run_id: RunId) -> _Run:
+        run = self._runs.get(run_id)
+        if run is None:
+            raise RunNotFoundError(run_id)
+        return run
+
+    def _live(self, run_id: RunId) -> _Run:
+        run = self._get(run_id)
+        if run.state.is_terminal:
+            raise RunEndedError(run_id)
+        return run
+
+    def _pump(self) -> None:
+        in_use = sum(run.occupies_slot for run in self._runs.values())
+        for run in list(self._runs.values()):
+            if run.state is not RunState.QUEUED or run.driver is not None or run.held:
+                continue
+            if not self._governor.fits(in_use, 1.0):
+                return
+            run.driver = asyncio.get_running_loop().create_task(self._drive(run))
+            in_use += 1
+
+    async def _drive(self, run: _Run) -> None:
+        if run.working_since is None:
+            run.working_since = self._clock.monotonic_ms()
+        run.step = "Starting"
+        self._set_state(run, RunState.WORKING)
+        handle = RunHandle(self, run)
+        try:
+            outcome = await self._executor.execute(handle)
+        except asyncio.CancelledError:
+            outcome = RunOutcome(RunState.STOPPED, reason="Stopped by you")
+        except Exception as exc:  # an executor bug must not take the manager down
+            logger.warning("run %s: executor failed (%s)", run.id, type(exc).__name__)
+            outcome = RunOutcome(RunState.FAILED, error=str(exc) or type(exc).__name__)
+        finally:
+            run.driver = None
+        if outcome.requeue and not run.stop_reason:
+            run.held, run.step = True, "Queued"
+            self._set_state(run, RunState.QUEUED, "Waiting for a free slot")
+            asyncio.get_running_loop().call_later(self._requeue_delay_s, self._release, run.id)
+        else:
+            self._finish(run, outcome)
+        self._pump()
+
+    def _release(self, run_id: RunId) -> None:
+        if (run := self._runs.get(run_id)) is not None:
+            run.held = False
+            self._pump()
+
+    async def _stop(self, run: _Run, reason: str) -> None:
+        if run.state.is_terminal:
+            return
+        run.stop_reason = run.stop_reason or reason
+        if run.driver is None:  # queued (or held): it never started this time round
+            self._finish(run, RunOutcome(RunState.STOPPED, reason=run.stop_reason))
+            self._pump()
+            return
+        if run.question is not None:
+            self._resolve(run, QuestionChoice.STOP.value)
+        await self._executor.stop(RunHandle(self, run))
+
+    def _finish(self, run: _Run, outcome: RunOutcome) -> None:
+        if run.state.is_terminal:
+            return
+        state = RunState.STOPPED if run.stop_reason else outcome.state
+        if not state.is_terminal:
+            state = RunState.FAILED
+        run.ended_ms = self._clock.wall_ms()
+        run.reason = (run.stop_reason or outcome.reason)[:MAX_REASON_CHARS]
+        run.error = (outcome.error or None) if state is RunState.FAILED else None
+        if run.error is not None:
+            run.error = run.error[:MAX_ERROR_CHARS]
+        run.approvals_waiting = 0
+        if run.question is not None:
+            self._resolve(run, QuestionChoice.STOP.value)
+        run.control.drop_pending()
+        run.step = {RunState.DONE: "Done", RunState.FAILED: "Failed"}.get(state, "Stopped")
+        self._set_state(run, state, run.reason)
+        finished: dict[str, Any] = {"outcome": state.value, "task_id": run.task_id}
+        if outcome.sentence:
+            finished["sentence"] = outcome.sentence
+        if run.error:
+            finished["error"] = run.error
+        self._emit(run, RunEventKind.FINISHED, finished)
+        self._evict()
+
+    def _evict(self) -> None:
+        ended = [run for run in self._runs.values() if run.state.is_terminal]
+        for run in ended[:max(0, len(ended) - self._max_ended)]:
+            del self._runs[run.id]
+            for queue in run.subscribers:
+                queue.put_nowait(None)
+
+    # -- internals: budget -----------------------------------------------------------
+
+    def _exceeded(self, run: _Run) -> BudgetLimit | None:
+        return run.budget.exceeded(tokens=run.tokens, seconds=self._elapsed_s(run),
+                                   cost_usd=run.cost_usd)
+
+    def _elapsed_s(self, run: _Run) -> float:
+        if run.working_since is None:
+            return 0.0
+        return max(0, self._clock.monotonic_ms() - run.working_since) / 1000
+
+    def _used(self, run: _Run, limit: BudgetLimit) -> float:
+        return {BudgetLimit.TOKENS: float(run.tokens), BudgetLimit.TIME: self._elapsed_s(run),
+                BudgetLimit.COST: run.cost_usd}[limit]
+
+    def _raise_reached_caps(self, run: _Run) -> None:
+        """"Continue": every cap the run has reached grows by its original amount."""
+        def grown(limit: BudgetLimit) -> float | None:
+            cap = run.budget.cap(limit)
+            step = run.spec.budget.cap(limit) or cap
+            if cap is None or step is None:
+                return cap
+            while self._used(run, limit) >= cap:
+                cap += step
+            return cap
+
+        tokens, seconds = grown(BudgetLimit.TOKENS), grown(BudgetLimit.TIME)
+        run.budget = RunBudget(
+            max_tokens=None if tokens is None else int(tokens),
+            max_seconds=None if seconds is None else int(seconds),
+            max_cost_usd=grown(BudgetLimit.COST))
+
+    async def _gate(self, run: _Run) -> None:
+        """Before every model call: fold in usage, then wait on the owner if over budget."""
+        handle = RunHandle(self, run)
+        if (usage := current_usage_snapshot()) is not None:
+            handle.record_usage(usage)
+        while (limit := self._exceeded(run)) is not None:
+            cap = run.budget.cap(limit)
+            assert cap is not None
+            used = self._used(run, limit)
+            question = _Question(f"q-{uuid.uuid4().hex[:12]}", limit,
+                                 asyncio.get_running_loop().create_future())
+            run.question = question
+            self._set_state(run, RunState.NEEDS_YOU, BUDGET_REASON)
+            self._emit(run, RunEventKind.BUDGET, {
+                "limit": limit.value, "cap": cap,
+                "used": int(used) if limit is not BudgetLimit.COST else round(used, 4)})
+            self._emit(run, RunEventKind.QUESTION, {
+                "question_id": question.question_id, "text": _budget_text(limit, used, cap),
+                "choices": list(question.choices)})
+            with exempt_from_prompt_timeout():
+                choice = await question.future
+            if run.question is question:
+                run.question = None
+            if choice == QuestionChoice.STOP.value or run.stop_reason:
+                await self._stop(run, "Stopped at the budget")
+                raise asyncio.CancelledError("Stopped at the budget")
+            self._set_state(run, RunState.NEEDS_YOU if run.approvals_waiting else RunState.WORKING,
+                            APPROVAL_REASON if run.approvals_waiting else "")
+
+    def _resolve(self, run: _Run, choice: str) -> None:
+        question, run.question = run.question, None
+        if question is not None and not question.future.done():
+            question.future.set_result(choice)
+
+    # -- internals: events -----------------------------------------------------------
+
+    def _emit(self, run: _Run, kind: RunEventKind, payload: dict[str, Any]) -> None:
+        run.seq += 1
+        event = RunEvent(run.id, run.seq, kind, payload, at_ms=self._clock.wall_ms())
+        run.events.append(event)
+        for queue in (*run.subscribers, *self._watchers):
+            if queue.qsize() >= MAX_SUBSCRIBER_BACKLOG:  # a reader that stopped reading
+                queue.put_nowait(None)
+                run.subscribers.discard(queue)
+                self._watchers.discard(queue)
+                continue
+            queue.put_nowait(event)
+        if kind in (RunEventKind.PIN, RunEventKind.CHECKPOINT):
+            self._publish(run, force=True)
+
+    def _set_state(self, run: _Run, state: RunState, reason: str = "") -> None:
+        run.state, run.reason = state, reason[:MAX_REASON_CHARS]
+        self._publish(run, force=True)
+
+    def _publish(self, run: _Run, *, force: bool = False) -> None:
+        """A ``state`` event (sent as ``run.state`` with the snapshot); usage and step
+        changes at most every 500 ms, the rest at once."""
+        now = self._clock.monotonic_ms()
+        if not force and run.last_publish is not None and (
+                now - run.last_publish < PUBLISH_INTERVAL_MS):
+            if not run.publish_pending:
+                run.publish_pending = True
+                asyncio.get_running_loop().call_later(
+                    PUBLISH_INTERVAL_MS / 1000, self._flush, run.id)
+            return
+        run.last_publish, run.publish_pending = now, False
+        self._emit(run, RunEventKind.STATE, {"state": run.state.value, "reason": run.reason})
+
+    def _flush(self, run_id: RunId) -> None:
+        run = self._runs.get(run_id)
+        if run is not None and run.publish_pending:
+            self._publish(run, force=True)
+
+    def _snapshot(self, run: _Run) -> RunSnapshot:
+        return RunSnapshot(
+            id=run.id, spec=replace(run.spec, budget=run.budget), state=run.state,
+            step=run.step, started_ms=run.started_ms, tokens=run.tokens,
+            cost_usd=run.cost_usd, files_touched=run.files_touched,
+            approvals_waiting=run.approvals_waiting, step_index=run.control.current_step,
+            ended_ms=run.ended_ms, last_seq=run.seq, reason=run.reason, error=run.error,
+            background=run.background, task_id=run.task_id,
+            pinned_rules=run.control.pinned_rules,
+            checkpoints=run.control.checkpoints[-MAX_CHECKPOINTS_IN_SNAPSHOT:])
+
+    async def _audit_event(self, name: str, data: dict[str, Any]) -> None:
+        if self._audit is None:
+            return
+        try:
+            await self._audit(name, data)
+        except Exception as exc:  # the audit must not break steering
+            logger.warning("run audit %s failed: %s", name, type(exc).__name__)

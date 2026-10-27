@@ -76,3 +76,22 @@ func refreshBringsOwnerChangesIntoTheClone() throws {
     #expect(!FileManager.default.fileExists(atPath: clone + "/old.txt"))
     #expect(throws: ClonedWorkspace.Failure.self) { try workspace.refresh(relativePaths: ["../x"], root: 0) }
 }
+
+/// The guest swaps a folder in its clone for a link to elsewhere on the Mac: a refresh must
+/// never write through it.
+@Test
+func refreshNeverFollowsALinkTheGuestPlanted() throws {
+    let real = tempDir("planted")
+    let base = tempDir("pbase")
+    let victim = tempDir("victim")
+    defer { [real, base, victim].forEach { try? FileManager.default.removeItem(at: $0) } }
+    try FileManager.default.createDirectory(at: real.appendingPathComponent("d"), withIntermediateDirectories: true)
+    try "owner".write(to: real.appendingPathComponent("d/f.txt"), atomically: true, encoding: .utf8)
+    try "precious".write(to: victim.appendingPathComponent("f.txt"), atomically: true, encoding: .utf8)
+    let workspace = try ClonedWorkspace(id: "t3", roots: [real], base: base)
+    let clone = workspace.clones[0].clone
+    try FileManager.default.removeItem(atPath: clone + "/d")
+    try FileManager.default.createSymbolicLink(atPath: clone + "/d", withDestinationPath: victim.path)
+    #expect(throws: ClonedWorkspace.Failure.self) { try workspace.refresh(relativePaths: ["d/f.txt"], root: 0) }
+    #expect(try String(contentsOf: victim.appendingPathComponent("f.txt"), encoding: .utf8) == "precious")
+}
