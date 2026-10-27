@@ -115,7 +115,7 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   allowlisted `/dev`, so agentd, its secret and the consoles are unreachable; privileged (install) runs drop
   SYS_ADMIN/PTRACE/MODULE/MKNOD/… and see read-only kernel knobs. VM edits run on APFS workspace clones and land
   only through `shell/lander.py` (the files rules, fd-relative O_NOFOLLOW, no symlinks, protected paths and
-  planted HEADs refused, conflicts kept, originals to the Trash with undo); only the host observes clones. The VM
+  planted HEADs refused, conflicts kept, originals to the Trash with undo; an undo is judged by the same rules when it runs, fd-relative, and never puts an original over anything); only the host observes clones. The VM
   has no network device and each run has its own network namespace (loopback only, so runs can't reach each
   other's ports): a run reaches the internet only through its own `vm_egress` proxy (read-only mirrors
   free; upload-capable registries and other hosts ask once per task below Full; private/metadata/IP literals
@@ -124,7 +124,8 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   binds folders (each checked against the blocked set, in one workspace only; a folder's own Read Only only
   tightens); a prompt or run is bound to the workspace it names (`workspace_id`: the chat sends
   `general`, a run its `RunSpec`'s), a mode applies only after the owner chooses it, an unbound run never
-  borrows a looser one, no run in any mode changes a Read Only workspace's folder (the lander re-checks each
+  borrows a looser one (a workspace never set up runs under General's chosen mode, capped at Edit, with
+  General's folders; with none chosen, today's cards), no run in any mode changes a Read Only workspace's folder (the lander re-checks each
   landed path); a run of a project the owner set up uses only its own folders: the files tool reads only those
   and changes only the editable ones, the host shell's sandbox writes only there (`shell.run` `write_roots`),
   and a write into another workspace's folder is refused before any card in every mode (host-shell reads stay

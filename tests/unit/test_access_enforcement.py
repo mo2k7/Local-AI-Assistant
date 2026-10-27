@@ -27,6 +27,11 @@ class Modes:
     def __init__(self, mode: AccessMode | None, folder: str | None = None) -> None:
         self.mode, self.folder = mode, folder
 
+    def configured(self, workspace_id: str) -> bool:
+
+        return self.mode_for(workspace_id) is not None
+
+
     def mode_for(self, workspace_id: str) -> AccessMode | None:
         return self.mode if workspace_id == "site" else None
 
@@ -181,6 +186,9 @@ def test_files_changes_are_refused_in_a_read_only_workspace(tmp_path) -> None:
 @pytest.mark.asyncio
 async def test_an_unbound_run_never_borrows_a_mode(ph) -> None:
     class AllFull(Modes):
+        def configured(self, workspace_id: str) -> bool:
+            return self.mode_for(workspace_id) is not None
+
         def mode_for(self, workspace_id: str) -> AccessMode | None:
             return AccessMode.FULL
 
@@ -315,6 +323,11 @@ class _SiteReadOnly(Modes):
     def __init__(self, folder: str, general: AccessMode | None) -> None:
         super().__init__(AccessMode.READ_ONLY, folder)
         self.general = general
+
+    def configured(self, workspace_id: str) -> bool:
+
+        return self.mode_for(workspace_id) is not None
+
 
     def mode_for(self, workspace_id: str) -> AccessMode | None:
         return {"site": AccessMode.READ_ONLY, "general": self.general}.get(workspace_id)

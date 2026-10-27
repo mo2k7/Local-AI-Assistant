@@ -56,9 +56,24 @@ def folder_mode(workspace_mode: AccessMode, *, read_only: bool) -> AccessMode:
     return AccessMode.READ_ONLY if read_only else workspace_mode
 
 
+def unbound_mode(general: AccessMode | None) -> AccessMode | None:
+    """The mode of a workspace the owner never set up (any but general): General's chosen
+    mode, never looser than a project's default (Edit), so an unbound project's run is never
+    looser than General's chat; None (today's cards) when General has none either."""
+    if general is None:
+        return None
+    return general if MODE_RANK[general] <= MODE_RANK[AccessMode.EDIT] else AccessMode.EDIT
+
+
 class AccessModes(Protocol):
     def mode_for(self, workspace_id: str) -> AccessMode | None:
-        """The owner's chosen mode, or None when they never chose one."""
+        """The mode enforced for this workspace: the owner's choice for it; for one never set
+        up (any but general), `unbound_mode` of General's; None when there is neither."""
+        ...
+
+    def configured(self, workspace_id: str) -> bool:
+        """The owner set this workspace up (it has its own entry). Only then are its runs
+        narrowed to its own folders; an unbound one keeps General's view of every folder."""
         ...
 
     def folders_for(self, workspace_id: str) -> list[WorkspaceFolder]:

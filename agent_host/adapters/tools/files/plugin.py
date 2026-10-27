@@ -295,6 +295,8 @@ class FilesPlugin:
         workspace = current_workspace()
         if access is None or workspace is None or workspace == GENERAL_WORKSPACE_ID:
             return None
+        if not access.configured(workspace):
+            return None  # never set up: General's folders (and General's mode, via mode_for)
         mode = access.mode_for(workspace)
         if mode is None:
             return None

@@ -384,6 +384,9 @@ async def test_an_install_is_carded_even_in_edit_and_runs_the_checked_argv(ph) -
     from agent_host.contracts.types.agent_environment import AccessMode
 
     class EditModes:
+        def configured(self, workspace_id: str) -> bool:
+            return self.mode_for(workspace_id) is not None
+
         def mode_for(self, workspace_id: str) -> AccessMode:
             return AccessMode.EDIT
 
