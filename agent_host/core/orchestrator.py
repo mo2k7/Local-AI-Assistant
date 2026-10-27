@@ -20,6 +20,8 @@ from google.genai import types
 
 from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.computer_scope import ComputerTaskRequest
+from agent_host.contracts.ports.skills import SkillPromptSource
+from agent_host.contracts.types.skills import current_skill_context
 from agent_host.contracts.types.approval import (
     ApprovalRequester, PermissionClass, grant_key, approval_wait_budget,
 )
@@ -628,6 +630,34 @@ class PromptOrchestrator:
         """Wire the computer-use session entry point (set from main.py)."""
         self._computer_use_launcher = launcher
 
+    # Skills (Session 2): set from main.py; None leaves prompts exactly as before.
+    _skill_prompt_source: SkillPromptSource | None = None
+
+    def set_skill_prompt_source(self, source: SkillPromptSource | None) -> None:
+        self._skill_prompt_source = source
+
+    async def _skill_block(self, request: Any, request_id: str) -> str:
+        """The SKILLS block for this request (off the event loop: it scans folders). A broken
+        or slow skill folder never blocks the prompt: the block is simply left out."""
+        source = self._skill_prompt_source
+        if source is None:
+            return ""
+        params = getattr(request, "params", None)
+        raw = params.get("skills") if isinstance(params, dict) else None
+        attached = tuple(name for name in raw if isinstance(name, str)) if isinstance(
+            raw, list) else ()
+        try:
+            block = await self._run_blocking(
+                label="skills.prompt_block", timeout_seconds=self._db_timeout_seconds,
+                func=source.prompt_block, args=(current_skill_context(), attached), kwargs={},
+                request_id=request_id, method=getattr(request, "method", "prompt"),
+            )
+        except Exception as exc:
+            logger.warning("Skill block left out (%s)", type(exc).__name__,
+                           extra={"request_id": request_id})
+            return ""
+        return block if isinstance(block, str) else ""
+
     # ------------------------------------------------------------------
     # Main entry point
     # ------------------------------------------------------------------
@@ -1080,6 +1110,12 @@ class PromptOrchestrator:
             _device_context = build_device_context_block(_device_info)
             if _device_context:
                 system_instruction = f"{_device_context}\n\n{system_instruction}"
+            # Skills (Session 2): name + description of this chat's enabled skills, plus the
+            # full text of any the owner attached; bodies otherwise load on demand.
+            if self._skill_prompt_source is not None:
+                _skill_block = await self._skill_block(request, request_id)
+                if _skill_block:
+                    system_instruction = f"{_skill_block}\n\n{system_instruction}"
 
             # Modes Architecture: Route prompts and tool filters through the active handler.
             # Handlers are constructed with all context via constructor DI — no set_context().

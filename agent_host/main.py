@@ -341,6 +341,13 @@ async def run_server(
         logger.error("Failed to initialize tool executor: %s", e)
         return EXIT_CONFIG_ERROR
 
+    # Skills (Session 2): SKILL.md folders, listed by name and loaded only when needed.
+    from agent_host.adapters.tools.skill import SkillPlugin
+    from agent_host.composition import build_skill_service
+    from agent_host.memory.clock import SystemClock as _SkillClock
+    skill_service = build_skill_service(config, audit_logger, _SkillClock())
+    tool_executor.register(SkillPlugin(skill_service))
+
     # Async tool plugins (note/image/screen — dispatched per-request with context).
     try:
         _async_plugins = _build_async_plugins()
@@ -441,6 +448,7 @@ async def run_server(
         # tools allowed in Plan Mode can follow the permission protocol.
         "request_permission",
     }
+    plan_mode_allowed_tools.add("skill")  # Session 2: read-only skill text
     from agent_host.core.reliability import resolve_approval_timeout_s, exempt_from_prompt_timeout
     from agent_host.contracts.types.approval import APPROVAL_TIMEOUT_ENV
     from agent_host.memory.clock import SystemClock
@@ -840,6 +848,7 @@ async def run_server(
     # `computer_use` tool call and answers the model with the real outcome —
     # the delegation marker must never reach the model (ambition doc §7).
     orchestrator.set_computer_use_launcher(infra.run_computer_session)
+    orchestrator.set_skill_prompt_source(skill_service)  # Session 2
     register_shell(server, config, memory_manager, audit_logger, event_bus, _async_plugins,
                    permission_classifier, plan_mode_allowed_tools, infra.handle_client_disconnect,
                    computer_shell=infra.set_computer_shell, blocked=blocked_paths)

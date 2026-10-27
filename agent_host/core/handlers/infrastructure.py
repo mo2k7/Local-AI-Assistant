@@ -12,6 +12,7 @@ import json
 import logging
 import math
 import os
+import re
 import time
 from collections.abc import Mapping
 from typing import Any
@@ -35,6 +36,10 @@ from agent_host.contracts.types.audit import audit_digest
 from agent_host.contracts.types.computer_scope import TaskScope
 from agent_host.contracts.types.computer_shell import ComputerShellContext
 from agent_host.contracts.types.ipc_errors import reason_error
+from agent_host.contracts.types.runs import MAX_SKILLS
+from agent_host.contracts.types.skills import (
+    DEFAULT_SKILL_WORKSPACE, SkillContext, SkillMode, bind_skill_context, is_skill_name,
+)
 from agent_host.contracts.ports.computer_checkpoints import ComputerCheckpoints
 from agent_host.contracts.ports.owner_auth import (
     OwnerAuthClaim,
@@ -58,6 +63,28 @@ logger = logging.getLogger(__name__)
 # to start) when one is missing, so every name must match a registered plugin
 # (tests/unit/test_core_tools_registered.py checks the real composition).
 CORE_TOOLS: tuple[str, ...] = ("files", "browse_web")
+
+# Same rule as RunSpec.workspace_id (contracts/types/runs.py).
+_WORKSPACE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def _parse_skill_params(params: Mapping[str, Any]) -> tuple[SkillContext, str | None]:
+    """Prompt params ``skill_mode``, ``skills`` and ``workspace_id`` (all optional, strict)."""
+    raw_mode = params.get("skill_mode", SkillMode.ASSISTANT.value)
+    try:
+        mode = SkillMode(raw_mode)
+    except ValueError:
+        return SkillContext(), (f"Invalid skill_mode: {raw_mode} "
+                                "(expected: code, research, assistant)")
+    workspace = params.get("workspace_id", DEFAULT_SKILL_WORKSPACE)
+    if not isinstance(workspace, str) or not _WORKSPACE_ID.fullmatch(workspace):
+        return SkillContext(), "Invalid workspace_id"
+    skills = params.get("skills", [])
+    if (not isinstance(skills, list) or len(skills) > MAX_SKILLS
+            or len(set(map(str, skills))) != len(skills)
+            or not all(is_skill_name(name) for name in skills)):
+        return SkillContext(), f"Invalid skills: expected up to {MAX_SKILLS} distinct skill names"
+    return SkillContext(mode=mode, workspace_id=workspace), None
 
 
 def _audit_text_fields(
@@ -480,6 +507,12 @@ class InfrastructureHandlers:
             else:
                 deep_think = False
 
+            # Skills (Session 2): the chat's skill mode pill, attached skills, workspace.
+            skill_context, skill_error = _parse_skill_params(request.params)
+            if skill_error is not None:
+                await client.send(ErrorMessage.invalid_request(request_id, skill_error).to_bytes())
+                return
+
             if browse_profile_provided:
                 browse_profile = _parse_browse_profile_strict(request.params.get("browse_profile"))
                 if browse_profile is None:
@@ -631,6 +664,7 @@ class InfrastructureHandlers:
                             )
                             return
                     # Ruling 112: a computer-use session inside this prompt is exempt.
+                    bind_skill_context(skill_context)  # this prompt task's own context
                     await run_with_prompt_timeout(
                         orchestrator.process_prompt(
                             request,
