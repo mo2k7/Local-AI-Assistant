@@ -32,6 +32,7 @@ from agent_host.contracts.types.memory_arch import (
 from agent_host.core.context.assembler import (
     ContextCandidate, ContextPolicy, TokenEstimator, assemble,
 )
+from agent_host.core.context.discourse import derive_discourse, render_discourse
 
 from .guardrails import assess_text_for_policy_flags, sanitize_memory_snippet
 
@@ -118,6 +119,7 @@ class ProgressContext:
 class PromptComposer:
     estimator: TokenEstimator = field(default_factory=TokenEstimator)
     structured: bool = True
+    discourse: bool = False          # spec §9.8 (the ``discourse_state`` flag sets it)
     policy_for: Callable[[int | None], ContextPolicy] = (
         lambda limit: ContextPolicy(input_limit_tokens=limit))
 
@@ -152,6 +154,12 @@ class PromptComposer:
                 if _summary_is_redundant(summary, recent_turns) else ""))
         candidates += self._hit_items(semantic_hits)
         candidates += self._progress_items(progress)
+        if self.discourse:
+            state = render_discourse(derive_discourse(recent_turns, prompt))
+            if state:
+                candidates.append(ContextCandidate("discourse", S.C_CONTINUATION, R.OPTIONAL,
+                                                   "discourse_state", state, verbatim=False,
+                                                   priority=65))
         candidates.append(ContextCandidate("request", S.E_REQUEST, R.MANDATORY_INSTRUCTION,
                                            "current_request", prompt,
                                            source_version=_digest(prompt)))
@@ -307,14 +315,15 @@ class PromptComposer:
                           *by_label.get("recent_action", [])]
         progress = (["[CONVERSATION_PROGRESS]", _PROGRESS_HEADER, *progress_lines,
                      "[/CONVERSATION_PROGRESS]"] if progress_lines else [])
+        discourse = by_label.get("discourse_state", [])     # already tagged
         request = ["[CURRENT_USER_REQUEST]", *by_label.get("current_request", []),
                    "[/CURRENT_USER_REQUEST]"]
         if self.structured:
             order = [policy, preferences, notes, recent, unsaved, archive, summary, facts, hits,
-                     progress, request]
+                     discourse, progress, request]
         else:  # the previous section order
             order = [progress, unsaved, policy, preferences, recent, archive, summary, facts,
-                     hits, notes, request]
+                     hits, notes, discourse, request]
         return "\n".join(line for section in order for line in section)
 
 

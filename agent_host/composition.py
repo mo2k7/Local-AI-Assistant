@@ -1193,6 +1193,7 @@ def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any,
     composer = getattr(memory, "_composer", None)
     if composer is not None:
         composer.structured = services.flags.enabled("structured_context")
+        composer.discourse = services.flags.enabled("discourse_state")
     orchestrator.set_memory_arch(services)
     if store is not None and tools is not None:
         _wire_artifacts(services, store=store, memory=memory, tools=tools, runs=runs,
@@ -1240,7 +1241,8 @@ def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any,
         knowledge=services.knowledge, session_title=lambda session_id: str(
             getattr(memory.get_session(session_id), "title", "") or ""),
         projects=lambda: [(str(p.project_id), p.name) for p in getattr(
-            getattr(orchestrator, "_project_store", None), "list_projects", lambda: [])()])
+            getattr(orchestrator, "_project_store", None), "list_projects", lambda: [])()],
+        usage_journal=services.usage_journal)
     for name, handler in use_cases.handlers().items():
         server.register_handler(name, handler)
     return services
@@ -1316,6 +1318,8 @@ def _apply_flag(memory: Any, name: str, value: bool) -> None:
     composer = getattr(memory, "_composer", None)
     if name == "structured_context" and composer is not None:
         composer.structured = value
+    if name == "discourse_state" and composer is not None:
+        composer.discourse = value
 
 
 def persist_allowed_for(memory: Any) -> Any:
