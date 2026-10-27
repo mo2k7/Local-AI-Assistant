@@ -14,6 +14,16 @@
 import Foundation
 import Observation
 
+/// Runs the owner is comparing: two runs, or a Best-of-N group's variants.
+struct RunReview: Identifiable, Equatable {
+    let id = UUID()
+    let title: String
+    let group: BestOfGroup?
+    let comparisons: [RunComparison]
+
+    static func == (lhs: RunReview, rhs: RunReview) -> Bool { lhs.id == rhs.id }
+}
+
 /// Whether the backend speaks `run.*`; until it does the window keeps the single-task view.
 @MainActor
 @Observable
@@ -42,7 +52,7 @@ final class WorkspaceEnvironment {
     let workspaces: WorkspaceStore
     let steering: SteeringController
     let navigation: WorkspaceNavigation
-    let layout: LocalLayoutProvider
+    let layout: any RunLayoutProviding
     let inbox = InboxListModel()
     let totals = MissionTotalsModel()
     let skills: SkillsShelfModel
@@ -60,19 +70,25 @@ final class WorkspaceEnvironment {
     @ObservationIgnored let client: RunsClient
     @ObservationIgnored let sender: RunsSteeringSender
     @ObservationIgnored private let grantFolder: @MainActor (String) async throws -> Void
-    @ObservationIgnored private let spendLoader: (@MainActor () async throws -> SpendInfo)?
+    /// Session 3's mission client (spend, layouts, Best-of-N, compare, report); nil in previews.
+    @ObservationIgnored let mission: MissionClient?
+
+    private(set) var spendStatus: SpendStatus?
+    private(set) var bestOfGroups: [BestOfGroup] = []
+    /// A comparison the owner opened (two runs, or a Best-of-N group's variants).
+    var review: RunReview?
 
     init(store: RunStore, client: RunsClient, workspaces: WorkspaceStore,
          skillSource: SkillRowSource? = nil,
          grantFolder: @escaping @MainActor (String) async throws -> Void,
-         spendLoader: (@MainActor () async throws -> SpendInfo)?) {
+         mission: MissionClient? = nil) {
         self.store = store
         self.client = client
         self.workspaces = workspaces
         self.grantFolder = grantFolder
-        self.spendLoader = spendLoader
+        self.mission = mission
         self.index = BoardIndex(store: store)
-        self.layout = LocalLayoutProvider()
+        self.layout = mission.map { MissionLayoutProvider(client: $0) } ?? LocalLayoutProvider()
         self.skills = SkillsShelfModel(source: skillSource ?? EmptySkillSource())
         self.skillsEngineAvailable = skillSource != nil
         let sender = RunsSteeringSender(client: client, store: store, currentWorkspace: { Workspace.generalID })
@@ -134,9 +150,79 @@ final class WorkspaceEnvironment {
         _ = try? await client.subscribeRun(id, fromSeq: 0)
     }
 
+    var bestOfAvailable: Bool { mission != nil }
+
     func refreshSpend() async {
-        guard let spendLoader, let loaded = try? await spendLoader() else { return }
-        if loaded != spend { spend = loaded }
+        guard let mission, let status = try? await mission.spendStatus() else { return }
+        apply(status)
+    }
+
+    private func apply(_ status: SpendStatus) {
+        spendStatus = status
+        let next = SpendInfo(spentUSD: status.spentUSD, limitUSD: status.limitUSD, blocked: status.blocked)
+        if next != spend { spend = next }
+    }
+
+    /// Lowering applies at once; raising or removing the limit asks for Touch ID first.
+    func setSpendLimit(_ usd: Double?) async {
+        guard let mission else { return }
+        if spendStatus == nil { await refreshSpend() }
+        guard let current = spendStatus else { toast = "Spend isn't available right now."; return }
+        do {
+            apply(try await mission.setSpendLimit(usd, current: current))
+            toast = usd.map { String(format: "Daily limit set to $%.2f.", $0) } ?? "Daily limit removed."
+        } catch {
+            toast = "Nothing changed. The limit stays as it was."
+        }
+    }
+
+    /// Session 3's pushed notifications.
+    func receiveMission(_ note: MissionNotification) {
+        switch note {
+        case .layout(let layout):
+            (self.layout as? MissionLayoutProvider)?.apply(layout)
+        case .changed(_, _, let change):
+            let next = SpendInfo(spentUSD: change.spentUSD, limitUSD: change.limitUSD, blocked: change.blocked)
+            if next != spend { spend = next }
+        }
+    }
+
+    func refreshBestOf() async {
+        guard let mission, let groups = try? await mission.bestOfList() else { return }
+        if groups != bestOfGroups { bestOfGroups = groups }
+    }
+
+    func chooseVariant(group: String, run: RunID) async {
+        guard let mission else { return }
+        await perform {
+            _ = try await mission.bestOfChoose(group, run: run)
+            self.toast = "Kept that version. The others were stopped."
+        }
+        await refreshBestOf()
+    }
+
+    func cancelBestOf(_ group: String) async {
+        guard let mission else { return }
+        await perform { _ = try await mission.bestOfCancel(group) }
+        await refreshBestOf()
+    }
+
+    func reviewBestOf(_ group: BestOfGroup) async {
+        guard let mission else { return }
+        await perform { self.review = RunReview(title: group.task, group: group, comparisons: try await mission.bestOfCompare(group.groupID)) }
+    }
+
+    func compare(_ a: RunID, with b: RunID) async {
+        guard let mission else { return }
+        await perform { self.review = RunReview(title: "Compare Runs", group: nil, comparisons: [try await mission.compare(a, b)]) }
+    }
+
+    func report(_ run: RunID) async -> RunReportDocument? {
+        guard let mission else { return nil }
+        do { return try await mission.report(run) } catch {
+            toast = "The report isn't available for this run."
+            return nil
+        }
     }
 
     // MARK: Actions
@@ -196,6 +282,18 @@ final class WorkspaceEnvironment {
     func startNewRun(_ draft: NewRunDraft) async {
         guard draft.validate() == nil else { return }
         isNewRunSheetPresented = false
+        if draft.bestOf > 1, let mission {
+            let spec = draft.spec(workspaceID: currentWorkspaceID)
+            await perform {
+                let group = try await mission.bestOfStart(task: spec.task, n: draft.bestOf, workspaceID: spec.workspaceID,
+                                                          mode: spec.mode, deepThink: spec.deepThink)
+                self.toast = "Started \(group.variants.count) versions. Compare them in Mission Control."
+                self.newRunDraft = NewRunDraft()
+                await self.load()
+            }
+            await refreshBestOf()
+            return
+        }
         await perform {
             _ = try await self.sender.start(draft.spec(workspaceID: self.currentWorkspaceID))
             self.newRunDraft = NewRunDraft()

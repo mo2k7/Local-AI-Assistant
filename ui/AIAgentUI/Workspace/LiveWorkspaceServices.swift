@@ -52,10 +52,8 @@ extension WorkspaceEnvironment {
                 guard await auth.authorize(reason: grantReason) else { throw GrantRefused() }
                 try await permissions.addFolder(path, mode: .readWrite, ownerAuthenticated: true)
             },
-            spendLoader: {
-                let status = try await missionClient.spendStatus()
-                return SpendInfo(spentUSD: status.spentUSD, limitUSD: status.limitUSD, blocked: status.blocked)
-            })
+            mission: missionClient)
+        MissionEvents.sink = { [weak env] note in env?.receiveMission(note) }
         env.approvalResponder = appState.approvalResponder
         env.legacySessions = appState.sessions
         return env

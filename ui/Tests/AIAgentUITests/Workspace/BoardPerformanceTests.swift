@@ -40,7 +40,7 @@ private struct StreamingFixture {
         }
         env = WorkspaceEnvironment(store: store, client: PreviewRunsClient(),
                                    workspaces: WorkspaceStore(persistence: InMemoryWorkspacePersistence(), auth: AllowAuth()),
-                                   grantFolder: { _ in }, spendLoader: nil)
+                                   grantFolder: { _ in }, mission: nil)
         env.navigation.destination = .board("perf")
         env.reconcile()
         env.select(runIDs[0])

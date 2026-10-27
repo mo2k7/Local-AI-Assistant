@@ -9,6 +9,9 @@
 //
 
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 struct WorkspaceRootView: View {
     @Bindable var env: WorkspaceEnvironment
@@ -55,9 +58,17 @@ struct WorkspaceRootView: View {
         .sheet(isPresented: $env.isNewRunSheetPresented) {
             NewRunSheet(draft: $env.newRunDraft, workspaceName: env.workspaceName(env.currentWorkspaceID),
                         availableSkills: env.skills.rows.filter { SkillsShelfModel.canToggle($0.status) }.map(\.name),
-                        bestOfAvailable: false,
+                        bestOfAvailable: env.bestOfAvailable,
                         onCancel: { env.isNewRunSheetPresented = false },
                         onStart: { draft in Task { await env.startNewRun(draft) } })
+        }
+        .sheet(item: $env.review) { review in
+            RunReviewSheet(review: review,
+                           onKeep: { group, run in
+                               env.review = nil
+                               Task { await env.chooseVariant(group: group, run: run) }
+                           },
+                           onClose: { env.review = nil })
         }
         .onChange(of: env.navigation.focusMode) { _, focused in
             withAnimation(WorkspaceMotion.layout(reduceMotion: reduceMotion)) { columns = focused ? .detailOnly : .all }
@@ -115,7 +126,17 @@ struct WorkspaceRootView: View {
                 VStack(spacing: 0) {
                     MissionControlView(index: env.index, store: env.store, totals: env.totals, spend: env.spend,
                                        workspaceName: env.workspaceName, navigation: env.navigation,
-                                       onStop: { runID in Task { await env.stop(runID) } })
+                                       onStop: { runID in Task { await env.stop(runID) } },
+                                       bestOfGroups: env.bestOfGroups,
+                                       bestOfActions: BestOfActions(
+                                           onReview: { group in Task { await env.reviewBestOf(group) } },
+                                           onCancel: { group in Task { await env.cancelBestOf(group) } }))
+                        .task {
+                            while !Task.isCancelled {
+                                await env.refreshBestOf()
+                                try? await Task.sleep(for: .seconds(5))
+                            }
+                        }
                     composer
                 }
             case .history(let id):
@@ -166,7 +187,32 @@ struct WorkspaceRootView: View {
             },
             onUnpin: { ruleID in Task { await env.unpin(id, ruleID: ruleID) } },
             onFocus: { env.navigation.focusMode.toggle() },
-            onStop: { Task { await env.stop(id) } })
+            onStop: { Task { await env.stop(id) } },
+            compareCandidates: env.mission == nil ? [] : env.index.allIDs.compactMap { other in
+                guard other != id, let run = env.store.entry(other), run.snapshot.state.isTerminal else { return nil }
+                return (id: other, title: run.snapshot.spec.task)
+            },
+            onCompare: { other in Task { await env.compare(id, with: other) } },
+            canExport: env.mission != nil && entry.snapshot.state.isTerminal,
+            onExport: { pdf in Task { await exportReport(id, pdf: pdf) } })
+    }
+
+    /// Saves the run's report (journal-built Markdown, or Session 3's PDF of it).
+    private func exportReport(_ id: RunID, pdf: Bool) async {
+        guard let document = await env.report(id) else { return }
+        #if os(macOS)
+        let panel = NSSavePanel()
+        let base = (document.filename as NSString).deletingPathExtension
+        panel.nameFieldStringValue = base + (pdf ? ".pdf" : ".md")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let data = pdf ? try RunReportPDF.render(document) : Data(document.markdown.utf8)
+            try data.write(to: url, options: .atomic)
+            env.toast = "Saved the report."
+        } catch {
+            env.toast = "Couldn't save the report."
+        }
+        #endif
     }
 
     private var inboxActions: InboxActions {

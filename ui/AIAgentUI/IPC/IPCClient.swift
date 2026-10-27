@@ -253,6 +253,8 @@ final class SystemEventRouter {
             computer(event)
             return
         }
+        // Session 4: Session 3's run.layout / mission.changed go to the workspace window.
+        if MissionEvents.receive(event) { return }
         if runs.receive(event) { return }
         pending.append(event)
         guard !draining else { return }

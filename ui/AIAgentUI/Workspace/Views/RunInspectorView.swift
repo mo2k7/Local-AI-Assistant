@@ -18,6 +18,11 @@ struct RunInspectorActions {
     var onUnpin: @MainActor (_ ruleID: String) -> Void = { _ in }
     var onFocus: @MainActor () -> Void = {}
     var onStop: @MainActor () -> Void = {}
+    /// Session 3: other finished runs to compare with, and the run report.
+    var compareCandidates: [(id: String, title: String)] = []
+    var onCompare: @MainActor (_ otherRunID: String) -> Void = { _ in }
+    var canExport = false
+    var onExport: @MainActor (_ pdf: Bool) -> Void = { _ in }
 }
 
 enum InspectorCopy {
@@ -84,6 +89,27 @@ struct RunInspectorView: View {
                     Button(action: actions.onStop) { Label("Stop", systemImage: "stop.fill") }
                         .buttonStyle(WorkspaceButtonStyle(kind: .danger, fill: false))
                         .help("Stop this agent")
+                }
+                if actions.canExport || !actions.compareCandidates.isEmpty {
+                    Menu {
+                        if !actions.compareCandidates.isEmpty {
+                            Menu("Compare With") {
+                                ForEach(actions.compareCandidates.prefix(20), id: \.id) { candidate in
+                                    Button(candidate.title) { actions.onCompare(candidate.id) }
+                                }
+                            }
+                        }
+                        if actions.canExport {
+                            Button("Export Report as Markdown…") { actions.onExport(false) }
+                            Button("Export Report as PDF…") { actions.onExport(true) }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Compare this run or export its report")
+                    .accessibilityLabel("More")
                 }
                 Button(action: actions.onFocus) { Image(systemName: "viewfinder") }
                     .buttonStyle(WorkspaceButtonStyle(fill: false))

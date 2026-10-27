@@ -34,10 +34,7 @@ struct WorkspaceToolbar: ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
             AccessModePill(env: env)
             RunActivityStatus(working: env.index.liveIDs.count)
-            Text(verbatim: env.spend.label)
-                .font(Theme.Fonts.monoTimer)
-                .foregroundStyle(env.spend.blocked ? Theme.danger : Theme.fg2)
-                .help(env.spend.limitUSD == nil ? "No daily limit set" : "Daily spend limit")
+            SpendLimitControl(env: env)
             Button { env.navigation.destination = .inbox } label: {
                 Image(systemName: "bell")
                     .overlay(alignment: .topTrailing) {
@@ -117,5 +114,52 @@ struct RunActivityStatus: View {
         .help("\(working) agents working")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: "\(working) agents working"))
+    }
+}
+
+/// Today's spend, and the daily limit: set it, lower it (instant) or raise / remove it
+/// (Touch ID). There is no default limit.
+struct SpendLimitControl: View {
+    @Bindable var env: WorkspaceEnvironment
+    @State private var editing = false
+    @State private var draft: Double?
+
+    var body: some View {
+        Button { draft = env.spend.limitUSD; editing = true } label: {
+            Text(verbatim: env.spend.label)
+                .font(Theme.Fonts.monoTimer)
+                .foregroundStyle(env.spend.blocked ? Theme.danger : Theme.fg2)
+        }
+        .buttonStyle(.plain)
+        .disabled(env.mission == nil)
+        .help(env.spend.limitUSD == nil ? "No daily limit set. Click to set one." : "Daily spend limit. Click to change it.")
+        .popover(isPresented: $editing, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Daily Spend Limit").font(Theme.Fonts.sheetTitle).foregroundStyle(Theme.fg1)
+                Text(verbatim: env.spend.label).font(Theme.Fonts.secondaryBody).foregroundStyle(Theme.fg2)
+                HStack(spacing: 6) {
+                    Text("$").foregroundStyle(Theme.fg2)
+                    TextField("No limit", value: $draft, format: .number.precision(.fractionLength(0...2)))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 120)
+                    Text("per day").foregroundStyle(Theme.fg2)
+                }
+                .font(Theme.Fonts.body)
+                Text("New runs stop starting once today's spend reaches it. Raising or removing it asks for Touch ID.")
+                    .font(Theme.Fonts.caption)
+                    .foregroundStyle(Theme.fg3)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Button("Remove Limit") { editing = false; Task { await env.setSpendLimit(nil) } }
+                        .buttonStyle(WorkspaceButtonStyle(small: false))
+                        .disabled(env.spend.limitUSD == nil)
+                    Button("Set Limit") { editing = false; Task { await env.setSpendLimit(draft) } }
+                        .buttonStyle(WorkspaceButtonStyle(kind: .accent, small: false))
+                        .disabled((draft ?? 0) <= 0)
+                }
+            }
+            .padding(Theme.Spacing.l)
+            .frame(width: 300)
+        }
     }
 }

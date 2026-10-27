@@ -12,7 +12,7 @@ private final class AllowAuth: OwnerAuthorizing {
 private func demoEnvironment() -> WorkspaceEnvironment {
     let env = WorkspaceEnvironment(store: RunFixtures.demoStore(), client: PreviewRunsClient(),
                                    workspaces: WorkspaceStore(persistence: InMemoryWorkspacePersistence(), auth: AllowAuth()),
-                                   grantFolder: { _ in }, spendLoader: nil)
+                                   grantFolder: { _ in }, mission: nil)
     env.reconcile()
     return env
 }

@@ -19,7 +19,7 @@ private func environment(store: RunStore = RunStore(), client: PreviewRunsClient
                          grant: @escaping @MainActor (String) async throws -> Void = { _ in }) -> WorkspaceEnvironment {
     WorkspaceEnvironment(store: store, client: client,
                          workspaces: WorkspaceStore(persistence: InMemoryWorkspacePersistence(), auth: AllowAuth()),
-                         grantFolder: grant, spendLoader: nil)
+                         grantFolder: grant, mission: nil)
 }
 
 @Suite("Workspace environment")

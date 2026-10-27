@@ -9,6 +9,11 @@
 
 import SwiftUI
 
+struct BestOfActions {
+    var onReview: @MainActor (BestOfGroup) -> Void = { _ in }
+    var onCancel: @MainActor (String) -> Void = { _ in }
+}
+
 struct MissionControlView: View {
     let index: BoardIndex
     let store: RunStore
@@ -17,12 +22,15 @@ struct MissionControlView: View {
     let workspaceName: (String) -> String
     let navigation: WorkspaceNavigation
     let onStop: (RunID) -> Void
+    var bestOfGroups: [BestOfGroup] = []
+    var bestOfActions = BestOfActions()
 
     @Environment(\.staticSnapshotRendering) private var staticRendering
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
+            if !bestOfGroups.isEmpty { bestOf }
             Divider()
             if index.missionOrder.isEmpty {
                 Text("No agents yet. Start a run from any workspace.")
@@ -67,6 +75,49 @@ struct MissionControlView: View {
             }
         }
         .padding(Theme.Spacing.l)
+    }
+
+    /// Best-of-N: one task run several ways; compare the versions and keep one.
+    private var bestOf: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("BEST OF N")
+                .font(Theme.Fonts.capsLabel)
+                .tracking(Theme.Fonts.capsTracking)
+                .foregroundStyle(Theme.fg3)
+            ForEach(bestOfGroups.prefix(6)) { group in
+                HStack(spacing: 8) {
+                    Text(verbatim: group.task).font(Theme.Fonts.rowTitle).foregroundStyle(Theme.fg1).lineLimit(1)
+                    WorkspaceChip(Self.stateTitle(group.state), color: group.state == .chosen ? Theme.success : Theme.accent)
+                    ForEach(group.variants) { variant in
+                        WorkspaceChip("\(variant.letter) · \(variant.label)",
+                                      color: variant.runID == group.chosenRunID ? Theme.success : Theme.fg2,
+                                      symbol: variant.runID == group.chosenRunID ? "checkmark" : nil)
+                    }
+                    Spacer(minLength: 8)
+                    if group.state != .cancelled {
+                        Button { bestOfActions.onReview(group) } label: { Label("Compare", systemImage: "arrow.left.arrow.right") }
+                            .buttonStyle(WorkspaceButtonStyle(fill: false))
+                    }
+                    if group.state == .running || group.state == .comparing {
+                        Button("Cancel") { bestOfActions.onCancel(group.groupID) }
+                            .buttonStyle(WorkspaceButtonStyle(kind: .danger, fill: false))
+                    }
+                }
+                .padding(10)
+                .modifier(WorkspaceCardSurface())
+            }
+        }
+        .padding(.horizontal, Theme.Spacing.l)
+        .padding(.bottom, Theme.Spacing.m)
+    }
+
+    static func stateTitle(_ state: BestOfState) -> String {
+        switch state {
+        case .running: return "Running"
+        case .comparing: return "Ready to Compare"
+        case .chosen: return "Chosen"
+        case .cancelled: return "Cancelled"
+        }
     }
 
     private var rows: some View {
