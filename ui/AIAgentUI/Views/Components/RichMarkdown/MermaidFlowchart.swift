@@ -26,6 +26,18 @@ struct MermaidGraph: Equatable, Sendable {
     var direction: Direction
     var nodes: [Node]
     var edges: [Edge]
+
+    /// What VoiceOver reads: each edge as "A to B (label)"; a state diagram's ends as words.
+    var summary: String {
+        func name(_ id: String) -> String {
+            if id == MermaidStateDiagram.startID { return "start" }
+            if id == MermaidStateDiagram.endID { return "end" }
+            return nodes.first { $0.id == id }?.label ?? id
+        }
+        return "Diagram: " + edges.map { edge in
+            "\(name(edge.from)) to \(name(edge.to))" + (edge.label.map { " (\($0))" } ?? "")
+        }.joined(separator: ", ")
+    }
 }
 
 enum MermaidFlowchart {
@@ -285,11 +297,7 @@ struct MermaidView: View {
             .padding(Theme.Spacing.s)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: "Diagram: " + graph.edges.map { edge in
-            let from = graph.nodes.first { $0.id == edge.from }?.label ?? edge.from
-            let to = graph.nodes.first { $0.id == edge.to }?.label ?? edge.to
-            return "\(from) to \(to)"
-        }.joined(separator: ", ")))
+        .accessibilityLabel(Text(verbatim: graph.summary))
     }
 
     @ViewBuilder private func nodeView(_ node: MermaidGraph.Node) -> some View {

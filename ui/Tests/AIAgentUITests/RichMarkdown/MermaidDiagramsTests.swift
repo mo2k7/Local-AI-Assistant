@@ -24,6 +24,17 @@ import Testing
             "Waiting>Working:", "Working>\(MermaidStateDiagram.endID):"])
     }
 
+    @Test func voiceOverReadsTheGraphWithStartEndAndEdgeLabels() throws {
+        guard case .flowchart(let state)? = MermaidDiagram.parse("stateDiagram\n[*] --> Idle\nIdle --> Working : a task\nWorking --> [*]") else {
+            Issue.record("not a graph"); return
+        }
+        #expect(state.summary == "Diagram: start to Idle, Idle to Working (a task), Working to end")
+        guard case .flowchart(let flow)? = MermaidDiagram.parse("graph LR\nA[Plan] -->|ok| B[Apply]") else {
+            Issue.record("not a graph"); return
+        }
+        #expect(flow.summary == "Diagram: Plan to Apply (ok)")
+    }
+
     @Test func compositeStatesAndNotesStayCode() {
         #expect(MermaidDiagram.parse("stateDiagram\nstate Busy {\n  A --> B\n}") == nil)
         #expect(MermaidDiagram.parse("stateDiagram\nnote right of A : hi") == nil)
