@@ -52,6 +52,10 @@ struct RunSpec: Codable, Hashable, Sendable {
     var retryOf: RunID?
     var continues: RunID?
     var continuesSession: String?
+    /// The chat session that delegated this run (Session 3). Host-set: read, never sent.
+    var leadSession: String?
+    /// Files attached to the task; the backend checks each one as for a chat prompt.
+    var inputPaths: [String] = []
 
     init(task: String, workspaceID: String = "general", mode: AgentMode = .direct,
          budget: RunBudget = RunBudget(), model: String? = nil, deepThink: Bool = false,
@@ -69,6 +73,25 @@ struct RunSpec: Codable, Hashable, Sendable {
         case task, mode, skills, budget, parent, model, continues
         case workspaceID = "workspace_id", skillMode = "skill_mode", deepThink = "deep_think"
         case retryOf = "retry_of", continuesSession = "continues_session"
+        case leadSession = "lead_session", inputPaths = "input_paths"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        task = try c.decode(String.self, forKey: .task)
+        workspaceID = try c.decode(String.self, forKey: .workspaceID)
+        mode = try c.decode(AgentMode.self, forKey: .mode)
+        skills = try c.decode([String].self, forKey: .skills)
+        skillMode = try c.decode(String.self, forKey: .skillMode)
+        budget = try c.decode(RunBudget.self, forKey: .budget)
+        parent = try c.decodeIfPresent(RunID.self, forKey: .parent)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        deepThink = try c.decode(Bool.self, forKey: .deepThink)
+        retryOf = try c.decodeIfPresent(RunID.self, forKey: .retryOf)
+        continues = try c.decodeIfPresent(RunID.self, forKey: .continues)
+        continuesSession = try c.decodeIfPresent(String.self, forKey: .continuesSession)
+        leadSession = try c.decodeIfPresent(String.self, forKey: .leadSession)
+        inputPaths = try c.decodeIfPresent([String].self, forKey: .inputPaths) ?? []  // only when set
     }
 
     func encode(to encoder: Encoder) throws {
@@ -85,6 +108,7 @@ struct RunSpec: Codable, Hashable, Sendable {
         try c.encode(retryOf, forKey: .retryOf)
         try c.encode(continues, forKey: .continues)
         try c.encode(continuesSession, forKey: .continuesSession)
+        if !inputPaths.isEmpty { try c.encode(inputPaths, forKey: .inputPaths) }
     }
 
     /// `run.start` params: exactly the encoded spec.

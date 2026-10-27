@@ -156,7 +156,8 @@ struct WorkspaceRootView: View {
                                          Task { await env.continueSession(sessionID, title: title) }
                                      })
             case .inbox:
-                WorkspaceInboxView(model: env.inbox, responder: env.approvalResponder, actions: inboxActions)
+                WorkspaceInboxView(model: env.inbox, responder: env.approvalResponder, actions: inboxActions,
+                                   running: env.inboxFeed, caps: env.skillsInboxAvailable ? .shared : nil)
             case .skills:
                 if let library = env.skillsLibrary {
                     WorkspaceSkillsHost(env: env, library: library)

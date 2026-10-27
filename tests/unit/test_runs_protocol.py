@@ -58,7 +58,10 @@ def test_runs_protocol_doc_lists_exactly_the_fields():
     snapshot = _snapshot()
     wire = snapshot.to_wire()
     assert _table_fields("### 4.3 `RunSnapshot`") == list(wire)
-    assert _table_fields("### 4.1 `RunSpec`") == list(wire["spec"])
+    assert list(wire["spec"]) == [f for f in _table_fields("### 4.1 `RunSpec`") if f != "input_paths"]
+    # input_paths is on the wire only when the run has attachments
+    attached = RunSpec(task="Summarize", input_paths=("/tmp/a.pdf",)).to_wire()
+    assert _table_fields("### 4.1 `RunSpec`") == list(attached)
     assert _table_fields("### 4.2 `RunBudget`") == list(RunBudget().to_wire())
     assert _table_fields("### 4.4 `PinnedRule` and `CheckpointRef`", 0) == list(
         wire["pinned_rules"][0])

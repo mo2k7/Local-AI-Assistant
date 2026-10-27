@@ -134,13 +134,19 @@ struct MainInputAreaView: View {
             sendToBackground: {
                 #if os(macOS)
                 let task = chatState.currentInput
+                let files = appState.droppedFilePaths
                 let mode = skillModes.mode(for: appState.activeSessionId)
                 let client = appState.ipcClientForSkillsInbox
+                let cap = BackgroundCapStore.shared.cap
                 chatState.currentInput = ""
                 Task { @MainActor in
                     do {
-                        _ = try await BackgroundTaskLauncher.start(task: task, mode: mode,
+                        _ = try await BackgroundTaskLauncher.start(task: task, attachments: files,
+                                                                   mode: mode, cap: cap,
                                                                    runs: client, transport: client)
+                        // Only after the start: a refusal leaves the files on the draft.
+                        appState.droppedFilePaths = BackgroundTaskLauncher.remaining(
+                            current: appState.droppedFilePaths, sent: files)
                         await InboxModel.shared.reload()
                     } catch {
                         if chatState.currentInput.isEmpty { chatState.currentInput = task }

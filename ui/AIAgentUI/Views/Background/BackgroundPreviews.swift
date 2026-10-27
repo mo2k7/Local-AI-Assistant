@@ -88,11 +88,19 @@ final class PreviewSkillsInboxTransport: SkillsInboxTransport {
                                                   sentence: "Compared prices at 4 stores.",
                                                   error: nil, retryOf: nil, retriedBy: nil,
                                                   costUSD: 0.03)),
-        ], openCount: 2, runningBackground: 1)
+        ], openCount: 2, runningBackground: 2, running: [
+            InboxRunningWire(runID: "run-1123456789abcdef0123456789abcdef",
+                             title: "Find flights to Lisbon in May", state: "working",
+                             startedMs: 5, costUSD: 0.18, budget: RunBudget(maxCostUSD: 0.5)),
+            InboxRunningWire(runID: run, title: "Summarise this week's changes",
+                             state: "needs_you", startedMs: 3, costUSD: 0.04, budget: RunBudget()),
+        ])
     }
 
     func actOnInbox(id: String, action: String, choice: String?) async throws -> String? { nil }
     func setRunBackground(id: String, on: Bool) async throws {}
+    func capBackgroundRun(id: String, budget: RunBudget) async throws {}
+    func stopBackgroundRun(id: String) async throws {}
 }
 
 private struct SkillsPanePreview: View {

@@ -109,16 +109,57 @@ import Testing
     @Test func startsTheRunThenMovesItToTheBackground() async throws {
         let runs = FakeRunsClient()
         let transport = FakeSkillsInboxTransport()
-        let id = try await BackgroundTaskLauncher.start(task: "  Tidy Downloads  ", mode: .code,
-                                                        runs: runs, transport: transport)
+        let id = try await BackgroundTaskLauncher.start(task: "  Tidy Downloads  ", attachments: [],
+                                                        mode: .code, cap: nil, runs: runs,
+                                                        transport: transport)
         #expect(id == "run-0000000000000000000000000000000c")
         #expect(runs.started.map(\.task) == ["Tidy Downloads"])
         #expect(runs.started.first?.skillMode == "code")
         #expect(transport.calls.contains("run.background run-0000000000000000000000000000000c true"))
         await #expect(throws: BackgroundTaskLauncher.Failure.emptyTask) {
-            _ = try await BackgroundTaskLauncher.start(task: "  ", mode: .assistant, runs: runs,
-                                                       transport: transport)
+            _ = try await BackgroundTaskLauncher.start(task: "  ", attachments: [], mode: .assistant,
+                                                       cap: nil, runs: runs, transport: transport)
         }
+    }
+
+    @Test func attachmentsTravelWithTheBackgroundTask() async throws {
+        let runs = FakeRunsClient()
+        let transport = FakeSkillsInboxTransport()
+        _ = try await BackgroundTaskLauncher.start(
+            task: "Summarise these", attachments: ["/Users/me/Notes/a.pdf", "/Users/me/Notes/b.md"],
+            mode: .research, cap: nil, runs: runs, transport: transport)
+        // Attachments alone are a task, worded like the chat's own send.
+        _ = try await BackgroundTaskLauncher.start(
+            task: "  ", attachments: ["/Users/me/Notes/a.pdf"], mode: .assistant, cap: nil,
+            runs: runs, transport: transport)
+        #expect(runs.started.map(\.task) == ["Summarise these", "See attached"])
+        #expect(runs.started.map(\.inputPaths) == [["/Users/me/Notes/a.pdf", "/Users/me/Notes/b.md"],
+                                                   ["/Users/me/Notes/a.pdf"]])
+        #expect(ComposerText.outgoingPrompt(text: "  ", attachmentCount: 1) == "See attached")
+    }
+
+    @Test func onlyTheAttachmentsThatWereSentLeaveTheComposer() {
+        // A file dropped while the task was starting stays for the next message.
+        #expect(BackgroundTaskLauncher.remaining(current: ["/a", "/b", "/c"], sent: ["/a", "/b"])
+                == ["/c"])
+        #expect(BackgroundTaskLauncher.remaining(current: ["/a"], sent: ["/a"]) == [])
+        #expect(BackgroundTaskLauncher.remaining(current: [], sent: ["/a"]) == [])
+    }
+
+    @Test func aRefusedStartNeverMovesAnythingToTheBackground() async {
+        let runs = FakeRunsClient()
+        runs.startError = IPCRequestError.backend(message: "input_paths has more than 100 paths",
+                                                  code: nil)
+        let transport = FakeSkillsInboxTransport()
+        do {
+            _ = try await BackgroundTaskLauncher.start(
+                task: "Sort", attachments: (0...100).map { "/Users/me/f\($0)" }, mode: .assistant,
+                cap: nil, runs: runs, transport: transport)
+            Issue.record("the refusal must reach the composer")
+        } catch {
+            #expect(error.skillsInboxMessage == "input_paths has more than 100 paths")
+        }
+        #expect(!transport.calls.contains { $0.hasPrefix("run.background") })
     }
 }
 
@@ -128,6 +169,11 @@ import Testing
         let model = InboxModel(transport: PreviewSkillsInboxTransport(), reloadDelay: .zero)
         await model.reload()
         #expect(model.groups.count == 3)
+        #expect(model.running.map(\.title) == ["Find flights to Lisbon in May",
+                                                "Summarise this week's changes"])
+        #expect(BackgroundRunningRows.stateLabel("working") == "Working")
+        #expect(BackgroundRunningRows.stateLabel("needs_you") == "Needs You")
+        #expect(BackgroundRunningRows.stateLabel("queued") == "Waiting to Start")
         for dark in [false, true] {
             let png = try await renderOffscreen(InboxView(model: model),
                                                 size: CGSize(width: 620, height: 760), dark: dark)
@@ -136,13 +182,75 @@ import Testing
         #expect(InboxView.outcomeLabel("done") == "Done" && InboxView.outcomeLabel("failed") == "Failed")
         #expect(InboxView.outcomeLabel("stopped") == "Stopped")
     }
+
+    /// The pieces the workspace sidebar's Inbox hosts, at its 330 pt list column.
+    @Test func runningPiecesRenderInTheWorkspaceListColumn() async throws {
+        let model = InboxModel(transport: PreviewSkillsInboxTransport(), reloadDelay: .zero)
+        await model.reload()
+        let suite = "InboxViewTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let caps = BackgroundCapStore(defaults: defaults)
+        caps.cap = 0.5
+        for dark in [false, true] {
+            let png = try await renderOffscreen(
+                VStack(alignment: .leading, spacing: Theme.Spacing.m) {
+                    BackgroundRunningRows(model: model, followInterval: .seconds(3_600))
+                    BackgroundNewTaskCapRow(caps: caps)
+                }
+                .padding(8)
+                .frame(width: 330),
+                size: CGSize(width: 330, height: 420), dark: dark)
+            #expect(png.count > 5_000)
+        }
+        #expect(BackgroundNewTaskCapRow.title == "Cap for new background tasks")
+    }
+
+    /// Session 4's workspace Inbox hosts the Running group and the new-task cap.
+    @Test func theWorkspaceInboxShowsRunningTasksAndTheNewTaskCap() async throws {
+        let running = InboxModel(transport: PreviewSkillsInboxTransport(), reloadDelay: .zero)
+        await running.reload()
+        #expect(running.running.count == 2)
+        let suite = "InboxViewTests.workspace.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let caps = BackgroundCapStore(defaults: defaults)
+        let shots = WorkspaceRender.allModes(
+            WorkspaceInboxView(model: PreviewWorkspace.inbox(), responder: nil,
+                               actions: InboxActions(), running: running, caps: caps)
+                .frame(width: 900, height: 560),
+            name: "inbox-running")
+        let light = try #require(shots.light), dark = try #require(shots.dark)
+        #expect(shots.reduce != nil)
+        #expect(light.width == 900 && light.height == 560)
+        #expect(WorkspaceRender.meanLuminance(dark) < WorkspaceRender.meanLuminance(light))
+        let plain = try #require(WorkspaceRender.image(
+            WorkspaceInboxView(model: PreviewWorkspace.inbox(), responder: nil, actions: InboxActions())
+                .frame(width: 900, height: 560),
+            mode: .light, name: "inbox-plain"))
+        #expect(Self.pixels(light) != Self.pixels(plain))         // the section really drew
+        #expect(WorkspaceInboxView.runningTitle == "Running")
+    }
+
+    @Test func aRunningTaskIsNeverHiddenBehindTheEmptyState() {
+        #expect(WorkspaceInboxView.showsEmptyState(groupsEmpty: true, hasRunning: false))
+        #expect(!WorkspaceInboxView.showsEmptyState(groupsEmpty: true, hasRunning: true))
+        #expect(!WorkspaceInboxView.showsEmptyState(groupsEmpty: false, hasRunning: false))
+    }
+
+    private static func pixels(_ image: CGImage) -> Data? {
+        NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+    }
 }
 
 @MainActor
 final class FakeRunsClient: BackgroundRunStarting {
     var started: [RunSpec] = []
+    /// The backend's refusal of the next run.start (bad input_paths, say).
+    var startError: Error?
 
     func startRun(_ spec: RunSpec) async throws -> RunSnapshot {
+        if let startError { throw startError }
         started.append(spec)
         return RunSnapshot(id: "run-0000000000000000000000000000000c", spec: spec, state: .queued,
                            step: "", startedMs: 1, tokens: 0, costUSD: 0, filesTouched: 0,
