@@ -137,3 +137,58 @@ def test_plan_outputs_inherit_their_sources_and_lock_when_access_goes(tmp_path):
                                   "artifact": source.artifact_id}]}, None, scope="general",
                       fence=Fence(0, 0), current_fence=lambda: Fence(0, 0))
     assert rerun["ok"] is False and "no longer has access" in rerun["error"]
+
+
+def test_every_source_is_checked_not_only_absolute_looking_ones(tmp_path):
+    store = ArchStore(tmp_path / "mem", key=b"q" * 32)
+    artifacts = ArtifactStore(store, source_allowed=lambda path: False)
+    relative = artifacts.save(ops.from_records([{"v": 1}]), scope="general", title="t",
+                              made_by="files.read", sources=("books/q3.csv",))
+    with pytest.raises(ArtifactError, match="no longer has access"):
+        artifacts.load(relative.artifact_id, scope="general")
+    made_here = artifacts.save(ops.from_records([{"v": 1}]), scope="general", title="t",
+                               made_by="create")                    # no file behind it
+    assert artifacts.load(made_here.artifact_id, scope="general")[1].row_count == 1
+
+
+def test_capture_stores_the_resolved_path_and_refuses_what_it_cant_resolve(tmp_path):
+    store = ArchStore(tmp_path / "mem", key=b"q" * 32)
+    artifacts = ArtifactStore(store, source_allowed=lambda path: True)
+    result = {"ok": True, "output": {"kind": "text", "text": CSV * 4, "truncated": False}}
+    hooks = ToolHooks(journal=None, artifacts=artifacts, scope_for=lambda _r: "general",
+                      request_id=lambda: "chat-1",
+                      resolve_path=lambda raw: "/Users/me/books/q3.csv" if raw == "q3.csv"
+                      else None)
+    out = hooks.transform("files", {"action": "read", "path": "q3.csv"}, result)
+    meta, _ = artifacts.load(out["output"]["as_table"]["artifact"]["id"], scope="general")
+    assert meta.sources == ("/Users/me/books/q3.csv",)
+    untouched = hooks.transform("files", {"action": "read", "path": "??"}, result)
+    assert untouched is result                     # can't name its source: not captured
+
+
+@pytest.mark.parametrize("request_mode, stored_mode", [("on", "off"), ("on", "ephemeral"),
+                                                        ("ephemeral", "on"), ("off", "on")])
+def test_the_strictest_of_the_request_and_the_chat_mode_decides(tmp_path, monkeypatch,
+                                                                request_mode, stored_mode):
+    import base64
+
+    from agent_host.composition import persist_allowed_for
+    from agent_host.memory.manager import MemoryManager
+    from agent_host.memory.types import MemoryMode
+
+    monkeypatch.setenv("AI_AGENT_MEMORY_MASTER_KEY_B64", base64.b64encode(b"v" * 32).decode())
+    memory = MemoryManager(tmp_path / "memory")
+    session = memory.create_session(memory_mode=MemoryMode(stored_mode))
+    allowed = persist_allowed_for(memory)
+    token = bind_prompt_identity(PromptIdentity(session.session_id, "m",
+                                                memory_mode=request_mode))
+    try:
+        assert allowed() is False
+    finally:
+        reset_prompt_identity(token)
+    on = memory.create_session(memory_mode=MemoryMode.ON)
+    token = bind_prompt_identity(PromptIdentity(on.session_id, "m", memory_mode="on"))
+    try:
+        assert allowed() is True
+    finally:
+        reset_prompt_identity(token)

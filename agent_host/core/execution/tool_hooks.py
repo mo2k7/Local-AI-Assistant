@@ -22,10 +22,13 @@ logger = logging.getLogger(__name__)
 class ToolHooks:
     def __init__(self, *, journal: EffectJournal | None, artifacts: ArtifactStore | None,
                  scope_for: Callable[[str], str], request_id: Callable[[], str],
-                 capture_enabled: Callable[[], bool] = lambda: True) -> None:
+                 capture_enabled: Callable[[], bool] = lambda: True,
+                 resolve_path: Callable[[str], str | None] = lambda raw: raw or None,
+                 persist_allowed: Callable[[], bool] | None = None) -> None:
         self._journal, self._artifacts = journal, artifacts
         self._scope_for, self._request_id = scope_for, request_id
         self._capture_enabled = capture_enabled
+        self._resolve, self._persist_allowed = resolve_path, persist_allowed or identity_persists
         self.captured = 0
 
     def admit(self, tool: str, arguments: Mapping[str, Any]) -> Admission | None:
@@ -42,13 +45,15 @@ class ToolHooks:
         if (tool != "files" or arguments.get("action") != "read" or self._artifacts is None
                 or not result.get("ok") or not self._capture_enabled()):
             return result
-        identity = current_prompt_identity()
-        if identity is not None and identity.memory_mode == "off":
-            return result            # a temporary chat leaves nothing on disk
+        if not self._persist_allowed():
+            return result            # a temporary or this-chat-only chat: nothing kept on disk
         try:
+            resolved = self._resolve(str(arguments.get("path", "")))
+            if not resolved:
+                return result        # a table whose file can't be named can't be re-checked
             captured = capture_read(result, store=self._artifacts,
                                     scope=self._scope_for(self._request_id()),
-                                    path_label=str(arguments.get("path", "table"))[:1024])
+                                    path_label=resolved[:1024])
         except Exception as exc:     # capture is an optimization: never break a read
             logger.warning("table capture skipped: %s", type(exc).__name__)
             return result
@@ -56,3 +61,9 @@ class ToolHooks:
             return result
         self.captured += 1
         return captured.output
+
+
+def identity_persists() -> bool:
+    """Without a stored chat to consult: only a prompt whose own mode is ON may persist."""
+    identity = current_prompt_identity()
+    return identity is None or identity.memory_mode == "on"

@@ -659,6 +659,7 @@ class MemoryArchServices:
         self.durable: Any = None
         self.durable_pump: Any = None
         self.compactor: Any = None
+        self.persist_allowed: Any = None
         self.cache_ratio: dict[str, float] = {}      # measured cached share per model
         self.finished_steps: list[int] = []          # model calls of finished runs (forecast)
 
@@ -710,8 +711,11 @@ class MemoryArchServices:
         if self.compactor is None or flags is None or not flags.enabled("adaptive_compaction"):
             return None
         identity = current_prompt_identity()
-        if identity is not None and identity.memory_mode == "off":
-            return None     # a temporary chat: archiving would write its content to disk
+        if identity is not None and identity.memory_mode != "on":
+            return None     # a temporary or this-chat-only chat: nothing archived to disk
+        persist = getattr(self, "persist_allowed", None)
+        if callable(persist) and not await asyncio.to_thread(persist):
+            return None     # the chat's stored mode is stricter than the request's
         name = (model or getattr(self._gemini, "model_name", "") or "").strip()
         if not name:
             return None
@@ -833,6 +837,27 @@ def _apply_flag(memory: Any, name: str, value: bool) -> None:
         composer.structured = value
 
 
+def persist_allowed_for(memory: Any) -> Any:
+    """Whether the running prompt may keep its content on disk (captured tables, compaction
+    archives): only when both the request and the chat's stored mode are ON (the strictest
+    wins; a temporary or this-chat-only chat keeps nothing). A failed lookup says no."""
+    from agent_host.contracts.types.accounting import current_prompt_identity
+    from agent_host.memory.types import MemoryMode
+
+    def allowed() -> bool:
+        identity = current_prompt_identity()
+        if identity is None:
+            return True          # not a prompt (startup work): nothing of a chat is involved
+        if identity.memory_mode != "on":
+            return False
+        try:
+            session = memory.get_session(identity.session_id)
+        except Exception:
+            return False
+        return session is not None and session.memory_mode == MemoryMode.ON
+    return allowed
+
+
 def _scope_resolver(memory: Any, runs: Any) -> Any:
     from agent_host.contracts.types.accounting import current_prompt_identity
     from agent_host.contracts.types.projects import scope_for_workspace
@@ -922,10 +947,24 @@ def _wire_artifacts(services: MemoryArchServices, *, store: Any, memory: Any, to
     def request_id() -> str:
         return str(get_request_context().get("request_id") or "")
 
+    def resolve_path(raw: str) -> str | None:
+        from agent_host.adapters.tools._path_security import normalize_user_path
+        from agent_host.contracts.types.result import Success
+
+        if files_plugin is None or not raw:
+            return None
+        checked = normalize_user_path(raw, allowed_roots=files_plugin.allowed_roots,
+                                      must_exist=False,
+                                      blocked=getattr(files_plugin, "_blocked", None))
+        return str(checked.value) if isinstance(checked, Success) else None
+
+    persist_allowed = persist_allowed_for(memory)
+    services.persist_allowed = persist_allowed
     tools.set_hooks(ToolHooks(
         journal=EffectJournal(store, request_id=request_id), artifacts=artifacts,
         scope_for=scope_for, request_id=request_id,
-        capture_enabled=lambda: flags.enabled("artifact_capture")))
+        capture_enabled=lambda: flags.enabled("artifact_capture"),
+        resolve_path=resolve_path, persist_allowed=persist_allowed))
 
     def render_note(session_id: str, artifact_id: str, fmt: str) -> str | None:
         session_scope = getattr(memory, "scope_of_session", None)

@@ -100,8 +100,10 @@ class ArtifactStore:
                                 "have been removed)")
         body = json.loads(data)
         if self._source_allowed is not None:
+            # Every source is a file path (only captures set them; derived tables inherit
+            # them). Each must still pass the files tool's rule; one that doesn't resolve fails.
             for source in body.get("sources", []):
-                if isinstance(source, str) and source.startswith(("/", "~")) and \
+                if not isinstance(source, str) or not source or \
                         not self._source_allowed(source):
                     raise ArtifactError("this table came from a folder the agent no longer "
                                         "has access to")
