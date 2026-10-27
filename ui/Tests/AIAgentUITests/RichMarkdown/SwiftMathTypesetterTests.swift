@@ -55,6 +55,127 @@ import Testing
         #expect(SwiftMathTypesetter.accepts(#"\sqrt{x^{2}+y^{2}}"#))
     }
 
+    /// SwiftMath 1.7.3 traps on these (index out of range, force-unwrap): model text must
+    /// never reach them. Color is meaningless for a template image anyway.
+    @Test func colorCommandsStayUnicodeBecauseSwiftMathCrashesOnThem() {
+        let typesetter = SwiftMathTypesetter()
+        for tex in [#"x\textcolor{red}{}"#, #"x\textcolor{red}{\frac{a}{b}}"#, #"\textcolor{red}{x}"#,
+                    #"\color{red}x"#, #"\colorbox{red}{x}"#, #"a\pagecolor{red}"#] {
+            #expect(!SwiftMathTypesetter.accepts(tex), "\(tex) must stay Unicode")
+            #expect(typesetter.render(tex, fontSize: 13, color: .black, display: false) == nil)
+        }
+        #expect(SwiftMathTypesetter.accepts(#"\mathrm{colour}"#))  // the word itself is fine
+    }
+
+    /// Hostile TeX a model might write (empty groups, stray operators, unknown environments):
+    /// each is typeset and drawn without crashing the app (a probe found only the color forms).
+    @Test func hostileTeXNeverCrashesTheApp() {
+        let typesetter = SwiftMathTypesetter()
+        for tex in Self.hostile {
+            for display in [false, true] {
+                guard let math = typesetter.render(tex, fontSize: 13, color: .black, display: display) else { continue }
+                var rect = NSRect(origin: .zero, size: math.image.size)
+                #expect(math.image.cgImage(forProposedRect: &rect, context: nil, hints: nil) != nil, "\(tex)")
+            }
+        }
+    }
+
+    private static let hostile: [String] = [
+        #"x"#,
+        #"\textcolor{red}{x}"#,
+        #"\color{red}x"#,
+        #"\colorbox{red}{x}"#,
+        #"x\colorbox{red}{}"#,
+        #"\textcolor{zz}{x}"#,
+        #"\hat{}"#,
+        #"\vec{}"#,
+        #"\widehat{}"#,
+        #"\overline{}"#,
+        #"\underline{}"#,
+        #"\sqrt{}"#,
+        #"\sqrt[]{x}"#,
+        #"\frac{}{}"#,
+        #"^"#,
+        #"_"#,
+        #"x^"#,
+        #"{}^{}"#,
+        #"\left(\right."#,
+        #"\left("#,
+        #"\right)"#,
+        #"\left(x\middle|y\right)"#,
+        #"\begin{matrix}\end{matrix}"#,
+        #"\begin{pmatrix}&\\&\end{pmatrix}"#,
+        #"\begin{cases}\end{cases}"#,
+        #"\begin{aligned}a&=b\\\end{aligned}"#,
+        #"\begin{foo}x\end{foo}"#,
+        #"\begin{matrix}a&b\\c\end{matrix}"#,
+        #"\end{matrix}"#,
+        #"\sum\limits_0^1"#,
+        #"\limits"#,
+        #"\nolimits x"#,
+        #"x\limits"#,
+        #"\operatorname{}"#,
+        #"\mathrm{}"#,
+        #"\text{}"#,
+        #"\displaystyle"#,
+        #"&"#,
+        #"\\"#,
+        #"a\\b"#,
+        #"\boxed{}"#,
+        #"\not"#,
+        #"\not="#,
+        #"\overbrace{}"#,
+        #"\underbrace{x}_{}"#,
+        #"\binom{}{}"#,
+        #"\atop"#,
+        #"a\atop b"#,
+        #"\over"#,
+        #"a\over b\over c"#,
+        #"\choose"#,
+        #"\brack"#,
+        #"\mathbb{}"#,
+        #"\mathcal{x}"#,
+        #"\bf"#,
+        #"\rm x"#,
+        #"\,\;\!\quad"#,
+        #"\hspace{1cm}"#,
+        #"x''''''''"#,
+        #"\dot{\ddot{x}}"#,
+        #"\frac{1}{\frac{1}{\frac{1}{x}}}"#,
+        #"\left\{\begin{array}{cc}a&b\end{array}\right."#,
+        #"\begin{array}{}\end{array}"#,
+        #"\begin{eqnarray}a&=&b\end{eqnarray}"#,
+        #"\begin{split}a\end{split}"#,
+        #"\begin{gather}a\\b\end{gather}"#,
+        #"\begin{vmatrix}\end{vmatrix}"#,
+        #"\begin{Bmatrix}1\end{Bmatrix}"#,
+        #"\tiny x"#,
+        #"\big("#,
+        #"\Bigg)"#,
+        #"\bigl(\bigr)"#,
+        #"\cancel{x}"#,
+        #"\mathrel{x}"#,
+        #"\stackrel{a}{b}"#,
+        #"\overset{a}{b}"#,
+        #"\underset{}{b}"#,
+        #"\xrightarrow{a}"#,
+        #"\tag{1}"#,
+        #"\label{x}"#,
+        #"\ref{x}"#,
+        #"%comment"#,
+        #"\%"#,
+        ##"\#"##,
+        #"x_{}^{}"#,
+        #"_{}^{}x"#,
+        #"\left.\right."#,
+        #"\frac{a}{}"#,
+        #"\sqrt[3]{}"#,
+        #"\sqrt[]{}"#,
+        #"\int_{}^{}"#,
+        #"\prod"#,
+        #"\lim_{x\to}"#,
+    ]
+
     @Test func aFormulaIsTypesetOnceThenCached() throws {
         let typesetter = SwiftMathTypesetter()
         let first = try #require(typesetter.render("E=mc^2", fontSize: 13, color: .black, display: false))

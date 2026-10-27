@@ -29,6 +29,9 @@ final class SwiftMathTypesetter: MathTypesetting {
 
     nonisolated static func accepts(_ latex: String) -> Bool {
         guard latex.count <= maxCharacters, !latex.allSatisfy(\.isWhitespace) else { return false }
+        // SwiftMath 1.7.3 traps on `\textcolor` after another atom (index out of range, a
+        // force-unwrap); a template image ignores color anyway, so every color macro stays Unicode.
+        guard latex.range(of: #"\\[A-Za-z]*color"#, options: .regularExpression) == nil else { return false }
         var depth = 0
         var deepest = 0
         for character in latex {
