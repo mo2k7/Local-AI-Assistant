@@ -14,12 +14,13 @@ import Foundation
 import Observation
 
 enum SteeringCopy {
-    static let interruptNote = "Stop the current step."
     static let sendFailed = "Couldn't send. Your note is still here."
+    static let tooLong = "Keep the note under 4,000 characters."
     static let livePlaceholder = "Tell it what to change…"
     static let endedPlaceholder = "This run has finished. Your note starts a follow-up."
     static func newRunPlaceholder(_ workspace: String) -> String { "Describe a new run in \(workspace)…" }
-    static func steerTitle(_ task: String) -> String { "Steer “\(task)”" }
+    /// Session 1's title rule (truncated to 40 characters).
+    static func steerTitle(_ task: String) -> String { SteeringComposerModel.placeholder(targetTask: task) }
     static func followUpTitle(_ task: String) -> String { "Follow Up on “\(task)”" }
 }
 
@@ -41,8 +42,6 @@ struct SteerTargetInfo: Equatable, Sendable {
     let isLive: Bool
     let stepLabel: String
 }
-
-enum SteerKey: Sendable { case returnKey, optionReturn, commandPeriod }
 
 /// The delivery chip on a run's card.
 struct SteerChip: Equatable, Sendable {
@@ -111,11 +110,13 @@ final class SteeringController {
     /// Interrupt works with an empty draft (it sends a fixed note) while the target is live.
     var canInterrupt: Bool { target?.isLive == true && !isSending }
 
-    func handle(_ key: SteerKey) async {
-        switch key {
-        case .returnKey: await send(how: "next_step")
-        case .optionReturn: await send(how: "queue")
-        case .commandPeriod: await send(how: "interrupt")
+    /// Keys map through Session 1's `SteeringComposerModel` (⏎ next step, ⌥⏎ queue, ⌘. interrupt,
+    /// ⇧⏎ new line, Esc let go).
+    func handle(_ key: SteerKey, modifiers: SteerModifiers = []) async {
+        switch SteeringComposerModel.action(for: key, modifiers: modifiers) {
+        case .steer(let how): await send(how: how.rawValue)
+        case .release: letGo()
+        case .none: break
         }
     }
 
@@ -123,22 +124,21 @@ final class SteeringController {
         let text = trimmedDraft
         guard !isSending else { return }
         guard let target else {
-            guard how != "interrupt", !text.isEmpty else { return }
+            guard how != SteerHow.interrupt.rawValue, !text.isEmpty else { return }
             await perform { _ = try await self.sender.startRun(task: text) }
             return
         }
         guard target.isLive else {
-            guard how != "interrupt", !text.isEmpty else { return }
+            guard how != SteerHow.interrupt.rawValue, !text.isEmpty else { return }
             await perform { _ = try await self.sender.startFollowUp(of: target.id, task: text) }
             return
         }
-        if how == "interrupt" {
-            let note = text.isEmpty ? SteeringCopy.interruptNote : text
-            await perform { _ = try await self.sender.steer(runID: target.id, text: note, how: how) }
+        guard let steerHow = SteerHow(rawValue: how) else { return }
+        guard let note = SteeringComposerModel.note(from: draft, how: steerHow) else {
+            if text.count > SteeringComposerModel.maxNoteCharacters { lastError = SteeringCopy.tooLong }
             return
         }
-        guard !text.isEmpty else { return }
-        await perform { _ = try await self.sender.steer(runID: target.id, text: text, how: how) }
+        await perform { _ = try await self.sender.steer(runID: target.id, text: note, how: how) }
     }
 
     func pinDraftAsRule() async {

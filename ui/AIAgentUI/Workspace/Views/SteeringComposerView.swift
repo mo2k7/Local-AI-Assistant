@@ -140,13 +140,13 @@ struct SteeringComposerView: View {
                     .focused($focused)
                     .onKeyPress(.return, phases: .down) { press in
                         guard !press.modifiers.contains(.shift) else { return .ignored }
-                        let key: SteerKey = press.modifiers.contains(.option) ? .optionReturn : .returnKey
-                        Task { await controller.handle(key) }
+                        let modifiers: SteerModifiers = press.modifiers.contains(.option) ? .option : []
+                        Task { await controller.handle(.returnKey, modifiers: modifiers) }
                         return .handled
                     }
                     .onKeyPress(characters: ["."], phases: .down) { press in
                         guard press.modifiers.contains(.command), controller.target?.isLive == true else { return .ignored }
-                        Task { await controller.handle(.commandPeriod) }
+                        Task { await controller.handle(.period, modifiers: .command) }
                         return .handled
                     }
                     .onKeyPress(.escape) {
@@ -191,13 +191,13 @@ struct SteeringComposerView: View {
                 primary(buttons, symbol: "arrow.up", hint: "⏎")
             case .steer:
                 primary(buttons, symbol: "arrow.right", hint: "⏎")
-                Button { Task { await controller.handle(.optionReturn) } } label: {
+                Button { Task { await controller.handle(.returnKey, modifiers: .option) } } label: {
                     Label { HStack(spacing: 5) { Text("Queue After Turn"); KeyHint(text: "⌥⏎") } } icon: { Image(systemName: "clock") }
                 }
                 .buttonStyle(WorkspaceButtonStyle(fill: false))
                 .disabled(!buttons.queueEnabled)
                 .help("Hold the note until the agent finishes this turn")
-                Button { Task { await controller.handle(.commandPeriod) } } label: {
+                Button { Task { await controller.handle(.period, modifiers: .command) } } label: {
                     Label { HStack(spacing: 5) { Text("Interrupt"); KeyHint(text: "⌘.") } } icon: { Image(systemName: "bolt") }
                 }
                 .buttonStyle(WorkspaceButtonStyle(fill: false))

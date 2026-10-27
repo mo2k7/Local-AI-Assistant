@@ -54,22 +54,22 @@ struct SteeringControllerTests {
     @Test func optionReturnQueues() async {
         let sender = RecordingSteerSender()
         let c = controller(sender, target: live, draft: "Then email me")
-        await c.handle(.optionReturn)
+        await c.handle(.returnKey, modifiers: .option)
         #expect(sender.calls == [.steer("r2", "Then email me", "queue")])
     }
 
     @Test func commandPeriodInterrupts() async {
         let sender = RecordingSteerSender()
         let c = controller(sender, target: live, draft: "Wrong site")
-        await c.handle(.commandPeriod)
+        await c.handle(.period, modifiers: .command)
         #expect(sender.calls == [.steer("r2", "Wrong site", "interrupt")])
     }
 
     @Test func interruptWithBlankDraftSendsFixedNote() async {
         let sender = RecordingSteerSender()
         let c = controller(sender, target: live, draft: "  ")
-        await c.handle(.commandPeriod)
-        #expect(sender.calls == [.steer("r2", SteeringCopy.interruptNote, "interrupt")])
+        await c.handle(.period, modifiers: .command)
+        #expect(sender.calls == [.steer("r2", SteeringComposerModel.defaultInterruptNote, "interrupt")])
     }
 
     @Test func blankDraftSendsNothing() async {
@@ -77,7 +77,7 @@ struct SteeringControllerTests {
         let c = controller(sender, target: live, draft: "  \n")
         #expect(!c.canSend)
         await c.handle(.returnKey)
-        await c.handle(.optionReturn)
+        await c.handle(.returnKey, modifiers: .option)
         #expect(sender.calls.isEmpty)
     }
 
@@ -113,7 +113,7 @@ struct SteeringControllerTests {
         let c = controller(sender, draft: "Find the CSV bug")
         await c.handle(.returnKey)
         #expect(sender.calls == [.start("Find the CSV bug")])
-        await c.handle(.commandPeriod)
+        await c.handle(.period, modifiers: .command)
         #expect(sender.calls.count == 1)
     }
 
@@ -132,6 +132,20 @@ struct SteeringControllerTests {
         await c.handle(.returnKey)
         #expect(c.draft == "keep me")
         #expect(c.lastError == SteeringCopy.sendFailed)
+    }
+
+    @Test func escapeLetsGo() async {
+        let c = controller(RecordingSteerSender(), target: live, draft: "x")
+        await c.handle(.escape)
+        #expect(c.target == nil)
+    }
+
+    @Test func overlongNoteIsRefusedWithReason() async {
+        let sender = RecordingSteerSender()
+        let c = controller(sender, target: live, draft: String(repeating: "a", count: 4_001))
+        await c.handle(.returnKey)
+        #expect(sender.calls.isEmpty)
+        #expect(c.lastError == SteeringCopy.tooLong)
     }
 
     @Test func chipMapsEveryStatus() {

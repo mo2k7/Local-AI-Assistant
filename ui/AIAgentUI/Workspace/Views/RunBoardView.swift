@@ -22,7 +22,7 @@ struct RunBoardView: View {
         let columns = index.columns(for: workspaceID)
         HStack(alignment: .top, spacing: Theme.Spacing.s) {
             ForEach(BoardColumn.allCases, id: \.self) { column in
-                RunBoardColumn(column: column, ids: columns[column] ?? [], store: store, workspaceID: workspaceID,
+                BoardColumnView(column: column, ids: columns[column] ?? [], store: store, workspaceID: workspaceID,
                                navigation: navigation, namespace: cards, onStop: onStop)
             }
         }
@@ -32,7 +32,7 @@ struct RunBoardView: View {
     }
 }
 
-private struct RunBoardColumn: View {
+private struct BoardColumnView: View {
     let column: BoardColumn
     let ids: [RunID]
     let store: RunStore

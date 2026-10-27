@@ -9,27 +9,15 @@
 
 import Foundation
 
-enum BoardColumn: String, CaseIterable, Sendable {
-    case queued, working, needsYou, done
+/// Session 1's board column (`Runs/RunBoardModels.swift`); this file adds the wire-state
+/// mapping the index sorts by.
+typealias BoardColumn = RunBoardColumn
 
-    var title: String {
-        switch self {
-        case .queued: return "Queued"
-        case .working: return "Working"
-        case .needsYou: return "Needs You"
-        case .done: return "Done"
-        }
-    }
-
+extension RunBoardColumn {
     /// `paused` is reserved by the protocol and shows with the working runs; a state this app
     /// doesn't know yet also shows there rather than disappearing.
-    static func column(forWireState state: String) -> BoardColumn {
-        switch state {
-        case "queued": return .queued
-        case "needs_you": return .needsYou
-        case "done", "failed", "stopped": return .done
-        default: return .working
-        }
+    static func column(forWireState state: String) -> RunBoardColumn {
+        RunState(rawValue: state).map(RunListModel.column(for:)) ?? .working
     }
 }
 
