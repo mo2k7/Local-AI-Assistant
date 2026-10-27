@@ -196,6 +196,7 @@ def test_removing_and_tightening_are_instant_loosening_needs_the_owner(world) ->
     assert [e for e, _ in world["audits"]] == ["access.folder_added", "access.folder_added",
                                                "access.folder_changed", "access.folder_changed",
                                                "access.folder_removed"]
+    assert world["audits"][-1][1]["owner_authenticated"] is False  # site was editable: instant
 
 
 def test_a_folder_holding_an_always_blocked_location_cant_be_added(world) -> None:
@@ -277,13 +278,36 @@ def test_removing_the_last_folder_leaves_a_workspace_without_folders(world) -> N
     assert _reason(missing) == "not_found"
 
 
-def test_access_set_with_a_folder_still_adds_it(world) -> None:
-    """Session 4's existing flow: access.set(edit, folder) binds the project's folder."""
+def test_access_set_with_a_folder_still_adds_it_with_the_owner(world) -> None:
+    """Session 4's existing flow: access.set(edit, folder) binds the project's folder. Binding
+    a new folder loosens, so it needs the owner like add_folder (security review)."""
+    h, store = world["handlers"], world["store"]
     site = str(world["home"] / "Projects/site")
-    ok = _call(world["handlers"].handle_set, {"workspace_id": "site", "mode": "edit", "folder": site})
+    refused = _call(h.handle_set, {"workspace_id": "site", "mode": "edit", "folder": site})
+    assert _reason(refused) == "owner_auth_required" and store.folders_for("site") == []
+    ok = _call(h.handle_set, {"workspace_id": "site", "mode": "edit", "folder": site, "owner_authenticated": True})
     assert _body(ok)["folders"] == [{"path": site, "read_only": False, "mode": "edit"}]
-    again = _call(world["handlers"].handle_set, {"workspace_id": "site", "mode": "edit", "folder": site})
+    again = _call(h.handle_set, {"workspace_id": "site", "mode": "edit", "folder": site})  # already bound
     assert len(_body(again)["folders"]) == 1
+
+
+def test_removing_a_folder_that_is_read_only_needs_the_owner(world) -> None:
+    """Regression (security review): removing a Read Only folder lifts its protection for
+    every run, so it loosens."""
+    h, store = world["handlers"], world["store"]
+    site, ref = (str(world["home"] / f"Projects/{n}") for n in ("site", "reference"))
+    _call(h.handle_add_folder, {"workspace_id": "site", "folder": site, "owner_authenticated": True})
+    _call(h.handle_add_folder, {"workspace_id": "site", "folder": ref, "read_only": True, "owner_authenticated": True})
+    refused = _call(h.handle_remove_folder, {"workspace_id": "site", "folder": ref})
+    assert _reason(refused) == "owner_auth_required" and store.has_folder("site", ref)
+    ok = _call(h.handle_remove_folder, {"workspace_id": "site", "folder": ref, "owner_authenticated": True})
+    assert [f["path"] for f in _body(ok)["folders"]] == [site]
+    event, data = world["audits"][-1]
+    assert event == "access.folder_removed" and data["folder"] == ref and data["owner_authenticated"] is True
+    # Every folder of a Read Only workspace is Read Only: removing one needs the owner too.
+    _call(h.handle_set, {"workspace_id": "site", "mode": "read_only"})
+    refused = _call(h.handle_remove_folder, {"workspace_id": "site", "folder": site})
+    assert _reason(refused) == "owner_auth_required"
 
 
 # ---------------------------------------------------------------- each layer, each workspace
@@ -345,6 +369,25 @@ def test_two_runs_in_different_workspaces_never_see_each_others_folders(tmp_path
     assert plugin.bridge.share_roots("a") == sorted([real[a1], real[a2]])
     assert plugin.bridge.share_roots("b") == [real[b1]]
     assert plugin.bridge.share_roots(None) == sorted(real.values())
+
+
+def test_a_project_whose_folders_were_removed_fails_closed(tmp_path) -> None:
+    """Regression (security review): a project left without folders edited and shared every
+    granted folder, like general. It now has nothing; a workspace never chosen and general keep
+    today's view."""
+    work, other = tmp_path / "work", tmp_path / "other"
+    for folder in (work, other):
+        folder.mkdir()
+    store = _store(tmp_path)
+    store.add_folder("a", os.path.realpath(work))
+    store.remove_folder("a", os.path.realpath(work))
+    plugin = _shell_plugin([work, other], store)
+    blocked = BlockedSet((BlockedEntry(fold_path(str(tmp_path / "nothing-blocked")), "x"),))
+    plugin.bridge._blocked = lambda: blocked
+    assert plugin._edit_roots("a") == [] and plugin.bridge.share_roots("a") == []
+    everything = sorted(os.path.realpath(p) for p in (work, other))
+    assert plugin._edit_roots("never-chosen") == everything
+    assert plugin._edit_roots("general") == everything and plugin.bridge.share_roots("general") == everything
 
 
 def test_a_workspace_whose_folders_are_all_read_only_has_nothing_to_edit(tmp_path) -> None:

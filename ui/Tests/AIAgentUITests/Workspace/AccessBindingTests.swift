@@ -160,7 +160,9 @@ struct AccessBindingTests {
         await h.env.connect()
         let added = await h.env.addWorkspace(folder: "/Users/me/thesis")
         let id = try! #require(added?.id)
-        #expect(h.backend.sets.last == ["workspace_id": id, "mode": "edit", "folder": "/Users/me/thesis"])
+        // Binding a new folder loosens, so the owner confirms it (Session 5's security review).
+        #expect(h.backend.sets.last == ["workspace_id": id, "mode": "edit", "folder": "/Users/me/thesis",
+                                        "owner_authenticated": "true"])
         #expect(h.env.accessEnforced(id))
     }
 

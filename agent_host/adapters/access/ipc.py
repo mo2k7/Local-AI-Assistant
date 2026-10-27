@@ -74,13 +74,16 @@ class AccessIPCHandlers:
             except ValueError:
                 raise _Refusal("invalid_params", "mode must be read_only, edit or full") from None
             folder = params.get("folder")
+            adding = False
             if folder is not None:  # the UI's older call: bind (add) the project's folder
                 folder = self._checked_folder(workspace, folder)
-                if not self._store.has_folder(workspace, folder):
+                adding = not self._store.has_folder(workspace, folder)
+                if adding:
                     self._check_free(workspace, folder)
             before = self._store.effective(workspace)
+            # Binding a new folder loosens, like add_folder (security review).
             auth = await self._owner(request, client, params, "access.set",
-                                     self._store.is_loosening(workspace, mode))
+                                     self._store.is_loosening(workspace, mode) or adding)
             if auth is None:
                 return
             self._audit_first("access.changed", {"workspace_id": workspace, "from": before.value,
@@ -120,7 +123,13 @@ class AccessIPCHandlers:
         try:
             workspace = self._workspace(params)
             folder = self._member(workspace, params.get("folder"))
-            self._audit_first("access.folder_removed", {"workspace_id": workspace, "folder": folder})
+            # Removing a Read Only folder lifts its protection for every run: that loosens
+            # (security review). Removing an editable one only tightens.
+            protected = folder in self._store.read_only_folders()
+            auth = await self._owner(request, client, params, "access.remove_folder", protected)
+            if auth is None:
+                return
+            self._audit_first("access.folder_removed", {"workspace_id": workspace, "folder": folder, **auth})
             view = self._apply(lambda: self._store.remove_folder(workspace, folder))
         except _Refusal as refusal:
             await self._refuse(request, client, refusal)

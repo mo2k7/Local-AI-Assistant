@@ -106,11 +106,13 @@ final class AccessModesModel {
         modes = next
     }
 
-    /// `access.set`: loosening asks the owner first (throws if they don't confirm).
+    /// `access.set`: loosening asks the owner first (throws if they don't confirm), and so
+    /// does binding a folder the workspace doesn't have yet (adding a folder loosens).
     func set(_ mode: AgentAccessMode, workspaceID: String, folder: String?) async throws {
         var params: [String: AnyCodable] = ["workspace_id": AnyCodable(workspaceID), "mode": AnyCodable(mode.rawValue)]
         if let folder { params["folder"] = AnyCodable(folder) }
-        if Self.isLoosening(entry(workspaceID).mode, mode) {
+        let newFolder = folder.map { path in !entry(workspaceID).folders.contains { $0.path == path } } ?? false
+        if Self.isLoosening(entry(workspaceID).mode, mode) || newFolder {
             try await ownerAuth()
             params["owner_authenticated"] = AnyCodable(true)
         }
@@ -128,9 +130,15 @@ final class AccessModesModel {
                                              "read_only": AnyCodable(readOnly), "owner_authenticated": AnyCodable(true)])
     }
 
-    /// `access.remove_folder`: removing tightens, so it is instant.
+    /// `access.remove_folder`: instant for an editable folder; a Read Only one (its own flag or
+    /// a Read Only workspace) asks the owner first, since removing it lifts that protection.
     func removeFolder(_ path: String, from workspaceID: String) async throws {
-        try await send("access.remove_folder", ["workspace_id": AnyCodable(workspaceID), "folder": AnyCodable(path)])
+        var params: [String: AnyCodable] = ["workspace_id": AnyCodable(workspaceID), "folder": AnyCodable(path)]
+        if entry(workspaceID).folders.first(where: { $0.path == path })?.mode == .readOnly {
+            try await ownerAuth()
+            params["owner_authenticated"] = AnyCodable(true)
+        }
+        try await send("access.remove_folder", params)
     }
 
     /// `access.set_folder`: marking a folder Read Only is instant; clearing it asks the owner first.

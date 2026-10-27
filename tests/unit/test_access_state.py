@@ -155,7 +155,8 @@ def test_tightening_is_instant(tmp_path) -> None:
 def test_folder_must_be_granted_and_never_for_general(tmp_path) -> None:
     handlers, store = _handlers(tmp_path, [], [])
     granted_site = tmp_path / "granted" / "site"
-    ok = _call(handlers.handle_set, {"workspace_id": "site", "mode": "edit", "folder": str(granted_site)})
+    ok = _call(handlers.handle_set, {"workspace_id": "site", "mode": "edit", "folder": str(granted_site),
+                                     "owner_authenticated": True})
     assert _body(ok)["folder"] == os.path.realpath(granted_site)
     outside = tmp_path / "elsewhere"
     outside.mkdir()

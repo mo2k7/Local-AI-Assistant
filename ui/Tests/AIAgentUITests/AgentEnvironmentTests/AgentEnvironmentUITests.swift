@@ -215,3 +215,34 @@ func aChangedBroadcastCarriesTheFolders() {
                           "folders": [["path": "/Users/o/site", "read_only": true, "mode": "read_only"]]])
     #expect(model.entry("site").folders == [AccessFolder(path: "/Users/o/site", readOnly: true, mode: .readOnly)])
 }
+
+/// Binding a new folder through access.set loosens like addFolder: the owner confirms first
+/// (the backend refuses it otherwise). An already-bound folder asks nothing.
+@Test @MainActor
+func setWithANewFolderAsksTheOwnerFirst() async throws {
+    let transport = FakeTransport()
+    transport.replies["access.set"] = twoFolders
+    var asked = 0
+    let model = AccessModesModel(transport: transport, ownerAuth: { asked += 1 })
+    try await model.set(.edit, workspaceID: "site", folder: "/Users/o/site")
+    #expect(asked == 1)
+    #expect(transport.sent.last?.params["owner_authenticated"]?.value as? Bool == true)
+    try await model.set(.edit, workspaceID: "site", folder: "/Users/o/site")  // now bound
+    #expect(asked == 1)
+    #expect(transport.sent.last?.params["owner_authenticated"] == nil)
+}
+
+/// Removing a folder whose effective mode is Read Only lifts its protection, so the owner
+/// confirms first; removing an editable one stays instant.
+@Test @MainActor
+func removingAReadOnlyFolderAsksTheOwnerFirst() async throws {
+    let transport = FakeTransport()
+    transport.replies["access.list"] = #"{"modes": [\#(twoFolders)]}"#
+    transport.replies["access.remove_folder"] = twoFolders
+    var asked = 0
+    let model = AccessModesModel(transport: transport, ownerAuth: { asked += 1 })
+    try await model.refresh()
+    try await model.removeFolder("/Users/o/reference", from: "site")  // Read Only
+    #expect(asked == 1)
+    #expect(transport.sent.last?.params["owner_authenticated"]?.value as? Bool == true)
+}
