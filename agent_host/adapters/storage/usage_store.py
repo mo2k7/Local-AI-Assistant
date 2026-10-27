@@ -43,7 +43,8 @@ class JsonUsageStore:
                 if not isinstance(item, dict) or not _DAY.match(str(item.get("day", ""))):
                     raise ValueError("usage day is invalid")
                 days.append(UsageDay(item["day"], _table(item.get("by_model", {})),
-                                     _table(item.get("by_chat", {}))))
+                                     _table(item.get("by_chat", {})),
+                                     UsageTotals.from_wire(item.get("speculative", {}))))
             chats = _table(body.get("chats", {}))
         except (ValueError, TypeError, KeyError) as exc:
             raise AdapterError("usage store fields are invalid", source=_SOURCE, cause=exc) from exc
@@ -55,7 +56,8 @@ class JsonUsageStore:
 
         write_json_object(self._path, {
             "version": 1,
-            "days": [{"day": day.day, "by_model": wire(day.by_model), "by_chat": wire(day.by_chat)}
+            "days": [{"day": day.day, "by_model": wire(day.by_model), "by_chat": wire(day.by_chat),
+                      "speculative": day.speculative.to_wire()}
                      for day in state.days],
             "chats": wire(state.chats),
         }, source=_SOURCE)

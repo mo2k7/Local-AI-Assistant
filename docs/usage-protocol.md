@@ -44,8 +44,10 @@ Replies are `result` messages whose `result.content` is a JSON string.
 |---|---|---|
 | `period` | string | `today` (default) or `month` (this calendar month, local time). |
 
-Reply: `{"period", "from", "to", "total", "by_model": [{"model", ...totals}],
-"by_chat": [{"session_id", ...totals}], "prices_as_of", "cached_prices_as_of"}`. Rows are
+Reply: `{"period", "from", "to", "total", "speculative", "by_model": [{"model", ...totals}],
+"by_chat": [{"session_id", ...totals}], "prices_as_of", "cached_prices_as_of"}`. `speculative` is
+the part of `total` spent preparing drafts while the owner typed (`prompt.prepare`: embeddings,
+counts estimated from the text, so `estimated` is true). Rows are
 ordered by cost, most first, at most 200 each. Bad params: `invalid_params`.
 
 ### 2.2 `usage.chat`

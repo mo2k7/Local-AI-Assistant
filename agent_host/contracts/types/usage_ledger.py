@@ -67,6 +67,8 @@ class UsageDay:
     day: str
     by_model: Mapping[str, UsageTotals] = field(default_factory=dict)
     by_chat: Mapping[str, UsageTotals] = field(default_factory=dict)
+    # The part spent preparing drafts while the owner typed (speculative recall).
+    speculative: UsageTotals = field(default_factory=UsageTotals)
 
 
 @dataclass(frozen=True)

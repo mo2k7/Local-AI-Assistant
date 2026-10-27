@@ -63,6 +63,7 @@ class UsageLedger:
         self._days: OrderedDict[str, tuple[dict[str, UsageTotals], dict[str, UsageTotals]]] = (
             OrderedDict())
         self._chats: OrderedDict[str, UsageTotals] = OrderedDict()
+        self._speculative: dict[str, UsageTotals] = {}            # day → prepared-while-typing
         self._requests: OrderedDict[str, UsageTotals] = OrderedDict()
         self._inflight: dict[str, tuple[str, UsageTotals]] = {}   # request → (chat, partial)
         self._changed: dict[str, str] = {}                         # chat → newest request
@@ -83,6 +84,8 @@ class UsageLedger:
         with self._lock:
             for day in sorted(state.days, key=lambda item: item.day)[-KEEP_DAYS:]:
                 self._days[day.day] = (dict(day.by_model), dict(day.by_chat))
+                if day.speculative.calls:
+                    self._speculative[day.day] = day.speculative
             self._chats = OrderedDict(state.chats)
 
     async def start(self) -> None:
@@ -124,6 +127,9 @@ class UsageLedger:
                 chat_today = chat
             by_chat[chat_today] = by_chat.get(chat_today, UsageTotals()).plus(totals)
             self._chats[chat] = self._chats.pop(chat, UsageTotals()).plus(totals)
+            if call.speculative:
+                today = self._local_day(self._clock.wall_ms())
+                self._speculative[today] = self._speculative.get(today, UsageTotals()).plus(totals)
             while len(self._chats) > MAX_CHATS:
                 self._chats.popitem(last=False)
             if request:
@@ -152,7 +158,8 @@ class UsageLedger:
         if bucket is None:
             bucket = self._days[today] = ({}, {})
             while len(self._days) > KEEP_DAYS:
-                self._days.popitem(last=False)
+                dropped, _ = self._days.popitem(last=False)
+                self._speculative.pop(dropped, None)
         return bucket
 
     def summary(self, period: Period) -> dict[str, Any]:
@@ -163,11 +170,13 @@ class UsageLedger:
         by_model: dict[str, UsageTotals] = {}
         by_chat: dict[str, UsageTotals] = {}
         days: list[str] = []
+        speculative = UsageTotals()
         with self._lock:
             for day, (models, chats) in self._days.items():
                 if not day.startswith(prefix):
                     continue
                 days.append(day)
+                speculative = speculative.plus(self._speculative.get(day, UsageTotals()))
                 for name, totals in models.items():
                     by_model[name] = by_model.get(name, UsageTotals()).plus(totals)
                 for name, totals in chats.items():
@@ -182,7 +191,8 @@ class UsageLedger:
 
         first = today[:8] + "01" if period == "month" else today
         return {"period": period, "from": min(days, default=first), "to": today,
-                "total": total.to_wire(), "by_model": ranked(by_model, "model"),
+                "total": total.to_wire(), "speculative": speculative.to_wire(),
+                "by_model": ranked(by_model, "model"),
                 "by_chat": ranked(by_chat, "session_id"), "prices_as_of": PRICES_AS_OF,
                 "cached_prices_as_of": CACHED_PRICES_AS_OF}
 
@@ -244,7 +254,8 @@ class UsageLedger:
     def state(self) -> UsageLedgerState:
         with self._lock:
             return UsageLedgerState(
-                days=tuple(UsageDay(day, dict(models), dict(chats))
+                days=tuple(UsageDay(day, dict(models), dict(chats),
+                                    self._speculative.get(day, UsageTotals()))
                            for day, (models, chats) in self._days.items()),
                 chats=dict(self._chats))
 

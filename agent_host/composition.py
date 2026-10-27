@@ -443,6 +443,37 @@ def register_model_warm(server: Any, gemini_client: Any) -> None:
         advertise("model.warm")
 
 
+def register_speculative_recall(server: Any, memory_manager: Any) -> Any:
+    """``prompt.prepare`` (Session 6, UI-only): a draft after the owner paused typing; its query
+    embedding is computed so recall is ready at Send (``SpeculativeRecall``). The app sends it
+    only while the owner's "Prepare answers while I type" setting is on."""
+    import json
+
+    from agent_host.contracts.types.ipc_errors import reason_error
+    from agent_host.contracts.types.ipc_messages import ResultMessage
+    from agent_host.core.services.speculative_recall import MAX_CHARS, SpeculativeRecall
+
+    recall = SpeculativeRecall(lambda: getattr(memory_manager, "_embedding_service", None))
+    set_recall = getattr(memory_manager, "set_speculative_recall", None)
+    if callable(set_recall):
+        set_recall(recall)
+
+    async def handle_prompt_prepare(request: Any, client: Any) -> None:
+        params = request.params if isinstance(request.params, dict) else {}
+        text, session_id = params.get("text"), params.get("session_id", "")
+        if not isinstance(text, str) or len(text) > MAX_CHARS or not isinstance(session_id, str):
+            await client.send(reason_error(request.id, "invalid_params",
+                                           "text must be a string of at most 8000 characters").to_bytes())
+            return
+        prepared = await recall.prepare(text, session_id[:128])
+        await client.send(ResultMessage.create(request.id, json.dumps({"prepared": prepared})).to_bytes())
+
+    server.register_handler("prompt.prepare", handle_prompt_prepare)
+    if callable(advertise := getattr(server, "advertise_feature", None)):
+        advertise("prompt.prepare")
+    return recall
+
+
 def build_usage_meter(*, state_dir: Path, clock: Any, server: Any, ipc_bridge: Any) -> UsageServices:
     """``<state>/usage/usage.json``; registers ``usage.summary`` / ``usage.chat``."""
     from agent_host.adapters.storage.usage_store import JsonUsageStore

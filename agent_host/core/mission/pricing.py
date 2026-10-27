@@ -50,6 +50,8 @@ PRICES: Final[tuple[ModelPrice, ...]] = (
                cached_input_per_m=0.125, long_cached_input_per_m=0.25),
     ModelPrice("gemini-2.5-flash-lite", 0.10, 0.40, cached_input_per_m=0.01),
     ModelPrice("gemini-2.5-flash", 0.30, 2.50, cached_input_per_m=0.03),
+    # Session 6: speculative recall embeds the owner's draft (input tokens only).
+    ModelPrice("gemini-embedding", 0.15, 0.0),
 )
 # Longest prefix first, so "gemini-2.5-flash-lite" never matches "gemini-2.5-flash".
 _BY_PREFIX: Final = tuple(sorted(PRICES, key=lambda price: len(price.prefix), reverse=True))
@@ -81,4 +83,4 @@ def call_cost(call: ModelCallUsage) -> CallCost:
     usd = ((prompt - cached) * input_rate + cached * (cached_rate or 0.0)
            + output * (output_rate or price.output_per_m)) * _PER_TOKEN
     unreported = call.prompt_tokens is None or call.candidates_tokens is None
-    return CallCost(usd, known is None or unreported or call.cached_suspect)
+    return CallCost(usd, known is None or unreported or call.cached_suspect or call.speculative)

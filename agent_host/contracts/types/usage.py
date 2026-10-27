@@ -42,14 +42,17 @@ class ModelCallUsage:
     # dropped to 0 and the call's cost is an estimate.
     cached_tokens: int | None = None
     cached_suspect: bool = False
+    # Session 6: a speculative call made while the owner typed (speculative recall); its
+    # counts are an estimate (the embedding API reports none), so its cost is too.
+    speculative: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.model, str) or not self.model.strip():
             raise ValueError("model id required")
         if len(self.model) > MAX_MODEL_ID_CHARS:
             raise ValueError("model id too long")
-        if not isinstance(self.cached_suspect, bool):
-            raise ValueError("cached_suspect must be a bool")
+        if not isinstance(self.cached_suspect, bool) or not isinstance(self.speculative, bool):
+            raise ValueError("cached_suspect and speculative must be bools")
         for name in ("prompt_tokens", "candidates_tokens", "thoughts_tokens", "cached_tokens"):
             value = getattr(self, name)
             if value is not None and _count(value) is None:
@@ -57,7 +60,8 @@ class ModelCallUsage:
 
     @classmethod
     def from_counters(cls, model: str, prompt: object, candidates: object,
-                      thoughts: object, *, cached: object = None) -> "ModelCallUsage":
+                      thoughts: object, *, cached: object = None,
+                      speculative: bool = False) -> "ModelCallUsage":
         """Coerces whatever the SDK returned: anything not a non-negative int is unknown. A
         cached count that is present but impossible is 0 and marks the call suspect."""
         prompt_tokens = _count(prompt)
@@ -66,7 +70,8 @@ class ModelCallUsage:
             cached_tokens is None or (prompt_tokens is not None and cached_tokens > prompt_tokens))
         return cls(model=model.strip()[:MAX_MODEL_ID_CHARS], prompt_tokens=prompt_tokens,
                    candidates_tokens=_count(candidates), thoughts_tokens=_count(thoughts),
-                   cached_tokens=0 if suspect else cached_tokens, cached_suspect=suspect)
+                   cached_tokens=0 if suspect else cached_tokens, cached_suspect=suspect,
+                   speculative=speculative)
 
     @property
     def reported(self) -> bool:

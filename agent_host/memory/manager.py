@@ -110,6 +110,10 @@ class MemoryManager:
         """Late-bind the embedding service (created after GeminiClient init)."""
         self._embedding_service = service
 
+    def set_speculative_recall(self, recall: object | None) -> None:
+        """Session 6: drafts embedded while the owner typed (``SpeculativeRecall``)."""
+        self._speculative_recall = recall
+
     # ------------------------------------------------------------------
     # session lifecycle
     # ------------------------------------------------------------------
@@ -753,12 +757,25 @@ class MemoryManager:
         return f"session_{sequence}_{date_fragment}"
 
     def _prefetch_query_embedding(self, query: str) -> Future[object] | None:
-        """Start the query's embedding now; ranking later reads it from the service's cache."""
+        """Start the query's embedding now; ranking later reads it from the service's cache.
+        A draft prepared while the owner typed (exactly this text) is used instead, with no
+        network call; if it is still computing, it is awaited within the budget."""
         service = self._embedding_service
         embed = getattr(service, "embed", None)
         if not callable(embed) or not query.strip():
             return None
-        return _QUERY_EMBEDDINGS.submit(embed, query, task_type="RETRIEVAL_QUERY")
+        recall = getattr(self, "_speculative_recall", None)
+        prime = getattr(service, "prime", None)
+
+        def fetch() -> object:
+            if recall is not None and callable(prime):
+                vector = recall.take(query, wait_s=QUERY_EMBEDDING_BUDGET_S)
+                if vector is not None:
+                    prime(query, task_type="RETRIEVAL_QUERY", vector=vector)
+                    return vector
+            return embed(query, task_type="RETRIEVAL_QUERY")
+
+        return _QUERY_EMBEDDINGS.submit(fetch)
 
     def _retrieve_semantic_hits(self, *, session_id: str, query: str) -> list[MemoryHit]:
         prefetch = self._prefetch_query_embedding(query)
