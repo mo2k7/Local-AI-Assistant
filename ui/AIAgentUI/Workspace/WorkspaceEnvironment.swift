@@ -336,6 +336,56 @@ final class WorkspaceEnvironment {
         }
     }
 
+    // MARK: Project folders (Session 5's multi-folder access)
+
+    /// A project's folders in the order they were added (the first is the primary).
+    func projectFolders(_ projectID: String) -> [AccessFolder] {
+        if let access { return access.entry(projectID).folders }
+        return [workspaces.workspace(projectID)?.folderPath].compactMap { $0 }
+            .map { AccessFolder(path: $0, readOnly: false, mode: .edit) }
+    }
+
+    /// Grant the folder (blocked check, Touch ID, the permission path), then add it to the project.
+    func addProjectFolder(_ projectID: String, path: String) async {
+        guard let access else { return }
+        do {
+            try await grantFolder(path)
+        } catch let failure as WorkspaceFolderGrantFailure {
+            toast = failure.message
+            return
+        } catch {
+            toast = Self.addFolderFailed
+            return
+        }
+        do {
+            try await access.addFolder(path, to: projectID)
+            toast = "Added \((path as NSString).abbreviatingWithTildeInPath) to \(projectName(projectID))."
+        } catch {
+            toast = ProjectFolderCopy.message(for: error, projectName: projectName)
+        }
+    }
+
+    /// Removing tightens: no approval.
+    func removeProjectFolder(_ projectID: String, path: String) async {
+        guard let access else { return }
+        do {
+            try await access.removeFolder(path, from: projectID)
+            toast = "Removed \((path as NSString).abbreviatingWithTildeInPath) from the project."
+        } catch {
+            toast = ProjectFolderCopy.message(for: error, projectName: projectName)
+        }
+    }
+
+    /// Read Only tightens at once; clearing it asks the owner (in AccessModesModel).
+    func setProjectFolderReadOnly(_ projectID: String, path: String, _ readOnly: Bool) async {
+        guard let access else { return }
+        do {
+            try await access.setFolderReadOnly(path, in: projectID, readOnly)
+        } catch {
+            toast = ProjectFolderCopy.message(for: error, projectName: projectName)
+        }
+    }
+
     /// Loads every workspace's mode. A workspace the backend knows (and General, which the
     /// chat shares) shows the backend's; a project it doesn't know yet registers its folder and
     /// the owner's mode from this window (never Full, so connecting never asks for Touch ID).

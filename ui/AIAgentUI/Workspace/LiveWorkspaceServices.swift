@@ -38,6 +38,8 @@ extension WorkspaceEnvironment {
     @MainActor
     static func live(appState: AppState) -> WorkspaceEnvironment {
         let auth = LiveOwnerAuthorizer()
+        // Session 4: a folder grant's Touch ID covers the access.add_folder right after it, once.
+        let folderApproval = OneShotOwnerApproval()
         RunStore.shared.client = appState.runsClient
         let missionClient = MissionClient(transport: appState.missionTransport, ownerAuth: {
             guard await auth.authorize(reason: WorkspaceStore.authReason) else { throw GrantRefused() }
@@ -50,6 +52,7 @@ extension WorkspaceEnvironment {
                 let permissions = PermissionStore(backend: LivePermissionBackend(shell: appState.shellAllowListService))
                 try await WorkspaceFolderGrant.grant(path, permissions: permissions,
                                                      authorize: { await auth.authorize(reason: grantReason) })
+                folderApproval.arm()
             },
             mission: missionClient,
             // Session 2: the same shared Inbox and library the menu bar and Settings use.
@@ -58,6 +61,7 @@ extension WorkspaceEnvironment {
             skillsLibrary: .shared,
             // Session 5: access modes, enforced by the backend for every run in a workspace.
             access: AccessModesModel(transport: appState.accessTransport, ownerAuth: {
+                if folderApproval.consume() { return }
                 guard await auth.authorize(reason: WorkspaceStore.authReason) else { throw WorkspaceAccessDeclined() }
             }),
             // Projects (Session 4): projects, chats in them, instructions (docs/projects-protocol.md).
