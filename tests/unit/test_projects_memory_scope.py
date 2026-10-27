@@ -171,3 +171,33 @@ def test_moving_a_chat_moves_what_it_taught_and_nothing_else(manager: MemoryMana
     assert "A: quarterly report deadline moved" in _recalled(manager, reader_b)
     reader_a = manager.create_session(title="A reader", project_id="ledger-app").session_id
     assert "A: quarterly report deadline moved" not in _recalled(manager, reader_a)
+
+
+def test_a_move_tells_the_memory_layers_once_after_it_commits(manager: MemoryManager) -> None:
+    moves: list[tuple[str, str, str]] = []
+    manager.set_session_move_listener(lambda *move: moves.append(move))
+    chat = manager.create_session(title="Chat", project_id="ledger-app").session_id
+    manager.set_session_project(chat, project_id="thesis")
+    manager.set_session_project(chat, project_id="thesis")  # no change: no call
+    manager.set_session_project(chat, project_id=None)
+    assert moves == [(chat, "project:ledger-app", "project:thesis"), (chat, "project:thesis", "general")]
+
+
+def test_a_failing_listener_never_undoes_the_move(manager: MemoryManager) -> None:
+    def broken(*_move):
+        raise RuntimeError("layer down")
+    manager.set_session_move_listener(broken)
+    chat = manager.create_session(title="Chat").session_id
+    assert manager.set_session_project(chat, project_id="thesis").project_id == "thesis"
+    assert manager.get_session(chat).project_id == "thesis"
+
+
+def test_the_public_read_rule(manager: MemoryManager) -> None:
+    from agent_host.contracts.types.projects import GENERAL_SCOPE, MemoryScope
+    a, b = MemoryScope("ledger-app"), MemoryScope("thesis")
+    assert MemoryManager.scope_may_read(a, a, MemoryKind.TASK_STATE)
+    assert MemoryManager.scope_may_read(a, GENERAL_SCOPE, MemoryKind.PREFERENCE)
+    assert not MemoryManager.scope_may_read(a, GENERAL_SCOPE, MemoryKind.TASK_STATE)
+    assert not MemoryManager.scope_may_read(a, b, MemoryKind.PREFERENCE)
+    assert not MemoryManager.scope_may_read(GENERAL_SCOPE, a, MemoryKind.PREFERENCE)
+    assert not MemoryManager.scope_may_read(a, None, MemoryKind.PREFERENCE)

@@ -8,8 +8,13 @@ words), so they are untrusted like any tool output. The audit records no query t
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
+
+import jsonschema
 
 from agent_host.contracts.types.errors import AgentError, ErrorCode
 from agent_host.contracts.types.projects import GENERAL_SCOPE, MemoryScope, scope_for_workspace
@@ -25,6 +30,14 @@ RunLookup = Callable[[str], "tuple[str, str | None] | None"]
 SessionLookup = Callable[[str], "str | None"]
 
 
+_SCHEMA_PATH = Path(__file__).resolve().parents[4] / "schemas" / "search_past_chats.json"
+
+
+@lru_cache(maxsize=1)
+def _validator() -> jsonschema.Draft7Validator:
+    return jsonschema.Draft7Validator(json.loads(_SCHEMA_PATH.read_text(encoding="utf-8")))
+
+
 class PastChatsPlugin:
     name = "search_past_chats"
     description = "Find relevant past chats in the current project (or among normal chats)."
@@ -35,6 +48,14 @@ class PastChatsPlugin:
 
     def health_check(self) -> Result:
         return Success({"ok": True})
+
+    def validate(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
+        """tools/executor.py's validation: exactly schemas/search_past_chats.json (no scope,
+        project or session can be passed; the scope is always the caller's)."""
+        errors = sorted(_validator().iter_errors(dict(arguments)), key=lambda e: list(e.path))
+        if errors:
+            raise ValueError(errors[0].message)
+        return dict(arguments)
 
     def _caller(self) -> tuple[MemoryScope | None, str | None]:
         """The caller's scope, or None when it can't be resolved (then nothing is searched)."""

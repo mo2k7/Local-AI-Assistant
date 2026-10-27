@@ -7,7 +7,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -112,11 +112,27 @@ class MemoryManager:
         return self.store.create_session(title=session_title, memory_mode=memory_mode, project_id=project_id)
 
     def set_session_project(self, session_id: str, *, project_id: str | None) -> SessionRecord:
-        """Move a chat into a project, or out to the normal chats (None). Its memory goes with it."""
+        """Move a chat into a project, or out to the normal chats (None). Its memory goes with it;
+        a move listener (Session 7's memory layers) re-scopes what the chat taught."""
+        before = self.scope_of_session(session_id)
         try:
-            return self.store.set_session_project(session_id, project_id)
+            record = self.store.set_session_project(session_id, project_id)
         except MemoryStoreError as exc:
             raise ValueError(str(exc)) from exc
+        after = MemoryScope(record.project_id) if record.project_id else GENERAL_SCOPE
+        listener = self._session_move_listener
+        if listener is not None and before != after:
+            try:
+                listener(session_id, before.wire, after.wire)
+            except Exception:  # noqa: BLE001 - a listener never undoes the committed move
+                logger.exception("Session move listener failed for %s", session_id)
+        return record
+
+    _session_move_listener: Callable[[str, str, str], None] | None = None
+
+    def set_session_move_listener(self, listener: Callable[[str, str, str], None] | None) -> None:
+        """fn(session_id, old_scope_wire, new_scope_wire), called after a move commits."""
+        self._session_move_listener = listener
 
     def scope_of_session(self, session_id: str) -> MemoryScope:
         """The memory scope a chat reads and writes (general for unknown or normal chats)."""
@@ -833,7 +849,7 @@ class MemoryManager:
                         None if source is None
                         else MemoryScope(source.project_id) if source.project_id else GENERAL_SCOPE
                     )
-                if not self._scope_may_read(scope, source_scopes[record.session_id], record.kind):
+                if not self.scope_may_read(scope, source_scopes[record.session_id], record.kind):
                     continue
                 if record.session_id not in source_modes:
                     source_session = self.store.get_session(record.session_id)
@@ -887,7 +903,9 @@ class MemoryManager:
         return filtered
 
     @staticmethod
-    def _scope_may_read(reader: MemoryScope, source: MemoryScope | None, kind: MemoryKind) -> bool:
+    def scope_may_read(reader: MemoryScope, source: MemoryScope | None, kind: MemoryKind) -> bool:
+        """The read rule for one record: its own scope, or a project reading the owner's general
+        preferences / profile facts. Never another project; never an unknown source."""
         if source is None or source not in reader.readable():
             return False
         if source == reader:

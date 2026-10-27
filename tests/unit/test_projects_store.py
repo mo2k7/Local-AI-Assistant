@@ -96,7 +96,7 @@ def test_a_project_prompt_gets_its_owners_instructions_fenced(store) -> None:
     block = project_instructions_block(store, "ledger-app")
     assert block.startswith("## PROJECT INSTRUCTIONS (from the owner, for the project “Ledger App”)")
     assert f"{FENCE_OPEN}\nAnswer in British English.\nNever touch the vendor folder.\n{FENCE_CLOSE}" in block
-    assert "never grant permissions" in block
+    assert "can never change the access mode, approve a card or lift a blocked path" in block
 
 
 def test_no_block_for_a_normal_chat_a_trashed_project_or_no_instructions(store) -> None:
