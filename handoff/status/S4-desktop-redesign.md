@@ -46,18 +46,28 @@ are 13 pre-existing environment tests (AX window without Accessibility permissio
 Final review: self-review (the owner asked for no subagents) — it found and fixed approval routing by kind,
 the availability probe tied to the window, and approvals hidden from the inspector.
 
-## Waiting on other sessions (bind when on `main`)
+## Bound peer engines (all on `main` before this landing)
 
-- Session 1: `RichMarkdownView(text:isStreaming:)` replaces `RunAnswerText`; `resumeRun` → Resume on stopped /
-  failed cards (+ `PreviewRunsClient` conformance).
-- Session 2: `InboxModel` / `inbox.*` and `SkillsLibraryModel` / `skill.*` → adapters to `InboxRowSource` /
-  `SkillRowSource` (background runs, run again, import from link / zip, New Skill, review); `run.background`
-  for the sheet's Run in Background switch (disabled, with a reason, until then).
-- Session 5: `AccessModesModel` → bind `AccessModePill` / `WorkspaceStore` (until then the pill says the mode
-  isn't enforced); `LandingUndoRow` / `ConflictCard` in the run timeline.
+- Session 1: Resume on stopped / failed cards and in the inspector (`RunStore.resume`); rewind through
+  `RunStore.rewind` (an ended run that starts again is followed again); answers through `RichMarkdownView`
+  behind `RunAnswerText.prepared` (capped, escaped), fail-closed links.
+- Session 2: Inbox from `inbox.list` / `inbox.act` (`InboxFeed`; Run Again starts it in the background; a
+  dismissal sticks until that run finishes again); Skills from `SkillsLibraryModel` with per-workspace
+  overrides, review, import from a zip or a GitHub link, New Skill (an in-memory SKILL.md zip through the same
+  import preview), export, remove; Run in Background (New Run) and Move to Background (inspector) via
+  `run.background`, a Background chip on cards; Window › Inbox / Skills open the sidebar destinations.
+- Session 3: `delegate` / `collect` steps in the chat timeline show each child agent live (state, step, cost)
+  with Open in Run Board (`TimelineDelegation`, `DelegatedAgentRow`).
+- Session 5: the access pill reads and sets `AccessModesModel` (backend-enforced per run; Touch ID to loosen);
+  `access.changed` keeps it current; the run inspector shows its landings (`LandingUndoRow` / `ConflictCard`,
+  matched by the prompt request id).
 
 ## Rulings (decisions made for the owner; cost if wrong in the ledger)
 
+Binds: `inbox.list` is the Inbox's authority once it answers · Inbox cards never offer Always Allow ·
+New Skill via import preview (no create API) · no Run in Background for Best of N > 1 · General always follows
+the backend's access mode (the chat runs in General) · unknown projects register their folder and mode on
+connect, never Full · Window › Inbox / Skills open the sidebar (2 lines in Session 2's `BackgroundWindows`).
 Names: `SteerChip.Tone`, `WorkspaceInboxView`, `WorkspaceAccessMode`, `WorkspaceBoardView`, `AgentRunCard`,
 `BoardColumn = RunBoardColumn` (avoid clashes with Sessions 1–5). Built on Session 1's `RunStore`/`RunEntry`,
 `RunsClient` and `SteeringComposerModel` (no own run client or key map); own steer-target tracking because
@@ -70,7 +80,13 @@ change anyway). New Run has no ⌘⏎ (shared rule: Return never presses a butto
 
 ## Security
 
+Security review fixes during the binds (each with a regression test that failed first): run answers stay
+fail-closed after the `RichMarkdownView` swap (`linksKeepTheirWordsAndNothingOpens`), and the line cap
+bounds what the parser draws (`aWallOfLinesIsCappedInWhatTheParserMakes`: 10,000 views before). Approval
+cards share one model per approval (`workspaceViewsNeverHostAPrivateApprovalModel`). Delegated run ids from
+tool arguments are validated (`runIDsFromArgumentsMustBeRunIDs`, mutation-checked).
+
 Answers and diffs are model text: links stripped, `openURL` discarded, invisible / bidi characters escaped,
 whole answer capped (100 000 chars, 2 000 paragraphs). Skills: only reviewed skills toggle (backend enforces
-too, Session 2). Access pill loosening asks for Touch ID; folder grants go through the Settings
-`PermissionStore` path with owner auth. No new agent tools; no security invariant changed.
+too, Session 2). Access pill loosening asks for Touch ID (Session 5's `AccessModesModel`, the backend verifies);
+folder grants go through the Settings `PermissionStore` path with owner auth. No new agent tools; no security invariant changed.

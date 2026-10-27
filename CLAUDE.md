@@ -214,9 +214,16 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   `RunEntry` (cards read `snapshot`/`latestSteer`, only the open run's timeline reads `events`); `BoardIndex`
   republishes columns only on a column move. Never make a board or card read every run's snapshot.
   Session 3's engines enter through `MissionLayoutProvider`/`MissionEvents` (routed in `SystemEventRouter`),
-  spend, Best-of-N, compare and report; workspaces and per-workspace access mode live in `WorkspaceStore`
-  (not enforced until Session 5's `access.*` is bound). Model text (answers, diffs) is untrusted: no links,
-  escaped invisibles, capped length (`RunAnswerText`).
+  spend, Best-of-N, compare and report; its `delegate`/`collect` steps show each child agent live in the chat
+  timeline (`TimelineDelegation`: only `run-`+32-hex ids from tool arguments, ≤ 24). Session 2's Inbox is
+  `inbox.list`/`inbox.act` once it answers (`InboxFeed`; run-derived rows fill only its reload gap; row ids are
+  the backend's), skills are `SkillsLibraryModel` with per-workspace overrides, New Skill goes through the
+  import preview. Every approval card in the window uses `ApprovalCardRegistry.shared` (never
+  `ApprovalCardHost(request:)`); the Inbox never offers Always Allow. The access pill is Session 5's
+  `AccessModesModel` (enforced per run by the backend); General always follows the backend because the chat
+  runs in General, and `WorkspaceStore` only mirrors. Model text (answers, diffs) is untrusted and
+  fail-closed: no link opens anything, invisibles escaped, capped in characters, paragraphs and lines
+  (`RunAnswerText` in front of Session 1's `RichMarkdownView`).
 - **120 Hz gate** (`BoardPerformanceTests`): 8 runs at 20 tokens/s each into the real `RunStore` with the open
   run streaming; main-thread CPU per frame at the display's max rate (≥120 Hz): best-of-3 p95 < half a frame
   and worst < a frame. It runs alone: `AI_AGENT_PERF_GATE=1 swift test --package-path ui --filter
