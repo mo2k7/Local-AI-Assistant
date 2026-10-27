@@ -41,7 +41,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 |---|---|---|---|
 | 2.1 | Verify architecture facts against the repo | completed | integration-plan §1 |
 | 2.2 | Address separate price tables (unify) | tested | `core/mission/pricing.call_cost` is a facade over the one `PriceCatalog`; Session 3's exact-value tests pass unchanged |
-| 2.3 | Address the retired embedding model in long-term memory | in progress | retired `text-embedding-004` rows are re-embedded before comparison (never mixed); `gemini-embedding-001` earliest shutdown 2028-05-14 (deprecations page 2026-10-22); generations + background rebuild remain (ADR-0006) |
+| 2.3 | Address the retired embedding model in long-term memory | completed | stale-generation rows lexical-only on the prompt path and re-embedded by the bounded background pass through recall's gates; `gemini-embedding-001` earliest shutdown 2028-05-14 (ADR-0006) |
 | 2.4 | Do not rebuild runs, approvals, skills, receipts, Mission Control, VM | tested | additive seams only: RunManager/RunControl durable hooks (Session 1 reviewed), executor `set_hooks`; their suites stay green |
 | 2.5 | Do not add: web UI, study mode, scheduled routines/triggers, default spend cap, auto-archiving, global access mode, provider migration/orchestration rewrite | in progress | none added (reviewed each milestone). Compaction stores a running task's finished tool results only; chats are never archived |
 | 2.6 | Internal maintenance driven by run events is allowed, never user-facing scheduling | planned | M3 re-embedding pass, M7 refresh |
@@ -133,7 +133,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | 8.7 | Exhaustive tasks: full enumeration or explicit coverage | in progress | `an_exhaustive_request_enumerates_and_says_when_it_doesnt_fit` (retrieval); artifacts report completeness |
 | 8.8 | Enough original material for nuance; IDs/summaries ≠ evidence | in progress | retrieval returns record text + supporting records; M3 wiring |
 | 8.9 | Incomplete retrieval marked and expanded/fallback | in progress | manifest `coverage=partial` + `evidence_gaps` (tested); retrieval lexical fallback tested |
-| 8.10 | Embedding migration: provider/model/dims/generation tracked, never mix, lexical during migration, incremental resumable costed rebuild, eval before promotion, no re-embedding unchanged content | planned | M3 (ADR-0006) |
+| 8.10 | Embedding migration: provider/model/dims/generation tracked, never mix, lexical during migration, incremental resumable costed rebuild, eval before promotion, no re-embedding unchanged content | completed (running the promotion eval waits for the owner: paid) | row labels = generation; `memory/generations.py`; `retriever.rank_lexical`; held and reported embedding calls; `core/knowledge/embedding_eval.py` gate; tests `test_embedding_generations` (7), `test_embedding_accounting` (5), `test_embedding_eval` (5) |
 
 ### §9 Dynamic behavior without repetitive answers
 | ID | Requirement | Status | Evidence |
@@ -433,3 +433,5 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 - 2026-10-27: §21.2 run usage in the inspector (`arch.run_usage`, `RunUsageSection`) and §9.8 discourse state
   (flag on), folded into the follow-up landing. Verified: 459 memory-arch/golden/wiring passed; Swift 18
   (RunUsage 5, inspector 10, flags 3); ruff and mypy clean.
+
+- 2026-10-27 (evening): helpers usage roll-up (owner-visible), ADR-0006 embedding generations + promotion gate, embeddings held and reported under the cap (closing a CLAUDE.md gap; security review caught forgotten-memory re-embedding, fixed), `request_usage_wire` for Session 1's receipts. Branch `feat/memory-arch-helpers`; queued 6th for the lock.
