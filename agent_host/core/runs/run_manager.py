@@ -41,6 +41,8 @@ from agent_host.contracts.types.runs import (
     RunSpec,
     RunState,
     SteerHow,
+    run_id_of,
+    run_prompt_id,
 )
 from agent_host.contracts.types.usage import Usage, current_usage_snapshot
 from agent_host.core.reliability import exempt_from_prompt_timeout
@@ -110,6 +112,7 @@ class _Run:
     driver: asyncio.Task[None] | None = None
     held: bool = False
     requeues: int = 0
+    attempts: int = 0                  # prompts started: each has its own request id
     stop_reason: str = ""
     question: _Question | None = None
     current_tool: str | None = None
@@ -136,6 +139,11 @@ class RunHandle:
     @property
     def spec(self) -> RunSpec:
         return replace(self._run.spec, budget=self._run.budget)
+
+    @property
+    def prompt_id(self) -> str:
+        """The request id of the run's current prompt (one per start: see run_prompt_id)."""
+        return run_prompt_id(self._run.id, self._run.attempts)
 
     @property
     def client(self) -> object | None:
@@ -180,7 +188,9 @@ class RunHandle:
             self._manager._publish(self._run)
 
     def begin_invocation(self) -> None:
-        """A new prompt starts for this run: its usage meter starts from zero."""
+        """A new prompt starts for this run: a fresh request id, and its usage meter starts
+        from zero."""
+        self._run.attempts += 1
         self._run.meter_seen = (0, 0, 0)
 
     def record_usage(self, usage: Usage) -> None:
@@ -395,11 +405,24 @@ class RunManager:
             logger.info("rewind: an undo was refused (%s)", type(exc).__name__)
             return False
 
-    def _reopen(self, run: _Run) -> None:
-        """An ended run goes on from a rewind: back in the queue with the same id."""
+    async def resume(self, run_id: RunId) -> RunSnapshot:
+        """A stopped or failed run goes on from where it ended, with all of its history
+        (nothing is undone: Rewind is for going back)."""
+        run = self._get(run_id)
+        if run.state not in (RunState.STOPPED, RunState.FAILED):
+            raise ValueError("Only a stopped or failed run can be resumed")
+        async with run.rewinding:
+            run.control.request_resume()
+            await self._audit_event("run.resume", {"run_id": run.id})
+            self._emit(run, RunEventKind.STATUS, {"text": "Resumed"})
+            self._reopen(run, "Resumed")
+        return self._snapshot(run)
+
+    def _reopen(self, run: _Run, reason: str = "Rewound") -> None:
+        """An ended run goes on (a rewind or resume): back in the queue with the same id."""
         run.ended_ms, run.error, run.stop_reason, run.reason = None, None, "", ""
         run.step, run.held, run.requeues = "Queued", False, 0
-        self._set_state(run, RunState.QUEUED, "Rewound")
+        self._set_state(run, RunState.QUEUED, reason)
         self._pump()
 
     async def set_budget(self, run_id: RunId, budget: RunBudget) -> RunSnapshot:
@@ -437,9 +460,14 @@ class RunManager:
     # -- composition-root hooks ------------------------------------------------------
 
     def hooks_for(self, request_id: str) -> RunControl | None:
-        """The orchestrator's lookup: a live run's steering hooks, else None (a chat)."""
-        run = self._runs.get(RunId(request_id))
-        return run.control if run is not None and not run.state.is_terminal else None
+        """The orchestrator's lookup: a live run's steering hooks for its current prompt,
+        else None (a chat)."""
+        run_id = run_id_of(request_id)
+        run = self._runs.get(run_id) if run_id is not None else None
+        if (run is None or run.state.is_terminal
+                or request_id != run_prompt_id(run.id, run.attempts)):
+            return None
+        return run.control
 
     async def client_disconnected(self, client: object) -> None:
         for run in list(self._runs.values()):

@@ -192,19 +192,31 @@ final class RunStore {
 
     // MARK: Approvals
 
-    /// A run's prompt request id is its run id (`run-` + 32 hex digits).
-    nonisolated static func isRunRequest(_ id: String) -> Bool {
-        id.count == 36 && id.hasPrefix("run-")
-            && id.dropFirst(4).allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
+    /// The run a prompt request id belongs to: its run id (`run-` + 32 hex digits) for the
+    /// first prompt, `<run id>.<n>` once a rewind or resume starts it again (runs protocol §1).
+    nonisolated static func runID(forRequest id: String) -> RunID? {
+        let parts = id.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+        let run = parts[0]
+        guard run.count == 36, run.hasPrefix("run-"),
+              run.dropFirst(4).allSatisfy({ ("0"..."9").contains($0) || ("a"..."f").contains($0) })
+        else { return nil }
+        if parts.count == 2 {
+            let attempt = parts[1]
+            guard (1...6).contains(attempt.count), attempt.first != "0",
+                  attempt.allSatisfy({ ("0"..."9").contains($0) }) else { return nil }
+        }
+        return String(run)
     }
+
+    nonisolated static func isRunRequest(_ id: String) -> Bool { runID(forRequest: id) != nil }
 
     /// A PENDING tool card for a run (the chat's current-request guard would drop it).
     /// True when it was a run's: the board shows it as that run's approval card.
     @discardableResult
     func receiveApproval(_ call: ToolCall, requestID: String) -> Bool {
-        guard Self.isRunRequest(requestID) else { return false }
+        guard let runID = Self.runID(forRequest: requestID) else { return false }
         if let request = ApprovalCardModel.Request(toolCall: call) {
-            entries[requestID]?.addApprovalCard(request)
+            entries[runID]?.addApprovalCard(request)
         }
         return true
     }
@@ -225,6 +237,25 @@ final class RunStore {
             upsert(snapshot)
             if !snapshot.state.isTerminal { try await subscribe(snapshot.id) }
         }
+    }
+
+    /// A stopped or failed run goes on with its whole history; the board follows it again.
+    func resume(_ id: RunID) async throws {
+        guard let client else { return }
+        upsert(try await client.resumeRun(id))
+        try await subscribe(id)
+    }
+
+    /// Rewind to a checkpoint; an ended run starts again, so the board follows it again.
+    /// Returns how many file changes were undone.
+    @discardableResult
+    func rewind(_ id: RunID, checkpoint: String) async throws -> Int {
+        guard let client else { return 0 }
+        let wasEnded = entries[id]?.snapshot.state.isTerminal ?? false
+        let reply = try await client.rewindRun(id, checkpoint: checkpoint)
+        upsert(reply.run)
+        if wasEnded { try await subscribe(id) }
+        return reply.undone
     }
 
     func subscribe(_ id: RunID) async throws {

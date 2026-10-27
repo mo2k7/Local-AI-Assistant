@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import faulthandler
 import itertools
 import json
 import threading
@@ -57,6 +58,11 @@ class ModelCall:
 
 Script = Callable[[ModelCall], dict[str, Any]]
 
+# A harness test never hangs the suite: past HANG_CANCEL_S the test is cancelled (it fails);
+# a synchronous spin the loop can't interrupt dumps every thread's stack and exits.
+HANG_CANCEL_S = 90.0
+HANG_DUMP_S = 180.0
+
 
 def text(answer: str) -> dict[str, Any]:
     return {"text": answer}
@@ -85,6 +91,10 @@ class RunHarness:
     model_calls: list[ModelCall] = field(default_factory=list)
 
     async def __aenter__(self) -> RunHarness:
+        test = asyncio.current_task()
+        self._watchdog = asyncio.get_running_loop().call_later(
+            HANG_CANCEL_S, lambda: test.cancel(f"RunHarness: over {HANG_CANCEL_S:.0f} s") if test else None)
+        faulthandler.dump_traceback_later(HANG_DUMP_S, exit=True)
         mp = self.monkeypatch
         mp.setenv("AI_AGENT_MEMORY_MASTER_KEY_B64", base64.b64encode(b"m" * 32).decode())
         mp.setattr(main_module, "_preload_plan_mode_nlp_classifier", lambda _: "test")
@@ -136,9 +146,13 @@ class RunHarness:
         return self
 
     async def __aexit__(self, *_exc: object) -> None:
-        if _FakeServer.latest:
-            _FakeServer.latest.release()
-        assert await asyncio.wait_for(self._run, timeout=10) == main_module.EXIT_SUCCESS
+        try:
+            if _FakeServer.latest:
+                _FakeServer.latest.release()
+            assert await asyncio.wait_for(self._run, timeout=10) == main_module.EXIT_SUCCESS
+        finally:
+            self._watchdog.cancel()
+            faulthandler.cancel_dump_traceback_later()
 
     @property
     def run_manager(self) -> Any:

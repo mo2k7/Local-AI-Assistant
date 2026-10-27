@@ -37,6 +37,8 @@ struct ComposerActions {
     var openTerminal: @MainActor () -> Void = {}
     /// Saves the last reply as a note; calls back with the note's title when saved.
     var noteFromReply: @MainActor (_ done: @escaping @MainActor (String) -> Void) -> Void = { _ in }
+    /// A correction to the running task (`prompt.steer`); nil when the backend can't take one.
+    var steer: (@MainActor (_ text: String, _ how: SteerHow) async -> ComposerSteerResult)?
     /// Session 2: the chat's skill set (Code · Research · Assistant), and the task as a
     /// background run (⌘⌥⏎) instead of in this chat.
     var setSkillMode: @MainActor (SkillMode) -> Void = { _ in }
@@ -222,7 +224,7 @@ struct ComposerView: View {
             .accessibilityValue(Text(verbatim: voice.partial))
         } else if staticText {
             // Snapshot rendering: AppKit text views don't draw in ImageRenderer.
-            Text(verbatim: text.isEmpty ? ComposerText.placeholder(state: state, mode: mode) : text)
+            Text(verbatim: text.isEmpty ? ComposerText.placeholder(state: state, mode: mode, canSteer: canSteer) : text)
                 .font(.system(size: ComposerTextMetrics.font))
                 .foregroundStyle(text.isEmpty ? Theme.fg3 : Theme.fg1)
                 .lineLimit(1...8)
@@ -231,7 +233,7 @@ struct ComposerView: View {
         } else {
             ComposerTextView(
                 text: $text,
-                placeholder: ComposerText.placeholder(state: state, mode: mode),
+                placeholder: ComposerText.placeholder(state: state, mode: mode, canSteer: canSteer),
                 isEditable: isEditable,
                 isFocused: $isFocused,
                 height: $textHeight,
@@ -241,8 +243,8 @@ struct ComposerView: View {
             )
             .frame(height: textHeight)
             .padding(EdgeInsets(top: 4, leading: 4, bottom: 2, trailing: 4))
-            // STUB(T02): corrections while it runs — BACKEND.md R7 (`prompt.steer`). The field
-            // is read-only while busy and says so; nothing typed is lost or faked as sent.
+            // While it runs the field takes a correction (`prompt.steer`); a backend that
+            // can't take one keeps it read-only and says so.
         }
     }
 
@@ -274,7 +276,7 @@ struct ComposerView: View {
 
             Spacer(minLength: 0)
 
-            if hasDraft && isEditable {
+            if ComposerSteering.canSendToBackground(busy: state.isBusy, editable: isEditable, hasDraft: hasDraft) {
                 ComposerCircleButton(
                     icon: .clock, size: 26, isActive: false, help: ComposerCopy.backgroundTip
                 ) { sendToBackground() }
@@ -283,6 +285,12 @@ struct ComposerView: View {
             ComposerMicButton(voice: voice, isEnabled: isEditable)
 
             if state.isBusy {
+                if canSteer && hasSteerDraft {
+                    ComposerSendButton(
+                        hasDraft: true, tint: sendTint, help: ComposerCopy.sendCorrectionTip,
+                        isEnabled: true
+                    ) { steer(.nextStep) }
+                }
                 ComposerStopButton { actions.stop() }
             } else {
                 ComposerSendButton(
@@ -296,7 +304,7 @@ struct ComposerView: View {
     private var hintLine: some View {
         let hints = ComposerText.hints(
             state: state, text: text, isFocused: isFocused, hasLastMessage: context.lastMessage != nil,
-            menu: currentMenu, isTalking: voice.isTalking)
+            menu: currentMenu, isTalking: voice.isTalking, canSteer: canSteer)
         return HStack(spacing: 8) {
             Text(verbatim: hints.left)
                 .lineLimit(1)
@@ -313,7 +321,12 @@ struct ComposerView: View {
 
     // MARK: Derived
 
-    private var isEditable: Bool { !state.isBusy && !isInputBlocked }
+    private var isEditable: Bool { !isInputBlocked && (!state.isBusy || canSteer) }
+
+    /// The task is running and the backend takes corrections.
+    private var canSteer: Bool { state.isBusy && actions.steer != nil && !isInputBlocked }
+
+    private var hasSteerDraft: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     private var hasDraft: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
@@ -332,7 +345,8 @@ struct ComposerView: View {
         #if DEBUG
         if staticText, let previewMenu { return previewMenu }
         #endif
-        if typedMenuDismissed || !isEditable { return nil }
+        // / and @ menus are for a new message, not a correction.
+        if typedMenuDismissed || !isEditable || state.isBusy { return nil }
         return ComposerMenus.typedMenu(for: text)
     }
 
@@ -409,7 +423,7 @@ struct ComposerView: View {
     }
 
     private func send() {
-        guard isEditable,
+        guard isEditable, !state.isBusy,
               let prompt = ComposerText.outgoingPrompt(text: text, attachmentCount: attachments.count)
         else { return }
         if prompt != text { text = prompt }
@@ -420,9 +434,29 @@ struct ComposerView: View {
         actions.send(edited)
     }
 
+    /// Sends the field as a correction; the field clears at once and gets the note back if
+    /// it wasn't sent (nothing typed is lost).
+    private func steer(_ how: SteerHow) {
+        guard canSteer, let steer = actions.steer else { return }
+        let note = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !note.isEmpty else { return }
+        text = ""
+        explicitMenu = nil
+        Task { @MainActor in
+            let result = await steer(note, how)
+            if result == .notSent {
+                if text.isEmpty { text = note }
+                flash(.muted(ComposerText.correctionFlash(result, how: how)))
+            } else {
+                flash(.ok(ComposerText.correctionFlash(result, how: how)))
+            }
+        }
+    }
+
     /// Session 2: hand the draft to a background run; the chat stays free.
     private func sendToBackground() {
-        guard isEditable, hasDraft else { return }
+        guard ComposerSteering.canSendToBackground(busy: state.isBusy, editable: isEditable,
+                                                   hasDraft: hasDraft) else { return }
         explicitMenu = nil
         actions.sendToBackground()
         flash(.ok(ComposerCopy.backgroundSent))
@@ -440,6 +474,16 @@ struct ComposerView: View {
     }
 
     private func handleKey(_ key: ComposerKey) -> Bool {
+        switch ComposerSteering.action(for: key, busy: state.isBusy, canSteer: canSteer, hasDraft: hasSteerDraft) {
+        case .steer(let how):
+            steer(how)
+            return true
+        case .stop:
+            actions.stop()
+            return true
+        case .none:
+            break
+        }
         switch key {
         case .commandPeriod:
             if state.isBusy { actions.stop() }
@@ -490,6 +534,11 @@ struct ComposerView: View {
                 text = ""
                 return true
             }
+            // Esc drops an unsent correction before it would stop the run.
+            if canSteer, !text.isEmpty {
+                text = ""
+                return true
+            }
             // Esc in the composer also stops a run, unless an approval card is waiting
             // (Esc = Deny there) or an overlay owns Esc.
             if state == .running, allowsEscapeToStop {
@@ -505,7 +554,7 @@ struct ComposerView: View {
             focusRequest += 1
             return true
         case .submit:
-            send()
+            if !state.isBusy { send() }
             return true
         default:
             return false

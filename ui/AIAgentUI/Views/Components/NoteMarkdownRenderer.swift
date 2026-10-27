@@ -324,7 +324,8 @@ private func expandNoteLinks(_ source: String) -> String {
 /// clickable. Every other link (`file:`, `http:`, app URL schemes …) is rendered as plain text, so a
 /// note can't offer a click that opens a file, launches an app or visits a page.
 func noteInlineMarkdown(_ source: String) -> AttributedString {
-    let expanded = expandNoteLinks(source)
+    // Rich chat (Session 1): inline TeX in notes reads as Unicode math (code spans untouched).
+    let expanded = expandNoteLinks(RichMarkdownText.unicodeMath(source))
     let options = AttributedString.MarkdownParsingOptions(
         interpretedSyntax: .inlineOnlyPreservingWhitespace
     )

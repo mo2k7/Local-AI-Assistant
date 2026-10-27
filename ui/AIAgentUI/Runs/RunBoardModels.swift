@@ -10,6 +10,38 @@
 import Foundation
 import Observation
 
+// MARK: - Card actions
+
+enum RunCardAction: Hashable, Sendable {
+    case steer, resume, rewind
+}
+
+/// What a run's card offers. Stop is never among the leading actions: it sits apart at the
+/// card's trailing edge, styled as destructive, and asks first (the owner stopped a run by
+/// accident when it sat beside Steer).
+enum RunCardActions {
+    static func leading(state: RunState, hasCheckpoints: Bool) -> [RunCardAction] {
+        var actions: [RunCardAction] = []
+        if !state.isTerminal { actions.append(.steer) }
+        if state == .stopped || state == .failed { actions.append(.resume) }
+        if hasCheckpoints { actions.append(.rewind) }
+        return actions
+    }
+
+    static func showsStop(state: RunState) -> Bool { !state.isTerminal }
+
+    static let keepRunning = "Keep Running"
+    static let stopAgent = "Stop Agent"
+    static let stopMessage = "It stops now. You can resume it later from where it stopped."
+    static let resume = "Resume"
+
+    static func stopTitle(task: String) -> String {
+        let line = task.split(whereSeparator: \.isNewline).first.map(String.init) ?? task
+        let short = line.count > 60 ? String(line.prefix(59)) + "\u{2026}" : line
+        return "Stop \u{201C}\(short)\u{201D}?"
+    }
+}
+
 // MARK: - Board columns and chips
 
 enum RunBoardColumn: String, CaseIterable, Hashable, Sendable {

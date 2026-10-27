@@ -127,6 +127,7 @@ struct MainInputAreaView: View {
                     MainActor.assumeIsolated { done(note.title) }
                 }
             },
+            steer: steerAction,
             setSkillMode: { skillModes.set($0, for: appState.activeSessionId) },
             sendToBackground: {
                 #if os(macOS)
@@ -147,5 +148,34 @@ struct MainInputAreaView: View {
                 #endif
             }
         )
+    }
+
+    /// Corrections while it runs, when the backend takes them.
+    private var steerAction: (@MainActor (String, SteerHow) async -> ComposerSteerResult)? {
+        guard appState.supportsBackendFeature("prompt.steer") else { return nil }
+        return { text, how in await steerCurrentPrompt(text, how: how) }
+    }
+
+    /// A correction to the running prompt (`prompt.steer`). While its approval card waits, the
+    /// correction is the answer: the card is denied through its own Deny path and the agent
+    /// revises before asking again (Surface 02: waiting → "tell it what to change").
+    private func steerCurrentPrompt(_ text: String, how: SteerHow) async -> ComposerSteerResult {
+        guard let requestID = appState.currentPromptRequestID else { return .notSent }
+        let waiting = agentState == .waiting
+        let card = TimelineLive.pendingApproval(
+            toolCall: chatState.currentToolCall, isCancellationInFlight: chatState.isCancellationInFlight)
+        do {
+            try await ChatCorrections.shared.send(text, how: how, requestID: requestID,
+                                                  client: appState.promptSteering, recorder: recorder)
+        } catch {
+            return .notSent
+        }
+        guard waiting else { return .sent }
+        if let card, let model = ApprovalCardRegistry.shared.existingModel(for: card.approvalId),
+           model.buttonsEnabled {
+            model.choose(.deny)
+            return .revising
+        }
+        return .afterCard
     }
 }

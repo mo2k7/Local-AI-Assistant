@@ -510,14 +510,14 @@ def _wire_delegation(run_manager: Any, *, spend: Any, clock: Any, audit_logger: 
 def build_agent_runs(*, config: Config, infra: Any, orchestrator: Any, memory_manager: Any,
                      tool_executor: Any, active_prompt_tasks: dict[str, Any], runtime: Any,
                      record_audit: Any, clock: Any, spend_gate: Any,
-                     tool_timeout_seconds: float) -> tuple[Any, Any, Any]:
+                     tool_timeout_seconds: float, ipc_bridge: Any) -> tuple[Any, Any, Any]:
     """Agent runs (docs/runs-protocol.md): the RunManager, its run.* handlers and the
     disconnect handler that ends both prompts and runs. Also the shared blackboard tool."""
     import asyncio
 
     from agent_host.adapters.storage.blackboard_store import FileBlackboardStore
     from agent_host.adapters.tools.blackboard import BlackboardPlugin
-    from agent_host.contracts.types.runs import RunId, is_run_id
+    from agent_host.contracts.types.runs import run_id_of
     from agent_host.core.runs.prompt_executor import PromptRunExecutor
     from agent_host.core.runs.run_manager import RunManager
     from agent_host.core.tool_scheduler import ConcurrencyGovernor
@@ -547,10 +547,10 @@ def build_agent_runs(*, config: Config, infra: Any, orchestrator: Any, memory_ma
     orchestrator.set_run_hooks(run_manager.hooks_for)
 
     def blackboard_run(request_id: str) -> tuple[str, str] | None:
-        if not is_run_id(request_id):
+        if (run_id := run_id_of(request_id)) is None:
             return None
         try:
-            spec = run_manager.get(RunId(request_id)).spec
+            spec = run_manager.get(run_id).spec
         except LookupError:
             return None
         return spec.workspace_id, spec.task
@@ -562,7 +562,17 @@ def build_agent_runs(*, config: Config, infra: Any, orchestrator: Any, memory_ma
     async def session_exists(session_id: str) -> bool:
         return await asyncio.to_thread(memory_manager.get_session, session_id) is not None
 
-    run_uc = RunUseCases(runs=run_manager, session_exists=session_exists)
+    # Chat prompts: the same steering at step boundaries (prompt.steer, BACKEND.md R7).
+    from agent_host.core.runs.chat_steering import ChatSteering
+
+    async def send_steer_status(client: Any, request_id: str, payload: bytes) -> bool:
+        return bool(await ipc_bridge.send_request_message(
+            client=client, request_id=request_id, payload=payload, require_in_flight=False))
+
+    chat_steering = ChatSteering(clock=clock, send=send_steer_status, audit=record_audit)
+    orchestrator.set_chat_steering(chat_steering)
+    run_uc = RunUseCases(runs=run_manager, session_exists=session_exists,
+                         chat_steering=chat_steering)
 
     async def handle_client_disconnect(client: Any) -> None:
         await infra.handle_client_disconnect(client)
