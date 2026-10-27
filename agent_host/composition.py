@@ -892,6 +892,7 @@ class MemoryArchServices:
         self.usage_journal: Any = None
         self.knowledge: Any = None
         self.migration: Any = None           # the background L3 adoption of existing memories
+        self.reembed: Any = None             # ADR-0006: the background re-embedding pass
         self.cache_ratio: dict[str, float] = {}      # measured cached share per model
         self.finished_steps: list[int] = []          # model calls of finished runs (forecast)
 
@@ -908,6 +909,10 @@ class MemoryArchServices:
         if migration is not None:              # resumable: whatever is left runs next start
             migration.cancel()
             await asyncio.gather(migration, return_exceptions=True)
+        reembed, self.reembed = self.reembed, None
+        if reembed is not None:                # resumable too: stale rows stay stale until done
+            reembed.cancel()
+            await asyncio.gather(reembed, return_exceptions=True)
         if self.durable is not None:
             try:
                 await self.durable.flush()
@@ -1210,6 +1215,8 @@ def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any,
     services.runs = runs
     if store is not None and hasattr(memory, "set_recall_governor"):
         _wire_knowledge(services, store=store, memory=memory)
+    if callable(getattr(getattr(memory, "store", None), "stale_semantic_ids", None)):
+        _wire_reembedding(services, memory)
     ledger: Any = getattr(usage, "ledger", None)
     if store is not None and callable(getattr(ledger, "attach_journal", None)):
         # M1 (ADR-0003): ONE usage ledger, two views. Session 6's totals and this per-call
@@ -1258,6 +1265,32 @@ def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any,
     for name, handler in use_cases.handlers().items():
         server.register_handler(name, handler)
     return services
+
+
+def _wire_reembedding(services: MemoryArchServices, memory: Any, *, batch: int = 32,
+                      busy_s: float = 20.0, idle_s: float = 300.0) -> None:
+    """ADR-0006: rows another embedding generation made are re-embedded here, off the prompt
+    path, ``batch`` at a time through the held and reported request path (the daily limit and
+    the meter see each call); a pass that finds nothing, or fails, waits ``idle_s``."""
+    import asyncio
+
+    from agent_host.memory.generations import rebuild_stale_vectors
+
+    async def loop() -> None:
+        pause = busy_s
+        while True:
+            await asyncio.sleep(pause)
+            try:
+                settled = await asyncio.to_thread(rebuild_stale_vectors, memory, max_rows=batch)
+            except Exception as exc:     # down, at the limit, or a store error: later
+                logger.info("re-embedding paused: %s", type(exc).__name__)
+                settled = 0
+            pause = busy_s if settled else idle_s
+
+    try:
+        services.reembed = asyncio.get_running_loop().create_task(loop())
+    except RuntimeError:                 # no loop (tests building the services directly)
+        services.reembed = None
 
 
 def _wire_knowledge(services: MemoryArchServices, *, store: Any, memory: Any) -> None:

@@ -180,10 +180,14 @@ def test_legacy_transcript_is_recalled_after_semantic_service_recovers(manager):
 
 
 def test_embedding_model_change_reindexes_without_changing_memory_identity(manager):
+    from agent_host.memory.generations import rebuild_stale_vectors
+
     class Embeddings:
         model_name = "old-model"
         def embed(self, *args, **kwargs):
             return (0.1,) * 8
+        def embed_batch(self, texts, **kwargs):
+            return [(0.1,) * 8 for _ in texts]
     service = Embeddings()
     manager.set_embedding_service(service)
     session = manager.create_session()
@@ -195,6 +199,12 @@ def test_embedding_model_change_reindexes_without_changing_memory_identity(manag
     service.model_name = "new-model"
     manager.prepare_prompt_context(session_id=session.session_id, memory_mode=MemoryMode.ON,
                                    prompt="Zebra?")
+    rows = manager.store.semantic_index_candidates()
+    # Session 7 (ADR-0006): the prompt path never re-embeds (old rows are lexical-only there);
+    # the background pass re-indexes them, and a memory's identity never changes.
+    assert {row["embedding_model"] for row in rows} == {"old-model"}
+    while rebuild_stale_vectors(manager):
+        pass
     rows = manager.store.semantic_index_candidates()
     assert {row["memory_id"] for row in rows} == before
     assert {row["embedding_model"] for row in rows} == {"new-model"}
