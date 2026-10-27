@@ -1,0 +1,1089 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Desktop Redesign Picks</title>
+<meta name="description" content="Session 4 layout options for the AI Agent desktop app: workspace canvas, run card, steering composer and Inbox. Pick one of each.">
+<style>
+:root{
+  --fg-1:rgba(0,0,0,.85);--fg-2:rgba(0,0,0,.6);--fg-3:rgba(0,0,0,.3);
+  --page:#F2F2F5;--win:#FFFFFF;--side:#EEEEF2;--card:rgba(255,255,255,.92);--input:#FFFFFF;--col:rgba(0,0,0,.035);
+  --stroke:rgba(60,60,67,.2);--sstroke:rgba(60,60,67,.14);--fstroke:rgba(60,60,67,.22);
+  --blue:#007AFF;--green:#34C759;--orange:#FF9500;--red:#FF3B30;--purple:#AF52DE;--idle:#8E8E93;--indigo:#5856D6;
+  --sh-surface:0 2px 8px rgba(0,0,0,.07);--sh-float:0 9px 24px rgba(0,0,0,.16);--sh-base:0 12px 32px rgba(0,0,0,.22);
+  --neutral:color-mix(in srgb,var(--fg-1) 7%,transparent);
+  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",system-ui,sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,monospace;
+  --snappy:cubic-bezier(.2,.8,.2,1);
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --fg-1:rgba(255,255,255,.92);--fg-2:rgba(235,235,245,.66);--fg-3:rgba(235,235,245,.3);
+  --page:#141416;--win:#1E1E20;--side:#28282B;--card:rgba(58,58,62,.72);--input:#2C2C2F;--col:rgba(255,255,255,.035);
+  --stroke:rgba(255,255,255,.13);--sstroke:rgba(255,255,255,.1);--fstroke:rgba(255,255,255,.16);
+  --blue:#0A84FF;--green:#30D158;--orange:#FF9F0A;--red:#FF453A;--purple:#BF5AF2;--idle:#98989D;--indigo:#5E5CE6;
+  --sh-surface:0 3px 10px rgba(0,0,0,.3);--sh-float:0 12px 28px rgba(0,0,0,.5);--sh-base:0 18px 44px rgba(0,0,0,.55);
+  color-scheme:dark;
+}}
+:root[data-theme="dark"]{
+  --fg-1:rgba(255,255,255,.92);--fg-2:rgba(235,235,245,.66);--fg-3:rgba(235,235,245,.3);
+  --page:#141416;--win:#1E1E20;--side:#28282B;--card:rgba(58,58,62,.72);--input:#2C2C2F;--col:rgba(255,255,255,.035);
+  --stroke:rgba(255,255,255,.13);--sstroke:rgba(255,255,255,.1);--fstroke:rgba(255,255,255,.16);
+  --blue:#0A84FF;--green:#30D158;--orange:#FF9F0A;--red:#FF453A;--purple:#BF5AF2;--idle:#98989D;--indigo:#5E5CE6;
+  --sh-surface:0 3px 10px rgba(0,0,0,.3);--sh-float:0 12px 28px rgba(0,0,0,.5);--sh-base:0 18px 44px rgba(0,0,0,.55);
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--fg-1);font:500 13px/1.45 var(--sans);-webkit-font-smoothing:antialiased}
+.page{max-width:1280px;margin:0 auto;padding:28px 20px 80px}
+header h1{font:700 26px/1.15 var(--sans);letter-spacing:-.4px;margin:0 0 6px}
+header p{margin:0;color:var(--fg-2);max-width:820px;font-size:14px}
+.caps{font:700 10.5px/1 var(--sans);letter-spacing:.5px;text-transform:uppercase}
+code{font:500 11.5px var(--mono);background:var(--neutral);padding:1px 5px;border-radius:5px}
+kbd{font:600 10.5px/1 var(--sans);color:var(--fg-2);background:var(--neutral);border-radius:4px;padding:2px 4px;white-space:nowrap}
+.bar{position:sticky;top:0;z-index:30;display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 20px;margin:16px -20px 8px;background:color-mix(in srgb,var(--page) 84%,transparent);backdrop-filter:blur(20px) saturate(180%);-webkit-backdrop-filter:blur(20px) saturate(180%);border-bottom:.5px solid var(--stroke)}
+.bar a{color:var(--fg-2);text-decoration:none;font-weight:600;font-size:12.5px;padding:5px 8px;border-radius:6px}
+.bar a:hover{background:var(--neutral);color:var(--fg-1)}
+.bar .sp{flex:1}
+.btn{appearance:none;border:0;height:28px;padding:0 12px;border-radius:7px;font:600 12px/1 var(--sans);background:var(--neutral);color:var(--fg-1);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;transition:background .15s ease,transform .15s ease}
+.btn:hover{background:color-mix(in srgb,var(--fg-1) 11%,transparent)}
+.btn:active{transform:scale(.98)}
+.btn.blue{background:var(--blue);color:#fff}
+.btn.blue:hover{background:color-mix(in srgb,var(--blue) 88%,#000)}
+.btn.sm{height:22px;padding:0 8px;border-radius:6px;font-size:11.5px}
+.btn.on{background:color-mix(in srgb,var(--blue) 14%,transparent);color:color-mix(in srgb,var(--blue) 72%,var(--fg-1))}
+.btn.red{color:color-mix(in srgb,var(--red) 80%,var(--fg-1))}
+section.sec{margin:34px 0 0}
+section.sec>h2{font:700 20px/1.2 var(--sans);letter-spacing:-.3px;margin:0 0 4px;display:flex;align-items:center;gap:10px}
+section.sec>h2 .num{width:26px;height:26px;border-radius:13px;display:grid;place-items:center;font:700 12.5px/1 var(--sans);background:color-mix(in srgb,var(--blue) 14%,transparent);color:color-mix(in srgb,var(--blue) 75%,var(--fg-1))}
+section.sec>p.lead{color:var(--fg-2);margin:0 0 12px;max-width:860px}
+.opts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0 14px}
+.opt{appearance:none;text-align:left;font:inherit;color:inherit;cursor:pointer;border-radius:11px;border:1px solid var(--fstroke);background:var(--input);padding:11px 12px;transition:border-color .15s ease,box-shadow .2s ease,transform .15s ease}
+.opt:hover{transform:translateY(-1px);box-shadow:var(--sh-float)}
+.opt.on{border-color:var(--blue);box-shadow:0 0 0 1px var(--blue),var(--sh-float)}
+.opt .lbl{display:flex;align-items:center;gap:7px;font:700 13.5px/1.25 var(--sans);margin-bottom:4px}
+.opt .lbl b{width:20px;height:20px;border-radius:6px;display:grid;place-items:center;background:var(--neutral);font:700 11px/1 var(--sans)}
+.opt.on .lbl b{background:var(--blue);color:#fff}
+.opt .d{display:block;color:var(--fg-2);font-size:12.5px;line-height:1.45}
+.opt .rec{font:600 10.5px/1 var(--sans);color:color-mix(in srgb,var(--green) 70%,var(--fg-1));background:color-mix(in srgb,var(--green) 14%,transparent);padding:3px 6px;border-radius:9px;margin-left:auto}
+.stage{background:var(--page);border-radius:14px}
+.note{font-size:12px;color:var(--fg-2);margin:8px 2px 0}
+.callout{border-radius:12px;padding:12px 14px;background:color-mix(in srgb,var(--orange) 10%,var(--win));border:.5px solid color-mix(in srgb,var(--orange) 40%,transparent);margin:14px 0}
+.callout.blue{background:color-mix(in srgb,var(--blue) 7%,var(--win));border-color:color-mix(in srgb,var(--blue) 30%,transparent)}
+.audit{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.audit .col{background:var(--win);border:.5px solid var(--sstroke);border-radius:12px;padding:12px 14px;box-shadow:var(--sh-surface)}
+.audit h3{margin:0 0 8px;font:700 13px/1 var(--sans);display:flex;gap:6px;align-items:center}
+.audit ul{margin:0;padding-left:16px;color:var(--fg-2);font-size:12.5px}
+.audit li{margin:3px 0}
+.audit li b{color:var(--fg-1);font-weight:600}
+details.more summary{cursor:pointer;color:var(--blue);font-weight:600;font-size:12.5px;margin:8px 0}
+
+/* ---------- icons ---------- */
+.ic{width:14px;height:14px;flex:none;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+
+/* ---------- window mock ---------- */
+.win{position:relative;background:var(--win);border-radius:12px;box-shadow:var(--sh-base);border:.5px solid var(--fstroke);overflow:hidden;height:660px;display:flex;flex-direction:column;min-width:980px}
+.scroll-x{overflow-x:auto;padding:4px 4px 18px;margin:0 -4px}
+.tb{height:52px;flex:none;display:flex;align-items:center;gap:10px;padding:0 12px 0 14px;border-bottom:.5px solid var(--sstroke);background:var(--win)}
+.lights{display:flex;gap:8px;margin-right:10px}
+.lights i{width:12px;height:12px;border-radius:6px;background:#FF5F57;display:block}
+.lights i:nth-child(2){background:#FEBC2E}.lights i:nth-child(3){background:#28C840}
+.tb .ttl{font:700 13.5px/1 var(--sans);display:flex;flex-direction:column;gap:3px;min-width:150px}
+.tb .ttl small{font:500 11px/1 var(--sans);color:var(--fg-2)}
+.pal{flex:1;max-width:340px;height:28px;border-radius:7px;background:var(--neutral);display:flex;align-items:center;gap:7px;padding:0 9px;color:var(--fg-3);font-size:12.5px;margin:0 auto}
+.pal kbd{margin-left:auto}
+.mode{height:24px;border-radius:12px;padding:0 9px;display:inline-flex;align-items:center;gap:5px;font:600 11.5px/1 var(--sans);cursor:pointer;border:0;transition:background .18s ease-out,color .18s ease-out}
+.mode.ro{background:var(--neutral);color:var(--fg-1)}
+.mode.edit{background:color-mix(in srgb,var(--blue) 14%,transparent);color:color-mix(in srgb,var(--blue) 72%,var(--fg-1))}
+.mode.full{background:color-mix(in srgb,var(--red) 16%,transparent);color:color-mix(in srgb,var(--red) 78%,var(--fg-1))}
+.lanes{display:inline-flex;align-items:center;gap:6px;font:600 11px/1 var(--sans);color:var(--fg-2)}
+.lanes span{display:inline-flex;gap:3px}
+.lanes i{width:6px;height:6px;border-radius:3px;background:color-mix(in srgb,var(--fg-1) 14%,transparent)}
+.lanes i.on{background:var(--green)}
+.spend{font:500 11px/1 var(--sans);color:var(--fg-2);font-variant-numeric:tabular-nums}
+.iconbtn{width:28px;height:28px;border-radius:7px;border:0;background:transparent;color:var(--fg-2);display:grid;place-items:center;cursor:pointer;position:relative}
+.iconbtn:hover{background:var(--neutral);color:var(--fg-1)}
+.badge{position:absolute;top:2px;right:1px;min-width:15px;height:15px;border-radius:8px;background:var(--red);color:#fff;font:700 9.5px/15px var(--sans);text-align:center;padding:0 3px}
+.wbody{flex:1;display:flex;min-height:0}
+.sb{width:206px;flex:none;background:var(--side);border-right:.5px solid var(--sstroke);padding:10px 8px;display:flex;flex-direction:column;gap:1px;overflow:hidden}
+.sb .h{padding:12px 8px 5px;color:var(--fg-3)}
+.sb .it{display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;border-radius:6px;font-weight:500;color:var(--fg-1);cursor:pointer;white-space:nowrap}
+.sb .it:hover{background:var(--neutral)}
+.sb .it.sel{background:color-mix(in srgb,var(--blue) 14%,transparent)}
+.sb .it .ic{color:var(--blue)}
+.sb .it .n{margin-left:auto;font:600 11px/1 var(--sans);color:var(--fg-2)}
+.sb .it .n.red{color:#fff;background:var(--red);border-radius:8px;padding:2px 6px}
+.sb .sub{padding-left:22px;font-size:12.5px;color:var(--fg-2)}
+.sb .sub .ic{color:var(--fg-2)}
+.sb .grow{flex:1}
+.canvas{flex:1;min-width:0;display:flex;flex-direction:column;position:relative;background:var(--win)}
+.cv-row{flex:1;min-height:0;display:flex}
+.cv-main{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0}
+
+/* ---------- board ---------- */
+.board{flex:1;min-height:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;padding:10px 12px 8px;overflow:hidden}
+.colm{background:var(--col);border-radius:10px;display:flex;flex-direction:column;min-height:0;min-width:0}
+.colm .chd{display:flex;align-items:center;gap:6px;padding:9px 10px 7px;color:var(--fg-2)}
+.colm .chd .cnt{font:600 11px/1 var(--sans);color:var(--fg-3)}
+.colm .cl{flex:1;overflow:hidden;padding:0 6px 8px;display:flex;flex-direction:column;gap:6px}
+.board.strip{flex:none;height:132px;padding-bottom:6px}
+.board.strip .cl{flex-direction:row;overflow-x:auto;scrollbar-width:none;align-items:flex-start}
+.board.strip .rc{min-width:180px;max-width:200px}
+
+/* ---------- run card ---------- */
+.rc{position:relative;background:var(--card);border:.5px solid var(--sstroke);border-radius:10px;box-shadow:var(--sh-surface);padding:8px 9px;cursor:pointer;transition:box-shadow .2s ease,border-color .18s ease-out,transform .15s ease;flex:none}
+.rc:hover{box-shadow:var(--sh-float)}
+.rc:active{transform:scale(.99)}
+.rc.sel{border-color:var(--blue);box-shadow:0 0 0 2px color-mix(in srgb,var(--blue) 55%,transparent),var(--sh-float)}
+.rc.focus{border-color:color-mix(in srgb,var(--fg-1) 22%,transparent)}
+.rc .ch{display:flex;align-items:center;gap:6px;min-width:0}
+.rc .cn{font:600 12.5px/1.25 var(--sans);flex:1;min-width:0;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.rc .ch{align-items:flex-start}.rc .ch .dot{margin-top:4px}
+.board.strip .rc .cn{-webkit-line-clamp:1}
+.colm{container-type:inline-size}
+@container (max-width:175px){.rc .mt span:nth-child(n+4){display:none}.rc .acts .btn{padding:0 4px}}
+.rc .st{font:500 11.5px/1.35 var(--sans);color:var(--fg-2);margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rc .mt{display:flex;gap:8px;margin-top:5px;font:500 11px/1 var(--sans);color:var(--fg-3);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden}
+.rc .acts{display:flex;gap:4px;margin-top:7px}
+.rc .acts .btn{flex:1 1 0}
+.rc.va .acts{position:absolute;right:6px;top:5px;margin:0;opacity:0;transition:opacity .15s ease}
+.rc.va:hover .acts{opacity:1}
+.rc.va:hover kbd{opacity:0}
+.rc.va .acts .btn{flex:none;background:var(--input);box-shadow:0 0 0 .5px var(--fstroke)}
+.dot{width:8px;height:8px;border-radius:4px;flex:none;background:var(--idle)}
+.dot.blue{background:var(--blue)}.dot.orange{background:var(--orange)}.dot.green{background:var(--green)}.dot.red{background:var(--red)}
+.dot.live{animation:breathe 1.2s ease-in-out infinite alternate}
+@keyframes breathe{from{transform:scale(1);opacity:.7}to{transform:scale(1.15);opacity:1}}
+.chip{display:inline-flex;align-items:center;gap:4px;height:18px;padding:0 7px;border-radius:9px;font:600 10.5px/1 var(--sans);background:var(--neutral);color:var(--fg-2);white-space:nowrap;transition:background .18s ease-out,color .18s ease-out}
+.chip.blue{background:color-mix(in srgb,var(--blue) 14%,transparent);color:color-mix(in srgb,var(--blue) 72%,var(--fg-1))}
+.chip.orange{background:color-mix(in srgb,var(--orange) 16%,transparent);color:color-mix(in srgb,var(--orange) 72%,var(--fg-1))}
+.chip.green{background:color-mix(in srgb,var(--green) 16%,transparent);color:color-mix(in srgb,var(--green) 66%,var(--fg-1))}
+.chip.red{background:color-mix(in srgb,var(--red) 14%,transparent);color:color-mix(in srgb,var(--red) 72%,var(--fg-1))}
+.chip.purple{background:color-mix(in srgb,var(--purple) 14%,transparent);color:color-mix(in srgb,var(--purple) 72%,var(--fg-1))}
+.chip .ic{width:10px;height:10px}
+.chips{display:flex;gap:4px;flex-wrap:wrap;margin-top:6px}
+.prog{display:flex;gap:2px;margin-top:6px}
+.prog i{flex:1;height:3px;border-radius:2px;background:color-mix(in srgb,var(--fg-1) 12%,transparent);transition:background .25s ease}
+.prog i.d{background:var(--blue)}
+.prog i.c{background:color-mix(in srgb,var(--blue) 45%,transparent)}
+.tail{margin-top:6px;background:color-mix(in srgb,var(--fg-1) 4%,transparent);border-radius:6px;padding:5px 7px;font:500 10.5px/1.45 var(--mono);color:var(--fg-2);height:52px;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end}
+.tail div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tail div:last-child{color:var(--fg-1)}
+.steerchip{display:block;margin-top:6px}
+.steerchip:empty{display:none}
+.spin{width:9px;height:9px;border-radius:50%;border:1.5px solid currentColor;border-right-color:transparent;animation:spin .8s linear infinite;flex:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* ---------- run workspace ---------- */
+.rw{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--win)}
+.rw .rh{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:.5px solid var(--sstroke);min-height:46px}
+.rw .rh .t{font:700 14px/1.2 var(--sans);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:0 1 auto}
+.rw .rh{flex-wrap:wrap;row-gap:6px}
+.rw.narrow .rh .layoutchip{order:5;width:100%}
+.rw .rh .layoutchip .sp2{flex:1}
+.rw .rh .sp{flex:1}
+.rw .pins{display:flex;gap:4px;align-items:center;padding:6px 12px 0;flex-wrap:wrap}
+.panels{flex:1;min-height:0;display:grid;gap:8px;padding:8px 12px 10px}
+.pnl{background:var(--card);border:.5px solid var(--sstroke);border-radius:10px;display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden;transition:all .4s cubic-bezier(.2,.8,.2,1)}
+.pnl .ph{display:flex;align-items:center;gap:6px;padding:7px 10px;border-bottom:.5px solid var(--sstroke);font:600 12px/1 var(--sans);color:var(--fg-2)}
+.pnl .pb{flex:1;min-height:0;overflow:hidden;padding:8px 10px}
+.tl{display:flex;flex-direction:column;gap:2px}
+.tl .row{display:flex;align-items:flex-start;gap:8px;padding:4px 4px;border-radius:6px;font-size:12px;position:relative}
+.tl .row:hover{background:var(--neutral)}
+.tl .row .ico{width:16px;height:16px;border-radius:8px;display:grid;place-items:center;flex:none;margin-top:1px}
+.tl .row .ico .ic{width:10px;height:10px;stroke-width:2.6}
+.tl .row.ok .ico{background:color-mix(in srgb,var(--green) 16%,transparent);color:var(--green)}
+.tl .row.cur .ico{color:var(--blue)}
+.tl .row.pend{color:var(--fg-3)}
+.tl .row.pend .ico{border:1.5px solid color-mix(in srgb,var(--fg-1) 14%,transparent);width:14px;height:14px;margin:2px 1px 0}
+.tl .row.you{background:color-mix(in srgb,var(--blue) 8%,transparent)}
+.tl .row.you .ico{background:var(--blue);color:#fff}
+.tl .row .who{font:700 10px/1 var(--sans);letter-spacing:.4px;color:var(--blue);margin-right:4px}
+.tl .row .rew{margin-left:auto;opacity:0;transition:opacity .15s}
+.tl .row:hover .rew{opacity:1}
+.tl .row .txt{flex:1;min-width:0}
+.tl .row .sub2{display:block;font-size:11px;color:var(--fg-2)}
+.term{font:500 11px/1.5 var(--mono);color:var(--fg-2);display:flex;flex-direction:column;justify-content:flex-end;height:100%}
+.term div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.term div.cmd{color:var(--fg-1)}
+.diff{font:500 11px/1.55 var(--mono)}
+.diff .a{background:color-mix(in srgb,var(--green) 14%,transparent);color:color-mix(in srgb,var(--green) 60%,var(--fg-1))}
+.diff .r{background:color-mix(in srgb,var(--red) 12%,transparent);color:color-mix(in srgb,var(--red) 65%,var(--fg-1))}
+.diff div{padding:0 6px;white-space:pre;overflow:hidden;text-overflow:ellipsis}
+.src{display:flex;gap:8px;padding:5px 0;border-bottom:.5px solid var(--sstroke);font-size:12px}
+.src:last-child{border:0}
+.src .fav{width:18px;height:18px;border-radius:5px;background:var(--neutral);display:grid;place-items:center;flex:none}
+.src small{display:block;color:var(--fg-2);font-size:11px}
+.pdf{background:#fff;border-radius:4px;height:100%;box-shadow:0 1px 3px rgba(0,0,0,.15);padding:14px 16px;display:flex;flex-direction:column;gap:7px}
+.pdf i{display:block;height:5px;border-radius:3px;background:rgba(0,0,0,.12)}
+.pdf i.hl{background:color-mix(in srgb,var(--orange) 45%,transparent)}
+.tbl{width:100%;border-collapse:collapse;font-size:11.5px;font-variant-numeric:tabular-nums}
+.tbl td,.tbl th{padding:4px 6px;border-bottom:.5px solid var(--sstroke);text-align:left}
+.tbl th{color:var(--fg-2);font-weight:600}
+.bars{display:flex;align-items:flex-end;gap:6px;height:100%;padding-top:6px}
+.bars i{flex:1;border-radius:3px 3px 0 0;background:color-mix(in srgb,var(--blue) 70%,transparent);transition:height .4s cubic-bezier(.2,.8,.2,1)}
+.screen{position:relative;height:100%;border-radius:6px;background:linear-gradient(180deg,color-mix(in srgb,var(--fg-1) 5%,transparent),color-mix(in srgb,var(--fg-1) 9%,transparent));overflow:hidden}
+.screen .bw{position:absolute;inset:10px;background:var(--win);border-radius:6px;box-shadow:var(--sh-surface);padding:28px 14px 10px}
+.screen .bw:before{content:"smileclinic.com/book";position:absolute;top:7px;left:12px;right:12px;height:14px;border-radius:4px;background:var(--neutral);font:500 9.5px/14px var(--sans);color:var(--fg-2);padding-left:6px}
+.screen .slot{display:inline-block;margin:4px 4px 0 0;padding:4px 7px;border-radius:5px;border:.5px solid var(--fstroke);font-size:10.5px}
+.cursor{position:absolute;width:26px;height:26px;border-radius:13px;border:2.5px solid var(--blue);transition:left .9s cubic-bezier(.2,.8,.2,1),top .9s cubic-bezier(.2,.8,.2,1);cursor:pointer}
+.cursor span{position:absolute;left:30px;top:3px;white-space:nowrap;background:var(--blue);color:#fff;font:600 10.5px/1 var(--sans);padding:4px 6px;border-radius:6px}
+.cursor.sel{box-shadow:0 0 0 4px color-mix(in srgb,var(--blue) 35%,transparent)}
+.layoutchip{display:inline-flex;align-items:center;gap:4px}
+
+/* ---------- composer ---------- */
+.composer{flex:none;margin:0 12px 12px;background:var(--input);border:.5px solid var(--fstroke);border-radius:12px;box-shadow:var(--sh-surface);transition:box-shadow .25s ease,border-color .18s ease-out}
+.composer.steer{border-color:var(--blue);box-shadow:0 0 0 2px color-mix(in srgb,var(--blue) 45%,transparent),var(--sh-float)}
+.composer .tgt{display:flex;align-items:center;gap:7px;padding:8px 10px 0;font:600 12px/1.2 var(--sans)}
+.composer .tgt .who{color:color-mix(in srgb,var(--blue) 75%,var(--fg-1));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.composer .tgt .sp{flex:1}
+.composer .fld{display:flex;align-items:center;gap:8px;padding:8px 10px}
+.composer input{flex:1;min-width:0;border:0;outline:0;background:transparent;font:500 13px/1.3 var(--sans);color:var(--fg-1)}
+.composer input::placeholder{color:var(--fg-3)}
+.composer .row{display:flex;gap:6px;align-items:center;padding:0 10px 9px;flex-wrap:wrap}
+.composer .row .sp{flex:1}
+.token{display:inline-flex;align-items:center;gap:5px;height:24px;border-radius:12px;padding:0 4px 0 8px;background:color-mix(in srgb,var(--blue) 14%,transparent);color:color-mix(in srgb,var(--blue) 75%,var(--fg-1));font:600 12px/1 var(--sans);max-width:260px;flex:none}
+.token span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.token button{border:0;background:transparent;color:inherit;cursor:pointer;width:18px;height:18px;border-radius:9px;display:grid;place-items:center}
+.token button:hover{background:color-mix(in srgb,var(--blue) 18%,transparent)}
+.to{font:600 12px/1 var(--sans);color:var(--fg-3)}
+.seg{display:inline-flex;padding:2px;border-radius:8px;background:var(--neutral);gap:2px}
+.seg button{border:0;background:transparent;height:22px;padding:0 9px;border-radius:6px;font:600 11.5px/1 var(--sans);color:var(--fg-2);cursor:pointer;white-space:nowrap;transition:background .15s var(--snappy),color .15s}
+.seg button.on{background:var(--input);color:var(--fg-1);box-shadow:0 1px 2px rgba(0,0,0,.13)}
+.send{width:26px;height:26px;border-radius:13px;border:0;background:var(--blue);color:#fff;display:grid;place-items:center;cursor:pointer;flex:none}
+.send .ic{stroke-width:2.6}
+.dock{position:absolute;z-index:6;width:300px;background:var(--input);border:1px solid var(--blue);border-radius:11px;box-shadow:0 0 0 2px color-mix(in srgb,var(--blue) 35%,transparent),var(--sh-float);padding:8px;animation:pop .25s cubic-bezier(.2,.8,.2,1)}
+.dock:before{content:"";position:absolute;top:-6px;left:22px;width:10px;height:10px;background:var(--input);border-left:1px solid var(--blue);border-top:1px solid var(--blue);transform:rotate(45deg)}
+.dock input{width:100%;border:0;outline:0;background:var(--neutral);border-radius:7px;height:28px;padding:0 8px;font:500 12.5px var(--sans);color:var(--fg-1)}
+.dock .row{display:flex;gap:4px;margin-top:6px}
+.dock .row .btn{flex:1 1 0;padding:0 4px;font-size:11px}
+.dock .hd{display:flex;align-items:center;gap:6px;font:600 11.5px/1 var(--sans);color:color-mix(in srgb,var(--blue) 75%,var(--fg-1));margin:0 2px 7px}
+@keyframes pop{from{opacity:0;transform:scale(.96) translateY(-3px)}to{opacity:1;transform:none}}
+
+/* ---------- zoom rail ---------- */
+.rail{width:54px;flex:none;border-right:.5px solid var(--sstroke);display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 0;background:var(--col)}
+.rail button{position:relative;width:36px;height:36px;border-radius:10px;border:.5px solid var(--sstroke);background:var(--card);cursor:pointer;font:700 11px/1 var(--sans);color:var(--fg-2);display:grid;place-items:center}
+.rail button .dot{position:absolute;right:3px;top:3px;width:7px;height:7px}
+.rail button.cur{border-color:var(--blue);color:var(--blue)}
+.rail button.sel{box-shadow:0 0 0 2px color-mix(in srgb,var(--blue) 55%,transparent)}
+.zoomer{position:absolute;z-index:20;background:var(--card);border:.5px solid var(--blue);border-radius:10px;box-shadow:var(--sh-float);pointer-events:none;transition:all .4s cubic-bezier(.2,.8,.2,1)}
+
+/* ---------- approval card 1b ---------- */
+.ac{background:var(--win);border:.5px solid var(--fstroke);border-radius:12px;box-shadow:var(--sh-surface);overflow:hidden}
+.ac .band{display:flex;align-items:center;gap:8px;padding:9px 12px;background:color-mix(in srgb,var(--rc) 9%,transparent);border-bottom:.5px solid color-mix(in srgb,var(--rc) 25%,transparent)}
+.ac .band .lv{color:color-mix(in srgb,var(--rc) 75%,var(--fg-1));display:flex;align-items:center;gap:5px}
+.ac .band .tool{font:600 12px/1 var(--sans);color:var(--fg-2)}
+.ac .band .cd{margin-left:auto;font:500 11.5px/1 var(--mono);color:var(--fg-2)}
+.ac .bd{padding:10px 12px}
+.ac .ttl2{font:600 13px/1.3 var(--sans);margin-bottom:8px}
+.ac pre{margin:0 0 8px;font:500 11.5px/1.4 var(--mono);background:color-mix(in srgb,var(--fg-1) 5%,transparent);border-radius:7px;padding:7px 9px;white-space:pre-wrap;position:relative}
+.ac pre small{position:absolute;right:8px;top:7px;font:500 10.5px var(--sans);color:var(--fg-3)}
+.ac table{width:100%;border-collapse:collapse;font-size:12px}
+.ac td{padding:5px 0;border-top:.5px solid var(--sstroke);vertical-align:top}
+.ac td:first-child{color:var(--fg-2);width:96px}
+.ac .undo{color:color-mix(in srgb,var(--green) 66%,var(--fg-1))}
+.ac .noundo{color:color-mix(in srgb,var(--red) 72%,var(--fg-1))}
+.ac .btns{display:flex;gap:6px;padding:0 12px 12px}
+.ac .btns .btn{flex:1 1 0;height:28px}
+.ac .keys{padding:0 12px 10px;font-size:11px;color:var(--fg-3)}
+
+/* ---------- inbox ---------- */
+.ib{flex:1;min-height:0;display:flex}
+.ib .list{width:330px;flex:none;border-right:.5px solid var(--sstroke);overflow:hidden;padding:6px 8px}
+.ib .grp{padding:10px 6px 4px;color:var(--fg-3);display:flex;justify-content:space-between}
+.ii{display:flex;gap:9px;padding:8px;border-radius:8px;cursor:pointer;align-items:flex-start}
+.ii:hover{background:var(--neutral)}
+.ii.sel{background:color-mix(in srgb,var(--blue) 12%,transparent)}
+.ii .k{width:24px;height:24px;border-radius:12px;display:grid;place-items:center;flex:none}
+.ii .k .ic{width:12px;height:12px}
+.ii .k.q{background:color-mix(in srgb,var(--blue) 14%,transparent);color:var(--blue)}
+.ii .k.a{background:color-mix(in srgb,var(--orange) 16%,transparent);color:var(--orange)}
+.ii .k.ah{background:color-mix(in srgb,var(--red) 14%,transparent);color:var(--red)}
+.ii .k.ok{background:color-mix(in srgb,var(--green) 16%,transparent);color:var(--green)}
+.ii .k.f{background:color-mix(in srgb,var(--red) 14%,transparent);color:var(--red)}
+.ii .k.p{background:color-mix(in srgb,var(--orange) 16%,transparent);color:var(--orange)}
+.ii .tx{flex:1;min-width:0}
+.ii .tx b{display:block;font:600 12.5px/1.3 var(--sans);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ii .tx span{display:block;font-size:11.5px;color:var(--fg-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ii .age{font:500 11px/1 var(--sans);color:var(--fg-3);white-space:nowrap}
+.ib .detail{flex:1;min-width:0;padding:16px 20px;overflow:auto}
+.ib .detail h3{margin:0 0 4px;font:700 15px/1.25 var(--sans)}
+.ib .detail .from{color:var(--fg-2);font-size:12px;margin-bottom:12px;display:flex;gap:6px;align-items:center}
+.reply{display:flex;gap:6px;margin-top:10px}
+.reply input{flex:1;height:30px;border-radius:8px;border:.5px solid var(--fstroke);background:var(--input);padding:0 10px;font:500 13px var(--sans);color:var(--fg-1);outline:0}
+.qbox{background:color-mix(in srgb,var(--blue) 7%,transparent);border-radius:10px;padding:12px;font-size:13px}
+.rs{border:.5px solid var(--sstroke);border-radius:10px;padding:12px;background:var(--card)}
+.rs .sent{font:600 13.5px/1.4 var(--sans);margin-bottom:8px}
+.rs .tabs{display:flex;gap:2px;margin:8px 0}
+.triage{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px;gap:12px;position:relative}
+.triage .ctr{display:flex;align-items:center;gap:10px;color:var(--fg-2);font-size:12px}
+.triage .stack{position:relative;width:520px;max-width:100%}
+.triage .stack .ghost{position:absolute;left:12px;right:12px;height:30px;bottom:-8px;border-radius:12px;background:var(--card);border:.5px solid var(--sstroke);z-index:-1}
+.triage .stack .ghost.g2{left:24px;right:24px;bottom:-15px;opacity:.6}
+.triage .tcard{background:var(--win);border:.5px solid var(--fstroke);border-radius:14px;box-shadow:var(--sh-float);padding:14px;animation:pop .25s cubic-bezier(.2,.8,.2,1)}
+.triage .rest{display:flex;gap:6px;flex-wrap:wrap;justify-content:center;max-width:560px}
+.tray{position:absolute;z-index:25;right:96px;top:46px;width:372px;max-height:520px;background:var(--win);border:.5px solid var(--fstroke);border-radius:12px;box-shadow:var(--sh-float);overflow:hidden;animation:pop .25s cubic-bezier(.2,.8,.2,1);display:flex;flex-direction:column}
+.tray .th{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:.5px solid var(--sstroke);font:700 13px/1 var(--sans)}
+.tray .tb2{overflow:auto;padding:4px 6px 8px}
+.tray .inl{margin:2px 8px 8px 41px;display:flex;gap:4px}
+.tray .inl .btn{flex:1 1 0}
+.dim{position:absolute;inset:52px 0 0 0;background:transparent;z-index:24}
+
+/* ---------- sheet ---------- */
+.sheetwrap{position:absolute;inset:0;z-index:30;background:rgba(0,0,0,.18);display:grid;place-items:start center;padding-top:62px;animation:fade .2s ease}
+.sheet{width:480px;background:var(--win);border-radius:14px;box-shadow:var(--sh-float);border:.5px solid var(--fstroke);padding:16px;animation:pop .25s cubic-bezier(.2,.8,.2,1)}
+.sheet h3{margin:0 0 12px;font:700 15px/1 var(--sans)}
+.sheet label{display:block;font:600 11.5px/1 var(--sans);color:var(--fg-2);margin:12px 0 6px}
+.sheet textarea{width:100%;height:64px;border-radius:8px;border:.5px solid var(--fstroke);background:var(--input);padding:8px;font:500 13px/1.4 var(--sans);color:var(--fg-1);resize:none;outline:0}
+.sheet .r{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.sheet .foot{display:flex;gap:8px;margin-top:16px}
+.sheet .foot .btn{flex:1 1 0;height:30px}
+.field{height:26px;border-radius:7px;background:var(--neutral);display:inline-flex;align-items:center;padding:0 8px;font:500 12px/1 var(--sans);gap:5px}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+
+/* ---------- card gallery ---------- */
+.gal{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;background:var(--win);border-radius:12px;padding:14px;border:.5px solid var(--sstroke);box-shadow:var(--sh-surface)}
+.gal .lab{color:var(--fg-3);margin-bottom:7px}
+.mini{display:flex;gap:12px;background:var(--win);border-radius:12px;padding:14px;border:.5px solid var(--sstroke);box-shadow:var(--sh-surface);flex-direction:column;position:relative;min-height:330px}
+.mini .cards3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;position:relative}
+.mini .composer{margin:0}
+.mini .log{font-size:12px;color:var(--fg-2);min-height:18px}
+
+/* ---------- reduce motion ---------- */
+body.rm *,body.rm *:before,body.rm *:after{animation:none!important;transition:opacity .15s ease!important}
+.picks{margin-top:40px;background:var(--win);border-radius:12px;padding:14px 16px;border:.5px solid var(--sstroke);display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+.picks b{font-weight:700}
+.toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(20px);opacity:0;background:var(--fg-1);color:var(--win);padding:9px 14px;border-radius:9px;font-weight:600;transition:all .25s var(--snappy);pointer-events:none;z-index:99}
+.toast.on{opacity:1;transform:translateX(-50%)}
+@media (max-width:900px){.opts,.audit{grid-template-columns:1fr}.gal{grid-template-columns:repeat(2,minmax(0,1fr))}.mini .cards3{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-inbox" viewBox="0 0 24 24"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.9 5.8L20 10.7l-5.8 1.9L12 18.4l-1.9-5.8L4.3 10.7l5.8-1.9z"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-steer" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/><path d="M12 14v7M10 12H3M14 12h7"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></symbol>
+  <symbol id="i-term" viewBox="0 0 24 24"><path d="m4 17 6-6-6-6M12 19h8"/></symbol>
+  <symbol id="i-doc" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4M16 13H8M16 17H8M10 9H8"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20"/></symbol>
+  <symbol id="i-table" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18"/></symbol>
+  <symbol id="i-screen" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="i-chevR" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+  <symbol id="i-chevL" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+  <symbol id="i-chevD" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol>
+  <symbol id="i-q" viewBox="0 0 24 24"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3M12 17h.01"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5M12 7v5l4 2"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7M12 19V5"/></symbol>
+  <symbol id="i-retry" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16M16 16h5v5"/></symbol>
+  <symbol id="i-touch" viewBox="0 0 24 24"><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4M14 13.12c0 2.38 0 6.38-1 8.88M17.29 21.02c.12-.6.43-2.3.5-3.02M2 12a10 10 0 0 1 18-6M2 16h.01M21.8 16c.2-2 .131-5.354 0-6M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2M8.65 22c.21-.66.45-1.32.57-2M9 6.8a6 6 0 0 1 9 5.2v2"/></symbol>
+  <symbol id="i-board" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18M15 3v18"/></symbol>
+  <symbol id="i-focus" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M12 5l7 7-7 7"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></symbol>
+</svg>
+
+<div class="page">
+<header>
+  <span class="caps" style="color:var(--fg-3)">Session 4 · Desktop UI redesign</span>
+  <h1>Pick the layouts for the multi-agent app</h1>
+  <p>Four choices, each with three clearly different options. Everything here is live: nine runs stream at once, and you can click any agent to steer it. The window at the top combines your current picks from sections 2–4. This page is a reference only. The app is rebuilt natively in SwiftUI, with no web views.</p>
+</header>
+
+<nav class="bar">
+  <a href="#audit">Audit</a><a href="#canvas">1 · Canvas</a><a href="#card">2 · Run Card</a><a href="#steer">3 · Steering</a><a href="#inbox">4 · Inbox</a>
+  <span class="sp"></span>
+  <button class="btn" type="button" id="rmBtn">Reduce Motion: Off</button>
+  <button class="btn" type="button" id="themeBtn">Dark Mode</button>
+  <button class="btn" type="button" id="restartBtn">Restart Demo</button>
+</nav>
+
+<section class="sec" id="audit">
+  <h2>What exists today, and what changes</h2>
+  <p class="lead">The current app is one session at a time: a sidebar of chat sessions, a single timeline + composer (<code>MainPanelView</code>), and one shared <code>ChatState</code>. The redesign moves to Workspaces → Runs, with many agents live at once.</p>
+  <div class="callout"><b>Engines status.</b> Sessions 1–3 are running in parallel right now. <code>run.*</code>, <code>inbox.*</code>, <code>skill.*</code>, <code>layout.*</code> and <code>mission.*</code> are not on <code>main</code> yet. The UI is built against a Swift stub engine that uses the briefs' exact names, and each stub is swapped for the real wire when that session lands.</div>
+  <div class="audit">
+    <div class="col"><h3><svg class="ic" style="color:var(--green)"><use href="#i-check"/></svg>Reuse</h3><ul>
+      <li><b>Theme, Motion, shared controls</b> (Theme+Redesign, Motion, SegmentedPill, EqualButtonRow, CapsuleBadge, StatusDot, Icon, TouchIDGate, Toast, Sheet)</li>
+      <li><b>Approval card 1b</b> inline in run panes and the Inbox</li>
+      <li><b>Terminal 1b</b> as the run's Terminal panel, <b>Receipt 1b</b> as its Receipt tab</li>
+      <li><b>Palette 1b</b> engine, extended with runs, skills and commands</li>
+      <li><b>Timeline nodes</b> and the blue "You" node, <b>Composer</b> voice + text view</li>
+      <li><b>Settings 1a</b> inline route, Plan Review 1b, Doc Viewer 1a, Notes 1b, Computer Use 1b</li>
+      <li><b>Codex desktop work</b>: native window chrome, viewport, inline Settings, animation scoping</li>
+    </ul></div>
+    <div class="col"><h3><svg class="ic" style="color:var(--blue)"><use href="#i-retry"/></svg>Replace</h3><ul>
+      <li><b>DesktopWorkspaceView</b> sidebar (Timeline/Notes/Outputs/Terminal + Sessions) → Inbox · Mission Control · Workspaces → Runs · Skills · Settings</li>
+      <li><b>One global ChatState</b> → per-run <code>@Observable</code> RunModel (streams coalesced per frame, no full-list re-renders)</li>
+      <li><b>Inspector "Task Details"</b> → run workspace with task-aware panels</li>
+      <li><b>Session switch blocking</b> ("finish before switching") → runs keep going; you switch freely</li>
+      <li><b>Composer</b> → new-run field + steer box with a visible target</li>
+    </ul></div>
+    <div class="col"><h3><svg class="ic" style="color:var(--red)"><use href="#i-x"/></svg>Delete (after the swap)</h3><ul>
+      <li><b>DesktopSessionOutputs</b> and <b>DesktopContextInspector</b> (absorbed into run panels)</li>
+      <li><b>AgentWorkspaceSection</b> tabs (Timeline/Notes/Outputs/Terminal)</li>
+      <li><b>"Live steering is not available"</b> copy</li>
+      <li><b>Session sidebar list</b> (becomes workspace History)</li>
+      <li>The compact floating panel stays as quick capture and shares the selected run and draft</li>
+    </ul></div>
+  </div>
+</section>
+
+<section class="sec" id="canvas">
+  <h2><span class="num">1</span>Workspace canvas</h2>
+  <p class="lead">The Run board is the workspace's main screen (your pick). The question is where the selected run's own workspace (timeline, terminal, diff, sources…) lives next to the board.</p>
+  <div class="opts" data-pick="canvas">
+    <button class="opt" data-v="A" type="button"><span class="lbl"><b>A</b>Board + run inspector<span class="rec">Recommended</span></span><span class="d">The board fills the window. Clicking a card opens that run on the right as a resizable inspector (timeline over its task panel). You see every agent and one run's detail at the same time.</span></button>
+    <button class="opt" data-v="B" type="button"><span class="lbl"><b>B</b>Board strip over the run</span><span class="d">The board shrinks to a short strip of columns across the top. The selected run gets the whole lower area, with timeline, terminal and diff side by side. Best for watching one run closely.</span></button>
+    <button class="opt" data-v="C" type="button"><span class="lbl"><b>C</b>Zoom into a run</span><span class="d">The board fills the window. Clicking a card zooms it into a full-window run, with a slim rail of numbered agents on the left for switching. Esc zooms back out to the board.</span></button>
+  </div>
+  <div class="scroll-x"><div id="mainWin"></div></div>
+  <p class="note">Try it: click a card (or press 1–9) to make it the steer target, type a note and press Return, ⌥Return or ⌘. (in the app: ⌘1–⌘9). Esc lets go. Click the mode pill to cycle Read Only → Edit Approved Files → Full Access. Click <b>New Run</b> for the sheet.</p>
+</section>
+
+<section class="sec" id="card">
+  <h2><span class="num">2</span>Run card</h2>
+  <p class="lead">One card per agent on the board. Every option shows the live step, time, tokens and cost, Stop and Steer, and the steer delivery status (your picks). They differ in how much each card shows.</p>
+  <div class="opts" data-pick="card">
+    <button class="opt" data-v="A" type="button"><span class="lbl"><b>A</b>Compact</span><span class="d">Three short lines: name, live step, time · tokens · cost. Stop and Steer appear on hover. About 70 pt tall, so a column holds many agents.</span></button>
+    <button class="opt" data-v="B" type="button"><span class="lbl"><b>B</b>Detailed<span class="rec">Recommended</span></span><span class="d">Adds a step progress strip, files changed, approvals waiting and pinned rules as chips. Stop and Steer are always visible as two equal buttons.</span></button>
+    <button class="opt" data-v="C" type="button"><span class="lbl"><b>C</b>Live tail</span><span class="d">Compact header plus the last three lines of what the agent is doing right now (commands, pages, clicks), streaming in a small mono box.</span></button>
+  </div>
+  <div id="cardGal"></div>
+</section>
+
+<section class="sec" id="steer">
+  <h2><span class="num">3</span>Steering composer</h2>
+  <p class="lead">Your pick: click the agent and the composer becomes its steer box, named, with a blue ring. Return steers at the next step, ⌥Return queues it for after the turn, ⌘. interrupts. Each has a button. The options differ in where the steer box sits and how the three choices are shown.</p>
+  <div class="opts" data-pick="steer">
+    <button class="opt" data-v="A" type="button"><span class="lbl"><b>A</b>Composer turns into the steer box<span class="rec">Recommended</span></span><span class="d">The one composer at the bottom morphs: a "Steer &lt;agent&gt;" header with Let Go, the field, and three labelled buttons (Steer at Next Step, Queue After Turn, Interrupt). With no target it starts a new run.</span></button>
+    <button class="opt" data-v="B" type="button"><span class="lbl"><b>B</b>Recipient token</span><span class="d">A single-line composer with a "To:" token for the agent (× lets go) and a small segmented control (Next Step | After Turn | Interrupt) next to Send. Compact, like a mail To: field.</span></button>
+    <button class="opt" data-v="C" type="button"><span class="lbl"><b>C</b>Steer box docks at the agent</span><span class="d">The steer box pops out right under the agent you clicked, so it's next to what you're steering. The bottom composer stays for starting new runs.</span></button>
+  </div>
+  <div id="steerDemo"></div>
+</section>
+
+<section class="sec" id="inbox">
+  <h2><span class="num">4</span>Inbox</h2>
+  <p class="lead">One place for everything that needs you across all agents: questions, approvals (approval card 1b) and finished results (receipt sentence + Retry / Open Run). Approvals keep the shared rules: equal buttons, Esc = Deny, Return does nothing, auto-deny after 2:00.</p>
+  <div class="opts" data-pick="inbox">
+    <button class="opt" data-v="A" type="button"><span class="lbl"><b>A</b>List + detail<span class="rec">Recommended</span></span><span class="d">Sidebar destination like Mail: a grouped list on the left (Questions, Approvals, Results), and the selected item on the right with its reply field, approval card or receipt.</span></button>
+    <button class="opt" data-v="B" type="button"><span class="lbl"><b>B</b>One at a time</span><span class="d">A focused queue: one item as a big card in the middle ("2 of 6"), ↑/↓ to move, answer and the next slides in. Finished results gather at the end as a batch.</span></button>
+    <button class="opt" data-v="C" type="button"><span class="lbl"><b>C</b>Tray from the toolbar</span><span class="d">A bell with a count in every window opens a tray over whatever you're doing, with answers inline (reply, Allow/Deny, Open Run). No separate page needed.</span></button>
+  </div>
+  <div class="scroll-x"><div id="inboxWin"></div></div>
+</section>
+
+<div class="picks" id="picks"></div>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+'use strict';
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const ic = (n, s = 14, st = '') => `<svg class="ic" style="width:${s}px;height:${s}px${st ? ';' + st : ''}"><use href="#i-${n}"/></svg>`;
+
+/* ---------------- picks ---------------- */
+const DEFAULT_PICKS = {canvas: 'A', card: 'B', steer: 'A', inbox: 'A'};
+let picks = {...DEFAULT_PICKS};
+try { Object.assign(picks, JSON.parse(localStorage.getItem('dr-picks') || '{}')); } catch (e) { /* storage unavailable */ }
+const savePicks = () => { try { localStorage.setItem('dr-picks', JSON.stringify(picks)); } catch (e) { /* ignore */ } };
+
+/* ---------------- simulation ---------------- */
+const KINDS = {
+  code: {label: 'Code', icon: 'term'}, research: {label: 'Research', icon: 'globe'},
+  document: {label: 'Document', icon: 'doc'}, data: {label: 'Data', icon: 'table'},
+  computer: {label: 'Computer Use', icon: 'screen'}, chat: {label: 'Chat', icon: 'q'}
+};
+const STATES = {
+  queued: {label: 'Queued', c: 'idle'}, working: {label: 'Working', c: 'blue'}, needs: {label: 'Needs You', c: 'orange'},
+  done: {label: 'Done', c: 'green'}, failed: {label: 'Failed', c: 'red'}, stopped: {label: 'Stopped', c: 'idle'}
+};
+const COLS = [['queued', 'Queued'], ['working', 'Working'], ['needs', 'Needs You'], ['done', 'Done']];
+const TAILS = {
+  code: ['$ pytest tests/invoices -q', '..F.F...F', 'FAILED test_total_rounds_half_up', 'AssertionError: 10.04 != 10.05', 'open invoice_total.py:42', '-    return round(total, 2)', '+    return total.quantize(CENT, ROUND_HALF_UP)', '$ pytest tests/invoices -q', '9 passed in 0.41s'],
+  research: ['GET apple.com/shop/buy-mac/macbook-pro', 'MacBook Pro 14 M4 · $1,599', 'GET notebookcheck.net/M4-review', '“sustained 38 W under load”', 'GET bestbuy.com/site/macbook-pro-m4', '$1,449 · open box $1,329', 'GET bhphotovideo.com/m4-pro', '$1,499 · ships Nov 2'],
+  document: ['read page 12 of 44', 'Revenue up 14% QoQ', 'read page 18 of 44', 'Churn 2.1% (target 2.5%)', 'read page 27 of 44', 'Headcount plan: +6 in Q4'],
+  data: ['load spend-2026.csv · 1,204 rows', 'group by month', 'Jan $2,310 · Feb $1,980', 'Mar $2,640 · Apr $2,105', 'draw bar chart · 9 bars', 'flag outlier: Mar (+26%)'],
+  computer: ['click “Book Online” at 812, 344', 'wait for the calendar', 'click Tue Nov 4', 'wait for time slots', 'click “9:30 AM”', 'read the form fields'],
+  chat: ['scan ~/Downloads · 312 files', 'group by type', 'plan: 48 moves into 6 folders', 'wait for approval']
+};
+const SEED = [
+  {id: 'r1', name: 'Fix failing invoice tests', kind: 'code', state: 'working', si: 3, el: 312, tok: 18400, cost: .21, files: 3, appr: 0, pins: ['Don’t touch migrations'],
+    steps: ['Read the failing test output', 'Open invoice_total.py', 'Find the rounding bug', 'Edit invoice_total.py', 'Run pytest tests/invoices', 'Check the 3 failures', 'Write the summary']},
+  {id: 'r2', name: 'Compare M4 laptop prices', kind: 'research', state: 'working', si: 2, el: 148, tok: 9200, cost: .09, files: 0, appr: 0, pins: ['US stores only'],
+    steps: ['Search apple.com for M4 MacBook Pro', 'Read the notebookcheck.net review', 'Open the bestbuy.com listing', 'Open the bhphotovideo.com listing', 'Build the price table', 'Write the recommendation']},
+  {id: 'r3', name: 'Summarize Q3 board PDF', kind: 'document', state: 'needs', si: 2, el: 95, tok: 12100, cost: .11, files: 0, appr: 0, pins: [],
+    q: 'Include the appendix tables (pages 31–44) in the summary?', steps: ['Open Q3-board.pdf', 'Read pages 1–30', 'Ask about the appendix', 'Write the summary']},
+  {id: 'r4', name: 'Clean up Downloads folder', kind: 'chat', state: 'needs', si: 2, el: 61, tok: 4300, cost: .04, files: 0, appr: 1, pins: ['Never delete, only move'],
+    steps: ['Scan ~/Downloads', 'Group files by type', 'Plan the moves', 'Apply the plan', 'Write the receipt']},
+  {id: 'r5', name: 'Chart monthly spend from CSV', kind: 'data', state: 'working', si: 1, el: 40, tok: 3100, cost: .03, files: 1, appr: 0, pins: [],
+    steps: ['Load spend-2026.csv', 'Group by month', 'Draw the bar chart', 'Write the summary']},
+  {id: 'r6', name: 'Book dentist on clinic site', kind: 'computer', state: 'working', si: 2, el: 133, tok: 7600, cost: .08, files: 0, appr: 0, pins: ['Mornings only'],
+    steps: ['Open smileclinic.com', 'Click Book Online', 'Pick Tue Nov 4', 'Pick 9:30 AM', 'Fill the form', 'Ask before submitting']},
+  {id: 'r7', name: 'Rename screenshots by date', kind: 'chat', state: 'queued', si: 0, el: 0, tok: 0, cost: 0, files: 0, appr: 0, pins: [],
+    steps: ['Find screenshots on Desktop', 'Read capture dates', 'Plan the renames', 'Apply the plan']},
+  {id: 'r8', name: 'Draft release notes v2.3', kind: 'document', state: 'done', si: 4, el: 402, tok: 21800, cost: .12, files: 4, appr: 0, pins: [],
+    steps: ['Read the git log', 'Group changes', 'Draft notes', 'Check links', 'Save RELEASE-2.3.md']},
+  {id: 'r9', name: 'Update dependencies', kind: 'code', state: 'failed', si: 2, el: 77, tok: 5200, cost: .05, files: 0, appr: 0, pins: [],
+    err: 'pip couldn’t find numpy==3.0', steps: ['Read pyproject.toml', 'Plan upgrades', 'Install upgrades', 'Run tests']}
+];
+let runs, byId, target = null, zoomed = null, tick = 0, mode = 'edit', sheetOpen = false, trayOpen = false, inboxSel = 0, triageIdx = 0;
+function reset() {
+  runs = SEED.map((r, i) => ({...structuredClone(r), n: i + 1, v: 0, tv: 0, you: [], steer: null, tailI: r.si * 2, nextAt: 3 + (i % 3) * 1.4}));
+  byId = Object.fromEntries(runs.map(r => [r.id, r]));
+  target = null; zoomed = null; tick = 0;
+  if (!byId[selectedId()]) selectRun('r1');
+}
+let selected = 'r1';
+const selectedId = () => selected;
+function selectRun(id) { selected = id; }
+
+const fmtT = s => s < 60 ? `${Math.floor(s)}s` : `${Math.floor(s / 60)}m ${String(Math.floor(s % 60)).padStart(2, '0')}s`;
+const fmtK = n => n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(Math.round(n));
+const fmtC = c => '$' + c.toFixed(2);
+const colOf = r => (r.state === 'failed' || r.state === 'stopped') ? 'done' : r.state;
+function stepText(r) {
+  if (r.state === 'queued') return 'Waiting for a free lane';
+  if (r.state === 'needs') return r.appr ? 'Waiting for your approval' : 'Waiting for your answer';
+  if (r.state === 'failed') return 'Failed: ' + r.err;
+  if (r.state === 'done') return `Finished · ${r.files} file${r.files === 1 ? '' : 's'} changed`;
+  if (r.state === 'stopped') return 'Stopped by you';
+  return r.steps[Math.min(r.si, r.steps.length - 1)];
+}
+function stepOf(r) { return `Step ${Math.min(r.si + 1, r.steps.length)} of ${r.steps.length}`; }
+
+/* ---------------- steering ---------------- */
+function setTarget(id) {
+  target = id; if (id) selected = id;
+  renderAll();
+  const f = $('#mainWin .composer input, #mainWin .dock input');
+  if (f && id) f.focus({preventScroll: true});
+}
+function steer(how, text, scope) {
+  const r = byId[target];
+  if (!r) return;
+  text = (text || '').trim() || 'Use the cheaper option if prices tie';
+  if (r.state === 'done' || r.state === 'failed' || r.state === 'stopped') {
+    toast('That run has finished. The note would start a follow-up run.');
+    return;
+  }
+  if (how === 'interrupt') {
+    r.steer = {k: 'interrupted', at: r.si + 1};
+    r.you.push({at: r.si, text, how});
+    setTimeout(() => { advance(r, true); r.steer = {k: 'applied', at: r.si + 1}; r.v++; paint(); }, 900);
+  } else if (how === 'queue') {
+    r.steer = {k: 'queued'};
+    r.you.push({at: r.si, text, how});
+    setTimeout(() => { if (r.steer && r.steer.k === 'queued') { r.steer = {k: 'applied', at: r.si + 1}; r.v++; paint(); } }, 7000);
+  } else {
+    r.steer = {k: 'sent', at: r.si + 2};
+    r.you.push({at: r.si, text, how});
+    if (r.state === 'needs') { r.state = 'working'; r.appr = 0; renderAll(); }
+  }
+  r.v++;
+  $$('input[data-steer-field]').forEach(i => { i.value = ''; });
+  paint();
+}
+function steerChip(r) {
+  if (!r.steer) return '';
+  const s = r.steer;
+  if (s.k === 'sent') return `<span class="chip blue"><span class="spin"></span>Sent</span>`;
+  if (s.k === 'queued') return `<span class="chip">${ic('clock', 10)}Queued</span>`;
+  if (s.k === 'interrupted') return `<span class="chip orange">${ic('bolt', 10)}Interrupted</span>`;
+  return `<span class="chip green">${ic('check', 10)}Applied at step ${s.at}</span>`;
+}
+
+/* ---------------- run cards ---------------- */
+function card(r, v, opts = {}) {
+  const st = STATES[r.state];
+  const sel = target === r.id ? ' sel' : (selected === r.id && opts.focusable ? ' focus' : '');
+  const live = r.state === 'working' ? ' live' : '';
+  const head = `<div class="ch"><span class="dot ${st.c}${live}"></span><span class="cn">${esc(r.name)}</span><kbd>⌘${r.n}</kbd></div>`;
+  const meta = `<div class="mt"><span data-r="${r.id}" data-f="time">${fmtT(r.el)}</span><span data-r="${r.id}" data-f="tok">${fmtK(r.tok)} tok</span><span data-r="${r.id}" data-f="cost">${fmtC(r.cost)}</span></div>`;
+  const step = `<div class="st" data-r="${r.id}" data-f="step">${esc(stepText(r))}</div>`;
+  const acts = `<div class="acts"><button class="btn sm" type="button" data-act="steer" data-id="${r.id}">${ic('steer', 11)}Steer</button><button class="btn sm red" type="button" data-act="stop" data-id="${r.id}">${ic('stop', 9)}Stop</button></div>`;
+  const chipEl = `<span class="steerchip" data-r="${r.id}" data-f="steer">${steerChip(r)}</span>`;
+  let body;
+  if (v === 'A') {
+    body = head + step + meta + (r.state === 'working' || r.state === 'needs' ? acts : '');
+  } else if (v === 'B') {
+    const segs = `<div class="prog" data-r="${r.id}" data-f="prog">${progHTML(r)}</div>`;
+    const chips = [];
+    if (r.appr) chips.push(`<span class="chip orange">${ic('shield', 10)}${r.appr} approval waiting</span>`);
+    if (r.q && r.state === 'needs') chips.push(`<span class="chip blue">${ic('q', 10)}Question</span>`);
+    r.pins.forEach(p => chips.push(`<span class="chip">${ic('pin', 10)}${esc(p)}</span>`));
+    const m2 = `<div class="mt"><span data-r="${r.id}" data-f="time">${fmtT(r.el)}</span><span data-r="${r.id}" data-f="tok">${fmtK(r.tok)} tok</span><span data-r="${r.id}" data-f="cost">${fmtC(r.cost)}</span><span>${r.files} files</span></div>`;
+    body = head + `<div class="st"><b style="font-weight:600;color:var(--fg-1)" data-r="${r.id}" data-f="stepof">${r.state === 'working' ? stepOf(r) + ' · ' : ''}</b><span data-r="${r.id}" data-f="step">${esc(stepText(r))}</span></div>` + segs + m2 +
+      (chips.length ? `<div class="chips">${chips.join('')}</div>` : '') + (r.state === 'working' || r.state === 'needs' ? acts : '');
+  } else {
+    const h = `<div class="ch"><span class="dot ${st.c}${live}"></span><span class="cn">${esc(r.name)}</span>` +
+      (r.state === 'working' || r.state === 'needs' ? `<button class="btn sm" type="button" data-act="steer" data-id="${r.id}" title="Steer">${ic('steer', 11)}</button><button class="btn sm red" type="button" data-act="stop" data-id="${r.id}" title="Stop">${ic('stop', 9)}</button>` : `<kbd>⌘${r.n}</kbd>`) + `</div>`;
+    body = h + `<div class="tail" data-r="${r.id}" data-f="tail">${tailHTML(r)}</div>` + `<div class="st" data-r="${r.id}" data-f="step">${esc(stepText(r))}</div>` + meta;
+  }
+  return `<div class="rc v${v.toLowerCase()}${sel}" data-card="${r.id}" data-id="${r.id}" role="button" tabindex="0" aria-label="${esc(r.name)}, ${st.label}">${body}${chipEl}</div>`;
+}
+function progHTML(r) { return r.steps.map((_, i) => `<i class="${i < r.si || r.state === 'done' ? 'd' : i === r.si && r.state === 'working' ? 'c' : ''}"></i>`).join(''); }
+function tailHTML(r) {
+  const t = TAILS[r.kind]; const out = [];
+  if (r.state === 'queued') return '<div>waiting for a lane…</div>';
+  for (let i = 2; i >= 0; i--) { const k = r.tailI - i; if (k >= 0) out.push(`<div>${esc(t[k % t.length])}</div>`); }
+  return out.join('') || '<div>starting…</div>';
+}
+
+/* ---------------- board ---------------- */
+function board(v, strip) {
+  return `<div class="board${strip ? ' strip' : ''}">` + COLS.map(([k, label]) => {
+    const list = runs.filter(r => colOf(r) === k);
+    return `<div class="colm"><div class="chd caps">${label}<span class="cnt">${list.length}</span></div><div class="cl">${list.map(r => card(r, strip ? 'A' : v, {focusable: true})).join('')}</div></div>`;
+  }).join('') + `</div>`;
+}
+
+/* ---------------- run workspace (task-aware panels) ---------------- */
+function timeline(r) {
+  const rows = [];
+  r.steps.forEach((s, i) => {
+    let cls = 'pend', icon = '';
+    if (i < r.si || r.state === 'done') { cls = 'ok'; icon = ic('check', 10); }
+    else if (i === r.si && r.state === 'working') { cls = 'cur'; icon = '<span class="spin" style="width:11px;height:11px"></span>'; }
+    else if (i === r.si && r.state === 'needs') { cls = 'cur'; icon = ic('pause', 10, 'color:var(--orange)'); }
+    rows.push(`<div class="row ${cls}"><span class="ico">${icon}</span><span class="txt">${esc(s)}${cls === 'cur' && r.state === 'working' ? `<span class="sub2">${esc(TAILS[r.kind][r.tailI % TAILS[r.kind].length])}</span>` : ''}</span>${cls === 'ok' ? `<button class="btn sm rew" type="button" data-act="rewind" data-id="${r.id}" data-at="${i}">${ic('undo', 10)}Rewind</button>` : ''}</div>`);
+    r.you.filter(y => y.at === i).forEach(y => rows.push(`<div class="row you"><span class="ico">${ic('arrow', 10)}</span><span class="txt"><span class="who">YOU</span>${esc(y.text)}<span class="sub2">${y.how === 'interrupt' ? 'Interrupted the step, then applied' : y.how === 'queue' ? 'Queued for after this turn' : 'Steered at the next step'}</span></span></div>`));
+  });
+  return `<div class="tl">${rows.join('')}</div>`;
+}
+function termHTML(r) {
+  const t = TAILS[r.kind], out = [];
+  for (let i = 6; i >= 0; i--) { const k = r.tailI - i; if (k >= 0) { const l = t[k % t.length]; out.push(`<div class="${l.startsWith('$') ? 'cmd' : ''}">${esc(l)}</div>`); } }
+  return `<div class="term">${out.join('')}</div>`;
+}
+const PANELS = {
+  timeline: (r) => ['Timeline', 'list', `<div data-r="${r.id}" data-f="tl">${timeline(r)}</div>`],
+  terminal: (r) => ['Terminal', 'term', `<div style="height:100%" data-r="${r.id}" data-f="term">${termHTML(r)}</div>`],
+  diff: () => ['Changes · invoice_total.py', 'pencil', `<div class="diff"><div>@@ -39,7 +39,8 @@ def total(lines):</div><div>     subtotal = sum(l.amount for l in lines)</div><div class="r">-    return round(total, 2)</div><div class="a">+    CENT = Decimal("0.01")</div><div class="a">+    return total.quantize(CENT, ROUND_HALF_UP)</div><div> </div><div>@@ -88,3 +89,3 @@ def tax(total):</div><div class="r">-    return total * 0.0825</div><div class="a">+    return (total * RATE).quantize(CENT)</div></div>`],
+  sources: () => ['Sources · 4', 'globe', ['apple.com|MacBook Pro 14 M4 · $1,599', 'notebookcheck.net|M4 review: sustained 38 W', 'bestbuy.com|$1,449 · open box $1,329', 'bhphotovideo.com|$1,499 · ships Nov 2'].map(s => { const [h, t] = s.split('|'); return `<div class="src"><span class="fav">${ic('globe', 11)}</span><div>${esc(h)}<small>${esc(t)}</small></div></div>`; }).join('')],
+  document: () => ['Q3-board.pdf · page 18', 'doc', `<div class="pdf"><i style="width:60%;height:8px"></i><i></i><i style="width:92%"></i><i class="hl" style="width:80%"></i><i class="hl" style="width:55%"></i><i></i><i style="width:70%"></i><i></i><i style="width:85%"></i></div>`],
+  notes: () => ['Notes', 'pencil', `<div style="font-size:12px;line-height:1.5"><b>Q3 summary (draft)</b><br>Revenue up 14% QoQ. Churn 2.1%, under the 2.5% target. Headcount plan adds 6 in Q4.</div>`],
+  table: () => ['spend-2026.csv', 'table', `<table class="tbl"><tr><th>Month</th><th>Spend</th><th>Δ</th></tr><tr><td>Jan</td><td>$2,310</td><td>–</td></tr><tr><td>Feb</td><td>$1,980</td><td>−14%</td></tr><tr><td>Mar</td><td>$2,640</td><td>+33%</td></tr><tr><td>Apr</td><td>$2,105</td><td>−20%</td></tr></table>`],
+  chart: (r) => ['Chart', 'grid', `<div class="bars" data-r="${r.id}" data-f="bars">${barsHTML(r)}</div>`],
+  screen: (r) => ['Live screen · Safari', 'screen', `<div class="screen"><div class="bw"><div style="font:600 12px var(--sans);margin-bottom:6px">Book an appointment</div><div style="font-size:11px;color:var(--fg-2)">Tue, Nov 4</div><div><span class="slot">8:30 AM</span><span class="slot">9:30 AM</span><span class="slot">11:00 AM</span><span class="slot">2:15 PM</span></div></div><div class="cursor${target === r.id ? ' sel' : ''}" data-cursor="${r.id}" data-r="${r.id}" data-f="cursor" style="left:${cursorPos(r)[0]}%;top:${cursorPos(r)[1]}%"><span>${esc(r.name)}</span></div></div>`],
+  files: () => ['Planned changes · 48', 'folder', ['IMG_2041.HEIC → Images/', 'invoice-oct.pdf → PDFs/', 'Zoom.pkg → Installers/', 'backup.zip → Archives/', 'memo.m4a → Audio/'].map(s => `<div class="src"><span class="fav">${ic('arrow', 11)}</span><div style="font:500 11.5px var(--mono)">${esc(s)}</div></div>`).join('')]
+};
+const LAYOUTS = {code: ['timeline', 'diff', 'terminal'], research: ['timeline', 'sources'], document: ['timeline', 'document', 'notes'], data: ['timeline', 'table', 'chart'], computer: ['screen', 'timeline'], chat: ['timeline', 'files']};
+function cursorPos(r) { const p = [[18, 30], [62, 44], [34, 62], [48, 58], [70, 30], [26, 70]]; return p[r.si % p.length]; }
+function barsHTML(r) { const h = [55, 47, 80, 52, 61, 70, 44, 66, 58]; const n = Math.min(h.length, 3 + Math.floor(r.tailI / 1)); return h.slice(0, n).map(x => `<i style="height:${x}%"></i>`).join(''); }
+function runWorkspace(r, narrow) {
+  if (!r) return `<div class="rw" style="display:grid;place-items:center;color:var(--fg-3)">Select a run</div>`;
+  const st = STATES[r.state];
+  const kinds = LAYOUTS[r.kind];
+  const ps = kinds.map(k => PANELS[k](r));
+  let grid;
+  if (narrow) grid = `grid-template-columns:1fr;grid-template-rows:${ps.length === 3 ? '1.2fr 1fr .8fr' : '1fr 1fr'}`;
+  else if (ps.length === 3) grid = 'grid-template-columns:1fr 1.2fr;grid-template-rows:1fr 1fr';
+  else grid = 'grid-template-columns:1fr 1.3fr';
+  const cells = ps.map(([t, i, b], idx) => `<div class="pnl" style="${!narrow && ps.length === 3 && idx === 0 ? 'grid-row:1 / span 2' : ''}"><div class="ph">${ic(i, 12)}${esc(t)}</div><div class="pb">${b}</div></div>`).join('');
+  const pins = r.pins.map(p => `<span class="chip">${ic('pin', 10)}${esc(p)}</span>`).join('');
+  return `<div class="rw${narrow ? ' narrow' : ''}" data-rw="${r.id}"><div class="rh"><span class="dot ${st.c}${r.state === 'working' ? ' live' : ''}"></span><span class="t">${esc(r.name)}</span><span class="chip ${st.c === 'idle' ? '' : st.c}">${st.label}</span>${r.state === 'working' ? `<span class="chip" data-r="${r.id}" data-f="stepof2">${stepOf(r)}</span>` : ''}<span class="sp"></span>
+    <span class="layoutchip"><span class="chip purple">${ic(KINDS[r.kind].icon, 10)}${KINDS[r.kind].label} layout</span><button class="btn sm" type="button" data-act="pinlayout">${ic('pin', 10)}Pin</button><button class="btn sm" type="button" data-act="undolayout">${ic('undo', 10)}Undo</button></span>
+    <button class="btn sm" type="button" data-act="focus" title="Focus mode (⌘⇧F)">${ic('focus', 11)}</button></div>
+    <div class="pins">${pins}<button class="btn sm" type="button" data-act="addpin" data-id="${r.id}">${ic('plus', 10)}Pin a Rule</button>${r.state === 'needs' && r.appr ? `<span class="chip orange" style="margin-left:auto">${ic('shield', 10)}Approval waiting below</span>` : ''}</div>
+    <div class="panels" style="${grid}">${cells}</div></div>`;
+}
+
+/* ---------------- composer variants ---------------- */
+function composer(v, scope) {
+  const r = byId[target];
+  const live = r && (r.state === 'working' || r.state === 'needs');
+  if (v === 'C' || !r) {
+    return `<div class="composer"><div class="fld">${ic('plus', 14, 'color:var(--fg-3)')}<input type="text" placeholder="Describe a new run in Ledger app… (@ files, / skills)" aria-label="New run"><button class="btn sm" type="button" data-act="sheet">Options…</button><button class="iconbtn" type="button" title="Hold fn to talk">${ic('mic', 14)}</button><button class="send" type="button" data-act="startrun" title="Start Run">${ic('up', 13)}</button></div>
+      <div class="row"><span class="chip">${ic('spark', 10)}2 skills</span><span class="chip">Budget $1.00</span><span class="chip">Plan mode</span><span class="sp"></span><span style="font-size:11px;color:var(--fg-3)">⏎ Start Run · click an agent to steer it</span></div></div>`;
+  }
+  if (v === 'A') {
+    return `<div class="composer steer"><div class="tgt">${ic('steer', 13, 'color:var(--blue)')}<span class="who">Steer “${esc(r.name)}”</span><span class="chip" data-r="${r.id}" data-f="stepof3">${live ? stepOf(r) : STATES[r.state].label}</span><span class="sp"></span><button class="btn sm" type="button" data-act="letgo">Let Go <kbd>esc</kbd></button></div>
+      <div class="fld"><input type="text" data-steer-field placeholder="${live ? 'Tell it what to change…' : 'This run has finished. A note starts a follow-up run.'}" aria-label="Steer ${esc(r.name)}"><button class="iconbtn" type="button" title="Hold fn to speak a correction">${ic('mic', 14)}</button></div>
+      <div class="row"><button class="btn sm blue" type="button" data-act="s-next">${ic('arrow', 11)}Steer at Next Step <kbd style="color:inherit;background:rgba(255,255,255,.2)">⏎</kbd></button><button class="btn sm" type="button" data-act="s-queue">${ic('clock', 11)}Queue After Turn <kbd>⌥⏎</kbd></button><button class="btn sm" type="button" data-act="s-int">${ic('bolt', 11)}Interrupt <kbd>⌘.</kbd></button><span class="sp"></span><button class="btn sm" type="button" data-act="addpin" data-id="${r.id}">${ic('pin', 10)}Pin as Rule</button></div></div>`;
+  }
+  return `<div class="composer steer"><div class="fld"><span class="to">To:</span><span class="token">${ic('steer', 11)}<span>${esc(r.name)}</span><button type="button" data-act="letgo" title="Let go (esc)">${ic('x', 10)}</button></span><input type="text" data-steer-field placeholder="${live ? 'Tell it what to change…' : 'Finished. A note starts a follow-up run.'}" aria-label="Steer ${esc(r.name)}">
+    <span class="seg" role="radiogroup" aria-label="When"><button type="button" class="${steerHow === 'next' ? 'on' : ''}" data-how="next" title="⏎">Next Step</button><button type="button" class="${steerHow === 'queue' ? 'on' : ''}" data-how="queue" title="⌥⏎">After Turn</button><button type="button" class="${steerHow === 'interrupt' ? 'on' : ''}" data-how="interrupt" title="⌘.">Interrupt</button></span>
+    <button class="iconbtn" type="button" title="Hold fn to speak">${ic('mic', 14)}</button><button class="send" type="button" data-act="s-seg" title="Send">${ic('up', 13)}</button></div></div>`;
+}
+let steerHow = 'next';
+function dockBox(r) {
+  const live = r.state === 'working' || r.state === 'needs';
+  return `<div class="dock" data-dock="${r.id}"><div class="hd">${ic('steer', 12)}Steer “${esc(r.name)}”<span style="flex:1"></span><button class="btn sm" type="button" data-act="letgo">esc</button></div><input type="text" data-steer-field placeholder="${live ? 'Tell it what to change…' : 'Finished. Starts a follow-up run.'}" aria-label="Steer ${esc(r.name)}"><div class="row"><button class="btn sm blue" type="button" data-act="s-next">Next Step ⏎</button><button class="btn sm" type="button" data-act="s-queue">After Turn ⌥⏎</button><button class="btn sm" type="button" data-act="s-int">Interrupt ⌘.</button></div></div>`;
+}
+function placeDock(root) {
+  $$('.dock', root).forEach(d => d.remove());
+  if (picks.steer !== 'C' || !target) return;
+  const c = $(`[data-card="${target}"]`, root);
+  if (!c) return;
+  const host = root.querySelector('.win') || root;
+  const hr = host.getBoundingClientRect(), cr = c.getBoundingClientRect();
+  host.insertAdjacentHTML('beforeend', dockBox(byId[target]));
+  const d = $('.dock', host);
+  d.style.left = Math.max(8, Math.min(cr.left - hr.left, hr.width - 310)) + 'px';
+  d.style.top = (cr.bottom - hr.top + 10) + 'px';
+}
+
+/* ---------------- window chrome ---------------- */
+const MODES = {ro: ['Read Only', 'eye'], edit: ['Edit Approved Files', 'pencil'], full: ['Full Access', 'bolt']};
+function toolbar(title, sub) {
+  const busy = runs.filter(r => r.state === 'working').length;
+  const lanes = Array.from({length: 6}, (_, i) => `<i class="${i < busy ? 'on' : ''}"></i>`).join('');
+  const inboxN = inboxItems().length;
+  return `<div class="tb"><div class="lights"><i></i><i></i><i></i></div><div class="ttl">${esc(title)}<small>${esc(sub)}</small></div>
+    <div class="pal">${ic('search', 13)}Search runs, skills, files, commands<kbd>⌘K</kbd></div>
+    <button class="mode ${mode}" type="button" data-act="mode" title="Access mode">${ic(MODES[mode][1], 11)}${MODES[mode][0]}${ic('chevD', 10)}</button>
+    <span class="lanes" title="VM lanes busy">Lanes <span data-f="lanes">${lanes}</span> <span data-f="lanesn">${busy}/6</span></span>
+    <span class="spend" data-f="spend">Today ${fmtC(totalCost())} of $10</span>
+    <button class="iconbtn" type="button" data-act="tray" title="Inbox">${ic('bell', 15)}${inboxN ? `<span class="badge">${inboxN}</span>` : ''}</button>
+    <button class="btn blue" type="button" data-act="sheet">${ic('plus', 12)}New Run</button></div>`;
+}
+function sidebar(sel) {
+  const inboxN = inboxItems().length;
+  const working = runs.filter(r => r.state === 'working').length;
+  return `<aside class="sb"><div class="it${sel === 'inbox' ? ' sel' : ''}">${ic('inbox')}Inbox<span class="n red">${inboxN}</span></div>
+    <div class="it${sel === 'mission' ? ' sel' : ''}">${ic('grid')}Mission Control<span class="n">${working} live</span></div>
+    <div class="h caps">Workspaces</div>
+    <div class="it${sel === 'board' ? ' sel' : ''}">${ic('folder')}Ledger app<span class="n">${runs.length}</span></div>
+    <div class="it sub${sel === 'board' ? '' : ''}">${ic('board', 12)}Run Board</div>
+    <div class="it sub">${ic('history', 12)}History</div>
+    <div class="it">${ic('folder')}Thesis research<span class="n">2</span></div>
+    <div class="it">${ic('folder')}Home admin<span class="n">1</span></div>
+    <div class="it" style="color:var(--fg-2)">${ic('plus', 13, 'color:var(--fg-2)')}New Workspace</div>
+    <div class="grow"></div>
+    <div class="it">${ic('spark')}Skills<span class="n">14</span></div>
+    <div class="it">${ic('gear')}Settings</div></aside>`;
+}
+const totalCost = () => runs.reduce((a, r) => a + r.cost, 0) + 0.62;
+
+/* ---------------- main window ---------------- */
+function renderMain() {
+  const host = $('#mainWin');
+  const keepFocus = document.activeElement && host.contains(document.activeElement) && document.activeElement.matches('input') ? document.activeElement.value : null;
+  const sel = byId[selected];
+  let canvas;
+  if (picks.canvas === 'A') {
+    canvas = `<div class="cv-row"><div class="cv-main">${board(picks.card)}${composer(picks.steer)}</div><div style="width:390px;flex:none;border-left:.5px solid var(--sstroke);display:flex">${runWorkspace(sel, true)}</div></div>`;
+  } else if (picks.canvas === 'B') {
+    canvas = `${board(picks.card, true)}<div style="border-top:.5px solid var(--sstroke);flex:1;min-height:0;display:flex;flex-direction:column">${runWorkspace(sel, false)}${composer(picks.steer)}</div>`;
+  } else {
+    if (zoomed && byId[zoomed]) {
+      const rail = runs.map(r => `<button type="button" class="${r.id === zoomed ? 'cur' : ''}${target === r.id ? ' sel' : ''}" data-rail="${r.id}" title="${esc(r.name)}">${r.n}<span class="dot ${STATES[r.state].c}"></span></button>`).join('');
+      canvas = `<div class="cv-row"><div class="rail"><button type="button" data-act="zoomout" title="Back to the board (esc)">${ic('board', 15)}</button>${rail}</div><div class="cv-main">${runWorkspace(byId[zoomed], false)}${composer(picks.steer)}</div></div>`;
+    } else {
+      canvas = `<div class="cv-main">${board(picks.card)}${composer(picks.steer)}</div>`;
+    }
+  }
+  host.innerHTML = `<div class="win">${toolbar('Ledger app', `${runs.filter(r => r.state === 'working').length} working · ${runs.filter(r => r.state === 'needs').length} need you`)}<div class="wbody">${sidebar('board')}<main class="canvas">${canvas}</main></div>${sheetOpen ? sheetHTML() : ''}${trayOpen && picks.inbox === 'C' ? trayHTML() : ''}</div>`;
+  placeDock(host);
+  if (keepFocus !== null) { const f = $('input[data-steer-field]', host) || $('.composer input', host); if (f) { f.value = keepFocus; f.focus({preventScroll: true}); } }
+}
+function sheetHTML() {
+  return `<div class="sheetwrap" data-act="closesheet"><div class="sheet" role="dialog" aria-label="New Run" onclick="event.stopPropagation()"><h3>New Run in Ledger app</h3>
+    <label>Task</label><textarea placeholder="What should the agent do?">Find why the CSV import drops rows with commas in quotes</textarea>
+    <label>Skills</label><div class="r"><span class="chip blue">${ic('spark', 10)}python-testing</span><span class="chip blue">${ic('spark', 10)}csv-tools</span><button class="btn sm" type="button">${ic('plus', 10)}Add Skill</button></div>
+    <label>Budget</label><div class="r"><span class="field">Tokens 200k</span><span class="field">Time 20 min</span><span class="field">Cost $1.00</span></div>
+    <label>Mode</label><div class="r"><span class="seg"><button type="button">Direct</button><button type="button" class="on">Plan</button><button type="button">Teacher</button></span><span style="flex:1"></span><span class="field">Best of ${ic('chevD', 10)} 1</span><span class="field">${ic('history', 11)}Run in Background</span></div>
+    <div class="foot"><button class="btn" type="button" data-act="closesheet">Cancel</button><button class="btn blue" type="button" data-act="startrun">Start Run</button></div></div></div>`;
+}
+
+/* ---------------- card gallery + steer demo ---------------- */
+function renderGallery() {
+  const pick = ['r1', 'r4', 'r6', 'r8'].map(id => byId[id]);
+  const labels = ['Working', 'Needs You', 'Working · Computer Use', 'Done'];
+  $('#cardGal').innerHTML = `<div class="gal">${pick.map((r, i) => `<div><div class="lab caps">${labels[i]}</div>${card(r, picks.card)}</div>`).join('')}</div>`;
+}
+function renderSteer() {
+  const ids = ['r1', 'r2', 'r6'];
+  const host = $('#steerDemo');
+  const keep = document.activeElement && host.contains(document.activeElement) && document.activeElement.matches('input') ? document.activeElement.value : null;
+  const t = byId[target];
+  host.innerHTML = `<div class="mini"><div class="log">${t ? `Target: <b style="color:var(--blue)">${esc(t.name)}</b>. Its card has the blue ring; the delivery status appears under its card.` : 'Click a card to make it the steer target.'}</div>
+    <div class="cards3">${ids.map(id => card(byId[id], picks.card)).join('')}</div><div style="flex:1"></div>${composer(picks.steer)}</div>`;
+  placeDockMini(host);
+  if (keep !== null) { const f = $('input[data-steer-field]', host); if (f) { f.value = keep; f.focus({preventScroll: true}); } }
+}
+function placeDockMini(host) {
+  if (picks.steer !== 'C' || !target) return;
+  const c = $(`[data-card="${target}"]`, host); if (!c) return;
+  const box = $('.mini', host); const hr = box.getBoundingClientRect(), cr = c.getBoundingClientRect();
+  box.insertAdjacentHTML('beforeend', dockBox(byId[target]));
+  const d = $('.dock', box); d.style.left = (cr.left - hr.left) + 'px'; d.style.top = (cr.bottom - hr.top + 10) + 'px';
+}
+
+/* ---------------- inbox ---------------- */
+function inboxItems() {
+  const items = [];
+  runs.filter(r => r.state === 'needs' && r.q).forEach(r => items.push({k: 'question', r, title: r.q, from: r.name, ws: 'Ledger app', age: '2m'}));
+  runs.filter(r => r.state === 'needs' && r.appr).forEach(r => items.push({k: 'approval', risk: 'MEDIUM', r, title: 'Move 48 files into 6 folders in ~/Downloads', from: r.name, ws: 'Ledger app', age: '1m'}));
+  items.push({k: 'approval', risk: 'HIGH', title: 'Pay $412.80 for the car insurance renewal', from: 'Renew car insurance', ws: 'Home admin', age: '4m'});
+  runs.filter(r => r.state === 'done').forEach(r => items.push({k: 'result', ok: true, r, title: `${r.name} succeeded: ${r.files} files changed, ${fmtC(r.cost)}`, from: r.name, ws: 'Ledger app', age: '6m'}));
+  runs.filter(r => r.state === 'failed').forEach(r => items.push({k: 'result', ok: false, r, title: `${r.name} failed: ${r.err}`, from: r.name, ws: 'Ledger app', age: '9m'}));
+  items.push({k: 'result', partial: true, title: 'Literature scan partly succeeded: 2 of 14 PDFs couldn’t be read', from: 'Literature scan', ws: 'Thesis research', age: '22m'});
+  return items;
+}
+function kindIcon(it) {
+  if (it.k === 'question') return ['q', 'q'];
+  if (it.k === 'approval') return [it.risk === 'HIGH' ? 'ah' : 'a', it.risk === 'HIGH' ? 'touch' : 'alert'];
+  return it.partial ? ['p', 'alert'] : it.ok ? ['ok', 'check'] : ['f', 'x'];
+}
+function itemRow(it, i, sel) {
+  const [c, icon] = kindIcon(it);
+  return `<div class="ii${sel ? ' sel' : ''}" data-ii="${i}"><span class="k ${c}">${ic(icon, 12)}</span><span class="tx"><b>${esc(it.title)}</b><span>${esc(it.from)} · ${esc(it.ws)}</span></span><span class="age">${it.age}</span></div>`;
+}
+function approvalCard(it) {
+  const high = it.risk === 'HIGH';
+  const rc = high ? 'var(--red)' : 'var(--orange)';
+  const rows = high
+    ? [['Target', 'insureco.com · policy 88-2041'], ['What happens', 'Pays $412.80 from the saved card'], ['Undo', '<span class="noundo">Can’t undo: payments are final</span>'], ['Permission', 'Purchase · always asks with Touch ID'], ['Why', 'You asked to renew before Nov 1'], ['Asked by', 'Renew car insurance · Step 5']]
+    : [['Target', '~/Downloads'], ['What happens', '48 files move into Images, PDFs, Installers, Archives, Audio, Other'], ['Undo', '<span class="undo">Can undo: each move goes back from the receipt</span>'], ['Permission', 'Edit Approved Files · ~/Downloads'], ['Why', 'You asked to sort Downloads by type'], ['Asked by', 'Clean up Downloads folder · Step 3']];
+  return `<div class="ac" style="--rc:${rc}"><div class="band"><span class="lv caps">${ic(high ? 'touch' : 'alert', 13)}${it.risk}</span><span class="tool">${high ? 'Computer Use · purchase' : 'Files · apply'}</span><span class="cd" data-f="countdown">${countdown()}</span></div>
+    <div class="bd"><div class="ttl2">${esc(it.title)}</div><pre>${high ? 'click “Pay $412.80” on insureco.com/renew' : 'files apply plan-7f3c   (48 moves, 0 deletes)'}<small>1 line</small></pre><table>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table></div>
+    <div class="btns"><button class="btn" type="button" data-act="decide">Deny</button><button class="btn" type="button" data-act="decide">${high ? ic('touch', 12) : ''}Allow Once</button>${high ? '' : '<button class="btn" type="button" data-act="decide">Always Allow</button>'}</div>
+    <div class="keys">Esc = Deny · Return does nothing · denies itself after 2:00</div></div>`;
+}
+function itemDetail(it) {
+  if (!it) return '<div style="color:var(--fg-3)">Nothing waiting.</div>';
+  if (it.k === 'question') return `<h3>${esc(it.from)} has a question</h3><div class="from">${ic('folder', 12)}${esc(it.ws)} · Step 3 · ${it.age} ago</div><div class="qbox">${esc(it.title)}</div><div class="reply"><input type="text" placeholder="Answer…" aria-label="Answer"><button class="btn" type="button">Yes</button><button class="btn" type="button">No</button><button class="btn blue" type="button">Send</button></div><div style="margin-top:10px"><button class="btn sm" type="button">${ic('arrow', 10)}Open Run</button></div>`;
+  if (it.k === 'approval') return `<h3>${esc(it.from)} needs approval</h3><div class="from">${ic('folder', 12)}${esc(it.ws)} · ${it.age} ago</div>${approvalCard(it)}`;
+  const tone = it.partial ? 'orange' : it.ok ? 'green' : 'red';
+  const label = it.partial ? 'Partly Succeeded' : it.ok ? 'Succeeded' : 'Failed';
+  return `<h3>${esc(it.from)}</h3><div class="from">${ic('folder', 12)}${esc(it.ws)} · ${it.age} ago <span class="chip ${tone}">${label}</span></div><div class="rs"><div class="sent">${esc(it.title)}.</div>
+    ${it.ok ? '' : `<div style="display:flex;gap:6px;margin-bottom:8px"><button class="btn sm" type="button">${ic('retry', 10)}Retry</button><button class="btn sm" type="button">Retry With the Error</button></div>`}
+    <div class="tabs seg"><button class="on" type="button">Changes</button><button type="button">Commands</button><button type="button">Approvals</button><button type="button">Created</button><button type="button">Usage</button></div>
+    <div style="font-size:12px;color:var(--fg-2)">RELEASE-2.3.md created · CHANGELOG.md edited · 2 links fixed</div></div><div style="margin-top:10px;display:flex;gap:6px"><button class="btn sm" type="button">${ic('arrow', 10)}Open Run</button><button class="btn sm" type="button">${ic('undo', 10)}Undo All</button><button class="btn sm" type="button">Dismiss</button></div>`;
+}
+let cdSec = 102;
+const countdown = () => `${Math.floor(cdSec / 60)}:${String(cdSec % 60).padStart(2, '0')}`;
+function trayHTML() {
+  const items = inboxItems();
+  const groups = [['question', 'Questions'], ['approval', 'Approvals'], ['result', 'Results']];
+  return `<div class="tray" role="dialog" aria-label="Inbox"><div class="th">${ic('inbox', 14)}Inbox<span class="chip">${items.length}</span><span style="flex:1"></span><button class="btn sm" type="button" data-act="openinbox">Open Inbox</button></div><div class="tb2">${groups.map(([k, l]) => {
+    const g = items.map((it, i) => [it, i]).filter(([it]) => it.k === k);
+    if (!g.length) return '';
+    return `<div class="caps" style="color:var(--fg-3);padding:10px 8px 4px">${l}</div>` + g.map(([it, i]) => itemRow(it, i, false) + (k === 'question' ? `<div class="inl"><button class="btn sm" type="button">Yes</button><button class="btn sm" type="button">No</button><button class="btn sm" type="button">Reply…</button></div>` : k === 'approval' ? `<div class="inl"><button class="btn sm" type="button">Deny</button><button class="btn sm" type="button">${it.risk === 'HIGH' ? ic('touch', 11) : ''}Allow Once</button><button class="btn sm" type="button">Details…</button></div>` : `<div class="inl"><button class="btn sm" type="button">Open Run</button>${it.ok ? '' : '<button class="btn sm" type="button">Retry</button>'}</div>`)).join('');
+  }).join('')}</div></div>`;
+}
+function renderInbox() {
+  const items = inboxItems();
+  const host = $('#inboxWin');
+  let canvas;
+  if (picks.inbox === 'A') {
+    const groups = [['question', 'Questions'], ['approval', 'Approvals'], ['result', 'Results']];
+    const list = groups.map(([k, l]) => {
+      const g = items.map((it, i) => [it, i]).filter(([it]) => it.k === k);
+      return g.length ? `<div class="grp caps"><span>${l}</span><span>${g.length}</span></div>` + g.map(([it, i]) => itemRow(it, i, i === inboxSel)).join('') : '';
+    }).join('');
+    canvas = `<div class="ib"><div class="list">${list}</div><div class="detail">${itemDetail(items[inboxSel] || items[0])}</div></div>`;
+  } else if (picks.inbox === 'B') {
+    const live = items.filter(it => it.k !== 'result');
+    const done = items.filter(it => it.k === 'result');
+    const it = live[triageIdx % Math.max(live.length, 1)];
+    canvas = `<div class="triage"><div class="ctr"><button class="btn sm" type="button" data-act="tprev">${ic('chevL', 11)}</button><b style="color:var(--fg-1)">${(triageIdx % Math.max(live.length, 1)) + 1} of ${live.length}</b> waiting · ↑ ↓ to move<button class="btn sm" type="button" data-act="tnext">${ic('chevR', 11)}</button></div>
+      <div class="stack"><div class="tcard" style="--x:0">${itemDetail(it)}</div><div class="ghost"></div><div class="ghost g2"></div></div>
+      <div class="rest"><span class="caps" style="color:var(--fg-3);width:100%;text-align:center;margin-top:10px">Finished · ${done.length}</span>${done.map(d => { const [c, i2] = kindIcon(d); return `<span class="chip ${c === 'ok' ? 'green' : c === 'f' ? 'red' : 'orange'}">${ic(i2, 10)}${esc(d.from)}</span>`; }).join('')}<button class="btn sm" type="button">Review All</button></div></div>`;
+  } else {
+    canvas = `<div class="cv-main">${board(picks.card)}</div>`;
+  }
+  host.innerHTML = `<div class="win">${toolbar(picks.inbox === 'C' ? 'Ledger app' : 'Inbox', picks.inbox === 'C' ? 'The tray opens over any screen' : `${items.length} need you across 3 workspaces`)}<div class="wbody">${sidebar(picks.inbox === 'C' ? 'board' : 'inbox')}<main class="canvas">${canvas}</main></div>${picks.inbox === 'C' ? trayHTML() : ''}</div>`;
+}
+
+/* ---------------- paint (live fields only) ---------------- */
+function paint() {
+  $$('[data-f]').forEach(el => {
+    const f = el.dataset.f, r = byId[el.dataset.r];
+    let html = null, text = null;
+    switch (f) {
+      case 'time': text = fmtT(r.el); break;
+      case 'tok': text = fmtK(r.tok) + ' tok'; break;
+      case 'cost': text = fmtC(r.cost); break;
+      case 'step': text = stepText(r); break;
+      case 'stepof': text = r.state === 'working' ? stepOf(r) + ' · ' : ''; break;
+      case 'stepof2': case 'stepof3': text = r.state === 'working' ? stepOf(r) : STATES[r.state].label; break;
+      case 'prog': html = progHTML(r); break;
+      case 'tail': html = tailHTML(r); break;
+      case 'steer': html = steerChip(r); break;
+      case 'term': if (el.dataset.v != r.tailI) { el.dataset.v = r.tailI; html = termHTML(r); } break;
+      case 'tl': if (el.dataset.v != r.v + '.' + r.tailI) { el.dataset.v = r.v + '.' + r.tailI; html = timeline(r); } break;
+      case 'bars': html = barsHTML(r); break;
+      case 'cursor': { const p = cursorPos(r); el.style.left = p[0] + '%'; el.style.top = p[1] + '%'; break; }
+      case 'lanes': { const busy = runs.filter(x => x.state === 'working').length; html = Array.from({length: 6}, (_, i) => `<i class="${i < busy ? 'on' : ''}"></i>`).join(''); break; }
+      case 'lanesn': text = runs.filter(x => x.state === 'working').length + '/6'; break;
+      case 'spend': text = `Today ${fmtC(totalCost())} of $10`; break;
+      case 'countdown': text = countdown(); break;
+    }
+    if (text !== null && el.textContent !== text) el.textContent = text;
+    if (html !== null && el.innerHTML !== html) el.innerHTML = html;
+  });
+}
+
+/* ---------------- FLIP for column moves ---------------- */
+function flip(fn) {
+  const before = new Map($$('[data-card]').map(e => [e.dataset.card + '|' + e.closest('section,div[id]').id, e.getBoundingClientRect()]));
+  fn();
+  if (document.body.classList.contains('rm')) return;
+  $$('[data-card]').forEach(e => {
+    const k = e.dataset.card + '|' + e.closest('section,div[id]').id; const b = before.get(k); if (!b) return;
+    const a = e.getBoundingClientRect(); const dx = b.left - a.left, dy = b.top - a.top;
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+    e.animate([{transform: `translate(${dx}px,${dy}px)`}, {transform: 'none'}], {duration: 420, easing: 'cubic-bezier(.2,.8,.2,1)'});
+  });
+}
+function advance(r, forced) {
+  r.si++; r.v++; r.nextAt = tick / 4 + 4 + Math.random() * 3;
+  if (r.steer && r.steer.k === 'sent') r.steer = {k: 'applied', at: r.si + 1};
+  if (r.si >= r.steps.length) {
+    r.si = r.steps.length - 1; r.state = 'done'; r.files = r.files || 2;
+    const q = runs.find(x => x.state === 'queued');
+    if (q) { q.state = 'working'; q.nextAt = tick / 4 + 4; }
+    flip(renderAll);
+  }
+}
+
+/* ---------------- loop ---------------- */
+function loop() {
+  tick++;
+  const t = tick / 4;
+  runs.forEach(r => {
+    if (r.state !== 'working') return;
+    r.el += .25; r.tok += 5 + Math.random() * 3; r.cost += .00006 + Math.random() * .00003;
+    if (tick % 6 === r.n % 6) r.tailI++;
+    if (t >= r.nextAt) advance(r);
+  });
+  if (tick % 4 === 0 && cdSec > 0) cdSec--;
+  paint();
+  if (!runs.some(r => r.state === 'working') && tick % 40 === 0) { reset(); renderAll(); }
+}
+
+/* ---------------- render all ---------------- */
+function renderAll() {
+  renderMain(); renderGallery(); renderSteer(); renderInbox();
+  $$('.opts').forEach(g => $$('.opt', g).forEach(o => o.classList.toggle('on', picks[g.dataset.pick] === o.dataset.v)));
+  const names = {canvas: {A: 'Board + run inspector', B: 'Board strip over the run', C: 'Zoom into a run'}, card: {A: 'Compact', B: 'Detailed', C: 'Live tail'}, steer: {A: 'Composer turns into the steer box', B: 'Recipient token', C: 'Steer box docks at the agent'}, inbox: {A: 'List + detail', B: 'One at a time', C: 'Tray from the toolbar'}};
+  $('#picks').innerHTML = `<span class="caps" style="color:var(--fg-3)">Your picks</span>` + Object.keys(names).map((k, i) => `<span><b>${i + 1} ${picks[k]}</b> ${names[k][picks[k]]}</span>`).join('') + `<span style="flex:1"></span><button class="btn blue" type="button" id="copyPicks">Copy My Picks</button>`;
+}
+
+/* ---------------- events ---------------- */
+document.addEventListener('click', e => {
+  const opt = e.target.closest('.opt');
+  if (opt) { picks[opt.parentElement.dataset.pick] = opt.dataset.v; savePicks(); zoomed = null; trayOpen = false; renderAll(); return; }
+  if (e.target.closest('#copyPicks')) { navigator.clipboard?.writeText(`Desktop redesign picks: canvas ${picks.canvas}, run card ${picks.card}, steering ${picks.steer}, inbox ${picks.inbox}`); toast('Picks copied'); return; }
+  const a = e.target.closest('[data-act]');
+  if (a) {
+    const act = a.dataset.act, id = a.dataset.id;
+    e.stopPropagation();
+    if (act === 'steer') { setTarget(id); return; }
+    if (act === 'stop') { const r = byId[id]; r.state = 'stopped'; if (target === id) target = null; flip(renderAll); toast(`Stopped “${r.name}”`); return; }
+    if (act === 'letgo') { setTarget(null); return; }
+    if (act === 's-next') { steer('next', fieldVal(a)); return; }
+    if (act === 's-queue') { steer('queue', fieldVal(a)); return; }
+    if (act === 's-int') { steer('interrupt', fieldVal(a)); return; }
+    if (act === 's-seg') { steer(steerHow, fieldVal(a)); return; }
+    if (act === 'mode') { mode = mode === 'ro' ? 'edit' : mode === 'edit' ? 'full' : 'ro'; renderAll(); if (mode === 'full') toast('Full Access: unrestricted except Touch ID guards. Resets on relaunch.'); return; }
+    if (act === 'sheet') { sheetOpen = true; renderMain(); return; }
+    if (act === 'closesheet') { sheetOpen = false; renderMain(); return; }
+    if (act === 'startrun') { sheetOpen = false; toast('In the app this starts a run in Queued, then Working.'); renderMain(); return; }
+    if (act === 'tray') { if (picks.inbox === 'C') { trayOpen = !trayOpen; renderMain(); } else toast('With Inbox A or B the bell opens the Inbox page.'); return; }
+    if (act === 'openinbox') { document.getElementById('inbox').scrollIntoView({behavior: 'smooth'}); return; }
+    if (act === 'zoomout') { zoomed = null; renderMain(); return; }
+    if (act === 'rewind') { const r = byId[id]; const at = +a.dataset.at; r.si = at; r.you = r.you.filter(y => y.at < at); r.v++; r.state = 'working'; toast(`Rewound to step ${at + 1}: files after it put back, history trimmed`); renderAll(); return; }
+    if (act === 'addpin') { const r = byId[id]; if (!r.pins.includes('Don’t touch tests')) r.pins.push('Don’t touch tests'); renderAll(); toast('Pinned for the rest of this run'); return; }
+    if (act === 'pinlayout') { toast('Layout pinned for this run'); return; }
+    if (act === 'undolayout') { toast('Back to the previous layout'); return; }
+    if (act === 'focus') { toast('Focus mode hides everything but this agent (⌘⇧F)'); return; }
+    if (act === 'decide') { toast('Recorded. In the app the card answers the host, then leaves the Inbox.'); return; }
+    if (act === 'tnext') { triageIdx++; renderInbox(); return; }
+    if (act === 'tprev') { triageIdx = Math.max(0, triageIdx - 1); renderInbox(); return; }
+    return;
+  }
+  const how = e.target.closest('[data-how]');
+  if (how) { steerHow = how.dataset.how; $$('[data-how]').forEach(b => b.classList.toggle('on', b.dataset.how === steerHow)); return; }
+  const rail = e.target.closest('[data-rail]');
+  if (rail) { zoomed = rail.dataset.rail; setTarget(rail.dataset.rail); return; }
+  const cur = e.target.closest('[data-cursor]');
+  if (cur) { setTarget(cur.dataset.cursor); return; }
+  const ii = e.target.closest('[data-ii]');
+  if (ii) { inboxSel = +ii.dataset.ii; renderInbox(); return; }
+  const c = e.target.closest('[data-card]');
+  if (c && !e.target.closest('.dock')) {
+    const id = c.dataset.card;
+    if (picks.canvas === 'C' && c.closest('#mainWin') && !zoomed) { zoomIn(c, id); return; }
+    selected = id; setTarget(id); return;
+  }
+  if (trayOpen && !e.target.closest('.tray')) { trayOpen = false; renderMain(); }
+});
+function fieldVal(btn) { const root = btn.closest('.composer,.dock'); const f = root && $('input', root); return f ? f.value : ''; }
+function zoomIn(cardEl, id) {
+  const win = $('#mainWin .canvas');
+  if (document.body.classList.contains('rm')) { zoomed = id; setTarget(id); return; }
+  const wr = win.getBoundingClientRect(), cr = cardEl.getBoundingClientRect();
+  const z = document.createElement('div'); z.className = 'zoomer';
+  Object.assign(z.style, {left: (cr.left - wr.left) + 'px', top: (cr.top - wr.top) + 'px', width: cr.width + 'px', height: cr.height + 'px'});
+  win.appendChild(z);
+  requestAnimationFrame(() => requestAnimationFrame(() => Object.assign(z.style, {left: '54px', top: '0px', width: (wr.width - 54) + 'px', height: wr.height + 'px', borderRadius: '0'})));
+  setTimeout(() => { zoomed = id; setTarget(id); }, 380);
+}
+document.addEventListener('keydown', e => {
+  const typing = e.target.matches && e.target.matches('input,textarea');
+  if (e.key === 'Escape') {
+    if (sheetOpen) { sheetOpen = false; renderMain(); return; }
+    if (trayOpen) { trayOpen = false; renderMain(); return; }
+    if (target) { setTarget(null); return; }
+    if (zoomed) { zoomed = null; renderMain(); return; }
+  }
+  if (typing && e.target.matches('[data-steer-field]')) {
+    if (e.key === 'Enter') { e.preventDefault(); steer(picks.steer === 'B' ? (e.altKey ? 'queue' : steerHow) : (e.altKey ? 'queue' : 'next'), e.target.value); return; }
+    if (e.key === '.' && e.metaKey) { e.preventDefault(); steer('interrupt', e.target.value); return; }
+  }
+  if (!typing && /^[1-9]$/.test(e.key) && !e.metaKey && !e.ctrlKey) {
+    const r = runs[+e.key - 1]; if (r) { if (picks.canvas === 'C') zoomed = r.id; setTarget(r.id); }
+  }
+  if (!typing && picks.inbox === 'B' && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && e.target.closest && !e.target.closest('#mainWin')) {
+    const box = $('#inboxWin').getBoundingClientRect(); if (box.top < innerHeight && box.bottom > 0) { e.preventDefault(); triageIdx = Math.max(0, triageIdx + (e.key === 'ArrowDown' ? 1 : -1)); renderInbox(); }
+  }
+});
+$('#themeBtn').addEventListener('click', () => {
+  const root = document.documentElement;
+  const dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  root.dataset.theme = dark ? 'light' : 'dark';
+  $('#themeBtn').textContent = dark ? 'Dark Mode' : 'Light Mode';
+});
+$('#rmBtn').addEventListener('click', () => {
+  document.body.classList.toggle('rm');
+  $('#rmBtn').textContent = 'Reduce Motion: ' + (document.body.classList.contains('rm') ? 'On' : 'Off');
+});
+$('#restartBtn').addEventListener('click', () => { reset(); cdSec = 102; renderAll(); });
+let toastT;
+function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 2400); }
+if (matchMedia('(prefers-reduced-motion: reduce)').matches) { document.body.classList.add('rm'); $('#rmBtn').textContent = 'Reduce Motion: On'; }
+if (matchMedia('(prefers-color-scheme: dark)').matches) $('#themeBtn').textContent = 'Light Mode';
+
+reset();
+renderAll();
+setInterval(loop, 250);
+</script>
+</body>
+</html>
