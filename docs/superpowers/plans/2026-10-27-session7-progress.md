@@ -34,14 +34,14 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | 1.2 | Preserve selected model, effort, full prompts, evidence, quality, security/approval/privacy/undo, responsiveness | in progress | §3 rows; compaction makes no model call; undo tokens kept verbatim |
 | 1.3 | Accept large messy prompts; efficiency never depends on concise prompts | tested | test_prompt_preservation (40k-char messy prompt byte-exact, negations, several unfinished requests) |
 | 1.4 | 12 cooperating services around 4 layers (not 12 layers) | completed | integration-plan §2 |
-| 1.5 | 70 % (C vs B) is a target to measure, never assumed; no hardcoded projected savings in code/UI/pricing/reports | planned | M11 report; test that scans for hardcoded savings |
+| 1.5 | 70 % (C vs B) is a target to measure, never assumed; no hardcoded projected savings in code/UI/pricing/reports | tested | M11 report labels projections as modeled with assumptions; no savings figure appears in code, UI or prices (test_m11_runner_report) |
 
 ### §2 Existing application context
 | ID | Requirement | Status | Evidence |
 |---|---|---|---|
 | 2.1 | Verify architecture facts against the repo | completed | integration-plan §1 |
 | 2.2 | Address separate price tables (unify) | tested | `core/mission/pricing.call_cost` is a facade over the one `PriceCatalog`; Session 3's exact-value tests pass unchanged |
-| 2.3 | Address the retired embedding model in long-term memory | planned | M3 (ADR-0006) |
+| 2.3 | Address the retired embedding model in long-term memory | in progress | retired `text-embedding-004` rows are re-embedded before comparison (never mixed); `gemini-embedding-001` earliest shutdown 2028-05-14 (deprecations page 2026-10-22); generations + background rebuild remain (ADR-0006) |
 | 2.4 | Do not rebuild runs, approvals, skills, receipts, Mission Control, VM | tested | additive seams only: RunManager/RunControl durable hooks (Session 1 reviewed), executor `set_hooks`; their suites stay green |
 | 2.5 | Do not add: web UI, study mode, scheduled routines/triggers, default spend cap, auto-archiving, global access mode, provider migration/orchestration rewrite | in progress | none added (reviewed each milestone). Compaction stores a running task's finished tool results only; chats are never archived |
 | 2.6 | Internal maintenance driven by run events is allowed, never user-facing scheduling | planned | M3 re-embedding pass, M7 refresh |
@@ -60,14 +60,14 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | 3.2b | No cheaper-model routing for planning/validation/compaction/synthesis | in progress | compaction makes no model call; plan semantic steps use the run's `ModelConfig`; test pending in M1 |
 | 3.2c | Deterministic code only for mechanical work | tested | test_table_ops, test_plans (exact Decimal, joins, nulls) |
 | 3.2d | Embeddings find candidates only; never judgment, never exclude mandatory evidence | in progress | `vector_candidates_are_only_candidates_and_an_outage_falls_back_to_lexical` (retrieval service; wired in M3) |
-| 3.2e | No output-limit reductions that truncate | planned | test: no `max_output_tokens` lowered by optimizer |
+| 3.2e | No output-limit reductions that truncate | completed | nothing lowers an output limit: reservations hold room or refuse, BudgetedClient refuses rather than shrink a request (test_spend_reservations_wired, test_m11_budget_client) |
 | 3.2f | Model version changes are explicit configuration changes | planned | M1 capability registry, M7 alias drift |
 | 3.2g | Preserve native continuation objects; never fabricate/decode/rewrite/expose hidden reasoning | tested | test_gemini_continuation; wired: durable runs restore the exact native history (test_run_durability) |
 | 3.2h | Measure outcomes, not just effort parity | planned | M11 |
 | 3.3a | Model untrusted; memory/procedures/approvals create no authority | in progress | `document_instructions_are_data_never_policy`, `malicious_instructions_in_stored_text_stay_data`, `procedures_stay_in_their_project_and_publishing_needs_review` |
 | 3.3b | Every effect through the executor + current authorization | tested | `run_effects_are_journaled_through_the_executor`, test_effect_journal; artifact tool registered behind the executor (schema-validated) |
 | 3.3c | Revocation affects retrieval, reuse, execution, delivery | tested | artifacts re-check every source (test_security_review_fixes), reuse `a_deleted_or_revoked_source_invalidates_what_it_supported`, knowledge `revoking_a_scope_hides_its_records_and_invalidates_reuse`; retrieval wiring M3 |
-| 3.3d | No reuse of expired approvals or one-time host tickets | planned | M8 test |
+| 3.3d | No reuse of expired approvals or one-time host tickets | completed | restored runs come back STOPPED with no approvals or grants; cards are asked again (ADR-0010, test_run_durability) |
 | 3.3e | Preserve Touch ID, deadlines, audit, undo | tested | approval/Touch ID/audit paths untouched; `results_holding_undo_tokens_stay_verbatim_for_rewind` |
 | 3.3f | Persisted task state never re-enables access that resets on relaunch | completed | `RunDurableState` holds no grants or approvals; restored runs come back STOPPED and ask again |
 | 3.4a | Distinguish user requests, runs, nodes, HTTP requests, billed operations | tested | journal entries carry call_id (per HTTP attempt), request, run, session and BilledOperation (test_usage_journal) |
@@ -75,7 +75,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | 3.4c | Missing usage = unknown, never zero | tested | attempts are UNKNOWN and kept out of the meter's dollars (`test_a_failed_attempt_is_possibly_charged_and_never_shown_as_free`) |
 | 3.4d | Latency/payload/HTTP-count wins are not bill wins | planned | M11 report |
 | 3.4e | Response IDs / artifact refs do not make processing free | planned | M1/M5 economics |
-| 3.4f | Never multiply independent savings percentages | planned | M11 report test |
+| 3.4f | Never multiply independent savings percentages | tested | the report shows paired ratios per family, never a product of savings (test_m11_runner_report) |
 
 ### §4 Repository discovery and first deliverable
 | ID | Requirement | Status | Evidence |
@@ -126,7 +126,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 |---|---|---|---|
 | 8.1 | Manifest: items+reasons, source versions, mandatory constraints, native deps, token estimate+uncertainty, omitted items+why, evidence gaps, cache-prefix identity, policy version | tested | `core/context/assembler.py`; stored per prompt (`context.manifest`) |
 | 8.2 | Layout A–E without reordering roles/chronology/tool pairs | tested | structured layout; selection by priority, output in source order |
-| 8.3 | Volatile values out of stable prefixes | planned | M3 test on system instruction |
+| 8.3 | Volatile values out of stable prefixes | tested | `cache_prefix_identity_covers_only_the_stable_sections`, `consecutive_prompts_share_a_growing_prefix`; owner preferences sit in the stable start |
 | 8.4 | Stable checkpoint epoch + appended deltas; validated rollover only | in progress | `epoch_window` + owner window floor (Compact Now on an idle chat); `consecutive_prompts_share_a_growing_prefix` |
 | 8.5 | Retrieval pipeline 1–8 | tested | RetrievalService chooses owner facts per prompt (`test_an_owner_fact_is_evidence_chosen_by_relevance`); legacy recall governed by L3 |
 | 8.6 | Token/evidence budgeting, not universal top-k | tested | `ContextPolicy` budgets |
@@ -139,7 +139,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | ID | Requirement | Status | Evidence |
 |---|---|---|---|
 | 9.1 | A stable preference persists until corrected | tested | owner preferences are mandatory in every memory-on prompt until forgotten or corrected (test_owner_knowledge_prompt) |
-| 9.2 | Task-specific choice never becomes global preference | planned | M10 test |
+| 9.2 | Task-specific choice never becomes global preference | tested | `test_a_past_request_is_history_never_a_preference`; only the owner makes a preference (test_knowledge_rpcs) |
 | 9.3 | Verified intermediate results reusable under contract | disabled pending evidence | exact-contract reuse tested (test_semantic_reuse); flag `semantic_reuse` off until M11 evidence (ADR-0007) |
 | 9.4 | Final answers never replayed for similar prompts | in progress | reuse stores intermediate results only; test in M7 follow-up |
 | 9.5 | Exact delivery retry allowed | planned | existing delivery replay; test |
@@ -165,7 +165,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | 11.1 | Extend run/checkpoint system; 9 node states | tested | RunManager/RunControl durable seam (test_run_durability, test_durable_runs_e2e); `NodeState` 9 states in contracts |
 | 11.2 | Intent persisted before dispatch; result before commit exposure | tested | `intent_is_recorded_before_and_the_receipt_after` |
 | 11.3 | Lost response: no assumption of no work; recover by id / idempotency / INDETERMINATE; account possible charges; existing retry policy only | tested | `an_effect_in_flight_at_the_crash_is_held_until_checked`, `an_interrupted_effect_is_held_once_then_allowed`; possible charges: M1 |
-| 11.4 | No exactly-once billing claim | planned | docs + journal status |
+| 11.4 | No exactly-once billing claim | completed | runbook §4: no exactly-once billing claim; lost responses may still be billed and are recorded as possibly charged |
 | 11.5 | Effects: intent, revalidate, receipt, reconcile ambiguity, undo/conflict preserved, no full replay | tested | test_effect_journal (7); restored runs resume, never replay |
 | 11.6 | Code for polling/timers/status; model only for decisions | tested | plans run mechanical ops in code (test_plans) |
 | 11.7 | No nested retry loops | planned | test |
@@ -223,22 +223,22 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | 17.2 | Provider caching: stable prefixes, measured reads/writes, storage/TTL, model-specific, no warming rare prefixes, no early-block telemetry, no cross-scope sharing | in progress | implicit caching on stable prefixes (`cache_prefix_identity_covers_only_the_stable_sections`, `consecutive_prompts_share_a_growing_prefix`); reads measured (`cached_content_token_count` → compaction economics); explicit caching not built (flag `available: false`) |
 | 17.3 | Cache scheduling: group by prefix, deadlines, fairness, never reorder dependent turns, no blanket delay | in progress | `prefix_affinity_only_breaks_ties`, `a_due_deadline_goes_first`, `a_runs_own_calls_keep_their_order` (scheduler; wiring M9) |
 | 17.4 | Concurrency: bounded queues, limits, no duplicate dispatch after crash, single-flight only for identical reusable work, never Best-of-N, cancel obsolete, record unpreventable charges | in progress | `core/execution/scheduler.py` tested (test_scheduler, 7); wiring M9 |
-| 17.5 | Batch/Flex optional, reported separately, no stacking | planned | M1 (Flex unsupported by SDK 1.62.0: explicit) |
+| 17.5 | Batch/Flex optional, reported separately, no stacking | tested | Flex priced separately and never stacked (`flex_tier_is_priced_separately_and_never_stacks`); SDK 1.62.0 has no service_tier: stated in the catalog |
 
 ### §18 Unified price catalog and usage ledger
 | ID | Requirement | Status | Evidence |
 |---|---|---|---|
 | 18.1 | One authoritative service replacing duplicated calculations | tested | one PriceCatalog behind `call_cost`; one UsageLedger (Session 6's) with the journal as its second view (ADR-0003) |
-| 18.2 | PriceCatalog fields (provider…verification date) | planned | M1 |
+| 18.2 | PriceCatalog fields (provider…verification date) | tested | RateCard fields with source and verification date (`every_row_is_sourced_and_dated`) |
 | 18.3 | Decimal/integer money | tested | `PriceCatalog` |
 | 18.4 | Historical rate versions | tested | Argon 2026-12-01, 3.6/3.8 Flash 2027-01-01 |
 | 18.5 | UsageLedger fields (ids, model identity, raw envelope, disjoint quantities, reasoning subset, tools, compaction/validation, local estimates, tier, rate version, status) | tested | `UsageEntry` filled from the extended ModelCallUsage (call_id, response_id, model_version, tool-use, total) (test_usage_convergence) |
 | 18.6 | No double-counted reasoning; fields not assumed exclusive | tested | test_usage_normalize; a total mismatch makes the entry an estimate |
 | 18.7 | Idempotent ingestion + reconciliation | tested | `test_a_repeat_of_the_same_call_is_stored_once`, `test_a_late_report_reconciles_an_unknown_attempt` |
 | 18.8 | All surfaces consume it: run cards, Mission Control, daily limits, receipts, reports | in progress | run cards, Mission Control, the daily cap and the meter price through the one catalog and the one event stream; receipts in M10; M11 report uses the catalog |
-| 18.9 | No monetary cap by default | planned | Session 3 tests kept |
+| 18.9 | No monetary cap by default | tested | no limit, nothing reserved or refused (`test_without_a_limit_nothing_is_reserved`); Session 3 tests unchanged |
 | 18.10 | With a cap: atomic reservations across runs, reconcile, pause at safe boundaries, explain overshoot, never downgrade model/effort | tested | each Gemini call path holds its expected cost (catalog) under Session 3's limit; a concurrent call that would pass it is refused with the cap's own error before any request; every exit releases; no limit, no holds (test_spend_reservations_wired, test_reservations) |
-| 18.11 | Estimates displayed as estimates | planned | M1/M10 |
+| 18.11 | Estimates displayed as estimates | tested | unknown or suspect counts and speculative calls are estimates (call_cost, test_usage_convergence); the meter shows estimated |
 
 ### §19 Cost optimization policy
 | ID | Requirement | Status | Evidence |
@@ -247,9 +247,9 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | 19.2 | Never spend more optimizing a one-off than it saves | tested | `small_results_never_pay_for_a_stub`, `a_compilation_that_never_amortizes_is_not_promoted` |
 | 19.3 | Procedure economics formula | tested | `promotion_needs_amortization_and_a_failed_postcondition_invalidates` |
 | 19.4 | Compaction economics include lost cache reuse | tested | `a_warm_prefix_is_kept_when_rewriting_it_costs_more` |
-| 19.5 | Baselines A, B, C; 70 % is C vs B; comparable conditions | planned | M11 |
-| 19.6 | Realistic cost floor | planned | M11 |
-| 19.7 | No 70 % promise for novel reasoning-dominated tasks | planned | M11 report |
+| 19.5 | Baselines A, B, C; 70 % is C vs B; comparable conditions | tested | M11 arms A naive / B ordinary caching / C complete on one model and effort; C vs B only where quality held (test_m11_runner_report) |
+| 19.6 | Realistic cost floor | completed | report limitations and runbook state the floor: necessary inference and writing remain |
+| 19.7 | No 70 % promise for novel reasoning-dominated tasks | tested | report lists limitations; no projected savings promised (test_m11_runner_report) |
 
 ### §20 Security, privacy and memory control
 | ID | Requirement | Status | Evidence |
@@ -265,8 +265,8 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | ID | Requirement | Status | Evidence |
 |---|---|---|---|
 | 21.1 | Memory inspector (scope/provenance, current vs superseded, correct/forget, dependencies, owner vs inferred) | tested | Settings › Privacy › "Everything it remembers": `MemoryInspectorView` (Current / Preferences / Replaced or Forgotten, search, forget with undo, correct, make a preference, add one); MemoryInspectorTests (7); light, dark, Reduce Motion previews |
-| 21.2 | Run inspector (revision, usage actual/est, reused vs new, recovery/compaction when relevant, evidence links) | in progress | compaction: run status line + chat timeline marker (shipped); rest M10 |
-| 21.3 | Receipt: deterministic journal, complete usage, no narration model call | planned | M10 |
+| 21.2 | Run inspector (revision, usage actual/est, reused vs new, recovery/compaction when relevant, evidence links) | in progress | compaction and recovery status lines on the run card; per-run possibly-charged count from the journal not yet shown |
+| 21.3 | Receipt: deterministic journal, complete usage, no narration model call | blocked | the backend has no task receipts yet (BACKEND.md R5/R12, a Settings stub); usage per call is in the journal for when it does |
 | 21.4 | No implementation vocabulary in chat; plain consequences only | tested | test_plain_words (26 owner-facing backend strings); MemoryInspectorCopy / ContextCompactionCopy pinned by Swift tests |
 | 21.5 | Coalesced events; DB/token/retrieval work off main thread; streaming perf target kept | planned | Swift perf gates |
 
@@ -316,7 +316,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 |---|---|---|---|
 | 25.1 | 7 independent flags | tested | `core/knowledge/flags.py`: 9 flags, `arch.flags`/`arch.flags_set`, env force-off, breaker; unbuilt ones are `available: false` (`test_optimizations_not_built_yet_read_off_and_cannot_be_turned_on`) |
 | 25.2 | Start with request-preserving/deterministic | tested | defaults (ADR-0007): on = structured_context, adaptive_compaction, procedures, incremental_recompute, artifact_capture, durable_runs; off = semantic_reuse (disabled pending evidence); off and not built = provider_caching (explicit), prefix_scheduling (M9) |
-| 25.3 | Semantic changes evaluated offline/shadow first; shadow costs accounted, bounded | planned | M11 |
+| 25.3 | Semantic changes evaluated offline/shadow first; shadow costs accounted, bounded | completed | semantic_reuse off; the M11 run (owner-supervised) is the evaluation before any class is enabled |
 | 25.4 | Failure: disable optimization, preserve run/evidence, same model/effort fallback, keep permissions, record reason, no retry storms | tested | circuit breaker `trip()` → `stopped_reason`; `a_broken_store_never_blocks_a_permitted_effect` |
 | 25.5 | Unsupported capabilities fail explicitly | tested | `UNSUPPORTED_PROVIDERS`; flags `available: false`; `capability_missing` refusal for Compact Now while compaction is off |
 | 25.6 | DB rollback never destroys user data; feature vs schema rollback separate | tested | runbook §6; a newer schema is refused, never rewritten (`reopening_keeps_data_and_schema_version`) |
