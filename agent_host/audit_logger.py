@@ -84,6 +84,19 @@ def _audit_text(value: Any, label: str) -> dict[str, Any]:
 def _audit_arguments(tool_name: Any, arguments: Any) -> Any:
     """Shell commands/batches/search text become hashes and lengths, including
     malformed arguments rejected by the schema. Never change the caller's object."""
+    if tool_name == "search_past_chats":
+        # Projects (Session 4): the query is derived from chat text, which never reaches the audit.
+        if not isinstance(arguments, dict):
+            return _audit_text(arguments, "arguments")
+        past: dict[str, Any] = {}
+        if "limit" in arguments:
+            limit = arguments["limit"]
+            past.update({"limit": limit} if type(limit) is int and 1 <= limit <= 8 else _audit_text(limit, "limit"))
+        if "query" in arguments:
+            past.update(_audit_text(arguments["query"], "query"))
+        for key in sorted(set(arguments) - {"limit", "query"}):
+            past.update(_audit_text(arguments[key], "unknown_field"))
+        return past
     if tool_name != "shell":
         return arguments
     if not isinstance(arguments, dict):

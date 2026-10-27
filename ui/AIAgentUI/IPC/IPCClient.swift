@@ -33,6 +33,9 @@ struct IPCSessionSummary: Decodable, Identifiable {
     let lastActivity: Double
     let status: String
     let storeVersion: Int?
+    /// Projects (Session 4): the project this chat belongs to; nil for a normal chat or an
+    /// older backend.
+    let projectId: String?
 
     var id: String { sessionId }
 
@@ -45,6 +48,7 @@ struct IPCSessionSummary: Decodable, Identifiable {
         case lastActivity = "last_activity"
         case status
         case storeVersion = "store_version"
+        case projectId = "project_id"
     }
 }
 
@@ -270,6 +274,7 @@ final class SystemEventRouter {
         if MissionEvents.receive(event) { return }
         // Session 4: access.changed also reaches the workspace pill (not consumed).
         WorkspaceAccessEvents.observe(event)
+        ProjectEvents.observe(event)  // Session 4: project.changed reloads the window's projects
         if runs.receive(event) { return }
         if pause.receive(event, recorder: recorder) { return }  // before corrections: both are `steer`
         if corrections.receive(event, recorder: recorder) { return }
@@ -1811,6 +1816,15 @@ extension IPCClient {
 extension IPCClient {
     /// Session 3 requests for `MissionClient` (Mission/MissionClient.swift); the reply's `result.content`.
     func sendMissionRPC(method: String, params: [String: AnyCodable]) async throws -> String {
+        try await sendRPC(method: method, params: params)
+    }
+}
+
+// MARK: - Projects (Session 4, docs/projects-protocol.md)
+
+extension IPCClient {
+    /// `project.*` and the session project requests for `ProjectsClient`; the reply's `result.content`.
+    func sendProjectsRPC(method: String, params: [String: AnyCodable]) async throws -> String {
         try await sendRPC(method: method, params: params)
     }
 }

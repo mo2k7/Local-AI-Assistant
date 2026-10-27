@@ -903,6 +903,7 @@ struct TimelineToolContent: View {
         case .failed:
             return TimelineFormat.display(TimelineFormat.resultLine(node.call.error, failed: true), limit: 160)
         case .done:
+            if let used = TimelinePastChats.usedLine(node.call) { return used }
             return TimelineFormat.display(TimelineFormat.resultLine(node.call.result, failed: false), limit: 120)
         }
     }
