@@ -249,8 +249,10 @@ class FilesPlugin:
         validated = self.validate(arguments)
         # Phase E: a Read Only workspace (the owner's explicit choice) changes nothing.
         access = getattr(self, "access", None)
+        workspace = current_workspace()
         if (arguments.get("action") in _CHANGE_ACTIONS and access is not None
-                and access.mode_for(current_workspace()) == AccessMode.READ_ONLY):
+                and workspace is not None
+                and access.mode_for(workspace) == AccessMode.READ_ONLY):
             raise ToolExecutionError(READ_ONLY_FILES_TEXT, error_type="permission")
         read_permit = None
         if arguments.get("action") == "read":

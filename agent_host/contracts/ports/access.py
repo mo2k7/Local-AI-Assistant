@@ -7,7 +7,9 @@ sets a mode (``access.set``); no tool or model argument can. A workspace whose o
 chose a mode keeps today's card-based behaviour (``mode_for`` returns None).
 
 The run executor binds the current workspace (``bind_workspace``) for the task, the way
-``task_context.bind_task`` binds the task; code that runs without one sees "general".
+``task_context.bind_task`` binds the task. Code that runs without a binding has no
+workspace (``current_workspace()`` is None): no mode applies there, so today's cards stay
+(it never borrows another workspace's mode, Full Access least of all).
 """
 
 from __future__ import annotations
@@ -43,19 +45,19 @@ class AccessModes(Protocol):
         ...
 
 
-_CURRENT_WORKSPACE: ContextVar[str] = ContextVar("agent_host_current_workspace",
-                                                 default=GENERAL_WORKSPACE_ID)
+_CURRENT_WORKSPACE: ContextVar[str | None] = ContextVar("agent_host_current_workspace",
+                                                        default=None)
 
 
-def current_workspace() -> str:
+def current_workspace() -> str | None:
     return _CURRENT_WORKSPACE.get()
 
 
-def bind_workspace(workspace_id: str) -> Token[str]:
+def bind_workspace(workspace_id: str) -> Token[str | None]:
     if not is_workspace_id(workspace_id):
         raise ValueError("invalid workspace id")
     return _CURRENT_WORKSPACE.set(workspace_id)
 
 
-def reset_workspace(token: Token[str]) -> None:
+def reset_workspace(token: Token[str | None]) -> None:
     _CURRENT_WORKSPACE.reset(token)

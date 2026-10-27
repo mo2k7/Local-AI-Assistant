@@ -370,8 +370,14 @@ actor ShellSession {
         // Agent environment ("safe now"): a card-free read-only run goes to the agent's Linux
         // VM, the granted folders mounted read-only at the same paths. Its output takes the
         // same capture and redaction as a host run. Not eligible, or no VM: the host engine.
-        if r.vm, !r.background, r.extraWritePaths.isEmpty, !r.allowNetwork, !r.allowOpen,
-           r.networkProxyPort == nil, r.envOverrides.isEmpty, r.logReadJobId == nil, r.gitArgv.isEmpty {
+        let vmEligible = r.vm && !r.background && r.extraWritePaths.isEmpty && !r.allowNetwork && !r.allowOpen
+            && r.networkProxyPort == nil && r.envOverrides.isEmpty && r.logReadJobId == nil && r.gitArgv.isEmpty
+        // A card-free Edit Approved Files run exists only in the VM (with undo): never let it
+        // reach the host engine, whatever made it ineligible.
+        if r.vmEdit?.required == true, !vmEligible {
+            return refuse("This edit needs the agent's environment, which can't run it, so it was not run.")
+        }
+        if vmEligible {
             let (cwd, cwdNotice) = resolveWorkingDirectory()
             activeRunId = r.runId
             vmRunId = r.runId

@@ -75,7 +75,7 @@ def test_loosening_and_tightening(tmp_path) -> None:
 def test_workspace_ids_and_binding() -> None:
     assert is_workspace_id("general") and is_workspace_id("my-site_2.0")
     assert not is_workspace_id("../x") and not is_workspace_id("") and not is_workspace_id("a/b")
-    assert current_workspace() == "general"
+    assert current_workspace() is None  # unbound: no mode applies, never "general"
     token = bind_workspace("site")
     try:
         assert current_workspace() == "site"

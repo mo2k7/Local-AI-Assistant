@@ -685,7 +685,8 @@ class ShellPlugin:
 
         # Phase E: the owner's mode for this workspace, when they chose one.
         workspace = current_workspace()
-        mode = self._access.mode_for(workspace) if self._access is not None else None
+        mode = (self._access.mode_for(workspace)
+                if self._access is not None and workspace is not None else None)
         mode_refusal = self._mode_refusal(mode, plan) if mode is not None else None
         if mode_refusal is not None:
             self._audit_decision(ctx, command, assessment, "refused", plan, run_id=run_id)
@@ -861,13 +862,15 @@ class ShellPlugin:
         if plan.privileged_argv:
             return await self._approve(plan, ctx, timeout_s=timeout_s)
         guard = classify_command_harm(plan.executed)
-        if guard is None:
+        if guard is None and not _unverifiable(plan.executed):
             return "access_full", False
         if ctx.request_approval is None:
             return "deny", False
+        title = HARM_GUARD_TITLES[guard] if guard is not None else UNVERIFIABLE_TITLE
+        reason = HARM_GUARD_REASON if guard is not None else UNVERIFIABLE_REASON
         request = ApprovalRequest(
-            tool=TOOL_NAME, title=HARM_GUARD_TITLES[guard], detail=plan.executed,
-            reasons=(HARM_GUARD_REASON, *dict.fromkeys(plan.reasons)), risk="high",
+            tool=TOOL_NAME, title=title, detail=plan.executed,
+            reasons=(reason, *dict.fromkeys(plan.reasons)), risk="high",
             offers_always=False, requires_owner_auth=True,
         )
         with ctx.timeout_exempt():
@@ -876,10 +879,11 @@ class ShellPlugin:
             return decision, True
         return ("once" if decision in ("once", "always") else "deny"), True
 
-    def _edit_roots(self, workspace: str) -> list[str]:
+    def _edit_roots(self, workspace: str | None) -> list[str]:
         """An edit run may write only its workspace's folder when it has one."""
         roots = self._vm_roots()
-        folder = self._access.folder_for(workspace) if self._access is not None else None
+        folder = (self._access.folder_for(workspace)
+                  if self._access is not None and workspace is not None else None)
         if folder is None:
             return roots
         real = os.path.realpath(folder)
@@ -1350,6 +1354,25 @@ EDIT_UNAVAILABLE_TEXT = (
     "The agent's environment is unavailable, and edits without approval run only there (with "
     "undo), so nothing was run.")
 HARM_GUARD_REASON = "Full Access still asks for Touch ID before this kind of action"
+UNVERIFIABLE_TITLE = "Run code the agent can't check"
+UNVERIFIABLE_REASON = (
+    "Full Access still asks for Touch ID when a command runs code the agent can't read "
+    "(inline scripts, AppleScript, command substitution or a pipe into a shell), since it "
+    "could make a purchase, send a message or read a credential")
+#: Fail closed in Full Access: the harm guards read command text, so code they can't see
+#: into (inline interpreter code, AppleScript, substitution, a pipe into a shell) asks.
+_UNVERIFIABLE = re.compile(
+    r"(?:^|[;&|(\s])(?:sh|bash|zsh|dash|ksh|fish|python3?|node|perl|ruby|php|osascript|"
+    r"swift|deno|bun)\b[^;&|]*\s-(?:c|e|-eval|-command)\b"
+    r"|(?:^|[;&|(\s])(?:eval|osascript|source|\.)\s"
+    r"|\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|python3?|node|perl|ruby)\b"
+    r"|(?:^|[;&|(]\s*)[$`]")
+
+
+def _unverifiable(command: str) -> bool:
+    return bool(_UNVERIFIABLE.search(command))
+
+
 HARM_GUARD_TITLES = {
     HarmGuard.PURCHASE: "Make a purchase", HarmGuard.SEND: "Send a message or email",
     HarmGuard.CREDENTIAL: "Use a password or credential",
