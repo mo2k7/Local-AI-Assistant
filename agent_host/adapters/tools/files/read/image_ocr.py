@@ -23,10 +23,7 @@ def read_image(stream: BinaryIO, arguments: dict[str, Any]) -> dict[str, Any]:
     if width * height > 40_000_000:
         return unavailable("image", "Image exceeds the OCR pixel limit.")
     image = Quartz.CGImageSourceCreateImageAtIndex(source, 0, None)
-    request = Vision.VNRecognizeTextRequest.alloc().init()
-    request.setRecognitionLevel_(Vision.VNRequestTextRecognitionLevelAccurate)
-    request.setUsesLanguageCorrection_(True)
-    request.setUsesCPUOnly_(True)
+    request = _accurate_request()
     handler = Vision.VNImageRequestHandler.alloc().initWithCGImage_options_(
         image, Foundation.NSDictionary.dictionary()
     )
@@ -36,3 +33,35 @@ def read_image(stream: BinaryIO, arguments: dict[str, Any]) -> dict[str, Any]:
     text = "\n".join(str(observation.topCandidates_(1)[0].string())
                      for observation in request.results() or [] if observation.topCandidates_(1))
     return paginate("image", text, arguments)
+
+
+def _accurate_request():  # type: ignore[no-untyped-def]
+    """The one text-recognition configuration: reads and the warm-up compile the same model."""
+    import Vision
+
+    request = Vision.VNRecognizeTextRequest.alloc().init()
+    request.setRecognitionLevel_(Vision.VNRequestTextRecognitionLevelAccurate)
+    request.setUsesLanguageCorrection_(True)
+    request.setUsesCPUOnly_(True)
+    return request
+
+
+def warm_up() -> dict[str, Any]:
+    """Run the recognizer once on a small blank image of our own, so its one-time on-device
+    model compile (over a minute on a busy Mac) happens here, under its own bound, and never
+    inside an image's read budget. No owner input is read."""
+    import Foundation
+    import Quartz
+    import Vision
+
+    space = Quartz.CGColorSpaceCreateDeviceRGB()
+    context = Quartz.CGBitmapContextCreate(None, 64, 32, 8, 0, space,
+                                           Quartz.kCGImageAlphaPremultipliedLast)
+    Quartz.CGContextSetRGBFillColor(context, 1.0, 1.0, 1.0, 1.0)
+    Quartz.CGContextFillRect(context, Quartz.CGRectMake(0, 0, 64, 32))
+    image = Quartz.CGBitmapContextCreateImage(context)
+    handler = Vision.VNImageRequestHandler.alloc().initWithCGImage_options_(
+        image, Foundation.NSDictionary.dictionary()
+    )
+    success, _error = handler.performRequests_error_([_accurate_request()], None)
+    return {"warmed": bool(success)}

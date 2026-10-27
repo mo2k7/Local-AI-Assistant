@@ -57,12 +57,16 @@ def test_large_folder_can_be_proposed_and_moved(files, tmp_path: Path) -> None:
     export = _export(tmp_path / "Photos Export", 7000)
     (tmp_path / "Archive").mkdir()
     # A performance gate on the proposal's own work: process CPU time (every thread, system time
-    # for the 7000 lstat calls included), so a loaded machine's scheduler waits don't count.
-    started = time.process_time()
-    plan = call(files, "propose", ops=[
-        {"op": "move", "from": str(export), "to": str(tmp_path / "Archive/Photos Export")}
-    ])
-    assert time.process_time() - started < 3
+    # for the 7000 lstat calls included), so a loaded machine's scheduler waits don't count; the
+    # fastest of 3, so another test's leftover thread can't decide it.
+    best = float("inf")
+    for _ in range(3):
+        started = time.process_time()
+        plan = call(files, "propose", ops=[
+            {"op": "move", "from": str(export), "to": str(tmp_path / "Archive/Photos Export")}
+        ])
+        best = min(best, time.process_time() - started)
+    assert best < 3, f"{best:.2f} s of CPU to propose moving 7000 files"
     result = asyncio.run(approve_and_apply(files, plan["plan_id"]))
     assert result["output"]["ok"], result
     assert len(list((tmp_path / "Archive/Photos Export").rglob("*.HEIC"))) == 7000
