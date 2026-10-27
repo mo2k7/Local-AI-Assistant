@@ -150,6 +150,18 @@ struct BestOfEditsTests {
         }
     }
 
+    @Test func theSamePathInTwoFoldersIsTwoRowsWithTheirFolders() {
+        let a = HeldChange(root: "/Users/me/app", relative: "README.md", kind: "changed", diff: "-a\n+b\n", note: nil)
+        let b = HeldChange(root: "/Users/me/docs", relative: "README.md", kind: "changed", diff: "-c\n+d\n", note: nil)
+        #expect(a.key != b.key)                                   // never one row for both
+        let diff = HeldDiff(changes: [a, b], digest: "sha256:x", truncated: false)
+        #expect(BestOfLandSheet.displayPath(a, in: diff) == "app/README.md")
+        #expect(BestOfLandSheet.displayPath(b, in: diff) == "docs/README.md")
+        let single = HeldDiff(changes: [a], digest: "sha256:y", truncated: false)
+        #expect(BestOfLandSheet.displayPath(a, in: single) == "README.md")
+        #expect(BestOfLandSheet.countLine(diff) == "2 files: 2 changed")
+    }
+
     @Test func theReviewSheetRenders() throws {
         let diff = try JSONDecoder().decode(HeldDiff.self, from: Data(diffJSON.utf8))
         let review = LandReview(groupID: group, runID: runA, label: "A · Direct", task: "Fix the flaky test", diff: diff)

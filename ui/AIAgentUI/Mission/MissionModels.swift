@@ -300,6 +300,9 @@ struct HeldChange: Codable, Hashable, Sendable {
     let kind: String
     let diff: String?
     let note: String?
+
+    /// One row per (folder, path): the same path in two folders is two changes.
+    var key: String { root + "\u{0}" + relative }
 }
 
 /// What a version changed; `digest` is exactly what the owner reviews and lands.

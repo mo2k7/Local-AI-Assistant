@@ -43,6 +43,13 @@ struct BestOfLandSheet: View {
         return parts.isEmpty ? "No changes" : "\(files): " + parts.joined(separator: ", ")
     }
 
+    /// The path as shown: with its folder's name whenever the changes span more than one folder,
+    /// so two files with the same path never look like one.
+    static func displayPath(_ change: HeldChange, in diff: HeldDiff) -> String {
+        guard Set(diff.changes.map(\.root)).count > 1 else { return change.relative }
+        return (change.root as NSString).lastPathComponent + "/" + change.relative
+    }
+
     static func symbol(_ kind: String) -> String {
         switch kind {
         case "added": return "plus"
@@ -66,15 +73,17 @@ struct BestOfLandSheet: View {
                     .foregroundStyle(Theme.warning.ink)
             }
             HStack(alignment: .top, spacing: 10) {
-                List(review.diff.changes, id: \.relative, selection: $selected) { change in
+                List(review.diff.changes, id: \.key, selection: $selected) { change in
+                    let path = Self.displayPath(change, in: review.diff)
                     HStack(spacing: 6) {
                         Image(systemName: Self.symbol(change.kind)).foregroundStyle(Theme.fg2)
                             .accessibilityHidden(true)
-                        Text(verbatim: change.relative).font(Theme.Fonts.caption).lineLimit(1)
+                        Text(verbatim: path).font(Theme.Fonts.caption).lineLimit(1)
                             .truncationMode(.middle)
                     }
+                    .help(change.root + "/" + change.relative)
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel(Text(verbatim: "\(change.kind), \(change.relative)"))
+                    .accessibilityLabel(Text(verbatim: "\(change.kind), \(path)"))
                 }
                 .frame(width: 220)
                 diffPane
@@ -96,11 +105,11 @@ struct BestOfLandSheet: View {
         }
         .padding(Theme.Spacing.l)
         .frame(minWidth: 600, minHeight: 480)
-        .onAppear { selected = selected ?? review.diff.changes.first?.relative }
+        .onAppear { selected = selected ?? review.diff.changes.first?.key }
     }
 
     @ViewBuilder private var diffPane: some View {
-        let change = review.diff.changes.first { $0.relative == selected } ?? review.diff.changes.first
+        let change = review.diff.changes.first { $0.key == selected } ?? review.diff.changes.first
         ScrollView {
             if let change, let diff = change.diff {
                 let lines = diff.split(separator: "\n", omittingEmptySubsequences: false)
