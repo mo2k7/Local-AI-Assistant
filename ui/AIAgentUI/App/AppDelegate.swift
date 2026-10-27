@@ -62,6 +62,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Lifecycle
     
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // A crash from a layout loop otherwise reports only "abort() called".
+        CrashReasonRecorder.install()
         if relaunchViaLatestBuildBootstrapIfNeeded() {
             NSApp.terminate(nil)
             return
