@@ -71,6 +71,19 @@ def test_zip_import_refuses_unsafe_archives(data: bytes) -> None:
         unpack_skill_zip(data)
 
 
+def test_zip_entries_without_file_type_bits_are_regular_files() -> None:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:  # writestr(str): 0o600, no type bits
+        archive.writestr("lab-report/SKILL.md", SKILL_MD)
+    assert unpack_skill_zip(buffer.getvalue()).name == "lab-report"
+    fifo = make_zip([("SKILL.md", SKILL_MD)])
+    raw = bytearray(fifo)
+    at = raw.find(b"PK\x01\x02")
+    raw[at + 38:at + 42] = (0o010644 << 16).to_bytes(4, "little")  # a FIFO's type bits
+    with pytest.raises(SkillImportError):
+        unpack_skill_zip(bytes(raw))
+
+
 def test_zip_import_strips_one_top_folder_and_skips_mac_metadata() -> None:
     staged = unpack_skill_zip(make_zip([
         ("lab-report/SKILL.md", SKILL_MD), ("lab-report/scripts/run.sh", b"echo\n"),

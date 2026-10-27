@@ -803,6 +803,9 @@ async def run_server(
                 "system.session_events",
                 "system.notes_events",
                 "system.memory_events",
+                "skill.list", "skill.get", "skill.set_enabled", "skill.decide",
+                "skill.import_preview", "skill.import_confirm", "skill.export", "skill.remove",
+                "system.skill_events",
             ],
         )
         await client.send(version_msg.to_bytes())
@@ -873,6 +876,14 @@ async def run_server(
     server.register_handler("notes.update", notes_uc.handle_update)
     server.register_handler("notes.delete", notes_uc.handle_delete)
     server.register_handler("notes.list_versions", notes_uc.handle_list_versions)
+    # Skills (Session 2): docs/skills-inbox-protocol.md §1.
+    from agent_host.core.use_cases.manage_skills import SKILL_METHODS, SkillUseCases
+    skills_uc = SkillUseCases(service=skill_service,
+                              run_blocking=runtime.run_blocking_with_timeout,
+                              timeout_seconds=db_timeout_seconds,
+                              broadcast=ipc_bridge.broadcast_lifecycle)
+    for _method in SKILL_METHODS:
+        server.register_handler(_method, getattr(skills_uc, "handle_" + _method.split(".")[1]))
     server.register_handler("reload", handle_reload)
     server.register_handler("version", handle_version)
 

@@ -197,3 +197,21 @@ async def test_invalid_skill_mode_rejected(harness) -> None:
                                       for m in client.sent), what="error")
     finally:
         await _stop(run_task)
+
+
+@pytest.mark.anyio
+async def test_skill_ipc_is_registered_on_the_real_server(harness) -> None:
+    run_task, server, client, _ = await _start(harness)
+    try:
+        assert {"skill.list", "skill.get", "skill.decide", "skill.import_preview"} <= set(
+            server.handlers)
+        await server.handlers["skill.list"](
+            IncomingRequest(id="req-skills", method="skill.list", params={}), client)
+        await _wait_until(lambda: any(m.get("id") == "req-skills" for m in client.sent),
+                          what="skill.list reply")
+        reply = next(m for m in client.sent if m.get("id") == "req-skills")
+        import json as _json
+        [skill] = _json.loads(reply["result"]["content"])["skills"]
+        assert skill["name"] == "deploy" and skill["status"] == "enabled"
+    finally:
+        await _stop(run_task)

@@ -57,6 +57,8 @@ _TRACE_METHODS = frozenset({
     "session.history_page", "models.list", "session.set_mode", "session.rename",
     "session.delete", "session.delete_many", "memory.list", "memory.delete",
     "notes.list", "notes.create", "notes.update", "notes.delete", "notes.list_versions",
+    "skill.list", "skill.get", "skill.set_enabled", "skill.decide", "skill.import_preview",
+    "skill.import_confirm", "skill.export", "skill.remove",
     "reload", "version",
 })
 _TRACE_TYPES = frozenset({"stream", "thought", "tool_call", "result", "error", "status"})

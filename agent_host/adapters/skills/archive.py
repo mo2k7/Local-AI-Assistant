@@ -89,7 +89,9 @@ def unpack_skill_zip(data: bytes) -> StagedSkill:
                 if info.is_dir():
                     safe_rel(name.rstrip("/"))
                     continue
-                if mode and not stat.S_ISREG(mode):
+                # Many zips store only permission bits (no file type): those are regular
+                # files. A type that is present must be "regular".
+                if stat.S_IFMT(mode) not in (0, stat.S_IFREG):
                     raise SkillImportError(f"{name[:80]} isn't a regular file.")
                 rel = safe_rel(name)
                 if info.file_size > MAX_FILE_BYTES:
