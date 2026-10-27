@@ -32,6 +32,8 @@ struct RunCardFacts: Equatable, Sendable {
     let chips: [Chip]
     let strip: Strip
     let showsActions: Bool
+    /// Session 1's Resume: a stopped or failed run goes on with its whole history.
+    let showsResume: Bool
 
     var accessibilityLabel: String { "\(title), \(stateTitle)" }
 
@@ -58,7 +60,8 @@ struct RunCardFacts: Equatable, Sendable {
             chips: chips,
             strip: Strip(count: snapshot.state == .queued ? 0 : min(snapshot.stepIndex + 1, maxStripSegments),
                          live: snapshot.state == .working),
-            showsActions: !snapshot.state.isTerminal)
+            showsActions: !snapshot.state.isTerminal,
+            showsResume: RunCardActions.leading(state: snapshot.state, hasCheckpoints: false).contains(.resume))
     }
 
     static func stateTitle(_ state: RunState) -> String {

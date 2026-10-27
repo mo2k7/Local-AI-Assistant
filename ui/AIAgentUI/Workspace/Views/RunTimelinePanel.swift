@@ -182,81 +182,30 @@ struct RunTimelineRow: View, Equatable {
     }
 }
 
-/// The answer text. Session 1's `RichMarkdownView(text:isStreaming:)` (Markdown + LaTeX)
-/// replaces this body once it is on main; until then: native inline Markdown, selectable.
+/// The answer: Session 1's `RichMarkdownView` (Markdown, math, code; finished blocks are
+/// Equatable and selectable, the block being written isn't). Model text is untrusted: its
+/// links follow the chat's rule (only web links with a host stay clickable, `ModelTextLinks`),
+/// and before it's drawn it's capped and its invisible and bidi characters are escaped.
 struct RunAnswerText: View {
     let text: String
     let isStreaming: Bool
 
     static let maxCharacters = 100_000
-
-    /// Model text is untrusted: capped, invisible and bidi characters escaped line by line
-    /// (the approval card's rule), and every link removed so nothing in an answer can open a
-    /// file, an app or a page.
-    static func attributed(_ text: String) -> AttributedString {
-        let capped = text.count > maxCharacters ? String(text.prefix(maxCharacters)) + "…" : text
-        let visible = capped.split(separator: "\n", omittingEmptySubsequences: false)
-            .map { ApprovalDisplayText.visible(String($0)) }
-            .joined(separator: "\n")
-        var attributed = (try? AttributedString(
-            markdown: visible,
-            options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-            ?? AttributedString(visible)
-        let linked = attributed.runs.filter { $0.link != nil }.map(\.range)
-        for range in linked { attributed[range].link = nil }
-        return attributed
-    }
-
     static let maxParagraphs = 2_000
 
-    /// What the view draws: the whole answer capped first, then split, at most
-    /// `maxParagraphs` paragraphs (model text can't make the view unbounded).
-    static func displayParagraphs(_ text: String) -> [String] {
-        let capped = text.count > maxCharacters ? String(text.prefix(maxCharacters)) + "…" : text
-        return Array(paragraphs(capped).prefix(maxParagraphs))
+    /// What the view draws: capped in characters, then in paragraphs, with every invisible
+    /// or bidi character shown as its `⟨U+XXXX⟩` escape (the approval card's rule).
+    static func prepared(_ text: String) -> String {
+        let unixLines = text.replacingOccurrences(of: "\r\n", with: "\n")
+        let capped = unixLines.count > maxCharacters ? String(unixLines.prefix(maxCharacters)) + "…" : unixLines
+        let paragraphs = capped.components(separatedBy: "\n\n")
+        let kept = paragraphs.count > maxParagraphs ? paragraphs.prefix(maxParagraphs).joined(separator: "\n\n") : capped
+        return ApprovalDisplayText.visible(kept)
     }
-
-    /// Paragraphs (split on blank lines); while streaming only the last one changes.
-    static func paragraphs(_ text: String) -> [String] {
-        let parts = text.components(separatedBy: "\n\n")
-        return parts.count > 1 ? parts.filter { !$0.isEmpty } + (text.hasSuffix("\n\n") ? [] : []) : [text]
-    }
-
-    /// Each paragraph is its own selectable, Equatable text: a streaming answer re-lays out
-    /// only the paragraph being written, never the finished ones.
-    var body: some View {
-        let paragraphs = Self.displayParagraphs(text)
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(paragraphs.enumerated()), id: \.offset) { index, paragraph in
-                // The paragraph being written changes every token, and SwiftUI drops a text
-                // selection whenever its text changes, so it becomes selectable once finished.
-                AnswerParagraph(text: paragraph, selectable: !(isStreaming && index == paragraphs.count - 1))
-                    .equatable()
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
-        .accessibilityValue(isStreaming ? Text("Writing") : Text(""))
-    }
-}
-
-private struct AnswerParagraph: View, Equatable {
-    let text: String
-    let selectable: Bool
 
     var body: some View {
-        if selectable {
-            paragraph.textSelection(.enabled)
-        } else {
-            paragraph
-        }
-    }
-
-    private var paragraph: some View {
-        Text(RunAnswerText.attributed(text))
-            .environment(\.openURL, OpenURLAction { _ in .discarded })
-            .font(Theme.Fonts.body)
-            .foregroundStyle(Theme.fg1)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        RichMarkdownView(text: Self.prepared(text), isStreaming: isStreaming)
+            .accessibilityElement(children: .combine)
+            .accessibilityValue(isStreaming ? Text("Writing") : Text(""))
     }
 }

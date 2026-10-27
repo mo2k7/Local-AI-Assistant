@@ -15,6 +15,7 @@ struct WorkspaceBoardView: View {
     let workspaceID: String
     let navigation: WorkspaceNavigation
     let onStop: (RunID) -> Void
+    var onResume: (RunID) -> Void = { _ in }
 
     @Namespace private var cards
 
@@ -45,7 +46,7 @@ struct WorkspaceBoardView: View {
         HStack(alignment: .top, spacing: Theme.Spacing.s) {
             ForEach(BoardColumn.allCases, id: \.self) { column in
                 BoardColumnView(column: column, ids: columns[column] ?? [], store: store, workspaceID: workspaceID,
-                               navigation: navigation, namespace: cards, onStop: onStop)
+                               navigation: navigation, namespace: cards, onStop: onStop, onResume: onResume)
                     .frame(minWidth: Self.minColumnWidth)
             }
         }
@@ -61,6 +62,7 @@ private struct BoardColumnView: View {
     let navigation: WorkspaceNavigation
     let namespace: Namespace.ID
     let onStop: (RunID) -> Void
+    let onResume: (RunID) -> Void
 
     @Environment(\.staticSnapshotRendering) private var staticRendering
     @ReducedMotion private var reduceMotion
@@ -112,7 +114,8 @@ private struct BoardColumnView: View {
                     isSelected: navigation.selectedRunID == id,
                     onSelect: { select(entry) },
                     onSteer: { select(entry) },
-                    onStop: { onStop(id) })
+                    onStop: { onStop(id) },
+                    onResume: { onResume(id) })
                 .matchedGeometryEffect(id: id, in: namespace)
                 .transition(WorkspaceMotion.insert(index: offset, reduceMotion: reduceMotion))
             }

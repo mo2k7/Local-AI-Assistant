@@ -20,6 +20,7 @@ final class PreviewRunsClient: RunsClient {
     private(set) var stopped: [RunID] = []
     private(set) var rewound: [String] = []
     private(set) var answers: [String] = []
+    private(set) var resumed: [RunID] = []
     /// What `listRuns` returns.
     var listed: [RunSnapshot] = []
     /// What `subscribeRun` returns for a run (a working stand-in otherwise).
@@ -62,7 +63,20 @@ final class PreviewRunsClient: RunsClient {
 
     func rewindRun(_ id: RunID, checkpoint: String) async throws -> (run: RunSnapshot, undone: Int) {
         rewound.append(checkpoint)
-        return (try await subscribeRun(id, fromSeq: 0), 0)
+        // Not a subscription: the store follows an ended run again itself (Session 1).
+        let snapshot = snapshots[id] ?? RunSnapshot(id: id, spec: RunSpec(task: id), state: .working, step: "",
+                                                    startedMs: 0, tokens: 0, costUSD: 0, filesTouched: 0,
+                                                    approvalsWaiting: 0)
+        return (snapshot, 0)
+    }
+
+    func resumeRun(_ id: RunID) async throws -> RunSnapshot {
+        resumed.append(id)
+        var snapshot = snapshots[id] ?? RunSnapshot(id: id, spec: RunSpec(task: id), state: .working, step: "",
+                                                    startedMs: 0, tokens: 0, costUSD: 0, filesTouched: 0,
+                                                    approvalsWaiting: 0)
+        snapshot.state = .working
+        return snapshot
     }
 
     func setRunBudget(_ id: RunID, _ budget: RunBudget) async throws -> RunSnapshot {

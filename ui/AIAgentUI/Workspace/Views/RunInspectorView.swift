@@ -18,6 +18,8 @@ struct RunInspectorActions {
     var onUnpin: @MainActor (_ ruleID: String) -> Void = { _ in }
     var onFocus: @MainActor () -> Void = {}
     var onStop: @MainActor () -> Void = {}
+    /// Session 1: a stopped or failed run goes on from where it ended.
+    var onResume: @MainActor () -> Void = {}
     /// Session 3: other finished runs to compare with, and the run report.
     var compareCandidates: [(id: String, title: String)] = []
     var onCompare: @MainActor (_ otherRunID: String) -> Void = { _ in }
@@ -94,6 +96,11 @@ struct RunInspectorView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if RunPresentation.isLive(snapshot.state) {
                     StopConfirmButton(task: snapshot.spec.task, fill: false, onStop: actions.onStop)
+                }
+                if RunCardActions.leading(state: snapshot.state, hasCheckpoints: false).contains(.resume) {
+                    Button(action: actions.onResume) { Label(RunCardActions.resume, systemImage: "play.fill") }
+                        .buttonStyle(WorkspaceButtonStyle(fill: false))
+                        .help("Go on from where it stopped, with its whole history")
                 }
                 if actions.canExport || !actions.compareCandidates.isEmpty || actions.canMoveToBackground {
                     Menu {

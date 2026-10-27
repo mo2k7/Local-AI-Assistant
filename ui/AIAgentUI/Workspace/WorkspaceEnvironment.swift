@@ -105,6 +105,8 @@ final class WorkspaceEnvironment {
         self.inboxFeed = inboxFeed
         self.skillsLibrary = skillsLibrary
         self.index = BoardIndex(store: store)
+        // The store resumes, rewinds and subscribes through the same client (Session 1).
+        if store.client == nil { store.client = client }
         self.layout = mission.map { MissionLayoutProvider(client: $0) } ?? LocalLayoutProvider()
         var library: LibrarySkillSource?
         if skillSource == nil, let skillsLibrary, let skillsInbox {
@@ -319,12 +321,28 @@ final class WorkspaceEnvironment {
         await perform { try await self.client.answerRun(id, questionID: questionID, choice: choice) }
     }
 
+    /// Session 1's store rewinds and, when the run had ended, follows it again.
     func rewind(_ id: RunID, checkpoint: String) async {
+        let wasEnded = store.entry(id)?.snapshot.state.isTerminal ?? false
         await perform {
-            let result = try await self.client.rewindRun(id, checkpoint: checkpoint)
-            self.store.upsert(result.run)
-            self.toast = result.undone == 1 ? "Rewound: 1 file change put back." : "Rewound: \(result.undone) file changes put back."
+            let undone = try await self.store.rewind(id, checkpoint: checkpoint)
+            if wasEnded { self.subscribed.insert(id) }
+            self.toast = undone == 1 ? "Rewound: 1 file change put back." : "Rewound: \(undone) file changes put back."
         }
+        index.rebuild()
+        reconcile()
+    }
+
+    /// A stopped or failed run goes on with its whole history (`run.resume`); the window
+    /// follows it again.
+    func resume(_ id: RunID) async {
+        await perform {
+            try await self.store.resume(id)
+            self.subscribed.insert(id)
+            self.toast = "Resumed. It goes on from where it stopped."
+        }
+        index.rebuild()
+        reconcile()
     }
 
     /// A legacy `request_permission` note: `tool.confirm` by approval id (Session 1).

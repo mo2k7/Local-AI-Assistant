@@ -20,6 +20,7 @@ struct AgentRunCard: View {
     let onSelect: () -> Void
     let onSteer: () -> Void
     let onStop: () -> Void
+    var onResume: () -> Void = {}
 
     @Environment(\.staticSnapshotRendering) private var staticRendering
     @Environment(\.workspaceNowMs) private var fixedNowMs
@@ -101,6 +102,11 @@ struct AgentRunCard: View {
                         .help("Make this agent the steer target")
                     StopConfirmButton(task: facts.title, onStop: onStop)
                 }
+            }
+            if facts.showsResume {
+                Button(action: onResume) { Label(RunCardActions.resume, systemImage: "play.fill") }
+                    .buttonStyle(WorkspaceButtonStyle())
+                    .help("Go on from where it stopped, with its whole history")
             }
             if let chip = RunPresentation.steerChip(entry.latestSteer) {
                 WorkspaceChip(chip)

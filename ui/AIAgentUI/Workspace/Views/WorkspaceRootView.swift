@@ -126,7 +126,8 @@ struct WorkspaceRootView: View {
             case .board(let id):
                 VStack(spacing: 0) {
                     WorkspaceBoardView(index: env.index, store: env.store, workspaceID: id, navigation: env.navigation,
-                                       onStop: { runID in Task { await env.stop(runID) } })
+                                       onStop: { runID in Task { await env.stop(runID) } },
+                                       onResume: { runID in Task { await env.resume(runID) } })
                     composer
                 }
             case .mission:
@@ -199,6 +200,7 @@ struct WorkspaceRootView: View {
             onUnpin: { ruleID in Task { await env.unpin(id, ruleID: ruleID) } },
             onFocus: { env.navigation.focusMode.toggle() },
             onStop: { Task { await env.stop(id) } },
+            onResume: { Task { await env.resume(id) } },
             compareCandidates: env.mission == nil ? [] : env.index.allIDs.compactMap { other in
                 guard other != id, let run = env.store.entry(other), run.snapshot.state.isTerminal else { return nil }
                 return (id: other, title: run.snapshot.spec.task)
