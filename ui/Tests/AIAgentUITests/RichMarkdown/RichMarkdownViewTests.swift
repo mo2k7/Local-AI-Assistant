@@ -81,17 +81,19 @@ print(sum(x * x for x in range(3)))
         // 2,000 tokens at 20 tokens/s: 100 updates of ~20 tokens, each re-parsed and rebuilt.
         let words = calculus.split(separator: " ").map(String.init)
         var text = ""
-        var samples: [Duration] = []
-        let clock = ContinuousClock()
+        // Main-thread CPU time (what the frame budget is about), not wall time, so a busy
+        // machine running other suites doesn't fail the budget.
+        func threadCPUNanoseconds() -> UInt64 { clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) }
+        var samples: [UInt64] = []
         for update in 0..<100 {
             for word in words.prefix(20) { text += word + " " }
             if update % 7 == 0 { text += "\n\n" }
-            samples.append(clock.measure {  // the per-frame path: parse + each block's Text
-                let blocks = RichMarkdownParser.parse(text, streaming: true)
-                _ = blocks.map { RichMarkdownText.inlineText(for: $0) }
-            })
+            let start = threadCPUNanoseconds()  // the per-frame path: parse + each block's Text
+            let blocks = RichMarkdownParser.parse(text, streaming: true)
+            _ = blocks.map { RichMarkdownText.inlineText(for: $0) }
+            samples.append(threadCPUNanoseconds() - start)
         }
         let p95 = samples.sorted()[94]
-        #expect(p95 < .milliseconds(8))
+        #expect(p95 < 8_000_000, "p95 main-thread time per update: \(p95 / 1_000) µs")
     }
 }
