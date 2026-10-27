@@ -1381,7 +1381,7 @@ def _wire_artifacts(services: MemoryArchServices, *, store: Any, memory: Any, to
     from agent_host.core.execution.plan_service import PlanService
     from agent_host.core.execution.procedures import ProcedureRegistry
     from agent_host.core.execution.semantic_results import SemanticResultService
-    from agent_host.core.execution.tool_hooks import ToolHooks
+    from agent_host.core.execution.tool_hooks import ToolHooks, files_reader
     from agent_host.observability import get_request_context
 
     flags = services.flags
@@ -1445,7 +1445,8 @@ def _wire_artifacts(services: MemoryArchServices, *, store: Any, memory: Any, to
         journal=EffectJournal(store, request_id=request_id), artifacts=artifacts,
         scope_for=scope_for, request_id=request_id,
         capture_enabled=lambda: flags.enabled("artifact_capture"),
-        resolve_path=resolve_path, persist_allowed=persist_allowed))
+        resolve_path=resolve_path, persist_allowed=persist_allowed,
+        continue_read=files_reader(tools)))
 
     def render_note(session_id: str, artifact_id: str, fmt: str) -> str | None:
         session_scope = getattr(memory, "scope_of_session", None)

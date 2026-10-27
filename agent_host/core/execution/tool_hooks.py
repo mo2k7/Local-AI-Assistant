@@ -2,7 +2,8 @@
 
 ``admit``/``settle`` record agent-run effects (intent before, receipt after; an interrupted
 identical effect is held once so its outcome is checked first). ``transform`` turns a large
-table that ``files read`` returned into an artifact the model works on exactly. Neither ever
+table that ``files read`` returned into an artifact the model works on exactly, reading the
+rest of a table cut short through the files tool itself (``files_reader``). Neither ever
 grants or refuses access: authorization stays in the tools.
 """
 
@@ -24,8 +25,11 @@ class ToolHooks:
                  scope_for: Callable[[str], str], request_id: Callable[[], str],
                  capture_enabled: Callable[[], bool] = lambda: True,
                  resolve_path: Callable[[str], str | None] = lambda raw: raw or None,
-                 persist_allowed: Callable[[], bool] | None = None) -> None:
+                 persist_allowed: Callable[[], bool] | None = None,
+                 continue_read: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None
+                 ) -> None:
         self._journal, self._artifacts = journal, artifacts
+        self._continue_read = continue_read
         self._scope_for, self._request_id = scope_for, request_id
         self._capture_enabled = capture_enabled
         self._resolve, self._persist_allowed = resolve_path, persist_allowed or identity_persists
@@ -53,7 +57,8 @@ class ToolHooks:
                 return result        # a table whose file can't be named can't be re-checked
             captured = capture_read(result, store=self._artifacts,
                                     scope=self._scope_for(self._request_id()),
-                                    path_label=resolved[:1024])
+                                    path_label=resolved[:1024], arguments=arguments,
+                                    continue_read=self._continue_read)
         except Exception as exc:     # capture is an optimization: never break a read
             logger.warning("table capture skipped: %s", type(exc).__name__)
             return result
@@ -61,6 +66,15 @@ class ToolHooks:
             return result
         self.captured += 1
         return captured.output
+
+
+def files_reader(executor: Any) -> Callable[[Mapping[str, Any]], Mapping[str, Any]]:
+    """The rest of a table read, one part at a time, through the executor's validation (the
+    files schema) and the files tool's own path, blocked-set and sensitive-read checks, but
+    not the hooks: a part is never captured or journaled on its own."""
+    def read(arguments: Mapping[str, Any]) -> Mapping[str, Any]:
+        return executor.execute_validated("files", executor.validate("files", arguments))
+    return read
 
 
 def identity_persists() -> bool:
