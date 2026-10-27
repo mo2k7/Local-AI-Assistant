@@ -35,7 +35,7 @@ from agent_host.contracts.types.audit import audit_digest
 from agent_host.contracts.types.computer_scope import TaskScope
 from agent_host.contracts.types.computer_shell import ComputerShellContext
 from agent_host.contracts.types.ipc_errors import reason_error
-from agent_host.contracts.types.runs import is_run_id
+from agent_host.contracts.types.runs import run_id_of
 from agent_host.contracts.ports.computer_checkpoints import ComputerCheckpoints
 from agent_host.contracts.ports.spend import SpendGatePort
 from agent_host.contracts.ports.owner_auth import (
@@ -785,7 +785,7 @@ class InfrastructureHandlers:
         else:
             # "Cancel everything" is the chat's Stop: agent runs stop only through run.stop.
             for request_id in owned_requests:
-                if not is_run_id(request_id):
+                if run_id_of(request_id) is None:
                     _cancel_request(request_id)
 
         if not cancelled_request_ids:

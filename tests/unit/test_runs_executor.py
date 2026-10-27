@@ -325,6 +325,7 @@ async def test_the_run_prompt_carries_its_skills_and_workspace():
 
     class Handle:
         run_id = RunId("run-" + "e" * 32)
+        prompt_id = run_id
         spec = RunSpec(task="Summarize", workspace_id="laptops", skills=("pdf", "charts"),
                        skill_mode="research")
         client = None
@@ -348,6 +349,7 @@ async def test_the_run_mirror_never_fails_the_prompt():
 
     class Handle:
         run_id = "run-" + "f" * 32
+        prompt_id = run_id
         client = None
         background = False
         stopping = False

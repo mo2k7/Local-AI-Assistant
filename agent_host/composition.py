@@ -378,7 +378,7 @@ def build_agent_runs(*, config: Config, infra: Any, orchestrator: Any, memory_ma
 
     from agent_host.adapters.storage.blackboard_store import FileBlackboardStore
     from agent_host.adapters.tools.blackboard import BlackboardPlugin
-    from agent_host.contracts.types.runs import RunId, is_run_id
+    from agent_host.contracts.types.runs import run_id_of
     from agent_host.core.runs.prompt_executor import PromptRunExecutor
     from agent_host.core.runs.run_manager import RunManager
     from agent_host.core.tool_scheduler import ConcurrencyGovernor
@@ -408,10 +408,10 @@ def build_agent_runs(*, config: Config, infra: Any, orchestrator: Any, memory_ma
     orchestrator.set_run_hooks(run_manager.hooks_for)
 
     def blackboard_run(request_id: str) -> tuple[str, str] | None:
-        if not is_run_id(request_id):
+        if (run_id := run_id_of(request_id)) is None:
             return None
         try:
-            spec = run_manager.get(RunId(request_id)).spec
+            spec = run_manager.get(run_id).spec
         except LookupError:
             return None
         return spec.workspace_id, spec.task

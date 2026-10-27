@@ -39,8 +39,8 @@ from agent_host.core.runs.run_manager import RunManager
 logger = logging.getLogger(__name__)
 
 RUN_METHODS: Final = ("run.start", "run.stop", "run.list", "run.subscribe", "run.unsubscribe",
-                      "run.steer", "run.pin", "run.unpin", "run.rewind", "run.budget",
-                      "run.answer")
+                      "run.steer", "run.pin", "run.unpin", "run.rewind", "run.resume",
+                      "run.budget", "run.answer")
 SessionExists = Callable[[str], Awaitable[bool]]
 
 
@@ -181,6 +181,11 @@ class RunUseCases:
             snapshot, undone = await self._runs.rewind_with_count(run_id, checkpoint)
             return {"run": snapshot.to_wire(), "undone": undone}
         await self._reply(request, client, rewind)
+
+    async def handle_resume(self, request: IncomingRequest, client: Any) -> None:
+        async def resume() -> dict[str, Any]:
+            return {"run": (await self._runs.resume(self._id(request))).to_wire()}
+        await self._reply(request, client, resume)
 
     async def handle_budget(self, request: IncomingRequest, client: Any) -> None:
         async def budget() -> dict[str, Any]:

@@ -125,6 +125,15 @@ def inject_owner_notes(history: list[types.Content], notes: list[str]) -> None:
         history.append(types.Content(role="user", parts=parts))
 
 
+def resumable_history(history: list[types.Content]) -> list[types.Content]:
+    """A run's conversation to go on from, cut back to its last user turn: a model turn
+    after it (a call stopped before its answer, or a reply cut short) is asked again."""
+    kept = list(history)
+    while kept and kept[-1].role != "user":
+        kept.pop()
+    return kept
+
+
 class PromptOrchestrator:
     """Orchestrates the full prompt processing pipeline.
 
@@ -1178,8 +1187,8 @@ class PromptOrchestrator:
             history_modified = False  # notes or a resumed history: send the conversation
             if run_hooks is not None:
                 resumed_history = run_hooks.initial_history()
-                if resumed_history is not None:
-                    conversation_history = list(resumed_history)
+                if resumed_history is not None and (resumed := resumable_history(resumed_history)):
+                    conversation_history = resumed
                     history_modified = True
                 run_hooks.attach_history(conversation_history)
             active_tool_names = {
