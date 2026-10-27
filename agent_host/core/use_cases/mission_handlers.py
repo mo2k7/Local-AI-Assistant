@@ -62,6 +62,14 @@ def _run_id(params: Mapping[str, Any], key: str = "run_id") -> RunId:
     return RunId(str(value))
 
 
+def _helper_ids(params: Mapping[str, Any]) -> list[str]:
+    ids = params.get("ids")
+    if not isinstance(ids, list) or not 0 < len(ids) <= MAX_TOTAL_CHILDREN \
+            or not all(is_run_id(i) for i in ids):
+        raise _invalid(f"ids must list 1 to {MAX_TOTAL_CHILDREN} agent run ids")
+    return [str(i) for i in ids]
+
+
 def _group_id(params: Mapping[str, Any]) -> str:
     value = params.get("group_id")
     if not is_group_id(value):
@@ -92,7 +100,8 @@ class MissionUseCases:
         if self._runs is not None and self._mission is not None:
             table["mission.snapshot"] = self._mission_snapshot
         if self._delegation is not None:
-            table["mission.helpers_continue"] = self._helpers_continue
+            table.update({"mission.helpers_continue": self._helpers_continue,
+                          "mission.helpers_stop": self._helpers_stop})
         if self._layouts is not None:
             table.update({"layout.get": self._layout_get, "layout.pin": self._layout_pin,
                           "layout.unpin": self._layout_unpin, "layout.undo": self._layout_undo,
@@ -349,15 +358,24 @@ class MissionUseCases:
 
     async def _helpers_continue(self, params: Mapping[str, Any], client: Any) -> Any:
         """The owner's "Continue without the rest" on a lead's waiting collect (§10)."""
-        ids = params.get("ids")
-        if not isinstance(ids, list) or not 0 < len(ids) <= MAX_TOTAL_CHILDREN \
-                or not all(is_run_id(i) for i in ids):
-            raise _invalid(f"ids must list 1 to {MAX_TOTAL_CHILDREN} agent run ids")
+        ids = _helper_ids(params)
         assert self._delegation is not None
-        stopped = await self._delegation.continue_without([str(i) for i in ids])
+        stopped = await self._delegation.continue_without(ids)
         if stopped is None:
             raise RequestRefused("not_found", "No answer is being waited for from these agents.")
         return {"stopped": stopped}
+
+    async def _helpers_stop(self, params: Mapping[str, Any], client: Any) -> Any:
+        """The owner stops helpers: one card's Stop, collect's Stop All, or the lead chat's
+        Stop with its helpers (``with_chat``). Only agents a lead started; each is audited."""
+        ids = _helper_ids(params)
+        with_chat = params.get("with_chat", False)
+        if not isinstance(with_chat, bool):
+            raise _invalid("with_chat must be true or false")
+        assert self._delegation is not None
+        if not any(self._delegation.lead_of(run_id) for run_id in ids):
+            raise RequestRefused("not_found", "None of these is an agent started by a lead.")
+        return {"stopped": await self._delegation.stop_helpers(ids, with_chat=with_chat)}
 
     async def _bestof_cancel(self, params: Mapping[str, Any], client: Any) -> Any:
         return (await self._best().cancel(_group_id(params))).to_wire()

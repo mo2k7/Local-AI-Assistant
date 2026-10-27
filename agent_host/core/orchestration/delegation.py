@@ -40,6 +40,8 @@ DELEGATION_TOOLS: Final = frozenset({"delegate", "collect", "cancel", "status"})
 # by digest only and never shown as the owner's words).
 STOPPED_BY_LEAD: Final = "Stopped by its lead agent"
 STOPPED_TO_CONTINUE: Final = "Stopped by you: the lead went on without it"
+STOPPED_BY_OWNER: Final = "Stopped by you"
+STOPPED_WITH_CHAT: Final = "Stopped by you with its chat"
 MAX_CANCEL_REASON_CHARS: Final = 300
 MAX_LIVE_CHILDREN: Final = 6
 MAX_TOTAL_CHILDREN: Final = 24
@@ -428,6 +430,25 @@ class DelegationService:
                 "approvals_waiting": snap.approvals_waiting,
                 "elapsed_s": max(0, round((end - snap.started_ms) / 1000))})
         return {"ok": True, "agents": agents}
+
+    async def stop_helpers(self, ids: list[str], *, with_chat: bool = False) -> int:
+        """The owner's Stop on helpers (a card, Stop all, or their chat's Stop): only agents a
+        lead started here, each audited. Returns how many were stopped."""
+        stopped = 0
+        for run_id in dict.fromkeys(ids):
+            lead = self._lead_of.get(run_id)
+            if lead is None or self._ended(RunId(run_id)):
+                continue
+            try:
+                await self._runs.stop(RunId(run_id),
+                                      reason=STOPPED_WITH_CHAT if with_chat else STOPPED_BY_OWNER)
+            except RunNotFoundError:
+                continue
+            stopped += 1
+            self._record("mission.helper_stop", {
+                "by": "owner", "lead": lead.split(":", 1)[0], "run_id": run_id,
+                "reason": "chat_stopped" if with_chat else "owner_stop"})
+        return stopped
 
     def waiting_collects(self) -> int:
         return len(self._waiting)

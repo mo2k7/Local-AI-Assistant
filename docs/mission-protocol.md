@@ -197,6 +197,16 @@ at once with the finished agents' answers. `not_found` when those agents' lead i
 `collect`; `invalid_params` for anything but run ids. Each stop is audited as
 `mission.helper_stop {by: "owner", lead, run_id, reason: "continue_without"}`.
 
+### `mission.helpers_stop`
+
+`{ids: [run id, …], with_chat?: bool}` → `{stopped: n}`. The owner stops helpers from the chat: one
+agent card's Stop, the collect step's **Stop All Helpers**, or the lead chat's Stop when the owner
+picks **Stop All** in "Also stop its N helpers?" (`with_chat: true`). Only runs a lead started are
+stopped (any other id is skipped; `not_found` when none is one); one already ended is skipped. The
+run's reason is "Stopped by you" (or "Stopped by you with its chat"), and each stop is audited as
+`mission.helper_stop {by: "owner", lead, run_id, reason: "owner_stop" | "chat_stopped"}`. Steer
+and Pause on a helper are Session 1's `run.steer` / `run.pause` (runs-protocol).
+
 ### `layout.get`
 
 `{"run_id"}` → `RunLayout` (§4.1). Opens the run's layout if its first event hasn't arrived.

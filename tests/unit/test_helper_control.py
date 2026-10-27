@@ -14,11 +14,11 @@ import json
 import pytest
 
 from agent_host.contracts.types.mission import HelperCaps
-from agent_host.contracts.types.runs import RunEventKind, RunId, RunState
+from agent_host.contracts.types.runs import RunEventKind, RunId, RunSpec, RunState
 from agent_host.core.orchestration.delegation import (
-    DELEGATION_TOOLS, STOPPED_BY_LEAD, STOPPED_TO_CONTINUE, DelegationService,
+    DELEGATION_TOOLS, STOPPED_BY_LEAD, STOPPED_TO_CONTINUE, STOPPED_WITH_CHAT, DelegationService,
 )
-from tests.unit.mission_fakes import Clock, FakeRuns, eventually
+from tests.unit.mission_fakes import Clock, FakeRuns, eventually, snapshot
 from tests.unit.test_helper_caps import chat, delegate, run_id_of
 
 OTHER = "run-" + "f" * 32
@@ -156,6 +156,38 @@ async def test_the_owner_rpc_continues_a_waiting_collect():
     assert (await call(ids=[a, b])).content() == {"stopped": 2}
     result = await asyncio.wait_for(collect, 10)
     assert [r["cut_short"] for r in result["results"]] == ["owner", "owner"]
+
+    stop = uc.handlers()["mission.helpers_stop"]
+
+    async def stop_call(**params):
+        client = Client()
+        await stop(SimpleNamespace(id="req-2", method="mission.helpers_stop", params=params),
+                   client)
+        return client
+
+    c, = await helpers(service, runs, chat(), 1)
+    assert (await stop_call(ids=[c], with_chat="yes")).reason() == "invalid_params"
+    assert (await stop_call(ids=[c], with_chat=True)).content() == {"stopped": 1}
+    assert runs.stop_reasons[c] == STOPPED_WITH_CHAT
+    assert (await stop_call(ids=[OTHER])).reason() == "not_found"   # no helper among them
+
+
+@pytest.mark.asyncio
+async def test_the_owner_stops_helpers_audited_and_only_helpers():
+    service, runs, audits = make()
+    a, b = await helpers(service, runs, chat(), 2)
+    runs.finish(b)
+    stranger = runs.add(snapshot(RunSpec("Mine"), run_id=RunId(OTHER),
+                                 state=RunState.WORKING)).id
+    assert await service.stop_helpers([a, b, stranger]) == 1     # b had ended; not a helper
+    assert runs.stop_reasons == {a: "Stopped by you"}
+    assert runs.get(stranger).state is RunState.WORKING          # only agents a lead started
+    stop, = [data for event, data in audits if event == "mission.helper_stop"]
+    assert stop == {"by": "owner", "lead": "chat", "run_id": a, "reason": "owner_stop"}
+    c, = await helpers(service, runs, chat(), 1)
+    assert await service.stop_helpers([c], with_chat=True) == 1
+    assert runs.stop_reasons[c] == STOPPED_WITH_CHAT
+    assert audits[-1][1]["reason"] == "chat_stopped"
 
 
 @pytest.mark.asyncio
