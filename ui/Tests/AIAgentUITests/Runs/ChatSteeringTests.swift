@@ -175,6 +175,10 @@ private func liveRecorder(_ row: UUID) -> TimelineRunRecorder {
         #expect(try key([]) == .submit)
         #expect(try key(.option) == .optionSubmit)
         #expect(try key(.shift) == nil)
+        let pauseKey = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.command, .option], timestamp: 0, windowNumber: 0,
+            context: nil, characters: "\u{03C0}", charactersIgnoringModifiers: "p", isARepeat: false, keyCode: 35))
+        #expect(ComposerNSTextView.key(for: pauseKey) == .commandOptionP)  // ⌘⌥P: pause or continue
     }
     #endif
 }

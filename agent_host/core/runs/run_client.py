@@ -17,7 +17,7 @@ import logging
 from typing import TYPE_CHECKING, Any, Final
 
 from agent_host.contracts.types.runs import RunEventKind, RunState
-from agent_host.core.runs.executor import RunOutcome
+from agent_host.core.runs.executor import RESTARTED_REASON, RunOutcome
 from agent_host.core.services.ipc_bridge import IPCBridge
 
 if TYPE_CHECKING:
@@ -246,7 +246,9 @@ class RunClient:
             if reason == "busy":
                 return RunOutcome(RunState.QUEUED, requeue=True)
             if self._error.get("code") == _CANCELLED_CODE:
-                return RunOutcome(RunState.STOPPED, reason="Stopped by you")
+                # Only a stop someone asked for has a reason (the owner's, a disconnect, a
+                # budget); a bare cancel is the backend shutting down under the run.
+                return RunOutcome(RunState.STOPPED, reason="" if self._run.stopping else RESTARTED_REASON)
             message = _clip(self._error.get("message") or "The run failed", 2000)
             if reason == "spend_limit_reached":
                 return RunOutcome(RunState.FAILED, reason=DAILY_LIMIT_REASON, error=message)

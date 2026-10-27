@@ -18,7 +18,10 @@ from agent_host.adapters.tools.files.plan import FilePlanBuilder
 from agent_host.adapters.tools.files import protected as _protected
 from agent_host.adapters.tools.files.protected import live_git_hook
 from agent_host.adapters.tools.files.sensitive import sensitive_read
+from agent_host.adapters.tools.files.plan_undo import PlanUndoLedger, UndoEngine, undo_since
 from agent_host.adapters.tools.files.undo import UndoStore, fingerprint
+from agent_host.contracts.ports.file_undo import PlanUndoResult
+from agent_host.observability import get_request_context
 from agent_host.contracts.types.approval import ApprovalRequest
 from agent_host.contracts.ports.roots import BlockedSet
 from agent_host.contracts.types.result import Failure
@@ -170,6 +173,9 @@ class FileChanges:
             blocked=self._blocked,
         )
         self.undo = UndoStore()
+        # An approved plan's ops, captured as they land, for an owner's undo (a rewind).
+        self.plan_undo = PlanUndoLedger()
+        self.undo_engine = UndoEngine(self)
         # Ruling 81a (third addendum): the engine asks before every single mutation.
         self._approved_paths: frozenset[str] = frozenset()
         self.engine._write_guard = self._runtime_guard
@@ -570,6 +576,8 @@ class FileChanges:
                 except ValueError:
                     pass
         self._approved_paths = approved_paths if approved_owner_auth else frozenset()
+        request_id = str(get_request_context().get("request_id") or "")
+        self.engine._op_observer = self.plan_undo.observer(plan_id, request_id)
         try:
             result = self.engine.execute(
                 {
@@ -581,6 +589,7 @@ class FileChanges:
             )
         finally:
             self._approved_paths = frozenset()
+            self.engine._op_observer = None
         # Ruling 81a: never an exec bit on a protected destination (a copy keeps the
         # source's mode), whatever the engine did with the rest of the plan. Ruling 83g:
         # except on an op the owner approved with Touch ID, whose card listed every
@@ -698,6 +707,12 @@ class FileChanges:
         if (live_git_hook(destination) or protected_destination(destination, self.home)
                 or _has_git_component(destination)):
             raise ValueError(PROTECTED_DIRECT_REFUSAL.format(path=_display(str(destination))))
+
+    def undo_since(self, *, since_ms: int, tokens: Sequence[str], proposed_plans: Sequence[str],
+                   request_ids: frozenset[str], now_ms: int) -> list[PlanUndoResult]:
+        """``RewindUndoPort``: an owner's rewind undoes a task's changes, newest first."""
+        return undo_since(self, since_ms=since_ms, tokens=tokens, proposed_plans=proposed_plans,
+                          request_ids=request_ids, now_ms=now_ms)
 
     def reverse(self, token: str) -> dict[str, Any]:
         pending = self.undo.records.get(token)

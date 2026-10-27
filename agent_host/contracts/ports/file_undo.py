@@ -26,3 +26,29 @@ class FileUndoPort(Protocol):
     def quick_check_many(self, specs: Sequence[tuple[str, UndoSpec]], *, now_ms: int,
                          budget_s: float) -> dict[str, UndoCheck]: ...
     def undo(self, spec: UndoSpec, *, now_ms: int, task_id: str, op_id: str) -> UndoAttempt: ...
+
+
+#: Why an approved plan's op couldn't be undone, beyond ``UndoReason`` / ``UndoFailure``:
+#: "restarted" (the backend restarted since the change: tonight's ledger is in memory),
+#: "not_this_run" (another task applied that plan).
+PlanUndoProblem = Literal["restarted", "not_this_run"]
+
+
+@dataclass(frozen=True)
+class PlanUndoResult:
+    """One op of an approved plan after an owner's undo (a rewind), newest first."""
+
+    name: str  # the item's display name (no folders, no content)
+    outcome: Literal["undone", "cant_undo", "failed"]
+    reason: str | None = None  # UndoReason, UndoFailure or PlanUndoProblem
+
+
+class RewindUndoPort(Protocol):
+    """An owner's rewind: undo, newest first by when each landed, the direct changes
+    (``tokens``) and the approved plans a task made since ``since_ms`` (each op re-checked,
+    FileUndoPort). ``proposed_plans`` are the plans the task proposed since then: one the
+    undo side no longer knows is reported ``restarted`` when the backend started after
+    ``since_ms``, never silently dropped."""
+
+    def undo_since(self, *, since_ms: int, tokens: Sequence[str], proposed_plans: Sequence[str],
+                   request_ids: frozenset[str], now_ms: int) -> list[PlanUndoResult]: ...

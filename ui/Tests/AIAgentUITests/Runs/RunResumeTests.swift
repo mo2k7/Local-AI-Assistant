@@ -81,7 +81,8 @@ private final class ResumeFakeRunsClient: RunsClient {
     @Test func aCardOffersPauseThenContinue() {
         #expect(RunCardActions.pauseControl(state: .working, reason: "") == .pause)
         #expect(RunCardActions.pauseControl(state: .needsYou, reason: "Waiting for your approval") == .pause)
-        #expect(RunCardActions.pauseControl(state: .working, reason: "Pauses after this step") == .continueRun)
+        #expect(RunCardActions.pauseControl(state: .working, reason: "Pauses after this step") == .cancelPause)
+        #expect(RunCardActions.title(.cancelPause) == "Don't Pause" && RunCardActions.title(.continueRun) == "Continue")
         #expect(RunCardActions.pauseControl(state: .paused, reason: "Paused after step 2") == .continueRun)
         for ended in [RunState.done, .failed, .stopped] {
             #expect(RunCardActions.pauseControl(state: ended, reason: "") == nil)
@@ -89,8 +90,26 @@ private final class ResumeFakeRunsClient: RunsClient {
         #expect(RunCardActions.pauseTitle == "Pause" && RunCardActions.continueTitle == "Continue")
     }
 
+    @Test func onePauseShortcutFollowsTheCard() async throws {
+        let store = RunStore()
+        let client = ResumeFakeRunsClient()
+        store.client = client
+        store.upsert(snapshot(.working))
+        try await store.togglePause(runID)  // working → pause
+        #expect(store.entry(runID)?.snapshot.state == .paused)
+        try await store.togglePause(runID)  // paused → continue
+        #expect(client.calls == ["pause", "continue"])
+        store.upsert(snapshot(.done, lastSeq: 9))
+        try await store.togglePause(runID)  // ended: nothing to pause
+        #expect(client.calls == ["pause", "continue"])
+        #expect(RunCardActions.pauseShortcut == "\u{2318}\u{2325}P")
+    }
+
     @Test func thePausedComposerSaysHowToGoOn() {
-        #expect(ComposerText.pausedHint("Paused after step 2") == "Paused after step 2 · Continue to go on")
+        #expect(ComposerText.pausedHint("Paused after step 2") == "Paused after step 2 · \u{2318}\u{2325}P to go on")
+        #expect(ComposerText.pausedHint("Pauses after this step") == "Pauses after this step · \u{2318}\u{2325}P keeps it going")
+        #expect(ComposerText.pauseButtonTip("Paused after step 2") == "Continue: go on from the next step (\u{2318}\u{2325}P)")
+        #expect(ComposerText.pauseButtonTip("Pauses after this step") == "Don't Pause: it goes on after this step (\u{2318}\u{2325}P)")
     }
 
     @Test func resumeReopensAndFollowsTheRunAgain() async throws {

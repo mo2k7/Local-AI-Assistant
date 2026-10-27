@@ -81,9 +81,9 @@ class FakeRunManager:
         return self.runs[run_id]
 
     async def set_background(self, run_id: RunId, on: bool = True) -> RunSnapshot:
+        # As RunManager.set_background: an ended run takes the flag too (pinned in
+        # test_run_manager), so Background pressed as a run's last step lands still works.
         snapshot = self.get(run_id)
-        if snapshot.state.is_terminal:
-            raise RunEndedError(run_id)
         self.runs[run_id] = replace(snapshot, background=on)
         return self.runs[run_id]
 
