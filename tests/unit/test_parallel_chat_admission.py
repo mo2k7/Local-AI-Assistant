@@ -142,3 +142,49 @@ async def test_runs_queue_behind_the_owners_working_chats_and_start_when_one_end
     assert executor.started == ["Background report"]
     release.set()
     await _settle(manager, run_id, RunState.DONE)
+
+
+@pytest.mark.anyio
+async def test_a_follow_up_sent_the_moment_the_answer_lands_is_never_refused(monkeypatch, tmp_path):
+    """Regression: a chat's answer reaches the app before its prompt finishes saving the turn.
+    A follow-up sent at once waits for that tail (so its context has the turn) instead of
+    being refused as busy, and every turn is in the next prompt's context."""
+    import json as _json
+
+    from tests.unit.test_ipc_regression_flows import (
+        _create_session_via_socket,
+        _running_server,
+        _send_request,
+    )
+
+    seen_prompts: list[str] = []
+
+    class _Model:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        def send_prompt_with_tools(self, **kwargs: object) -> dict[str, object]:
+            if "prompt" in kwargs:
+                seen_prompts.append(str(kwargs["prompt"]))
+            return {"text": f"Answer {len(seen_prompts)}."}
+
+    async with _running_server(monkeypatch, tmp_path, _Model) as (reader, writer, _):
+        session_id = await _create_session_via_socket(reader, writer)
+        for index in range(5):
+            request_id = f"req-follow-{index}"
+            await _send_request(writer, {
+                "jsonrpc": "2.0", "id": request_id, "method": "prompt",
+                "params": {"prompt": f"Question number {index}", "model": "gemini-3-flash-preview",
+                           "session_id": session_id},
+            })
+            async with asyncio.timeout(10):
+                while True:
+                    message = _json.loads((await reader.readline()).decode("utf-8"))
+                    if message.get("id") != request_id:
+                        continue
+                    if message.get("type") in ("result", "error"):
+                        assert message["type"] == "result", message
+                        break
+    assert len(seen_prompts) == 5
+    assert "Question number 3" in seen_prompts[4] and "Answer 4." in seen_prompts[4], \
+        "the previous turn is in the follow-up's context"

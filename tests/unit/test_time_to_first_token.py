@@ -77,3 +77,84 @@ def test_a_cold_catalog_is_fetched_once_on_the_spot():
     assert catalog.calls == 1
     client.list_models()
     assert catalog.calls == 1, "a fresh catalog is served from the cache"
+
+
+class _SlowEmbedHTTP:
+    """``models.embed_content`` with network latency; deterministic vectors per text."""
+
+    def __init__(self, latency: float) -> None:
+        self.latency = latency
+        self.calls: list[tuple[str, tuple[str, ...]]] = []
+        self.lock = threading.Lock()
+
+    def embed_content(self, *, model, contents, config):
+        with self.lock:
+            self.calls.append((config["task_type"], tuple(contents)))
+        time.sleep(self.latency)
+        def vector(text: str) -> list[float]:
+            seed = sum(ord(c) for c in text) % 97 + 1
+            return [((seed * (i + 3)) % 11) / 10.0 + 0.05 for i in range(768)]
+        return SimpleNamespace(embeddings=[SimpleNamespace(values=vector(t)) for t in contents])
+
+
+def _memory(tmp_path, monkeypatch, http):
+    import base64
+
+    from agent_host.memory.embeddings import EmbeddingService
+    from agent_host.memory.manager import MemoryManager
+
+    monkeypatch.setenv("AI_AGENT_MEMORY_MASTER_KEY_B64", base64.b64encode(b"t" * 32).decode())
+    manager = MemoryManager(tmp_path / "memory")
+    manager.set_embedding_service(EmbeddingService(SimpleNamespace(models=http)))
+    return manager
+
+
+def test_memory_context_overlaps_the_query_embedding_with_the_backfill(tmp_path, monkeypatch):
+    """The owner's log: two embedding round trips back to back (~0.75 s) before the model
+    request. The query's embedding now overlaps the backfill batch: one round trip, and the
+    ranking reads the same vector (no third call)."""
+    from agent_host.memory.types import MemoryMode
+
+    latency = 0.3
+    http = _SlowEmbedHTTP(latency)
+    manager = _memory(tmp_path, monkeypatch, http)
+    session_id = manager.create_session().session_id
+    for request, text, answer in (("r1", "Plan the Lisbon trip", "Booked flights for May"),):
+        manager.store.append_message(session_id, role="user", content=text, meta={"request_id": request})
+        manager.store.append_message(session_id, role="assistant", content=answer,
+                                     meta={"request_id": request})
+
+    started = time.perf_counter()
+    prepared = manager.prepare_prompt_context(session_id=session_id, prompt="When do we fly to Lisbon?",
+                                              memory_mode=MemoryMode.ON)
+    elapsed = time.perf_counter() - started
+
+    kinds = [kind for kind, _ in http.calls]
+    assert sorted(kinds) == ["RETRIEVAL_DOCUMENT", "RETRIEVAL_QUERY"], http.calls
+    assert elapsed < 2 * latency * 0.85, f"embeddings ran one after the other ({elapsed:.3f}s)"
+    assert any("Lisbon" in hit.content for hit in prepared.context_bundle.semantic_hits)
+
+
+def test_a_stalled_query_embedding_never_holds_the_send(tmp_path, monkeypatch):
+    """An embedding service that hangs costs the prompt its semantic recall (as an outage
+    already does), never the send: retrieval gives up within its budget."""
+    from agent_host.memory import manager as manager_module
+    from agent_host.memory.types import MemoryMode
+
+    http = _SlowEmbedHTTP(0.0)
+    manager = _memory(tmp_path, monkeypatch, http)
+    session_id = manager.create_session().session_id
+    manager.store.append_message(session_id, role="user", content="Plan the Lisbon trip",
+                                 meta={"request_id": "r1"})
+    manager.store.append_message(session_id, role="assistant", content="Booked flights for May",
+                                 meta={"request_id": "r1"})
+    manager.prepare_prompt_context(session_id=session_id, prompt="warm up", memory_mode=MemoryMode.ON)
+    http.latency = 5.0  # the service now hangs
+    monkeypatch.setattr(manager_module, "QUERY_EMBEDDING_BUDGET_S", 0.2)
+    started = time.perf_counter()
+    prepared = manager.prepare_prompt_context(session_id=session_id, prompt="When do we fly?",
+                                              memory_mode=MemoryMode.ON)
+    elapsed = time.perf_counter() - started
+    assert elapsed < 1.0, f"retrieval held the send for {elapsed:.3f}s"
+    assert prepared.context_bundle.semantic_hits == ()
+    assert prepared.context_bundle.recent_turns, "recent conversation is never dropped"

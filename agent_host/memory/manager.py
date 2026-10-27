@@ -8,6 +8,8 @@ import re
 import threading
 import time
 from collections.abc import Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +29,12 @@ from ..response_sanitizer import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Time to first token (Session 6): the query's embedding is fetched beside the recovery
+# batch instead of after it, and a stalled embedding service costs a prompt its semantic
+# recall (as an outage already does), never the send.
+QUERY_EMBEDDING_BUDGET_S = 2.0
+_QUERY_EMBEDDINGS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="memory-query-embed")
 
 
 @dataclass(frozen=True)
@@ -744,7 +752,16 @@ class MemoryManager:
         date_fragment = time.strftime("%Y%m%d")
         return f"session_{sequence}_{date_fragment}"
 
+    def _prefetch_query_embedding(self, query: str) -> Future[object] | None:
+        """Start the query's embedding now; ranking later reads it from the service's cache."""
+        service = self._embedding_service
+        embed = getattr(service, "embed", None)
+        if not callable(embed) or not query.strip():
+            return None
+        return _QUERY_EMBEDDINGS.submit(embed, query, task_type="RETRIEVAL_QUERY")
+
     def _retrieve_semantic_hits(self, *, session_id: str, query: str) -> list[MemoryHit]:
+        prefetch = self._prefetch_query_embedding(query)
         self._backfill_conversation_memories()
         rows = self.store.semantic_index_candidates(
             limit=600, query_tokens=tuple(sorted(self._query_tokens(query))),
@@ -790,6 +807,16 @@ class MemoryManager:
         service = cast("EmbeddingService | None", self._embedding_service)
         if service is None:
             raise RuntimeError("Embedding service is not initialized.")
+        if prefetch is not None:
+            try:
+                prefetch.result(timeout=QUERY_EMBEDDING_BUDGET_S)
+            except FutureTimeout:
+                logger.warning("Semantic memory retrieval skipped for session %s: the query "
+                               "embedding took longer than %.1fs", session_id,
+                               QUERY_EMBEDDING_BUDGET_S)
+                return []
+            except Exception:  # ranking embeds again and reports the outage itself
+                pass
         try:
             ranked = rank_candidates(
                 query=query,

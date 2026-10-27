@@ -70,6 +70,10 @@ class ChatAdmission:
     def answering(self, session_id: str) -> bool:
         return session_id in self._sessions
 
+    def holder(self, session_id: str) -> str | None:
+        """The request that holds the chat, if one does."""
+        return self._sessions.get(session_id)
+
     def _released(self) -> None:
         if self._on_release is None:
             return

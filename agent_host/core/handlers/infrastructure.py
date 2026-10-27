@@ -272,6 +272,27 @@ class InfrastructureHandlers:
     def chat_admission(self) -> ChatAdmission:
         return self._chat_admission
 
+    # The tail after an answer's last frame (saving the turn, indexing it) is short; a
+    # follow-up waits that long for the chat instead of being refused.
+    CHAT_HANDOFF_WAIT_S = 5.0
+
+    async def _await_chat_handoff(self, session_id: str, request_id: str) -> bool:
+        """True once the chat's previous prompt finished and this one holds the chat."""
+        holder = self._chat_admission.holder(session_id)
+        task = self._active_prompt_tasks.get(holder) if holder is not None else None
+        if holder is None or task is None or task.done():
+            return self._chat_admission.claim_session(session_id, request_id)
+        if not self._ipc_bridge_finished(holder):
+            return False  # still answering: refuse at once
+        await asyncio.wait({task}, timeout=self.CHAT_HANDOFF_WAIT_S)
+        await asyncio.sleep(0)  # let its done callbacks release the chat
+        return self._chat_admission.claim_session(session_id, request_id)
+
+    def _ipc_bridge_finished(self, request_id: str) -> bool:
+        """The request already sent its answer (result or error) and only finishes up."""
+        finished = getattr(self._ipc_bridge, "terminal_sent", None)
+        return bool(finished(request_id)) if callable(finished) else False
+
     def _release_prompt_admission(self, address: str, *, owner: bool = False,
                                   session: tuple[str, str] | None = None) -> None:
         remaining = self._prompt_admissions.get(address, 0) - 1
@@ -401,8 +422,11 @@ class InfrastructureHandlers:
                         ErrorMessage.invalid_request(request_id, "Invalid session_id").to_bytes()
                     )
                     return
-                # One prompt per chat at a time, claimed before the first await.
-                if not self._chat_admission.claim_session(session_id, str(request_id)):
+                # One prompt per chat at a time, claimed before the first await. A prompt
+                # sent right after the last answer waits for that prompt to finish saving its
+                # turn (so its context includes it); a chat still answering refuses.
+                if (not self._chat_admission.claim_session(session_id, str(request_id))
+                        and not await self._await_chat_handoff(session_id, str(request_id))):
                     await client.send(reason_error(
                         request_id, "chat_busy",
                         "This chat is still answering. Wait for it, stop it, or correct it.",
