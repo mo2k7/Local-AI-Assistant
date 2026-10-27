@@ -141,8 +141,11 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   never gets broader access. Its `RunClient` presents the owner's own address (so `tool.confirm` and capabilities
   work) and forwards only shell/computer/screen/device/approval traffic raw. Steering lands only at step
   boundaries; tool output claiming `[Owner steering]` is not the owner (system prompt). Steer/pin/rewind are
-  audited by SHA-256 only. Rewind undoes only `files` changes by their `undo_token` (Trash, re-checked) and
-  reports commands/approved plans it can't undo. The Run board allows a plain Allow only for `request_permission`
+  audited by SHA-256 only. Rewind undoes `files` direct changes by their `undo_token` and approved plans op by op
+  through `files/plan_undo.py` (Phase 2's FileUndoPort subset: each op fingerprinted when it ran and re-checked at
+  undo time, moved back by the engine's one move primitive with an identity check, never replacing, never
+  hard-deleting, protected places still needing their own card; never model-visible), newest first; it reports
+  what it can't undo (shell commands, changed items, a restart since). The Run board allows a plain Allow only for `request_permission`
   (as the chat does); approval-port cards keep owner auth, computer-use tasks their own panel. Code-block Run
   starts a run after the owner confirms the exact command (fenced as data). The blackboard lives in the
   blocked memory root. Each start of a run's prompt has its own request id (`<run id>.<n>` after a rewind of an

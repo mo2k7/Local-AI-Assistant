@@ -79,6 +79,10 @@ class FileOperationEngine:
         # the entry's kernel path, where a move took it from, its path relative to the
         # op's top folder, is it a folder?); raises _GuardStop like _write_guard.
         self._entry_guard: Callable[[str, Path, Path | None, Path, bool], None] | None = None
+        # Phase 2 §6.3.2 (subset): told about every change right after it lands (the
+        # journal's after_mutation / after_overwrite_cleanup events), so an approved plan's
+        # ops can be undone later. Never sees file content.
+        self._op_observer: Callable[[Mapping[str, Any]], None] | None = None
 
     # ------------------------------------------------------------------
     # ToolPlugin protocol
@@ -155,6 +159,9 @@ class FileOperationEngine:
         check = getattr(self, "_check_active", None)
         if str(event.get("phase", "")).startswith("before") and check is not None:
             check()
+        observer = self._op_observer
+        if observer is not None and event.get("phase") in ("after_mutation", "after_overwrite_cleanup"):
+            observer(event)
         if self._operation_journal is None:
             return
         self._operation_journal.record({"tool": "files", **dict(event)})
@@ -771,6 +778,38 @@ class FileOperationEngine:
         finally:
             os.close(parent)
 
+    def _put_back_from_trash(self, trash_item: Path, original: Path, *,
+                             expect_identity: tuple[int, int]) -> None:
+        """Undo a trashing (an approved plan's delete or overwrite): move ``trash_item``
+        out of the Trash to ``original`` with the one move primitive. The source must sit
+        directly in one of the Trash folders this engine uses for ``original``; the
+        destination meets the files rules (write guard, blocked set, every entry judged);
+        it never replaces anything; the item must still be the one that was trashed."""
+        trash_folders = {_resolved(folder) for folder in self._trash_directory_candidates(src_path=original)}
+        if _resolved(trash_item.parent) not in trash_folders:
+            raise FileChangedError(f"{trash_item} is not in the Trash any more")
+        self._check_blocked(original)
+        self._guard("copy", trash_item, original, False)
+
+        def verify(kernel_src: Path, kernel_dest: Path) -> None:
+            if kernel_src.parent not in trash_folders:
+                raise FileChangedError(f"{kernel_src} is not in the Trash any more")
+            self._guard("copy", kernel_src, kernel_dest, False)
+
+        entry_guard = self._entry_guard
+
+        def check_entry(written: Path, removed: Path | None, relative: Path, directory: bool) -> None:
+            self._check_blocked(written)
+            if entry_guard is not None:
+                entry_guard("copy", written, None, relative, directory)
+
+        self._journal({"phase": "before_mutation", "op": "put_back", "src": str(trash_item),
+                       "dest": str(original)})
+        _move_fd_relative(trash_item, original, verify, check_entry, self._move_path_to_trash,
+                          expect_identity=expect_identity)
+        self._journal({"phase": "after_mutation", "op": "put_back", "src": str(trash_item),
+                       "dest": str(original)})
+
     def _prepare_parents(self, kind: str, source: Path, destination: Path) -> None:
         """Create missing parents without following a replaced intermediate link."""
         directory = os.open("/", _DIR_FLAGS)
@@ -801,8 +840,10 @@ class FileOperationEngine:
         verify_after: bool,
         operation_index: int,
         results: list[dict[str, Any]],
+        expect_identity: tuple[int, int] | None = None,
     ) -> None:
-        """Apply a move or rename operation."""
+        """Apply a move or rename operation. ``expect_identity`` (an undo): the source's
+        (st_dev, st_ino) must still be these right before it moves."""
         if dest_path is None:
             raise _OpError("Missing destination path")
         if not src_path.exists():
@@ -891,7 +932,8 @@ class FileOperationEngine:
             if entry_guard is not None:
                 entry_guard(op_kind, written, removed, relative, directory)
 
-        _move_fd_relative(src_path, resolved_dest, verify, check_entry, self._move_path_to_trash)
+        _move_fd_relative(src_path, resolved_dest, verify, check_entry, self._move_path_to_trash,
+                          expect_identity=expect_identity)
         self._journal(
             {
                 "phase": "after_mutation",
@@ -1478,10 +1520,19 @@ def _with_note(stop: BaseException, note: str) -> BaseException:
     return _OpError(f"{stop} ({note})")
 
 
+def _resolved(path: Path) -> Path:
+    return Path(os.path.realpath(path))
+
+
+class FileChangedError(Exception):
+    """The item, or its folder, is not the one that was checked (an undo stops)."""
+
+
 def _move_fd_relative(src: Path, dest: Path,
                       verify: Callable[[Path, Path], None] | None = None,
                       check: EntryCheck | None = None,
-                      trash: Callable[[Path], Path] | None = None) -> None:
+                      trash: Callable[[Path], Path] | None = None,
+                      *, expect_identity: tuple[int, int] | None = None) -> None:
     """Move/rename fail-closed (Ruling 83d addendum). Both folders are opened once
     (O_NOFOLLOW) and judged by their kernel paths. The source is renamed, exclusively,
     to a hidden staging name in the destination's folder; ``check`` judges every entry
@@ -1498,6 +1549,15 @@ def _move_fd_relative(src: Path, dest: Path,
             kernel_dest = _fd_path(dst_parent) / dest.name
             if verify is not None:
                 verify(kernel_src, kernel_dest)
+            if expect_identity is not None:
+                # An undo moves only the item it checked: same (dev, ino), read through the
+                # held folder right before the rename, never through the path string.
+                try:
+                    current = os.stat(src.name, dir_fd=src_parent, follow_symlinks=False)
+                except FileNotFoundError:
+                    raise FileChangedError(f"{kernel_src} is gone") from None
+                if (current.st_dev, current.st_ino) != expect_identity:
+                    raise FileChangedError(f"{kernel_src} is not the item that was checked")
             staged = _STAGING_PREFIX + secrets.token_hex(8)
             try:
                 _rename_excl(src_parent, src.name, dst_parent, staged)

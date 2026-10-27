@@ -13,7 +13,7 @@ import hashlib
 import logging
 import uuid
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
@@ -25,6 +25,7 @@ from agent_host.contracts.ports.runs import (
     UnknownCheckpointError,
     UnknownQuestionError,
 )
+from agent_host.contracts.ports.file_undo import PlanUndoResult
 from agent_host.contracts.types.runs import (
     MAX_CHECKPOINTS_IN_SNAPSHOT,
     MAX_ERROR_CHARS,
@@ -49,13 +50,16 @@ from agent_host.core.reliability import exempt_from_prompt_timeout
 from agent_host.core.runs.control import RunControl
 from agent_host.core.runs.executor import RunExecutor, RunOutcome
 from agent_host.core.runs.pricing import estimate_cost_usd
-from agent_host.core.runs.rewind import changes_not_undoable, undo_tokens_after
+from agent_host.core.runs.rewind import changes_not_undoable, proposed_plans_after, undo_tokens_after
 from agent_host.core.tool_scheduler import ConcurrencyGovernor
 
 logger = logging.getLogger(__name__)
 
 Audit = Callable[[str, dict[str, Any]], Awaitable[None]]
 UndoFile = Callable[[str], Awaitable[bool]]
+#: (since_ms, direct-change tokens, proposed plans, the run's prompt ids) -> each change's
+#: outcome, newest first (``RewindUndoPort``).
+UndoSince = Callable[[int, list[str], list[str], frozenset[str]], Awaitable[Sequence[PlanUndoResult]]]
 
 PUBLISH_INTERVAL_MS: Final = 500
 MAX_REQUEUE_DELAY_S: Final = 10.0
@@ -69,6 +73,27 @@ _BUDGET_UNITS: Final = {BudgetLimit.TOKENS: "tokens", BudgetLimit.TIME: "seconds
 
 def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+#: Why an approved plan's change stayed, in the owner's words (FileUndoPort reasons).
+_PLAN_KEPT_WHY: Final = {
+    "changed": "it changed since", "occupied": "something else is in its place now",
+    "expired": "it was more than 24 hours ago", "outside_roots": "its folder isn't one the agent may change now",
+    "blocked": "that place is protected", "too_large": "it was too large to check", "cap": "too many changes to track",
+    "interrupted": "the agent restarted since this change", "restarted": "the agent restarted since this change",
+    "not_this_run": "another task made it", "permission": "macOS didn't allow it", "disk_full": "the disk is full",
+    "io": "the disk couldn't do it", "cross_volume": "it's on another disk now",
+}
+_PLAN_KEPT_SHOWN: Final = 5
+
+
+def _plan_problems(kept: list[PlanUndoResult]) -> list[str]:
+    """One line per approved-plan change a rewind couldn't undo (first few, then a count)."""
+    lines = [f"Can't undo {result.name}: {_PLAN_KEPT_WHY.get(result.reason or '', 'it could not be checked')}"
+             for result in kept[:_PLAN_KEPT_SHOWN]]
+    if len(kept) > _PLAN_KEPT_SHOWN:
+        lines.append(f"and {len(kept) - _PLAN_KEPT_SHOWN} more approved changes")
+    return lines
 
 
 def _budget_text(limit: BudgetLimit, used: float, cap: float) -> str:
@@ -246,7 +271,8 @@ class RunManager:
                  max_live: int = 50, requeue_delay_ms: int = 1000,
                  spend_gate: Any | None = None,
                  computer_steer: Callable[[str], bool] | None = None,
-                 undo_file: UndoFile | None = None) -> None:
+                 undo_file: UndoFile | None = None,
+                 undo_since: UndoSince | None = None) -> None:
         self._executor, self._governor, self._clock, self._audit = (
             executor, governor, clock, audit)
         # Session 3's daily spend cap: any object whose .check() has .allowed.
@@ -255,6 +281,9 @@ class RunManager:
         self._computer_steer = computer_steer
         # Undoes one files change by its undo_token (files{action:"undo"}); True if undone.
         self._undo_file = undo_file
+        # The run's changes since a checkpoint, direct ones and approved plans, undone newest
+        # first by the files engine (each re-checked; an owner action).
+        self._undo_since = undo_since
         self._max_events, self._max_ended, self._max_live = max_events, max_ended, max_live
         self._requeue_delay_s = requeue_delay_ms / 1000
         self._runs: dict[RunId, _Run] = {}
@@ -364,7 +393,8 @@ class RunManager:
         run = self._get(run_id)
         history_len = run.control.checkpoint_history_len(checkpoint)
         history = run.control.history
-        if history_len is None or history is None:
+        ref = next((ref for ref in run.control.checkpoints if ref.checkpoint == checkpoint), None)
+        if history_len is None or history is None or ref is None:
             raise UnknownCheckpointError(checkpoint)
         async with run.rewinding:  # the run's next model call waits for the undo
             ended = run.state.is_terminal
@@ -374,21 +404,33 @@ class RunManager:
                 run.control.interrupt_step()
             tokens = undo_tokens_after(history, history_len)
             skipped = changes_not_undoable(history, history_len)
-            undone = 0
-            for token in tokens:
-                if await self._undo(token):
-                    undone += 1
+            undone, failed = 0, 0
+            kept: list[PlanUndoResult] = []
+            if self._undo_since is not None:
+                prompt_ids = frozenset(run_prompt_id(run.id, n) for n in range(1, max(1, run.attempts) + 1))
+                for result in await self._rewind_undo(
+                        ref.created_ms, tokens, proposed_plans_after(history, history_len), prompt_ids):
+                    if result.outcome == "undone":
+                        undone += 1
+                    else:
+                        kept.append(result)
+            else:
+                for token in tokens:
+                    if await self._undo(token):
+                        undone += 1
+                    else:
+                        failed += 1
             await self._audit_event("run.rewind", {"run_id": run.id, "checkpoint": checkpoint,
-                                                   "undone": undone, "kept": skipped})
-            failed = len(tokens) - undone
-            if failed or skipped:
-                problems = []
-                if failed:
-                    problems.append(f"{failed} file change{'s' if failed > 1 else ''} couldn't "
-                                    "be undone (changed since)")
-                if skipped:
-                    problems.append(f"{skipped} command{'s' if skipped > 1 else ''} or approved "
-                                    "plan can't be undone by a rewind")
+                                                   "undone": undone, "kept": skipped + failed + len(kept)})
+            problems = []
+            if failed:
+                problems.append(f"{failed} file change{'s' if failed > 1 else ''} couldn't "
+                                "be undone (changed since)")
+            problems.extend(_plan_problems(kept))
+            if skipped:
+                problems.append(f"{skipped} command{'s' if skipped > 1 else ''} can't be undone "
+                                "by a rewind")
+            if problems:
                 self._emit(run, RunEventKind.ERROR, {"message": "; ".join(problems) + "."})
             label = next((ref.label for ref in run.control.checkpoints
                           if ref.checkpoint == checkpoint), checkpoint)
@@ -398,6 +440,15 @@ class RunManager:
             else:
                 self._publish(run, force=True)
         return self._snapshot(run), undone
+
+    async def _rewind_undo(self, since_ms: int, tokens: Sequence[str], plans: Sequence[str],
+                           prompt_ids: frozenset[str]) -> Sequence[PlanUndoResult]:
+        assert self._undo_since is not None
+        try:
+            return await self._undo_since(since_ms, list(tokens), list(plans), prompt_ids)
+        except Exception as exc:  # never fail the rewind: what it touched is reported kept
+            logger.warning("rewind: the undo failed (%s)", type(exc).__name__)
+            return [PlanUndoResult("its changes", "failed", "io")]
 
     async def _undo(self, token: str) -> bool:
         if self._undo_file is None:
