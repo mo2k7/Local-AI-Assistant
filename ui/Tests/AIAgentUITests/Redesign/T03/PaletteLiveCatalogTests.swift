@@ -149,7 +149,8 @@ struct PaletteLiveCatalogTests {
         var corrected: [String] = []
         var focused = 0
         var a = actions(r)
-        a.correct = { corrected.append($0) }
+        var answer = true
+        a.correct = { text, done in corrected.append(text); done(answer) }
         a.focusComposer = { focused += 1 }
         let catalog = PaletteLiveCatalog.build(input(.running), actions: a)
         let ask = catalog.makeAsk("skip the installers")!
@@ -164,6 +165,10 @@ struct PaletteLiveCatalogTests {
 
         let waiting = PaletteLiveCatalog.build(input(.waiting), actions: a)
         #expect(waiting.makeAsk("x")?.subtitle == "Sends as a correction · applies after you answer the card")
+
+        answer = false  // refused: the toast says so, never "sent"
+        let refused = run(catalog.makeAsk("too late"), in: catalog)
+        #expect(refused.toast?.text == "Correction not sent")
     }
 
     @Test func replyingToAPlanSaysSo() {

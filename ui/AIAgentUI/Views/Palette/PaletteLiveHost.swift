@@ -135,12 +135,17 @@ enum PaletteLiveSource {
         var actions = baseActions(appState: appState, chatState: chatState, shellState: shellState,
                                   recorder: recorder, openSettings: openSettings)
         if appState.supportsBackendFeature("prompt.steer") {
-            actions.correct = { text in
-                guard let requestID = appState.currentPromptRequestID else { return }
+            actions.correct = { text, done in
+                guard let requestID = appState.currentPromptRequestID else { return done(false) }
                 Task { @MainActor in
-                    try? await ChatCorrections.shared.send(
-                        text, how: .nextStep, requestID: requestID, client: appState.promptSteering,
-                        recorder: recorder ?? .shared)
+                    do {
+                        try await ChatCorrections.shared.send(
+                            text, how: .nextStep, requestID: requestID, client: appState.promptSteering,
+                            recorder: recorder ?? .shared)
+                        done(true)
+                    } catch {
+                        done(false)
+                    }
                 }
             }
             actions.focusComposer = { chatState.requestComposerFocus() }

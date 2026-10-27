@@ -81,9 +81,9 @@ struct PaletteActions {
     var clearMessages: (@MainActor () -> Void)?
     /// Opens Settings at a pane or a tool's section. T13 wires the Settings window.
     var openSettings: (@MainActor (SettingsDeepLink) -> Void)?
-    /// Sends `text` as a correction to the running task (`prompt.steer`); nil when the
-    /// backend can't take one.
-    var correct: (@MainActor (_ text: String) -> Void)?
+    /// Sends `text` as a correction to the running task (`prompt.steer`) and calls back with
+    /// whether it was sent; nil when the backend can't take one.
+    var correct: (@MainActor (_ text: String, _ done: @escaping @MainActor (Bool) -> Void) -> Void)?
     /// Puts the caret in the composer.
     var focusComposer: (@MainActor () -> Void)?
 
@@ -99,7 +99,7 @@ struct PaletteActions {
          openTerminal: (@MainActor () -> Void)? = nil,
          clearMessages: (@MainActor () -> Void)? = nil,
          openSettings: (@MainActor (SettingsDeepLink) -> Void)? = nil,
-         correct: (@MainActor (String) -> Void)? = nil,
+         correct: (@MainActor (String, @escaping @MainActor (Bool) -> Void) -> Void)? = nil,
          focusComposer: (@MainActor () -> Void)? = nil) {
         self.correct = correct
         self.focusComposer = focusComposer
@@ -138,6 +138,7 @@ enum PaletteLiveCopy {
     static let pauseKeywords = "hold wait"
     static let sendCorrection = "Send a Correction…"
     static let correctionHowTo = "Type it here and press ⏎, or in the composer"
+    static let correctionNotSent = "Correction not sent"
     static let correctionAppliesNext = "Sends as a correction · applies from the next step"
     static let correctionAfterCard = "Sends as a correction · applies after you answer the card"
     static let correctionDetail =
@@ -788,9 +789,13 @@ enum PaletteLiveCatalog {
                 preview: PalettePreview(
                     title: PaletteCopy.groupAsk, subtitle: subtitle, quote: shown,
                     desc: PaletteLiveCopy.correctionDetail),
-                run: { _ in
-                    correct(raw)
-                    return .toast(waiting ? ComposerCopy.correctionAfterCard : ComposerCopy.correctionSent)
+                run: { context in
+                    // The toast says what happened once the backend answers.
+                    correct(raw) { sent in
+                        context.showToast(!sent ? PaletteLiveCopy.correctionNotSent
+                                          : waiting ? ComposerCopy.correctionAfterCard : ComposerCopy.correctionSent)
+                    }
+                    return .close
                 })
         }
         if input.agentState.isBusy {
