@@ -177,6 +177,10 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   CONFLICTS C36), not charged to the prompt budget; auto-retry happens once, background only,
   never after a Stop, denial/expiry or used-up budget, with the error fenced as data (C37), and
   at most once per ending (catch-up after a broken run stream never doubles it). A background
+  task stopped by a restart resumes once on its own through `run.resume` (at most once per task
+  ever, saying "Resumed after the agent restarted."), never after the owner's Quit (`inbox.quit`,
+  saved before the app quits) or Stop, a denied/expired card, the daily cap or a used-up budget;
+  otherwise its result offers Resume, then Run Again. The Inbox acts only after `start()`. A background
   task's cost cap is `budget.max_cost_usd`, set by the Inbox (`run.budget`). `inbox.json` keeps
   only results; an open card's or question's text is never written to disk.
   State: `skills-state.json` and `inbox.json` in the always-blocked state folder.
