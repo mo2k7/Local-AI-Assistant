@@ -5,7 +5,8 @@
 //  Session 4 for Session 3's Lead + workers (docs/mission-protocol.md §10). A `delegate` step
 //  starts a child agent: once it succeeds its arguments carry the host-added `run_id`, and the
 //  step shows that run's live state from Session 1's `RunStore`, with Open in Run Board. A
-//  `collect` step lists each child it waits for. Run ids come from tool arguments, so only
+//  `collect` step says where its children are while it waits ("1 working, 2 done"), never
+//  repeating their cards. Run ids come from tool arguments, so only
 //  well-formed run ids are used, at most 24 (the protocol's limit per lead). A chat's agents have
 //  budgets: the delegate step shows the agent's (`cap_usd`), and the collect step labels the
 //  agents stopped at theirs (`cut_short`) "Cut short by its budget".
@@ -58,6 +59,36 @@ enum TimelineDelegation {
         return ids
     }
 
+    /// A started delegate's result line ("Started agent: <task>") repeats its header; the
+    /// agent's own card under it says what it's doing.
+    static func showsResultLine(_ call: ToolCall) -> Bool { childRunID(call) == nil }
+
+    /// While `collect` waits: how many of its agents are where ("1 working, 2 done"). Each
+    /// delegate step already shows its agent's card, so the collect step doesn't repeat them.
+    static func waitingLine(_ states: [RunState?]) -> String {
+        var counts: [String: Int] = [:]
+        for state in states {
+            let group: String
+            switch state {
+            case .working?, .paused?, .queued?: group = "working"
+            case .needsYou?: group = "needs you"
+            case .done?: group = "done"
+            case .stopped?: group = "stopped"
+            case .failed?: group = "failed"
+            case nil: group = "starting"
+            }
+            counts[group, default: 0] += 1
+        }
+        return ["working", "needs you", "done", "stopped", "failed", "starting"]
+            .compactMap { group in counts[group].map { "\($0) \(group)" } }
+            .joined(separator: ", ")
+    }
+
+    @MainActor
+    static func waitingLine(for ids: [String], in store: RunStore) -> String {
+        waitingLine(ids.map { store.entry($0)?.snapshot.state })
+    }
+
     /// `run-` + 32 hex digits (a run's own id, never a prompt attempt id).
     static func isRunID(_ id: String) -> Bool {
         !id.contains(".") && RunStore.isRunRequest(id)
@@ -107,6 +138,23 @@ extension EnvironmentValues {
     var delegatedAgentStore: RunStore? {
         get { self[DelegatedAgentStoreKey.self] }
         set { self[DelegatedAgentStoreKey.self] = newValue }
+    }
+}
+
+/// The collect step's line while it waits: where its agents are, live from the store.
+struct DelegatedAgentsWaiting: View {
+    let runIDs: [String]
+    @Environment(\.delegatedAgentStore) private var injected
+
+    var body: some View {
+        let line = TimelineDelegation.waitingLine(for: runIDs, in: injected ?? RunStore.shared)
+        if !line.isEmpty {
+            Text(verbatim: line)
+                .font(Theme.Fonts.caption)
+                .foregroundStyle(Theme.fg2)
+                .lineLimit(1)
+                .accessibilityLabel(Text(verbatim: "Agents: \(line)"))
+        }
     }
 }
 
