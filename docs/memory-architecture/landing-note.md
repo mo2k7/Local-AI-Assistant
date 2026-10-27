@@ -93,7 +93,7 @@ Found while preparing this landing (each fixed with a regression check):
 | 1 | Durable runs extend RunControl/RunManager additively (checkpoint hook, `on_finish`, `restore`, intent revision). Reviewed by Session 1; their review points are fixed (`lead_session` restored, `background` carried, imports at module level, `RESUME_TEXT` kept). Steering reaches the model verbatim. | `a_run_task_and_its_steering_note_reach_the_model_verbatim`, `a_restored_chat_delegated_background_run_keeps_its_lead_and_inbox`; Session 1 suites green |
 | 3 | `call_cost` is a facade over the PriceCatalog (same signature, same values, unknown models at the highest rates). | Session 3's pricing and spend tests unchanged and green |
 | 4 | Project instructions appear exactly once and are recorded as mandatory; scopes use `MemoryScope.wire`. | `project_instructions_appear_exactly_once_and_are_recorded` |
-| 6 | Speculative recall and the recall-at-Send gate | **run after merging Session 6** (niced); results added here before the lock |
+| 6 | Speculative recall and the recall-at-Send gate. `call_cost` keeps Session 6's cached-rate and estimate semantics through the catalog. Context notes route per prompt like Session 6's pause notes (parallel chats). | `test_prepared_recall_reaches_the_structured_prompt_once_with_no_second_embedding`; Session 6's suites green after the merge (recall-at-Send gate: 319 ms unprepared vs 26 ms prepared at 300 ms embedding latency); Swift `aMarkerGoesIntoItsOwnChatNeverTheOneOnScreen` |
 
 ## 6. Edits to other sessions' tests (and why)
 
@@ -104,6 +104,9 @@ Found while preparing this landing (each fixed with a regression check):
   `[CURRENT_USER_REQUEST]` block (the request is no longer repeated as an unfinished one).
 - `tests/unit/test_purpose_keys.py`: 14 purposes (adds `memory-arch`).
 - `tests/regression/test_ui_only_methods_unreachable.py`: `context.*` and `arch.*` are UI-only.
+- `tests/unit/test_speculative_recall.py` (Session 6, agreed with them): the embedding cost is
+  0.20e-6 per token, not 0.15e-6. `gemini-embedding-001` isn't on Google's pricing page of
+  2026-10-27, so the catalog prices it at the highest listed embedding rate, marked estimated.
 
 ## 7. Shared files touched
 

@@ -386,3 +386,8 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
   Runbook written (`docs/memory-architecture/runbook.md`).
 - 2026-10-27: Queue now: Session 5 → Session 6 → Session 3 (landing 1) → Session 7 → Session 1.
   Merge main after Session 6. On release ping `personal-ai-agent-4b` first, then the integrator.
+- 2026-10-27: Merged main with Session 6 (7701025c): pricing stays the catalog facade with Session 6's
+  cached-rate and estimate semantics (embedding-001 at the highest listed embedding rate, agreed);
+  context notes route per prompt (parallel chats). 713 passed incl. Session 6's recall-at-Send gate.
+  Seam test added. Found for M3: the legacy extractor stores a preference and a conversation memory
+  quoting it, and both are recalled; retrieval should collapse subsumed records.
