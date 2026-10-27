@@ -29,7 +29,7 @@ are write-free.
 | Agent budgets (lead + workers, §10) | `spend.helper_caps`, `spend.set_helper_caps` | — |
 | Run report | `run.report` | — |
 | Compare two runs | `run.compare` | — |
-| Best-of-N | `bestof.start`, `bestof.get`, `bestof.list`, `bestof.choose`, `bestof.cancel`, `bestof.compare` | (variants are ordinary runs) |
+| Best-of-N | `bestof.start`, `bestof.get`, `bestof.list`, `bestof.choose`, `bestof.cancel`, `bestof.compare`, `bestof.report` | (variants are ordinary runs) |
 
 Replies are `result` messages whose `result.content` is a JSON **string** holding the object
 shown. Errors are `error` messages with `error.data.reason` (§9). Times are Unix epoch
@@ -136,7 +136,9 @@ are never dropped: `ended_total` counts all of them and `ended_cursor` pages thr
       "background": false,
       "intent": "research",
       "group_id": null,
-      "variant": null
+      "variant": null,
+      "parent": null,
+      "lead_session": "chat-session-7"
     }
   ],
   "ended": [
@@ -156,7 +158,9 @@ are never dropped: `ended_total` counts all of them and `ended_cursor` pages thr
       "background": false,
       "intent": "code",
       "group_id": "bestof-00112233445566778899aabbccddeeff",
-      "variant": "B · Thorough"
+      "variant": "B · Thorough",
+      "parent": null,
+      "lead_session": null
     }
   ],
   "ended_total": 1,
@@ -270,7 +274,11 @@ workspace remembers it.
 
 `{"run_id", "format": "markdown"}` → `{"title", "filename", "markdown"}`. The app saves the
 Markdown as is, or renders the same text to PDF (`RunReportPDF`). Untrusted run text (task,
-steps, paths) is escaped; the answer keeps its Markdown with raw HTML neutralised.
+steps, paths) is escaped; the answer keeps its Markdown with raw HTML neutralised. A run that
+started agents (lead + workers, §10: runs whose `spec.parent` is this run) gets an **Agents**
+section before the result: a table of each agent's task, state ("Stopped, cut short by its
+budget" for one stopped at its budget) and cost, oldest first, then each agent's answer as quoted,
+escaped text (at most 2,000 characters; a longer one says so).
 
 <!-- example: run.report.result -->
 ```json
@@ -355,6 +363,14 @@ once (§6). Choosing the same winner again returns the same group.
 
 `{"group_id"}` → `{"group_id", "comparisons": [RunComparison]}`: variant A against each other
 variant.
+
+### `bestof.report`
+
+`{"group_id"}` → `{"title", "filename", "markdown"}`: the whole group as one report (the app's
+Export Group Report). A summary (variants, which one was chosen, total cost), a table of every
+variant's state, tokens, cost and duration, then each variant's answer under its label, the
+chosen one marked "(chosen)". A variant whose run is no longer kept says so. The filename is
+`Best-of-N report - <task>.md`; escaping is as in `run.report`.
 
 ## 3. Notifications
 
@@ -469,7 +485,8 @@ of `timeline`, `terminal`, `diff`, `sources`, `document`, `notes`, `table`, `cha
 `run_id`, `task`, `state` (runs-protocol states), `step`, `step_index`, `started_ms`,
 `ended_ms`, `tokens`, `cost_usd`, `files_touched`, `approvals_waiting`, `workspace_id`,
 `background`, `intent` (or null), `group_id` and `variant` (`"B · Thorough"`) for best-of-N
-variants (else null).
+variants (else null), and for agents (lead + workers, §10) `parent`, the run that started it, or
+`lead_session`, the chat session that did (else null). The app groups agents under their lead.
 
 ### 4.3 `MissionSnapshot` and `MissionTotals`
 

@@ -78,7 +78,8 @@ def build_examples() -> dict[str, Any]:
                            tokens=30_250, cost_usd=0.0351, approvals_waiting=1,
                            files_touched=2)
     snap = MissionSnapshot(
-        version=12, at_ms=AT, live=(_row(RID_A, RunState.NEEDS_YOU),),
+        version=12, at_ms=AT,
+        live=(_row(RID_A, RunState.NEEDS_YOU, lead_session="chat-session-7"),),
         ended=(_row(RID_B, RunState.DONE, task="Fix the flaky test", step="",
                     step_index=9, ended_ms=AT - 5_000, tokens=12_000, cost_usd=0.0138,
                     files_touched=2, approvals_waiting=0, intent=LayoutIntent.CODE,

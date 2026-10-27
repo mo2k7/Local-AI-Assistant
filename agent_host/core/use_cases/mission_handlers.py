@@ -31,7 +31,7 @@ from agent_host.contracts.types.workspace_layout import LayoutIntent
 from agent_host.core.mission.compare import compare_runs
 from agent_host.core.mission.facts import RunFactsBook
 from agent_host.core.mission.helper_caps import HelperCapsSettings
-from agent_host.core.mission.report import render_report
+from agent_host.core.mission.report import HelperResult, render_group_report, render_report
 from agent_host.core.mission.service import MissionControl
 from agent_host.core.mission.spend import SpendLedger, spend_limit_error_data
 from agent_host.core.orchestration.best_of_n import BestOfN, GroupNotFoundError, is_group_id
@@ -98,6 +98,8 @@ class MissionUseCases:
                           "bestof.list": self._bestof_list, "bestof.choose": self._bestof_choose,
                           "bestof.cancel": self._bestof_cancel,
                           "bestof.compare": self._bestof_compare})
+            if self._runs is not None and self._facts is not None:
+                table["bestof.report"] = self._bestof_report
         return {name: self._wrap(method) for name, method in table.items()}
 
     # -- plumbing ---------------------------------------------------------------------------
@@ -273,7 +275,15 @@ class MissionUseCases:
         if params.get("format", "markdown") != "markdown":
             raise _invalid("format must be markdown")
         snap, facts, paths = await self._side(_run_id(params))
-        return render_report(snap, facts, paths=paths, now_ms=self._clock.wall_ms()).to_wire()
+        return render_report(snap, facts, paths=paths, now_ms=self._clock.wall_ms(),
+                             helpers=self._helpers_of(snap.id)).to_wire()
+
+    def _helpers_of(self, lead: RunId) -> tuple[HelperResult, ...]:
+        """The agents this run started (lead + workers), oldest first."""
+        assert self._runs is not None and self._facts is not None
+        children = sorted((s for s in self._runs.list() if s.spec.parent == lead),
+                          key=lambda s: (s.started_ms, s.id))
+        return tuple(HelperResult.of(s, self._facts.get(s.id)) for s in children)
 
     # -- best-of-N ------------------------------------------------------------------------------
 
@@ -333,6 +343,18 @@ class MissionUseCases:
         group_id = _group_id(params)
         return {"group_id": group_id,
                 "comparisons": [c.to_wire() for c in self._best().compare(group_id)]}
+
+    async def _bestof_report(self, params: Mapping[str, Any], client: Any) -> Any:
+        assert self._runs is not None and self._facts is not None
+        group = self._best().get(_group_id(params))
+        sides = []
+        for variant in group.variants:
+            try:
+                snap = self._runs.get(variant.run_id)
+            except RunNotFoundError:
+                snap = None
+            sides.append((variant, snap, self._facts.get(variant.run_id)))
+        return render_group_report(group, tuple(sides), now_ms=self._clock.wall_ms()).to_wire()
 
 
 def _choose_message(code: str) -> str:

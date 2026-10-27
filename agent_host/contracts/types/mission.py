@@ -79,6 +79,8 @@ class MissionRow:
     intent: LayoutIntent | None
     group_id: str | None      # the best-of-N group the run is a variant of
     variant: str | None       # "B · Thorough"
+    parent: RunId | None = None          # the run that started it as an agent (lead + workers)
+    lead_session: str | None = None      # the chat session that started it as an agent
 
     def to_wire(self) -> dict[str, Any]:
         return {"run_id": self.run_id, "task": self.task, "state": self.state.value,
@@ -89,7 +91,8 @@ class MissionRow:
                 "approvals_waiting": self.approvals_waiting,
                 "workspace_id": self.workspace_id, "background": self.background,
                 "intent": None if self.intent is None else self.intent.value,
-                "group_id": self.group_id, "variant": self.variant}
+                "group_id": self.group_id, "variant": self.variant,
+                "parent": self.parent, "lead_session": self.lead_session}
 
 
 @dataclass(frozen=True)
