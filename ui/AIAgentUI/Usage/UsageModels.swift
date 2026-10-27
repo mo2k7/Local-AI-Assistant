@@ -83,13 +83,15 @@ struct UsageSummary: Decodable, Equatable, Sendable {
     let from: String
     let to: String
     let total: UsageTotals
+    /// The part of `total` spent preparing drafts while the owner typed (absent on older backends).
+    let speculative: UsageTotals?
     let byModel: [ModelRow]
     let byChat: [ChatRow]
     let pricesAsOf: String
     let cachedPricesAsOf: String
 
     enum CodingKeys: String, CodingKey {
-        case period, from, to, total
+        case period, from, to, total, speculative
         case byModel = "by_model", byChat = "by_chat"
         case pricesAsOf = "prices_as_of", cachedPricesAsOf = "cached_prices_as_of"
     }

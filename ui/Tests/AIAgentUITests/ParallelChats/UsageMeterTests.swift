@@ -210,3 +210,81 @@ struct ModelWarmupTests {
     }
 }
 #endif
+
+#if os(macOS)
+/// Recall prepared while the owner types: nothing leaves the Mac until they pause, never with
+/// the setting off, never twice for the same draft.
+@MainActor
+@Suite("Prepare while typing")
+struct SpeculativePrepTests {
+    private func prep(enabled: Bool = true) -> (SpeculativePrep, UserDefaults) {
+        let defaults = UserDefaults(suiteName: "speculative-prep-\(UUID().uuidString)")!
+        let prep = SpeculativePrep(defaults: defaults, pause: .milliseconds(80))
+        prep.isEnabled = enabled
+        return (prep, defaults)
+    }
+
+    @Test func fastTypingSendsNothingUntilThePause() async {
+        let (prep, _) = prep()
+        var sent: [String] = []
+        prep.send = { text, _ in sent.append(text) }
+        for draft in ["When do", "When do we", "When do we fly", "When do we fly to", "When do we fly to Lisbon?"] {
+            prep.draftChanged(draft)
+            try? await Task.sleep(for: .milliseconds(20))
+            #expect(sent.isEmpty, "a draft left before the pause")
+        }
+        #expect(await eventually(2) { sent == ["When do we fly to Lisbon?"] })
+    }
+
+    @Test func theSettingOffSendsNothing() async {
+        let (prep, defaults) = prep(enabled: false)
+        var sent = 0
+        prep.send = { _, _ in sent += 1 }
+        prep.draftChanged("When do we fly to Lisbon?")
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(sent == 0)
+        #expect(defaults.bool(forKey: SpeculativePrep.defaultsKey) == false, "the choice is remembered")
+    }
+
+    @Test func turningTheSettingOffCancelsADraftWaitingForThePause() async {
+        let (prep, _) = prep()
+        var sent = 0
+        prep.send = { _, _ in sent += 1 }
+        prep.draftChanged("When do we fly to Lisbon?")
+        prep.isEnabled = false
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(sent == 0)
+    }
+
+    @Test func anUnchangedOrShortDraftIsNotSentAgain() async {
+        let (prep, _) = prep()
+        var sent: [String] = []
+        prep.send = { text, _ in sent.append(text) }
+        prep.draftChanged("  When do we fly to Lisbon?  ")
+        #expect(await eventually(2) { sent.count == 1 })
+        prep.draftChanged("When do we fly to Lisbon?")
+        prep.draftChanged("hi")
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(sent == ["When do we fly to Lisbon?"])
+    }
+
+    @Test func onByDefault() {
+        let defaults = UserDefaults(suiteName: "speculative-prep-default-\(UUID().uuidString)")!
+        #expect(SpeculativePrep(defaults: defaults).isEnabled)
+    }
+
+    @Test func theUsagePageShowsWhatPreparingCost() throws {
+        let json = """
+        {"period":"today","from":"2026-10-27","to":"2026-10-27",
+         "total":{"calls":3,"tokens_in":300,"tokens_out":20,"tokens_thinking":0,"tokens_cached":0,"cost_usd":0.001,"estimated":true},
+         "speculative":{"calls":2,"tokens_in":200,"tokens_out":0,"tokens_thinking":0,"tokens_cached":0,"cost_usd":0.00003,"estimated":true},
+         "by_model":[],"by_chat":[],"prices_as_of":"2026-10-26","cached_prices_as_of":"2026-10-27"}
+        """
+        let summary = try JSONDecoder().decode(UsageSummary.self, from: Data(json.utf8))
+        #expect(summary.speculative?.calls == 2)
+        let older = try JSONDecoder().decode(UsageSummary.self, from: Data(
+            json.replacingOccurrences(of: #""speculative":{"calls":2,"tokens_in":200,"tokens_out":0,"tokens_thinking":0,"tokens_cached":0,"cost_usd":0.00003,"estimated":true},"#, with: "").utf8))
+        #expect(older.speculative == nil, "an older backend's summary still decodes")
+    }
+}
+#endif

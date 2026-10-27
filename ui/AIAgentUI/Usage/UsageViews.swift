@@ -189,6 +189,17 @@ struct UsagePageView: View {
             Text(verbatim: summary.from == summary.to ? summary.to : "\(summary.from) – \(summary.to)")
                 .font(Theme.Fonts.caption)
                 .foregroundStyle(Theme.fg2)
+            if let prepared = summary.speculative, prepared.calls > 0 {
+                Label {
+                    Text(verbatim: "Prepared while you typed: \(UsageFormat.cost(prepared.costUSD, estimated: true)) "
+                         + "(\(prepared.calls) \(prepared.calls == 1 ? "draft" : "drafts"))")
+                } icon: {
+                    Image(systemName: "keyboard")
+                }
+                .font(Theme.Fonts.caption)
+                .foregroundStyle(Theme.fg2)
+                .help("Drafts embedded for memory search after you paused typing (Settings › Privacy)")
+            }
         }
         .padding(Theme.Spacing.l)
         .frame(maxWidth: .infinity, alignment: .leading)

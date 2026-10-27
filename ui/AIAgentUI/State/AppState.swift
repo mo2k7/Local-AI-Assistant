@@ -5251,10 +5251,18 @@ extension AppState {
     }
 
     /// Typing warms the provider connection (`model.warm`), when the backend offers it.
-    func installModelWarmup(_ warmup: ModelWarmup = .shared) {
+    func installModelWarmup(_ warmup: ModelWarmup = .shared, prep: SpeculativePrep = .shared) {
         warmup.send = { [weak self] in
             guard let self, self.supportsBackendFeature("model.warm") else { return }
             _ = try? await self.ipcClient.sendRunRPC(method: "model.warm", params: [:])
+        }
+        // Recall prepared while the owner types (their Privacy setting decides; on by default).
+        prep.sessionID = { [weak self] in self?.activeSessionId ?? "" }
+        prep.send = { [weak self] text, sessionID in
+            guard let self, self.supportsBackendFeature("prompt.prepare") else { return }
+            _ = try? await self.ipcClient.sendRunRPC(
+                method: "prompt.prepare",
+                params: ["text": AnyCodable(text), "session_id": AnyCodable(sessionID)])
         }
     }
 

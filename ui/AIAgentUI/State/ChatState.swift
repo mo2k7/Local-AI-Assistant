@@ -85,7 +85,11 @@ final class ChatState: ObservableObject {
 final class ComposerDraft: ObservableObject {
     static let shared = ComposerDraft()
     @Published var text: String = "" {
-        didSet { if !text.isEmpty, text != oldValue { ModelWarmup.shared.ownerIsTyping() } }
+        didSet {
+            guard text != oldValue else { return }
+            if !text.isEmpty { ModelWarmup.shared.ownerIsTyping() }
+            SpeculativePrep.shared.draftChanged(text)
+        }
     }
     private init() {}
 }
