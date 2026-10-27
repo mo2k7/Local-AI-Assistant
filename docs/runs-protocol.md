@@ -195,6 +195,8 @@ Every other timeline item (§4.6).
 
 Unknown fields are refused.
 
+In a snapshot, a run that a chat agent delegated (Session 3, `delegate`; [mission-protocol.md](mission-protocol.md)) also carries `lead_session`: the id of that chat session. The host sets it; `run.start` refuses it. A run delegated by another run carries `parent` instead.
+
 ### 4.2 `RunBudget`
 
 | Field | Type | Meaning |
