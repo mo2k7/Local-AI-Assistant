@@ -23,6 +23,7 @@ struct WorkspaceRootView: View {
     @Environment(\.staticSnapshotRendering) private var staticRendering
     @ReducedMotion private var reduceMotion
     @State private var columns: NavigationSplitViewVisibility = .all
+    @Environment(\.undoManager) private var undoManager
 
     var body: some View {
         Group {
@@ -35,7 +36,8 @@ struct WorkspaceRootView: View {
         .onChange(of: env.index.revision) { env.reconcile() }
         .onChange(of: env.index.liveIDs) { env.reconcile() }
         .onChange(of: env.navigation.destination) { env.steering.workspaceName = env.workspaceName(env.currentWorkspaceID) }
-        .onAppear { env.reconcile() }
+        .onAppear { env.reconcile(); env.undoManager = undoManager }
+        .onChange(of: undoManager) { env.undoManager = undoManager }
         .overlay(alignment: .bottom) { toastView }
         .background { shortcuts }
     }

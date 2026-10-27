@@ -15,6 +15,9 @@
 
 import Combine
 import Foundation
+#if os(macOS)
+import AppKit
+#endif
 import Observation
 
 /// Runs the owner is comparing: two runs, or a Best-of-N group's variants.
@@ -97,6 +100,15 @@ final class WorkspaceEnvironment {
     private(set) var undo: WorkspaceUndo?
     @ObservationIgnored var undoDelay: Duration = .seconds(8)
     @ObservationIgnored private var pendingUndo: PendingUndo?
+    /// The window's undo manager (WorkspaceRootView sets it): the window's Undo is also Edit › Undo (⌘Z).
+    @ObservationIgnored weak var undoManager: UndoManager?
+    /// Tells VoiceOver about the Undo toast (the button alone disappears after 8 s).
+    @ObservationIgnored var announce: @MainActor (String) -> Void = { text in
+        #if os(macOS)
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                             userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+        #endif
+    }
     @ObservationIgnored private var pendingTask: Task<Void, Never>?
     @ObservationIgnored let pendingDeletes: PendingDeletePersisting?
     /// The folder grant's Touch ID, bound to the one add that follows it (same folder, same project).
@@ -274,7 +286,7 @@ final class WorkspaceEnvironment {
         hiddenChats.insert(sessionID)
         rememberPendingDelete(sessionID)
         if case .chat(sessionID) = navigation.destination { navigation.destination = .board(Workspace.generalID) }
-        offerUndo("Deleted \u{201C}\(title)\u{201D}.",
+        offerUndo("Deleted \u{201C}\(title)\u{201D}.", actionName: "Delete Chat",
                   restore: { [weak self] in
                       self?.hiddenChats.remove(sessionID)
                       self?.forgetPendingDelete(sessionID)
@@ -297,11 +309,13 @@ final class WorkspaceEnvironment {
         if navigation.destination == .project(id) || navigation.destination == .board(id) {
             navigation.destination = .board(Workspace.generalID)
         }
-        offerUndo("Moved \u{201C}\(name)\u{201D} to the Trash.", undoWork: { await projects.restore(id) })
+        offerUndo("Moved \u{201C}\(name)\u{201D} to the Trash.", actionName: "Move Project to Trash",
+                  undoWork: { await projects.restore(id) })
     }
 
     func undoLast() {
         guard let pending = pendingUndo else { return }
+        if undoManager?.isUndoing != true { undoManager?.removeAllActions(withTarget: self) }
         pendingTask?.cancel()
         pendingUndo = nil
         undo = nil
@@ -317,13 +331,14 @@ final class WorkspaceEnvironment {
     /// The window closes: whatever waits behind Undo goes through now.
     func flushPendingUndo() async {
         guard let pending = pendingUndo else { return }
+        undoManager?.removeAllActions(withTarget: self)
         pendingTask?.cancel()
         pendingUndo = nil
         undo = nil
         await pending.commit?()
     }
 
-    private func offerUndo(_ message: String, restore: (@MainActor () -> Void)? = nil,
+    private func offerUndo(_ message: String, actionName: String, restore: (@MainActor () -> Void)? = nil,
                            undoWork: (@MainActor () async -> Void)? = nil,
                            commit: (@MainActor () async -> Void)? = nil) {
         if let previous = pendingUndo {  // a newer action: the previous one goes through now
@@ -332,14 +347,27 @@ final class WorkspaceEnvironment {
         }
         undo = WorkspaceUndo(message: message)
         pendingUndo = PendingUndo(restore: restore, undoWork: undoWork, commit: commit)
+        registerWindowUndo(actionName)
+        announce("\(message) Undo with Command-Z.")
         let delay = undoDelay
         pendingTask = Task { @MainActor [weak self] in
             if delay > .zero { try? await Task.sleep(for: delay) }
             guard !Task.isCancelled, let self, let pending = self.pendingUndo else { return }
             self.pendingUndo = nil
             self.undo = nil
+            self.undoManager?.removeAllActions(withTarget: self)
             await pending.commit?()
         }
+    }
+
+    /// Edit › Undo <action> (⌘Z) runs the same Undo as the toast, only while it's on offer.
+    private func registerWindowUndo(_ actionName: String) {
+        guard let undoManager else { return }
+        undoManager.removeAllActions(withTarget: self)
+        undoManager.beginUndoGrouping()
+        undoManager.registerUndo(withTarget: self) { env in MainActor.assumeIsolated { env.undoLast() } }
+        undoManager.setActionName(actionName)
+        undoManager.endUndoGrouping()
     }
 
     // MARK: Project folders (Session 5's multi-folder access)
