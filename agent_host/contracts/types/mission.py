@@ -79,6 +79,8 @@ class MissionRow:
     intent: LayoutIntent | None
     group_id: str | None      # the best-of-N group the run is a variant of
     variant: str | None       # "B · Thorough"
+    parent: RunId | None = None          # the run that started it as an agent (lead + workers)
+    lead_session: str | None = None      # the chat session that started it as an agent
 
     def to_wire(self) -> dict[str, Any]:
         return {"run_id": self.run_id, "task": self.task, "state": self.state.value,
@@ -89,7 +91,8 @@ class MissionRow:
                 "approvals_waiting": self.approvals_waiting,
                 "workspace_id": self.workspace_id, "background": self.background,
                 "intent": None if self.intent is None else self.intent.value,
-                "group_id": self.group_id, "variant": self.variant}
+                "group_id": self.group_id, "variant": self.variant,
+                "parent": self.parent, "lead_session": self.lead_session}
 
 
 @dataclass(frozen=True)
@@ -274,3 +277,61 @@ __all__ = [
     "DiffOp", "LandKind", "LandResult", "MissionRow", "MissionSnapshot", "MissionTotals",
     "RunComparison", "SpendCheck", "SpendStatus", "USD_PLACES", "usd",
 ]
+
+
+# ---------------------------------------------------------------------------
+# Caps for the agents a chat starts (lead + workers)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class HelperCaps:
+    """Each agent a chat starts may spend at most ``per_helper_usd``, and all the agents of one
+    chat request together at most ``per_request_usd``. ``None`` turns a cap off."""
+
+    per_helper_usd: float | None
+    per_request_usd: float | None
+
+    def to_wire(self) -> dict[str, Any]:
+        return {"per_helper_usd": None if self.per_helper_usd is None else usd(self.per_helper_usd),
+                "per_request_usd": None if self.per_request_usd is None
+                else usd(self.per_request_usd)}
+
+
+# ---------------------------------------------------------------------------
+# The run index: reports and comparisons that outlive the run manager's memory
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ArchivedRun:
+    """What ``mission/runs.json`` keeps of an ended run: ids, enums and numbers, never text.
+    The task, answer and steps come back from the run's own prompts in the conversation
+    store (``session_id``)."""
+
+    run_id: RunId
+    session_id: str | None
+    state: RunState
+    started_ms: int
+    ended_ms: int | None
+    tokens: int
+    cost_usd: float
+    files_touched: int
+    approvals: int
+    approvals_denied: int
+    model: str | None
+    workspace_id: str
+    parent: RunId | None
+    lead_session: str | None
+    task_id: str | None
+    cut_short: bool               # stopped at its budget (lead + workers)
+
+    def to_record(self) -> dict[str, Any]:
+        return {"run_id": self.run_id, "session_id": self.session_id,
+                "state": self.state.value, "started_ms": self.started_ms,
+                "ended_ms": self.ended_ms, "tokens": self.tokens,
+                "cost_usd": usd(self.cost_usd), "files_touched": self.files_touched,
+                "approvals": self.approvals, "approvals_denied": self.approvals_denied,
+                "model": self.model, "workspace_id": self.workspace_id, "parent": self.parent,
+                "lead_session": self.lead_session, "task_id": self.task_id,
+                "cut_short": self.cut_short}

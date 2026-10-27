@@ -154,7 +154,7 @@ class LayoutService:
         if remembered is not None:
             intent, reason = remembered, LayoutReason.REMEMBERED
         else:
-            ruled = classify(signals_from_task(spec.task, spec.mode))
+            ruled = classify(signals_from_task(spec.task, spec.mode, spec.skill_mode))
             intent = ruled or LayoutIntent.CHAT
             reason = LayoutReason.CLASSIFIED if ruled else LayoutReason.DEFAULT
         tracker = LayoutTracker(run_id, layout_for(run_id, intent, reason=reason, pinned=False,

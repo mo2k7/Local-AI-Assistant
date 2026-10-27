@@ -1,5 +1,7 @@
 """Session 3: rules that pick a run's layout intent from its task and tools."""
 
+import pytest
+
 from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.workspace_layout import LayoutIntent
 from agent_host.core.workspace.classifier import (
@@ -65,3 +67,33 @@ def test_intent_of_tool_needs_a_strong_signal():
     assert intent_of_tool("browse_web", "Fetched a page") is LayoutIntent.RESEARCH
     assert intent_of_tool("shell", "Ran ls") is None
     assert intent_of_tool("notes", "Saved a note") is None
+
+
+@pytest.mark.parametrize("summary", ["apk add ripgrep", "pip install pandas", "npm install",
+                                     "brew install jq", "cargo install ripgrep",
+                                     "pip3 install -r requirements.txt"])
+def test_install_commands_vote_code(summary):
+    assert signals_from_tool("shell", summary) == (Signal(LayoutIntent.CODE, 2),)
+
+
+@pytest.mark.parametrize("summary, intent", [
+    ("mac open -a Safari", LayoutIntent.COMPUTER),
+    ("mac screencapture -x shot.png", LayoutIntent.COMPUTER),
+    ("mac xcodebuild -scheme App", LayoutIntent.CODE),
+    ("mac defaults read com.apple.dock", LayoutIntent.CODE),
+])
+def test_mac_open_votes_computer_else_code(summary, intent):
+    assert signals_from_tool("shell", summary) == (Signal(intent, 2),)
+    assert intent_of_tool("shell", summary) is intent
+
+
+def test_skill_mode_votes_at_start():
+    assert Signal(LayoutIntent.CODE, 1) in signals_from_task("Hello", ExecutionMode.DIRECT,
+                                                             skill_mode="code")
+    assert Signal(LayoutIntent.RESEARCH, 1) in signals_from_task("Hello", ExecutionMode.DIRECT,
+                                                                 skill_mode="research")
+    assert signals_from_task("Hello", ExecutionMode.DIRECT, skill_mode="assistant") == ()
+
+
+def test_skill_tool_alone_never_flips_the_layout():
+    assert signals_from_tool("skill", "Loaded skill: pdf-tools") == ()
