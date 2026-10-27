@@ -21,6 +21,9 @@ from agent_host.contracts.ports.held_edits import (
 from agent_host.contracts.types.errors import AdapterError
 
 MAX_DIFF_BYTES: Final = 256 * 1024
+#: Every landed file's content is hashed into the review digest; past this, it can't land.
+MAX_HASH_BYTES: Final = 1 << 30
+UNVERIFIABLE: Final = "unverifiable"
 MAX_SHOWN: Final = 500
 LINK_NOTE: Final = "a link; links never land"
 BINARY_NOTE: Final = "binary or larger than 256 KB"
@@ -54,22 +57,27 @@ def _inspect(root: str, relative: str) -> tuple[str, bytes | None, str]:
             return "link", None, ""
         if stat.S_ISDIR(status.st_mode):
             return "dir", None, "dir"
-        if not stat.S_ISREG(status.st_mode) or status.st_size > MAX_DIFF_BYTES:
-            return "file", None, f"{status.st_size}:{status.st_mtime_ns}"
-        # Non-blocking, and the type and size re-checked on the open file: a path swapped for a
-        # FIFO (or a larger file) after the stat above never blocks or overreads.
+        if not stat.S_ISREG(status.st_mode):
+            return "file", None, "special"        # never opened; the lander refuses it
+        # Non-blocking, and the type re-checked on the open file: a path swapped for a FIFO
+        # after the stat above never blocks. The whole content is hashed (never size or time),
+        # so the digest binds exactly the bytes the owner reviewed.
         leaf = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
                        dir_fd=fd)
         try:
-            opened = os.fstat(leaf)
-            if not stat.S_ISREG(opened.st_mode) or opened.st_size > MAX_DIFF_BYTES:
-                return "file", None, f"{opened.st_size}:{opened.st_mtime_ns}"
-            data = os.read(leaf, MAX_DIFF_BYTES + 1)
+            if not stat.S_ISREG(os.fstat(leaf).st_mode):
+                return "file", None, "special"
+            content, total, kept = hashlib.sha256(), 0, bytearray()
+            while chunk := os.read(leaf, 1 << 20):
+                total += len(chunk)
+                if total > MAX_HASH_BYTES:
+                    return "file", None, UNVERIFIABLE
+                content.update(chunk)
+                if total <= MAX_DIFF_BYTES:
+                    kept += chunk
         finally:
             os.close(leaf)
-        if len(data) > MAX_DIFF_BYTES:
-            return "file", None, f"{len(data)}:{opened.st_mtime_ns}"
-        return "file", data, hashlib.sha256(data).hexdigest()
+        return "file", (bytes(kept) if total <= MAX_DIFF_BYTES else None), content.hexdigest()
     finally:
         os.close(fd)
 
@@ -116,6 +124,11 @@ class ShellHeldEdits:
         self._plugin = plugin       # the shell plugin owns the registry and its lander
 
     def diff(self, workspace_id: str) -> HeldDiff:
+        return self._scan(workspace_id)[0]
+
+    def _scan(self, workspace_id: str) -> tuple[HeldDiff, bool]:
+        """The diff, and whether any change is too large to verify (it can't land)."""
+        unverifiable = False
         registry = self._plugin._registry()
         clones = registry.held_clones(workspace_id)
         changes: list[HeldChange] = []
@@ -130,19 +143,23 @@ class ShellHeldEdits:
                     if change is None:
                         continue
                     changes.append(change)
+                    unverifiable = unverifiable or fingerprint == UNVERIFIABLE
                     digest.update("\x00".join((root, relative, change.kind, fingerprint,
                                                change.diff or "")).encode())
         except OSError as exc:
             raise AdapterError("the variant's copy can't be read", source=_SOURCE,
                                cause=exc) from exc
         return HeldDiff(changes=tuple(changes[:MAX_SHOWN]), digest="sha256:" + digest.hexdigest(),
-                        truncated=len(changes) > MAX_SHOWN)
+                        truncated=len(changes) > MAX_SHOWN), unverifiable
 
     async def release(self, workspace_id: str, *, task_id: str, run_id: str, request_id: str,
                       session_id: str, send: SendShellEvent | None,
                       expected_digest: str) -> HeldLanding:
         # What lands must be what the owner reviewed: recompute, right before landing.
-        current = self.diff(workspace_id)
+        current, unverifiable = self._scan(workspace_id)
+        if unverifiable:
+            raise AdapterError("a changed file is too large to verify; nothing landed",
+                               source=_SOURCE)
         if current.truncated:
             raise AdapterError("too many changes to review; nothing landed", source=_SOURCE)
         if current.digest != expected_digest:

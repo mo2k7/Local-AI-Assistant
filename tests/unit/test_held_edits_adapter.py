@@ -140,3 +140,37 @@ async def test_a_fifo_in_the_copy_never_blocks_the_diff(ph) -> None:  # noqa: F8
     diff = await asyncio.wait_for(asyncio.to_thread(ShellHeldEdits(ph["plugin"]).diff, ws), 5)
     pipe = next(c for c in diff.changes if c.relative == "pipe")
     assert (pipe.kind, pipe.diff, pipe.note) == ("added", None, "binary or larger than 256 KB")
+
+
+@pytest.mark.asyncio
+async def test_a_large_file_changed_with_the_same_size_and_time_changes_the_digest(ph) -> None:  # noqa: F811
+    ws = await held_edit(ph, ("notes.txt", "bye\n"))
+    registry = ph["plugin"]._registry()
+    clone = registry.held_clones(ws)[str(ph["proj"])]
+    big = os.path.join(clone, "big.bin")
+    with open(big, "wb") as handle:
+        handle.write(b"a" * 300_000)                         # over the 256 KB diff limit
+    registry.record_held(ws, [{"root": str(ph["proj"]), "clone": clone}],
+                         [{"root": str(ph["proj"]), "relative": "big.bin", "kind": "upsert"}])
+    adapter = ShellHeldEdits(ph["plugin"])
+    reviewed = adapter.diff(ws).digest
+    status = os.stat(big)
+    with open(big, "r+b") as handle:
+        handle.write(b"b")                                   # same size
+    os.utime(big, ns=(status.st_atime_ns, status.st_mtime_ns))  # and the same time
+    assert adapter.diff(ws).digest != reviewed
+
+
+@pytest.mark.asyncio
+async def test_a_file_too_large_to_verify_never_lands(ph, monkeypatch) -> None:  # noqa: F811
+    import agent_host.adapters.tools.shell.held_edits as module
+    from agent_host.contracts.types.errors import AdapterError
+
+    ws = await held_edit(ph, ("notes.txt", "bye\n"))
+    monkeypatch.setattr(module, "MAX_HASH_BYTES", 2)
+    adapter = ShellHeldEdits(ph["plugin"])
+    diff = adapter.diff(ws)
+    with pytest.raises(AdapterError, match="too large to verify"):
+        await adapter.release(ws, task_id="t", run_id=WINNER, request_id=WINNER,
+                              session_id="chat-1", send=None, expected_digest=diff.digest)
+    assert (ph["proj"] / "notes.txt").read_text() == "hello\n"
