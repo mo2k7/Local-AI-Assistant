@@ -300,7 +300,8 @@ final class SocketManager {
             browseProfile: browseProfile,
             deepThink: deepThink,
             correlationId: correlationId,
-            skillMode: SkillModeStore.shared.mode(for: sessionId).rawValue
+            skillMode: SkillModeStore.shared.mode(for: sessionId).rawValue,
+            workspaceId: AgentWorkspace.general
         )
         guard let json = request.toJSONString() else {
             throw SocketError.encodingError

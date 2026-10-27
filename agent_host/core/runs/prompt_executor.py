@@ -56,6 +56,8 @@ class PromptRunExecutor:
             "prompt": spec.task, "session_id": session_id,
             "execution_mode": spec.mode.value, "deep_think": spec.deep_think,
             "thought_summaries": True,
+            # The run's workspace: its access mode applies to every tool the run calls.
+            "workspace_id": spec.workspace_id,
         }
         if spec.model:
             params["model"] = spec.model

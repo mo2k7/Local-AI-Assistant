@@ -53,9 +53,12 @@ struct PromptRequest: Encodable {
         let correlationId: String?
         /// Session 2: the chat's Code · Research · Assistant pill (docs/skills-inbox-protocol.md §1.3).
         var skillMode: String? = nil
+        /// Session 5: the chat's workspace, so the owner's access mode there applies.
+        var workspaceId: String? = nil
 
         enum CodingKeys: String, CodingKey {
             case skillMode = "skill_mode"
+            case workspaceId = "workspace_id"
             case prompt
             case model
             case sessionId = "session_id"
@@ -86,7 +89,8 @@ struct PromptRequest: Encodable {
         browseProfile: String? = nil,
         deepThink: Bool? = nil,
         correlationId: String? = nil,
-        skillMode: String? = nil
+        skillMode: String? = nil,
+        workspaceId: String? = nil
     ) {
         self.id = id
         self.params = PromptParams(
@@ -102,7 +106,8 @@ struct PromptRequest: Encodable {
             browseProfile: browseProfile,
             deepThink: deepThink,
             correlationId: correlationId,
-            skillMode: skillMode
+            skillMode: skillMode,
+            workspaceId: workspaceId
         )
     }
     

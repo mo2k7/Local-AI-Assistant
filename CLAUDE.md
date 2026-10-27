@@ -117,8 +117,10 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   other's ports): a run reaches the internet only through its own `vm_egress` proxy (read-only mirrors
   free; upload-capable registries and other hosts ask once per task below Full; private/metadata/IP literals
   never). Access modes are per workspace, set only by `access.set` from the UI (loosening needs owner auth, Full
-  resets on start); a mode applies only after the owner chooses it, an unbound run never borrows a looser one
-  and can't change a Read Only workspace's folder, and in every chosen mode the harm guards (purchase, send,
+  resets on start); a prompt or run is bound to the workspace it names (`workspace_id`: the chat sends
+  `general`, a run its `RunSpec`'s), a mode applies only after the owner chooses it, an unbound run never
+  borrows a looser one, no run in any mode changes a Read Only workspace's folder (the lander re-checks each
+  landed path), and in every chosen mode the harm guards (purchase, send,
   credential) and code they can't read (inline interpreters, AppleScript, substitution, pipes into a shell) ask
   for Touch ID. Installs (`vm_install`) are one checked argv of named packages, carded below Full, snapshotted
   first and rolled back if interrupted. `mac` host commands (Full Access only) run through the privileged

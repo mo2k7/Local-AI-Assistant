@@ -714,7 +714,7 @@ Start these on day 1, in parallel tool calls:
 | D1 persistent disk / D2 snapshots | done | `env.img`, `EnvironmentSnapshots`; selftest `--persist` passes |
 | D3 Settings › Environment | done | Settings › Agent Environment: helper, environment status, history with Roll Back (asks first; stops the VM; refused while commands run) |
 | E1 access state | done | per workspace, `access.*`, sealed, Full resets on start |
-| E2 enforcement | done | shell, files, and computer use (`computer_use/access.py`): Read Only only looks; Full skips cards except purchase, send/submit, credential (Touch ID) and the SHELL latch card (deviation: the app runs a computer-use command only with the bytes the owner approved on screen, Ruling 75) |
+| E2 enforcement | done | shell, files, and computer use (`computer_use/access.py`): Read Only only looks; Full skips cards except purchase, send/submit, credential (Touch ID) and the SHELL latch card (deviation: the app runs a computer-use command only with the bytes the owner approved on screen, Ruling 75). Bound end to end: the prompt handler binds the `workspace_id` a prompt names (the chat sends `general`; `PromptRunExecutor` passes each run's `RunSpec.workspace_id`), `tests/unit/test_access_workspace_binding.py`; a Read Only workspace's folder is refused for every run and re-checked per path by the lander |
 | E3 mode pill | model done; pill is Session 4's | `AccessModesModel` (refresh, set with owner auth on loosening, `access.changed`); Session 4 binds its `AccessModePill` |
 | F1–F3 `mac` bridge | done | tickets, guest `mac`, agentd stamp, `BridgeRelay`, `bridge.redeem`, `HostActionExecutor` (web page, view copy re-checked at use, reveal, clipboard, notify, `mac port N`); selftest `--bridge` passes |
 | F security | done | every VM run has its own network namespace; `mac port` tunnels are signed; port grants end with their run |
@@ -740,8 +740,9 @@ Decisions made in this session (the owner can revisit):
 3. Phase checkpoints after B and E (launch the app, edit a file in a granted folder, switch modes).
 
 Requests to other sessions:
-- **Session 1:** the run executor must `bind_workspace(spec.workspace_id)` / `reset_workspace` around a run; until then every run is unbound.
+- **Session 1 / Session 2:** `PromptRunExecutor` doesn't pass a run's `skill_mode` and `skills` yet (docs/skills-inbox-protocol.md §1.3 says it does), so a background task's skill mode is dropped. Its `workspace_id` is passed (Session 5, for access modes).
 - **Session 4:** bind the workspace pill to `AccessModesModel`; place `LandingUndoRow`/`ConflictCard` in the run inspector.
 
 Known gaps:
 - Harm guards read command text: a script file can still hide a send in Full Access (spec "Known gaps").
+- In Full Access a host command can still reach a Read Only workspace's folder by a path the classifier can't see (inside a script); `files` and VM edits are checked per path.

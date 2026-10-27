@@ -300,3 +300,24 @@ def test_unbound_apply_and_undo_check_their_recorded_paths(tmp_path) -> None:
 async def test_edit_keeps_the_harm_guards(ph, command) -> None:
     _, cards = await _run(ph, command, Modes(AccessMode.EDIT, str(ph["proj"])), answer="deny")
     assert len(cards) == 1 and cards[0].requires_owner_auth is True and ph["app"].runs == []
+
+
+class _SiteReadOnly(Modes):
+    """"site" is Read Only (its folder is the project); "general" has ``general``'s mode."""
+
+    def __init__(self, folder: str, general: AccessMode | None) -> None:
+        super().__init__(AccessMode.READ_ONLY, folder)
+        self.general = general
+
+    def mode_for(self, workspace_id: str) -> AccessMode | None:
+        return {"site": AccessMode.READ_ONLY, "general": self.general}.get(workspace_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("general", [None, AccessMode.EDIT, AccessMode.FULL])
+async def test_a_run_bound_elsewhere_still_cant_change_a_read_only_folder(ph, general) -> None:
+    """The owner's Read Only choice holds the folder for every chat, not only its own."""
+    result, cards = await _run(ph, "sed -i s/a/b/ notes.txt",
+                               _SiteReadOnly(str(ph["proj"]), general), workspace="general")
+    assert "Read Only" in result["refused"]
+    assert cards == [] and ph["app"].runs == []

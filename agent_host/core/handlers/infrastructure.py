@@ -35,7 +35,7 @@ from agent_host.contracts.types.domain import ExecutionMode, MemoryMode
 from agent_host.contracts.types.audit import audit_digest
 from agent_host.contracts.types.computer_scope import TaskScope
 from agent_host.contracts.types.computer_shell import ComputerShellContext
-from agent_host.contracts.ports.access import AccessModes, current_workspace
+from agent_host.contracts.ports.access import AccessModes, bind_workspace, current_workspace
 from agent_host.contracts.types.agent_environment import AccessMode
 from agent_host.contracts.types.ipc_errors import reason_error
 from agent_host.contracts.types.runs import MAX_SKILLS, is_run_id
@@ -555,6 +555,10 @@ class InfrastructureHandlers:
             if skill_error is not None:
                 await client.send(ErrorMessage.invalid_request(request_id, skill_error).to_bytes())
                 return
+            # Access modes (Session 5, E2): a prompt or run that names its workspace runs bound
+            # to it, so the owner's mode there applies; one that names none stays unbound.
+            access_workspace = (skill_context.workspace_id
+                                if "workspace_id" in request.params else None)
 
             if browse_profile_provided:
                 browse_profile = _parse_browse_profile_strict(request.params.get("browse_profile"))
@@ -708,6 +712,8 @@ class InfrastructureHandlers:
                             return
                     # Ruling 112: a computer-use session inside this prompt is exempt.
                     bind_skill_context(skill_context)  # this prompt task's own context
+                    if access_workspace is not None:
+                        bind_workspace(access_workspace)  # likewise, for the access mode
                     await run_with_prompt_timeout(
                         orchestrator.process_prompt(
                             request,

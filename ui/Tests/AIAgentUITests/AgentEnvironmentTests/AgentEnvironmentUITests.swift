@@ -118,3 +118,13 @@ func helperStatesExplainWhatToDo() {
     #expect(SettingsPane.sidebarGroups.flatMap(\.panes).contains(.agentEnvironment))
 }
 #endif
+
+/// E2: the chat names its workspace on every prompt so the owner's mode there applies to the
+/// tools it calls; a prompt built without one stays unbound (today's cards).
+@Test
+func chatPromptsNameTheirWorkspace() throws {
+    let json = try #require(PromptRequest(text: "x", model: "m", workspaceId: AgentWorkspace.general).toJSONString())
+    #expect(json.contains("\"workspace_id\":\"general\""))
+    let plain = try #require(PromptRequest(text: "x", model: "m").toJSONString())
+    #expect(!plain.contains("workspace_id"))
+}

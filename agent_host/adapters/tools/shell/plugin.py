@@ -729,10 +729,10 @@ class ShellPlugin:
         mode = (self._access.mode_for(workspace)
                 if self._access is not None and workspace is not None else None)
         mode_refusal = self._mode_refusal(mode, plan) if mode is not None else None
-        if mode_refusal is None and workspace is None and self._access is not None \
-                and not plan.card_free:
-            # Unbound run: still never a change inside a Read Only workspace's folder (its
-            # cwd, its resolved writes, or a folder named in the command).
+        if mode_refusal is None and self._access is not None and not plan.card_free:
+            # Any run, bound or not and whatever its mode: never a change inside a Read Only
+            # workspace's folder (its cwd, its resolved writes, or a folder named in the
+            # command). VM edits are checked again, path by path, when they land.
             folders = self._access.read_only_folders()
             targets = [os.path.realpath(session.cwd), *plan.extra_write_paths,
                        *assessment.outside_writes]
@@ -956,9 +956,14 @@ class ShellPlugin:
                 trash_dir=home / ".Trash", workspaces_base=workspaces_base(home),
                 undo=LandingUndo(),
                 is_blocked=(lambda path: blocked.match(str(path)) is not None) if blocked else None,
+                read_only_folders=self._read_only_folders,
             )
             self._workspaces = WorkspaceRegistry(lander=lander)
         return self._workspaces
+
+    def _read_only_folders(self) -> list[str]:
+        """The Read Only workspaces' folders now (the lander re-reads them per landing)."""
+        return self._access.read_only_folders() if self._access is not None else []
 
     def _mode_refusal(self, mode: AccessMode, plan: _Plan) -> str | None:
         """What the owner's mode refuses before any card (None: go on)."""

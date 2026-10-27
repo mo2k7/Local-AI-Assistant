@@ -24,6 +24,12 @@ enum AgentAccessMode: String, CaseIterable, Sendable {
     }
 }
 
+/// Workspace ids the app knows. The chat belongs to `general` (as runs do by default);
+/// project workspaces carry their own ids.
+enum AgentWorkspace {
+    static let general = "general"
+}
+
 struct AccessModeEntry: Equatable, Sendable {
     let workspaceID: String
     var mode: AgentAccessMode
@@ -63,7 +69,8 @@ final class AccessModesModel {
     init(transport: AccessModesTransport, ownerAuth: @escaping @MainActor () async throws -> Void) {
         self.transport = transport
         self.ownerAuth = ownerAuth
-        modes["general"] = AccessModeEntry(workspaceID: "general", mode: .edit, lastNonFull: .edit, enforced: false)
+        modes[AgentWorkspace.general] = AccessModeEntry(workspaceID: AgentWorkspace.general, mode: .edit,
+                                                        lastNonFull: .edit, enforced: false)
     }
 
     static func isLoosening(_ from: AgentAccessMode, _ to: AgentAccessMode) -> Bool { to.rank > from.rank }
