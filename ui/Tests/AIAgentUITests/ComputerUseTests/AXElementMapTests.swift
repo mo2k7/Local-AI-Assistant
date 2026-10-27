@@ -134,6 +134,10 @@ private func button(_ title: String, _ frame: NSRect) -> NSButton {
 /// runs only where AX really reads the runner's windows: probed once (trust, then one probe
 /// window with the same 15 s cold-start allowance), and otherwise skipped, visibly, with why.
 enum AXRunnerAccess {
+    // The probe uses only raw system AX calls on the runner's own pid (AXUIElementCreateApplication
+    // and attribute copies, through AXTestWindow.axWindow), never AXElementMap or other code under
+    // test: a bug there must fail the suite, never turn it into a skip (pinned below).
+
     /// nil when the AX suite can run; otherwise why it's skipped. The window probe runs only
     /// for a trusted runner.
     @MainActor
@@ -171,6 +175,32 @@ struct AXRunnerAccessTests {
                 == "Accessibility can't see the test runner's own windows")
         #expect(AXRunnerAccess.skipReason(trusted: true) { probed += 1; return true } == nil)
         #expect(probed == 2)
+    }
+
+    @Test func theGateNeverDependsOnTheCodeUnderTest() throws {
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath), encoding: .utf8)
+        func body(from start: String, to end: String) throws -> String {
+            let head = try #require(source.range(of: start))
+            let tail = try #require(source.range(of: end, range: head.upperBound..<source.endIndex))
+            return String(source[head.lowerBound..<tail.lowerBound])
+        }
+        let gate = try body(from: "enum AXRunnerAccess {", to: "\n}\n")
+        let probe = try body(from: "    func axWindow(within seconds:", to: "\n    }\n")
+        #expect(probe.contains("AXUIElementCreateApplication(getpid())"))
+        #expect(probe.contains("AXUIElementCopyAttributeValue"))
+        // The identifiers the code uses (comments aside): a whole-name match, so the suite's own
+        // name (AXElementMapTests) isn't mistaken for the type under test.
+        func identifiers(_ code: String) -> Set<String> {
+            let lines = code.split(separator: "\n").filter {
+                !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//")
+            }
+            return Set(lines.joined(separator: "\n")
+                .split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "_") }).map(String.init))
+        }
+        for underTest in ["AXElementMap", "AXElementMapBuilder", "LiveAXReader", "AXAttributeReading"] {
+            #expect(!identifiers(gate).contains(underTest), "the gate uses \(underTest)")
+            #expect(!identifiers(probe).contains(underTest), "the probe uses \(underTest)")
+        }
     }
 
     @Test func theAXSuiteIsGatedByTheLiveProbe() throws {
