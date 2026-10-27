@@ -65,6 +65,7 @@ def test_manifest_wire_counts_reasons_and_never_carries_text(manager):
 class _Client:
     def __init__(self) -> None:
         self.sent: list[dict] = []
+        self.is_local_owner = True
 
     async def send(self, data: bytes) -> None:
         self.sent.append(json.loads(data))
@@ -119,3 +120,14 @@ def test_the_composition_root_opens_arch_db_and_wires_everything(manager, tmp_pa
     services.record_manifest("req-a", "s", _manifest(manager))
     again = ArchStore(manager.root_dir, key=manager.store.purpose_key("memory-arch"))
     assert ManifestLog(again, again).get_any_scope("req-a") is not None
+
+
+def test_a_paired_device_cannot_read_context_manifests(manager, tmp_path):
+    store = ArchStore(tmp_path / "arch", key=b"x" * 32)
+    log = ManifestLog(store, store)
+    log.write("req-9", "s", _manifest(manager))
+    handler = MemoryArchUseCases(manifests=log).handlers()["context.manifest"]
+    device = _Client()
+    device.is_local_owner = False
+    asyncio.run(handler(SimpleNamespace(id="rpc-2", params={"request_id": "req-9"}), device))
+    assert device.sent[-1]["error"]["data"]["reason"] == "owner_auth_required"

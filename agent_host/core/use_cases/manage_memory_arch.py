@@ -31,6 +31,11 @@ class MemoryArchUseCases:
 
     def _wrap(self, method: Callable[[Mapping[str, Any]], Awaitable[Any]]) -> Handler:
         async def handle(request: Any, client: Any) -> None:
+            if not getattr(client, "is_local_owner", False):
+                # UI-only: a paired device never reads what the agent's context held.
+                await client.send(reason_error(request.id, "owner_auth_required",
+                                               "Memory is managed in the Mac app.").to_bytes())
+                return
             params: Mapping[str, Any] = request.params if isinstance(request.params, Mapping) \
                 else {}
             try:
