@@ -53,6 +53,16 @@ class BackgroundUseCases:
         return {"open_count": service.open_count(),
                 "running_background": service.running_background()}
 
+    async def publish_running(self) -> None:
+        """The running background tasks changed (one moved to or from the background, or a
+        run resumed): no item did, so a counts-only hint tells every window to reload."""
+        if self._broadcast is None:
+            return
+        try:
+            await self._broadcast("inbox", "running", self._counts())
+        except Exception as exc:  # pragma: no cover - a refresh hint only
+            logger.warning("inbox broadcast failed (%s)", type(exc).__name__)
+
     async def publish(self, changes: list[InboxChange]) -> None:
         if self._broadcast is None:
             return

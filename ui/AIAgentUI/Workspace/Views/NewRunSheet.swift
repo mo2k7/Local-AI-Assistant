@@ -59,6 +59,10 @@ struct NewRunSheet: View {
             HStack(spacing: 16) {
                 Toggle("Deep Think", isOn: $draft.deepThink)
                 Toggle("Run in Background", isOn: $draft.background)
+                    .onChange(of: draft.background) { _, on in
+                        draft.maxCostUSD = NewRunDraft.costCap(background: on, current: draft.maxCostUSD,
+                                                               newTaskCap: BackgroundCapStore.shared.cap)
+                    }
                     .disabled(!backgroundAvailable || draft.bestOf > 1)
                     .help(!backgroundAvailable ? "Background runs need the background engine on the backend"
                           : draft.bestOf > 1 ? "Best of N runs while you compare; one run at a time works in the background"
