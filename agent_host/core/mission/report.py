@@ -12,10 +12,13 @@ import time
 from dataclasses import dataclass
 from typing import Any, Final
 
-from agent_host.contracts.types.runs import RunSnapshot
+from agent_host.contracts.types.mission import BestOfGroup, BestOfState, BestOfVariant
+from agent_host.contracts.types.runs import RunSnapshot, RunState
 from agent_host.core.mission.facts import RunFacts
 
 MAX_TITLE_CHARS: Final = 80
+MAX_AGENT_EXCERPT_CHARS: Final = 2_000
+BUDGET_STOP_REASON: Final = "Stopped at the budget"   # the run manager's reason
 _INLINE_SPECIAL: Final = re.compile(r"([\\`*_\[\]#|<>])")
 _FILENAME_UNSAFE: Final = re.compile(r"[^A-Za-z0-9 ._-]+")
 
@@ -41,10 +44,51 @@ def report_title(task: str) -> str:
     return first[:MAX_TITLE_CHARS]
 
 
-def report_filename(title: str) -> str:
+def report_filename(title: str, kind: str = "Run report") -> str:
     safe = " ".join(_FILENAME_UNSAFE.sub(" ", title).split())
-    base = f"Run report - {safe}" if safe else "Run report"
+    base = f"{kind} - {safe}" if safe else kind
     return base[:MAX_TITLE_CHARS].rstrip(" .-") + ".md"
+
+
+@dataclass(frozen=True)
+class HelperResult:
+    """One agent a lead started (lead + workers), for the lead's report."""
+
+    task: str
+    state: RunState
+    cost_usd: float
+    answer: str
+    cut_short: bool = False
+
+    @classmethod
+    def of(cls, snap: RunSnapshot, facts: RunFacts | None) -> HelperResult:
+        return cls(task=snap.spec.task, state=snap.state, cost_usd=snap.cost_usd,
+                   answer="" if facts is None else facts.answer,
+                   cut_short=snap.state is RunState.STOPPED and snap.reason == BUDGET_STOP_REASON)
+
+
+def _state(state: RunState) -> str:
+    return state.value.replace("_", " ").capitalize()
+
+
+def _agents(helpers: tuple[HelperResult, ...]) -> list[str]:
+    """Each agent's task, state and cost, then an excerpt of its answer as quoted plain text."""
+    lines = ["", "## Agents", "", "| Agent | State | Cost |", "|---|---|---|"]
+    for helper in helpers:
+        state = _state(helper.state) + (", cut short by its budget" if helper.cut_short else "")
+        lines.append(f"| {md_inline(report_title(helper.task))} | {state} | "
+                     f"≈ ${helper.cost_usd:.4f} |")
+    for number, helper in enumerate(helpers, 1):
+        lines += ["", f"### {number}. {md_inline(report_title(helper.task))}", ""]
+        answer = helper.answer.strip()
+        if not answer:
+            lines.append("_No answer yet._")
+            continue
+        excerpt = answer[:MAX_AGENT_EXCERPT_CHARS]
+        lines += [f"> {md_inline(line)}" if line.strip() else ">" for line in excerpt.splitlines()]
+        if len(answer) > MAX_AGENT_EXCERPT_CHARS:
+            lines += ["> …", "", "_Shortened. The agent's own report has its whole answer._"]
+    return lines
 
 
 def _when(ms: int) -> str:
@@ -63,7 +107,8 @@ def _duration(snap: RunSnapshot) -> str:
 
 
 def render_report(snap: RunSnapshot, facts: RunFacts | None, *,
-                  paths: tuple[str, ...] | None, now_ms: int) -> RunReportDoc:
+                  paths: tuple[str, ...] | None, now_ms: int,
+                  helpers: tuple[HelperResult, ...] | None = None) -> RunReportDoc:
     title = report_title(snap.spec.task)
     approvals = "0" if facts is None else f"{facts.approvals} ({facts.approvals_denied} denied)"
     rows = [
@@ -84,6 +129,8 @@ def render_report(snap: RunSnapshot, facts: RunFacts | None, *,
     if paths is not None:
         lines += ["", "## Files changed", ""]
         lines += [f"- {md_inline(path)}" for path in paths] or ["_No files changed._"]
+    if helpers:
+        lines += _agents(helpers)
     lines += ["", "## Result", ""]
     answer = "" if facts is None else facts.answer.strip()
     lines.append(answer.replace("<", "&lt;") if answer else "_No answer yet._")
@@ -91,3 +138,44 @@ def render_report(snap: RunSnapshot, facts: RunFacts | None, *,
         lines += ["", "_The answer was cut to 64,000 characters._"]
     lines += ["", "---", "", f"_Exported from AI Agent on {_when(now_ms)}._", ""]
     return RunReportDoc(title=title, filename=report_filename(title), markdown="\n".join(lines))
+
+
+def _footer(now_ms: int) -> list[str]:
+    return ["", "---", "", f"_Exported from AI Agent on {_when(now_ms)}._", ""]
+
+
+def render_group_report(
+        group: BestOfGroup,
+        sides: tuple[tuple[BestOfVariant, RunSnapshot | None, RunFacts | None], ...], *,
+        now_ms: int) -> RunReportDoc:
+    """One report for a best-of-N group: every variant's state, tokens, cost and answer, and
+    which one the owner chose."""
+    title = report_title(group.task)
+    chosen = next((v.label for v in group.variants if v.run_id == group.chosen_run_id), None)
+    status = chosen or ("Cancelled" if group.state is BestOfState.CANCELLED
+                        else "Not chosen yet")
+    total = sum(snap.cost_usd for _, snap, _ in sides if snap is not None)
+
+    def name(variant: BestOfVariant) -> str:
+        return variant.label + (" (chosen)" if variant.run_id == group.chosen_run_id else "")
+
+    lines = [f"# {md_inline(title) or 'Best-of-N report'}", "", "| | |", "|---|---|",
+             f"| Variants | {len(group.variants)} |", f"| Chosen | {md_inline(status)} |",
+             f"| Total cost | ≈ ${total:.4f} |", "",
+             "| Variant | State | Tokens | Cost | Duration |", "|---|---|---|---|---|"]
+    for variant, snap, _ in sides:
+        if snap is None:
+            lines.append(f"| {name(variant)} | No longer kept | — | — | — |")
+        else:
+            lines.append(f"| {name(variant)} | {_state(snap.state)} | {snap.tokens:,} | "
+                         f"≈ ${snap.cost_usd:.4f} | {_duration(snap)} |")
+    for variant, snap, facts in sides:
+        lines += ["", f"## {name(variant)}", ""]
+        if snap is None:
+            lines.append("_This variant's run is no longer kept._")
+            continue
+        answer = "" if facts is None else facts.answer.strip()
+        lines.append(answer.replace("<", "&lt;") if answer else "_No answer yet._")
+    lines += _footer(now_ms)
+    return RunReportDoc(title=title, filename=report_filename(title, "Best-of-N report"),
+                        markdown="\n".join(lines))

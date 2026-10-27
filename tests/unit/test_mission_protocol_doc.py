@@ -19,7 +19,7 @@ from agent_host.contracts.ports.spend import SpendState
 from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.ipc_messages import SystemMessage
 from agent_host.contracts.types.mission import (
-    Approach, BestOfGroup, BestOfState, BestOfVariant, MissionRow, MissionSnapshot,
+    Approach, BestOfGroup, BestOfState, BestOfVariant, HelperCaps, MissionRow, MissionSnapshot,
     MissionTotals, SpendStatus,
 )
 from agent_host.contracts.types.runs import RunId, RunSpec, RunState
@@ -78,7 +78,8 @@ def build_examples() -> dict[str, Any]:
                            tokens=30_250, cost_usd=0.0351, approvals_waiting=1,
                            files_touched=2)
     snap = MissionSnapshot(
-        version=12, at_ms=AT, live=(_row(RID_A, RunState.NEEDS_YOU),),
+        version=12, at_ms=AT,
+        live=(_row(RID_A, RunState.NEEDS_YOU, lead_session="chat-session-7"),),
         ended=(_row(RID_B, RunState.DONE, task="Fix the flaky test", step="",
                     step_index=9, ended_ms=AT - 5_000, tokens=12_000, cost_usd=0.0138,
                     files_touched=2, approvals_waiting=0, intent=LayoutIntent.CODE,
@@ -103,6 +104,7 @@ def build_examples() -> dict[str, Any]:
     report = render_report(a[0], a[1], paths=a[2], now_ms=AT)
     return {
         "spend_status": _spend().to_wire(),
+        "helper_caps": HelperCaps(per_helper_usd=0.5, per_request_usd=2.0).to_wire(),
         "mission_snapshot": snap.to_wire(),
         "run_layout_notification": run_layout,
         "mission_changed_notification": json.loads(changed.to_json()),
@@ -114,6 +116,7 @@ def build_examples() -> dict[str, Any]:
 
 DOC_NAMES = {
     "spend_status": "spend.status.result",
+    "helper_caps": "spend.helper_caps.result",
     "mission_snapshot": "mission.snapshot.result",
     "run_layout_notification": "notification.run.layout",
     "mission_changed_notification": "notification.mission.changed",
@@ -176,7 +179,8 @@ def _all_handlers() -> set[str]:
     ledger = SpendLedger(Store(), clock)
     stub = SimpleNamespace()
     uc = MissionUseCases(spend=ledger, owner_auth=None, audit=stub, clock=clock, runs=runs,
-                         layouts=stub, mission=stub, facts=stub, best_of=stub)  # type: ignore[arg-type]
+                         layouts=stub, mission=stub, facts=stub, best_of=stub,  # type: ignore[arg-type]
+                         helper_caps=stub)  # type: ignore[arg-type]
     return set(uc.handlers())
 
 

@@ -677,7 +677,7 @@ async def run_server(
         spend=spend_ledger, state_dir=config.memory_root.parent / "mission", server=server,
         ipc_bridge=ipc_bridge, audit_logger=audit_logger, gemini_client=gemini_client,
         clock=approval_clock, owner_auth=build_owner_auth_verifier(),
-        run_manager=session3_run_manager,
+        run_manager=session3_run_manager, memory_store=memory_manager.store,
         # Lead + workers: the chat agent's delegate/collect tools.
         orchestrator=orchestrator, permission_classifier=permission_classifier,
     )

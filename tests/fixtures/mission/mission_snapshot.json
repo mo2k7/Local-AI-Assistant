@@ -18,7 +18,9 @@
       "background": false,
       "intent": "research",
       "group_id": null,
-      "variant": null
+      "variant": null,
+      "parent": null,
+      "lead_session": "chat-session-7"
     }
   ],
   "ended": [
@@ -38,7 +40,9 @@
       "background": false,
       "intent": "code",
       "group_id": "bestof-00112233445566778899aabbccddeeff",
-      "variant": "B · Thorough"
+      "variant": "B · Thorough",
+      "parent": null,
+      "lead_session": null
     }
   ],
   "ended_total": 1,

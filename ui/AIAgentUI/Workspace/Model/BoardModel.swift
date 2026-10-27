@@ -28,6 +28,8 @@ struct BoardRunInfo: Equatable, Sendable {
     let state: String
     let startedMs: Int
     let endedMs: Int?
+    /// Session 3: who started it as an agent (fixed for the run's life).
+    var lead: MissionLead? = nil
 }
 
 enum BoardModel {
