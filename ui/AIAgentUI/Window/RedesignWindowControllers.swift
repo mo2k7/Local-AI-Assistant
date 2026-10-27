@@ -122,6 +122,13 @@ final class AgentWindowController: NSObject, NSWindowDelegate {
         if let window { RedesignWindow.bringForward(window) }
     }
 
+    /// Session 4: the chat's Open in Run Board for a delegated agent.
+    func revealRun(_ id: RunID) async -> Bool {
+        guard await workspace.reveal(id) else { return false }
+        show(tab: .timeline)
+        return true
+    }
+
     /// Session 4: Inbox and Skills open in the workspace window's sidebar when it's up.
     func openWorkspaceDestination(_ destination: WorkspaceDestination) -> Bool {
         guard workspace.open(destination) else { return false }

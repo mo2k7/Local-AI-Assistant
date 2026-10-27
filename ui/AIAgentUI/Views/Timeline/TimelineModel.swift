@@ -249,6 +249,12 @@ struct ToolStepPresentation: Equatable, Sendable {
                         call.stringArgument("tool"))
         case "apply_ops":
             return make(.move, "Applied changes", "Applying changes", "Moving files", nil)
+        case "delegate":  // Session 3's Lead + workers: a child agent on the Run Board
+            return make(.spark, "Started agent", "Starting agent", "Starting an agent", call.stringArgument("task"))
+        case "collect":
+            let count: Int = { if case .array(let ids)? = call.arguments["ids"] { return ids.count }; return 0 }()
+            return make(.list, "Collected", "Waiting for", "Waiting for agents",
+                        count == 1 ? "1 agent" : "\(count) agents")
         case "manage_notes", "take_note", "update_note", "delete_note", "format_note",
              "merge_notes", "reorder_notes", "generate_quiz", "summarize_note":
             return make(.note, "Updated notes", "Updating notes", "Updating notes",

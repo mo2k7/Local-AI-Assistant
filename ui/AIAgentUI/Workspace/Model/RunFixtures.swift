@@ -22,6 +22,8 @@ final class PreviewRunsClient: RunsClient {
     private(set) var answers: [String] = []
     /// What `listRuns` returns.
     var listed: [RunSnapshot] = []
+    /// What `subscribeRun` returns for a run (a working stand-in otherwise).
+    var snapshots: [RunID: RunSnapshot] = [:]
 
     func startRun(_ spec: RunSpec) async throws -> RunSnapshot {
         started.append(spec)
@@ -40,8 +42,8 @@ final class PreviewRunsClient: RunsClient {
 
     func subscribeRun(_ id: RunID, fromSeq: Int) async throws -> RunSnapshot {
         subscribed.append(id)
-        return RunSnapshot(id: id, spec: RunSpec(task: id), state: .working, step: "", startedMs: 0,
-                           tokens: 0, costUSD: 0, filesTouched: 0, approvalsWaiting: 0)
+        return snapshots[id] ?? RunSnapshot(id: id, spec: RunSpec(task: id), state: .working, step: "", startedMs: 0,
+                                            tokens: 0, costUSD: 0, filesTouched: 0, approvalsWaiting: 0)
     }
 
     func unsubscribeRun(_ id: RunID) async throws {}

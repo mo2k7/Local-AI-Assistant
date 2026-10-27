@@ -58,6 +58,9 @@ extension WorkspaceEnvironment {
             inboxFeed: .shared,
             skillsLibrary: .shared)
         MissionEvents.sink = { [weak env] note in env?.receiveMission(note) }
+        // Session 3's delegated agents in the chat: live rows and Open in Run Board.
+        DelegatedAgentLinks.follow = { [weak env] id in Task { await env?.follow(id) } }
+        DelegatedAgentLinks.open = { id in Task { _ = await AgentWindowController.shared.revealRun(id) } }
         // The panel (⌥Space) and the window both read availability, so it follows the
         // connection itself rather than whichever window opened first.
         env.connectionWatch = ConnectionState.shared.$isConnected

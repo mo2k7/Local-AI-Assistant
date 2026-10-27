@@ -205,6 +205,29 @@ final class WorkspaceEnvironment {
         inbox.update(InboxFeed.rows(backend: backend, local: RunInboxSource.rows(store: store)))
     }
 
+    /// A child agent the chat delegated (Session 3's Lead + workers) that this window hasn't
+    /// synced yet: subscribe it once, so the chat's step shows its live state.
+    func follow(_ id: RunID) async {
+        guard availability.isAvailable, !subscribed.contains(id) else { return }
+        subscribed.insert(id)
+        guard let snapshot = try? await client.subscribeRun(id, fromSeq: store.entry(id)?.lastSeq ?? 0) else {
+            subscribed.remove(id)
+            return
+        }
+        store.upsert(snapshot)
+        index.rebuild()
+        reconcile()
+    }
+
+    /// The chat's Open in Run Board: follows the run if needed, then selects it on its board.
+    func reveal(_ id: RunID) async -> Bool {
+        guard availability.isAvailable else { return false }
+        if store.entry(id) == nil { await follow(id) }
+        guard store.entry(id) != nil else { return false }
+        openRun(id)
+        return true
+    }
+
     /// Opening a finished run's events (its timeline) needs a subscription replay.
     func ensureEvents(_ id: RunID) async {
         guard let entry = store.entry(id), entry.events.isEmpty else { return }
