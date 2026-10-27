@@ -109,16 +109,57 @@ import Testing
     @Test func startsTheRunThenMovesItToTheBackground() async throws {
         let runs = FakeRunsClient()
         let transport = FakeSkillsInboxTransport()
-        let id = try await BackgroundTaskLauncher.start(task: "  Tidy Downloads  ", mode: .code,
-                                                        cap: nil, runs: runs, transport: transport)
+        let id = try await BackgroundTaskLauncher.start(task: "  Tidy Downloads  ", attachments: [],
+                                                        mode: .code, cap: nil, runs: runs,
+                                                        transport: transport)
         #expect(id == "run-0000000000000000000000000000000c")
         #expect(runs.started.map(\.task) == ["Tidy Downloads"])
         #expect(runs.started.first?.skillMode == "code")
         #expect(transport.calls.contains("run.background run-0000000000000000000000000000000c true"))
         await #expect(throws: BackgroundTaskLauncher.Failure.emptyTask) {
-            _ = try await BackgroundTaskLauncher.start(task: "  ", mode: .assistant, cap: nil,
-                                                       runs: runs, transport: transport)
+            _ = try await BackgroundTaskLauncher.start(task: "  ", attachments: [], mode: .assistant,
+                                                       cap: nil, runs: runs, transport: transport)
         }
+    }
+
+    @Test func attachmentsTravelWithTheBackgroundTask() async throws {
+        let runs = FakeRunsClient()
+        let transport = FakeSkillsInboxTransport()
+        _ = try await BackgroundTaskLauncher.start(
+            task: "Summarise these", attachments: ["/Users/me/Notes/a.pdf", "/Users/me/Notes/b.md"],
+            mode: .research, cap: nil, runs: runs, transport: transport)
+        // Attachments alone are a task, worded like the chat's own send.
+        _ = try await BackgroundTaskLauncher.start(
+            task: "  ", attachments: ["/Users/me/Notes/a.pdf"], mode: .assistant, cap: nil,
+            runs: runs, transport: transport)
+        #expect(runs.started.map(\.task) == ["Summarise these", "See attached"])
+        #expect(runs.started.map(\.inputPaths) == [["/Users/me/Notes/a.pdf", "/Users/me/Notes/b.md"],
+                                                   ["/Users/me/Notes/a.pdf"]])
+        #expect(ComposerText.outgoingPrompt(text: "  ", attachmentCount: 1) == "See attached")
+    }
+
+    @Test func onlyTheAttachmentsThatWereSentLeaveTheComposer() {
+        // A file dropped while the task was starting stays for the next message.
+        #expect(BackgroundTaskLauncher.remaining(current: ["/a", "/b", "/c"], sent: ["/a", "/b"])
+                == ["/c"])
+        #expect(BackgroundTaskLauncher.remaining(current: ["/a"], sent: ["/a"]) == [])
+        #expect(BackgroundTaskLauncher.remaining(current: [], sent: ["/a"]) == [])
+    }
+
+    @Test func aRefusedStartNeverMovesAnythingToTheBackground() async {
+        let runs = FakeRunsClient()
+        runs.startError = IPCRequestError.backend(message: "input_paths has more than 100 paths",
+                                                  code: nil)
+        let transport = FakeSkillsInboxTransport()
+        do {
+            _ = try await BackgroundTaskLauncher.start(
+                task: "Sort", attachments: (0...100).map { "/Users/me/f\($0)" }, mode: .assistant,
+                cap: nil, runs: runs, transport: transport)
+            Issue.record("the refusal must reach the composer")
+        } catch {
+            #expect(error.skillsInboxMessage == "input_paths has more than 100 paths")
+        }
+        #expect(!transport.calls.contains { $0.hasPrefix("run.background") })
     }
 }
 
@@ -205,8 +246,11 @@ import Testing
 @MainActor
 final class FakeRunsClient: BackgroundRunStarting {
     var started: [RunSpec] = []
+    /// The backend's refusal of the next run.start (bad input_paths, say).
+    var startError: Error?
 
     func startRun(_ spec: RunSpec) async throws -> RunSnapshot {
+        if let startError { throw startError }
         started.append(spec)
         return RunSnapshot(id: "run-0000000000000000000000000000000c", spec: spec, state: .queued,
                            step: "", startedMs: 1, tokens: 0, costUSD: 0, filesTouched: 0,

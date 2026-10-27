@@ -34,18 +34,32 @@ enum BackgroundTaskLauncher {
         }
     }
 
-    /// Starts `task` as a run in the chat's skill mode, with the owner's cost cap for new
-    /// background tasks (`nil`: no cap), and moves it to the background. Returns the run's id.
-    static func start(task: String, mode: SkillMode, cap: Double?, runs: BackgroundRunStarting,
+    /// Starts `task` with the composer's attached files as a run in the chat's skill mode, with
+    /// the owner's cost cap for new background tasks (`nil`: no cap), and moves it to the
+    /// background. Attachments alone are a task, worded as the chat's own send words them; the
+    /// backend checks every path at prompt time like a chat's (blocked set, allowed roots).
+    /// Returns the run's id. Nothing moves to the background when `run.start` refuses.
+    static func start(task: String, attachments: [String], mode: SkillMode, cap: Double?,
+                      runs: BackgroundRunStarting,
                       transport: SkillsInboxTransport) async throws -> String {
-        let text = task.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { throw Failure.emptyTask }
+        let trimmed = task.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let text = trimmed.isEmpty
+                ? ComposerText.outgoingPrompt(text: trimmed, attachmentCount: attachments.count)
+                : trimmed
+        else { throw Failure.emptyTask }
         var spec = RunSpec(task: text)
         spec.skillMode = mode.rawValue
         spec.budget = BackgroundCap.budget(spec.budget, cap: cap)
+        spec.inputPaths = attachments
         let run = try await runs.startRun(spec)
         try await transport.setRunBackground(id: run.id, on: true)
         return run.id
+    }
+
+    /// The composer's attachments after a start: those it sent leave; one dropped while the task
+    /// was starting stays for the next message.
+    static func remaining(current: [String], sent: [String]) -> [String] {
+        current.filter { !sent.contains($0) }
     }
 }
 

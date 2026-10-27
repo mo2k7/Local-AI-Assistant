@@ -212,7 +212,9 @@ previewed it.
 
 Any run (`docs/runs-protocol.md`) can work in the background. The composer's **Run in
 Background** (⌘⌥Return) sends `run.start` and then `run.background{id}` on the same connection;
-a Run board card's **Background** button sends `run.background{id}`. A background run:
+the draft's attached files go in the spec's `input_paths` (checked at prompt time exactly like a
+chat's: blocked set, allowed roots), and attachments alone are the task "See attached". A Run
+board card's **Background** button sends `run.background{id}`. A background run:
 
 - gets **24 hours** for each approval card instead of the default 2 minutes (owner decision),
   then the card expires as denied. The card is the same card, with the same risk levels and
