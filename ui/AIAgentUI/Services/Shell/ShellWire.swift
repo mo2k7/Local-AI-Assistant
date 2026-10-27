@@ -47,7 +47,7 @@ enum ShellWire {
         "run_id", "session_id", "command", "timeout_s", "background", "extra_write_paths", "allow_network",
         "allow_open", "privileged", "privileged_argv", "env_overrides", "base_path", "allowed_roots", "home",
         "cwd", "git_argv", "hard_denied_writes", "log_read_job_id", "network_proxy_port", "vm",
-        "vm_workspace", "vm_proxy", "vm_install", "mac_tickets", "write_roots",
+        "vm_workspace", "vm_proxy", "vm_install", "mac_tickets", "write_roots", "visible_roots",
     ]
 
     /// `vm_proxy {port, user, password}`: the run's egress proxy on the host; nil if malformed.

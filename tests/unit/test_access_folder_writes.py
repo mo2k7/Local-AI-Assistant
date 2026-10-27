@@ -90,6 +90,8 @@ async def test_a_projects_run_writes_only_in_its_editable_folders(w) -> None:
     # never another project's folder. Reads (and the cwd) keep every granted folder (J).
     assert payload["write_roots"] == [str(w["site"])]
     assert payload["allowed_roots"] == w["granted"]
+    # Slice C: the VM run sees the project's folders only, its Read Only one included.
+    assert payload["visible_roots"] == sorted([str(w["site"]), str(w["ref"])])
 
 
 @pytest.mark.asyncio
@@ -145,6 +147,7 @@ async def test_a_project_without_folders_writes_nowhere(w) -> None:
         w["store"].remove_folder("site", str(folder))
     await _run(w, "ls", "site")
     assert w["app"].runs[-1]["write_roots"] == []  # fail closed: nothing writable
+    assert w["app"].runs[-1]["visible_roots"] == []  # and nothing visible in the VM
     w["app"].runs.clear()
     # A write the classifier resolves is an outside write; one it can't (sed's script) would
     # be a card-free VM edit, which has no folder to clone. Neither runs.
@@ -175,6 +178,7 @@ async def test_general_and_a_workspace_never_set_up_keep_every_granted_folder(w,
     await _run(w, "ls", workspace)
     payload = w["app"].runs[-1]
     assert "write_roots" not in payload and payload["allowed_roots"] == w["granted"]
+    assert "visible_roots" not in payload
 
 
 @pytest.mark.asyncio

@@ -929,6 +929,7 @@ class ShellPlugin:
                     vm_install=vm_install_run,
                     mac_tickets=mac_tickets,
                     write_roots=self._sent_write_roots(),
+                    visible_roots=self._sent_visible_roots(),
                 )
         except asyncio.CancelledError:
             # M1 / Ruling 76f: the prompt went away mid-run (owner Stop, prompt timeout,
@@ -1058,12 +1059,11 @@ class ShellPlugin:
             decision = await ctx.request_approval(request)
         return decision in ("once", "always")
 
-    def _write_scope(self) -> list[Path] | None:
-        """Slice B: the folders this run's host shell may write, when its workspace narrows
-        them. A project (any workspace but general) the owner set up: exactly its editable
-        folders inside a granted folder, none when it has none (fail closed). None for
-        general, a workspace never set up, or no access store: every granted folder, as
-        before. Reads are not narrowed on the host (the VM shell replaces it, Phase J)."""
+    def _project_folders(self) -> tuple[list[str], list[str]] | None:
+        """The folders of the project this run is bound to (any workspace but general the
+        owner set up), inside a granted folder: (all of them, the editable ones), each sorted
+        and empty when it has none (fail closed). None for general, a workspace never set
+        up, or no access store: every granted folder, as before."""
         workspace = current_workspace()
         if self._access is None or workspace is None or workspace == GENERAL_WORKSPACE_ID:
             return None
@@ -1071,13 +1071,29 @@ class ShellPlugin:
         if mode is None:
             return None
         granted = [os.path.realpath(r) for r in self._roots]
+        seen: set[str] = set()
         editable: set[str] = set()
         for folder in self._access.folders_for(workspace):
             real = os.path.realpath(folder.path)
-            if folder_mode(mode, read_only=folder.read_only) != AccessMode.READ_ONLY \
-                    and inside_any(real, granted):
+            if not inside_any(real, granted):
+                continue
+            seen.add(real)
+            if folder_mode(mode, read_only=folder.read_only) != AccessMode.READ_ONLY:
                 editable.add(real)
-        return [Path(path) for path in sorted(editable)]
+        return sorted(seen), sorted(editable)
+
+    def _write_scope(self) -> list[Path] | None:
+        """Slice B: the folders this run's host shell may write, when its workspace narrows
+        them: a project's editable folders (none when it has none). None: every granted
+        folder. Reads are not narrowed on the host (the VM shell replaces it, Phase J)."""
+        folders = self._project_folders()
+        return [Path(path) for path in folders[1]] if folders is not None else None
+
+    def _sent_visible_roots(self) -> list[str] | None:
+        """Slice C: `visible_roots` for `shell.run`: a project's folders (its Read Only ones
+        included), the only shared folders its VM run sees. None: every granted folder."""
+        folders = self._project_folders()
+        return folders[0] if folders is not None else None
 
     def _write_roots(self) -> list[Path]:
         """The folders a command is classified against (where it may write without an

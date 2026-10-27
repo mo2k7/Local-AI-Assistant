@@ -698,9 +698,14 @@ def resolve_binds(binds: tuple[proto.Bind, ...], mounts: tuple[Mount, ...],
 
 def _setup_lane_namespace(lane: int, mounts: tuple[Mount, ...],
                           binds: Mapping[str, str] | None = None,
-                          mac_socket: str | None = None) -> None:
+                          mac_socket: str | None = None, read_only_root: bool = False) -> None:
     """Inside the run's fresh mount namespace (as its PID 1): build the lane's root on the
-    environment overlay, then pivot into it and detach agentd's root for good."""
+    environment overlay, then pivot into it and detach agentd's root for good.
+
+    `read_only_root` (every lane run): the shared environment is read-only in this
+    namespace, so a run can leave nothing there for another run (another project's) to
+    find; it writes only its own /tmp (its HOME), /dev/shm, /run and the folders it was
+    given. Only installs (privileged, which see no owner folder) change the environment."""
     import stat
 
     root = ENV_ROOT
@@ -740,6 +745,8 @@ def _setup_lane_namespace(lane: int, mounts: tuple[Mount, ...],
         with open(root + "/run/mac.sock", "w", encoding="ascii"):
             pass
         _mount(mac_socket, root + "/run/mac.sock", None, MS_BIND)
+    if read_only_root:  # this namespace's copy of the mount only; agentd's stays writable
+        _mount(None, root, None, MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV)
     libc = _libc()
     _check(libc.syscall(SYS_PIVOT_ROOT, root.encode(), (root + OLD_ROOT).encode()),
            "pivot_root")
@@ -788,7 +795,8 @@ def _child_init(run: proto.RunRequest, lane: int, env: dict[str, str], uid: int,
     to its process group and reports its status. Its exit ends the whole namespace."""
     line = b"x 126\n"
     try:
-        _setup_lane_namespace(lane, mounts, binds, mac_socket)
+        _setup_lane_namespace(lane, mounts, binds, mac_socket,
+                              read_only_root=run.user == "lane")
         child = os.fork()
         if child == 0:
             os.close(status_w)

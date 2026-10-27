@@ -750,6 +750,15 @@ struct ShellRunPayload {
         case let install as Bool where run.vm && run.vmEdit == nil: run.vmInstall = install
         default: return refuse("invalid vm_install")
         }
+        switch payload["visible_roots"] {
+        case nil: break
+        // Slice C: like write_roots, only ever narrows (plain paths inside allowed_roots).
+        case let value as [String] where value.count <= 64 && value.allSatisfy({
+            isAbsolute($0) && !$0.split(separator: "/").contains { $0 == "." || $0 == ".." }
+                && ShellIPCHandler.isInside($0, roots: roots) }):
+            run.visibleRoots = value
+        default: return refuse("invalid visible_roots (each must be inside allowed_roots)")
+        }
         if let rawProxy = payload["vm_proxy"] {
             guard run.vm, let proxy = ShellWire.vmProxy(rawProxy) else { return refuse("invalid vm_proxy") }
             run.vmProxy = proxy

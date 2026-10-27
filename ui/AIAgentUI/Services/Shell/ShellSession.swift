@@ -47,6 +47,9 @@ struct ShellRunRequest: Sendable {
     /// Wire `mac_tickets` (Phase F): the agent's literal `mac` calls in this command, each a
     /// one-time ticket (JSON object) agentd exports to the run.
     var macTickets: [Data] = []
+    /// Wire `visible_roots` (slice C): a project's own folders; the VM run sees only these
+    /// of the shared folders. Nil: every shared folder.
+    var visibleRoots: [String]? = nil
 }
 
 struct VMProxySpec: Sendable, Equatable {
@@ -192,11 +195,11 @@ struct ShellRunResult: Sendable, Equatable {
 /// can only run code with rights the model already has.
 /// The agent's VM as a chat shell uses it: `AgentVMRunner` (a stand-in in tests).
 protocol ShellVMRunner: Sendable {
-    func run(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
-             proxy: VMProxySpec?, install: Bool, tickets: [Data],
+    func run(runId: String, command: String, cwd: String, allowedRoots: [URL], visibleRoots: [String]?,
+             timeout: TimeInterval, proxy: VMProxySpec?, install: Bool, tickets: [Data],
              onOutput: @escaping @Sendable (Data) -> Void) async -> AgentVMRunner.Output?
-    func runEdit(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
-                 workspace: VMEditRequest, proxy: VMProxySpec?, tickets: [Data],
+    func runEdit(runId: String, command: String, cwd: String, allowedRoots: [URL], visibleRoots: [String]?,
+                 timeout: TimeInterval, workspace: VMEditRequest, proxy: VMProxySpec?, tickets: [Data],
                  onOutput: @escaping @Sendable (Data) -> Void) async -> AgentVMRunner.Output?
     func stop(runId: String) async
 }
@@ -446,13 +449,15 @@ actor ShellSession {
             let output: AgentVMRunner.Output?
             if let edit = r.vmEdit {
                 output = await vm.runEdit(runId: r.runId, command: r.command, cwd: cwd,
-                                                            allowedRoots: allowedRoots, timeout: timeout,
+                                                            allowedRoots: allowedRoots,
+                                                            visibleRoots: r.visibleRoots, timeout: timeout,
                                                             workspace: edit, proxy: r.vmProxy,
                                                             tickets: r.macTickets,
                                                             onOutput: { sink.ingest($0) })
             } else {
                 output = await vm.run(runId: r.runId, command: r.command, cwd: cwd,
-                                                        allowedRoots: allowedRoots, timeout: timeout,
+                                                        allowedRoots: allowedRoots,
+                                                        visibleRoots: r.visibleRoots, timeout: timeout,
                                                         proxy: r.vmProxy, install: r.vmInstall,
                                                         tickets: r.macTickets,
                                                         onOutput: { sink.ingest($0) })

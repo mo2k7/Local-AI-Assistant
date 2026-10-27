@@ -20,14 +20,14 @@ private actor GatedVM: ShellVMRunner {
                                     stopped: wasStopped)
     }
 
-    func run(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
-             proxy: VMProxySpec?, install: Bool, tickets: [Data],
+    func run(runId: String, command: String, cwd: String, allowedRoots: [URL], visibleRoots: [String]?,
+             timeout: TimeInterval, proxy: VMProxySpec?, install: Bool, tickets: [Data],
              onOutput: @escaping @Sendable (Data) -> Void) async -> AgentVMRunner.Output? {
         await gate(runId, command)
     }
 
-    func runEdit(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
-                 workspace: VMEditRequest, proxy: VMProxySpec?, tickets: [Data],
+    func runEdit(runId: String, command: String, cwd: String, allowedRoots: [URL], visibleRoots: [String]?,
+                 timeout: TimeInterval, workspace: VMEditRequest, proxy: VMProxySpec?, tickets: [Data],
                  onOutput: @escaping @Sendable (Data) -> Void) async -> AgentVMRunner.Output? {
         await gate(runId, command)
     }

@@ -72,8 +72,12 @@ up (any but `general`, with a chosen mode). Such a run:
   any card in every mode, Full included (`OTHER_WORKSPACE_TEXT`); in Edit a write outside
   the project's folders is refused, below Full it is an outside write as before; an app
   without `shell.write_roots.v1` runs nothing for a project;
-- **agent's environment (VM)**: edits get writable clones of exactly its editable folders; a
-  folder whose effective mode is Read Only is never cloned writable;
+- **agent's environment (VM)**: a run sees only the project's folders (`shell.run`
+  `visible_roots`, agentd's `visible`: every other shared folder is an empty mount point);
+  edits get writable clones of exactly its editable folders, and a folder whose effective
+  mode is Read Only is never cloned writable; the shared environment is read-only to every
+  run (only installs write it, and an install sees no owner folder), so nothing of one
+  project's can be left there for another's;
 - **hidden Mac**: sees exactly its folders (read-only), never another workspace's;
 - **every run**: the shell refuses, before any card, a change inside any Read Only folder
   (every workspace's), and the lander re-checks each landed path.
@@ -84,8 +88,7 @@ hidden Mac. `general`, and a workspace the owner never set up, keep today's view
 granted folder (with today's cards).
 
 Not yet narrowed: reads on the host. Until the VM shell replaces it (Phase J), the Mac shell
-can still read other granted folders; the Linux environment's read view is narrowed next
-(slice C).
+can still read other granted folders.
 
 ## Storage
 

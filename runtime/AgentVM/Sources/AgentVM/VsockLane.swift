@@ -226,7 +226,8 @@ final class VsockLane: @unchecked Sendable {
     }
 
     func run(_ command: String, cwd: String, env: [String: String], user: LaneUser, timeout: Double,
-             tickets: [Data], binds: [LaneBind] = [], proxy: LaneProxy? = nil, runId: String,
+             tickets: [Data], binds: [LaneBind] = [], proxy: LaneProxy? = nil, visible: [String]? = nil,
+             runId: String,
              onOutput: (@Sendable (LaneStream, Data) -> Void)?) async throws -> CommandResult {
         let ticketObjects = try tickets.map { data -> Any in
             guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -241,6 +242,8 @@ final class VsockLane: @unchecked Sendable {
             "binds": binds.map { ["source": $0.source, "path": $0.path] },
         ]
         if let proxy { message["proxy"] = ["user": proxy.user, "password": proxy.password] }
+        // Only these granted folders appear in the run's namespace (agentd: `visible`).
+        if let visible { message["visible"] = visible }
         let frame = try AgentdProtocol.encode(message)
         return try await withCheckedThrowingContinuation { continuation in
             lock.lock()
