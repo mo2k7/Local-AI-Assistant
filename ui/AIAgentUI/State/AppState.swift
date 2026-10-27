@@ -270,6 +270,8 @@ struct SessionListItem: Identifiable, Equatable {
     let memoryMode: SessionMemoryMode
     let updatedAt: Double
     let status: String
+    /// Projects (Session 4): nil for a normal chat (Recents).
+    var projectID: String? = nil
 
     var id: String { sessionId }
 
@@ -286,6 +288,7 @@ struct SessionListItem: Identifiable, Equatable {
         self.memoryMode = SessionMemoryMode(rawValue: payload.memoryMode) ?? .on
         self.updatedAt = payload.updatedAt
         self.status = payload.status
+        self.projectID = payload.projectId
     }
 
     init(from payload: IPCCreatedSession) {

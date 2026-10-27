@@ -33,6 +33,9 @@ struct IPCSessionSummary: Decodable, Identifiable {
     let lastActivity: Double
     let status: String
     let storeVersion: Int?
+    /// Projects (Session 4): the project this chat belongs to; nil for a normal chat or an
+    /// older backend.
+    let projectId: String?
 
     var id: String { sessionId }
 
@@ -45,6 +48,7 @@ struct IPCSessionSummary: Decodable, Identifiable {
         case lastActivity = "last_activity"
         case status
         case storeVersion = "store_version"
+        case projectId = "project_id"
     }
 }
 
