@@ -162,6 +162,48 @@ struct TimelineModelTests {
         #expect(tools.first?.endedAt == t0.addingTimeInterval(2.4))
     }
 
+    /// A parallel batch arrives as interleaved updates with no per-call id, so the single
+    /// current call changes identity on every update. The row's lane list keeps one identity
+    /// per call: the timeline shows one step per call, timed from its own start to its own
+    /// finish, and no unfinished twin that turns "failed" when the run ends.
+    @Test func parallelCallsAreOneStepEachTimedToTheirOwnFinish() {
+        func web(_ url: String) -> ToolCall {
+            ToolCall(name: "browse_web", arguments: ["url": .string(url)], status: .executing)
+        }
+        var a = web("https://a.example"), b = web("https://b.example")
+        var ledger = TimelineRunLedger()
+        func observe(current: ToolCall, at seconds: TimeInterval) {
+            var snapshot = live(.callingTool(toolName: "browse_web"), tool: current)
+            snapshot.toolCalls = [a, b]
+            ledger.observe(snapshot, now: t0.addingTimeInterval(seconds))
+        }
+        observe(current: web("https://b.example"), at: 0)    // both started in one redraw
+        a.status = .success
+        observe(current: ToolCall(name: a.name, arguments: a.arguments, status: .success), at: 0.4)
+        b.status = .success
+        observe(current: ToolCall(name: b.name, arguments: b.arguments, status: .success), at: 0.7)
+        ledger.observe(live(.complete, streaming: false), now: t0.addingTimeInterval(1))
+
+        let tools = ledger.record(for: rowID)?.tools ?? []
+        #expect(tools.map(\.call.id) == [a.id, b.id])
+        #expect(tools.allSatisfy { $0.call.status == .success })
+        #expect(tools.map(\.firstSeenAt) == [t0, t0])
+        #expect(tools.map(\.endedAt) == [t0.addingTimeInterval(0.4), t0.addingTimeInterval(0.7)])
+    }
+
+    @Test func aResultLineIsReadableTextNotMarkdown() {
+        let fetched = "**Web Browse**\nSource: [Welcome to Python.org](https://www.python.org/)\nBrowse profile: `flexible`"
+        #expect(TimelineFormat.resultLine(fetched, failed: false) == "Source: Welcome to Python.org")
+        let blocked = "**Web Browse**\nSource: [https://kotlinlang.org](https://kotlinlang.org)\n"
+            + "Browse profile: `flexible`\nPolicy notice: relaxed rules.\nCaution: hidden text was removed"
+        #expect(TimelineFormat.resultLine(blocked, failed: true) == "Caution: hidden text was removed")
+        #expect(TimelineFormat.resultLine("Permission denied\nwhile opening x", failed: true)
+            == "Permission denied while opening x")
+        #expect(TimelineFormat.resultLine("plain output\nmore", failed: false) == "plain output")
+        #expect(TimelineFormat.resultLine("# Only a heading", failed: false) == "Only a heading")
+        #expect(TimelineFormat.resultLine(nil, failed: false) == "")
+    }
+
     @Test func approvalCardsAreNotSteps() {
         var ledger = TimelineRunLedger()
         let card = ToolCall(name: "files", arguments: ["approval_id": "approval-1", "title": "Move"], status: .pending)
