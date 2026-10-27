@@ -209,6 +209,49 @@ async def test_chat_pause_is_the_owners_and_only_while_it_runs(monkeypatch, tmp_
         assert late["error"]["data"]["reason"] == "not_in_flight"
 
 
+class _AtCompletion(RecordingClient):
+    """The owner's window, pressing Pause and sending a correction the moment it hears the
+    prompt ended, completed or failed (the tightest a real ⌘⌥P can be)."""
+
+    def __init__(self, harness: RunHarness) -> None:
+        super().__init__()
+        self.harness = harness
+        self.replies: list[dict[str, Any]] = []
+
+    async def send(self, data: bytes) -> None:
+        await super().send(data)
+        message = self.sent[-1]
+        ended = message.get("type") == "error" or (message.get("type"), message.get("status")) == (
+            "status", "complete")
+        if message.get("id") == _RID and ended and not self.replies:
+            for method, params in (("prompt.pause", {"request_id": _RID}),
+                                   ("prompt.steer", {"request_id": _RID, "text": "one more thing"})):
+                self.replies.append(await self.harness.call(method, params, client=self))
+
+
+def _notes_then_fail(c: ModelCall) -> dict[str, Any]:
+    if not c.function_responses():
+        return call("manage_notes", action="create", content="x")
+    raise RuntimeError("the model call failed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("script", [_notes_then_answer, _notes_then_fail], ids=["complete", "error"])
+async def test_a_prompt_that_said_it_ended_takes_no_more_control(monkeypatch, tmp_path, script) -> None:
+    """Once the owner is told a prompt ended (complete, or an error), a pause or a correction
+    is refused (not_in_flight): it was never accepted for a prompt with no step left. (Under
+    load the completion's outbox bookkeeping left a window where both were still accepted.)"""
+    notes = _Notes()
+    notes.release.set()
+    async with RunHarness(monkeypatch, tmp_path, script, plugins={"manage_notes": notes}) as h:
+        h.client = owner = _AtCompletion(h)
+        await h.prompt(_RID, "Summarize this into a note")
+        await h.wait_for(lambda: len(owner.replies) == 2, timeout=30)
+        assert [r.get("error", {}).get("data", {}).get("reason") for r in owner.replies] == [
+            "not_in_flight", "not_in_flight"]
+        assert _pause_states(h) == []  # no pause was ever announced for it
+
+
 @pytest.mark.asyncio
 async def test_stopping_a_paused_chat_prompt_ends_it(monkeypatch, tmp_path) -> None:
     notes = _Notes()

@@ -87,6 +87,15 @@ final class ChatPause {
         apply(state: state, step: entries[requestID]?.pausedAfter, requestID: requestID, recorder: nil)
     }
 
+    /// ⌘⌥P: a running prompt pauses after this step; one that waits, or is about to, goes on.
+    func toggle(requestID: String, client: PromptPausing) async throws {
+        if phase(for: requestID) == nil {
+            try await pause(requestID: requestID, client: client)
+        } else {
+            try await resume(requestID: requestID, client: client)
+        }
+    }
+
     /// Routes a `steer.pause` event. False for any other event.
     @discardableResult
     func receive(_ event: IPCSystemEvent, recorder: TimelineRunRecorder) -> Bool {

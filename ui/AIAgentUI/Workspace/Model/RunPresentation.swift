@@ -104,7 +104,7 @@ enum RunPresentation {
         case .needsYou: return snapshot.reason.isEmpty ? "Waiting for you" : snapshot.reason
         case .done: return "Finished"
         case .failed: return "Failed"
-        case .stopped: return "Stopped by you"
+        case .stopped: return snapshot.reason.isEmpty ? "Stopped" : snapshot.reason  // who stopped it (Session 1)
         }
     }
 

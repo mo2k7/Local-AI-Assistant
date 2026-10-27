@@ -83,11 +83,18 @@ private func blocks(_ text: String, streaming: Bool = false) -> [RichBlock] {
         #expect(blocks("```mermaid\ngraph TD\nA-->B\n```") == [.mermaid("graph TD\nA-->B")])
     }
 
+    /// The thread's CPU time, best of three: what the parse costs, not how busy the machine
+    /// is (a loaded landing check once measured 96 ms of wall time for it).
     @Test func parsesTwoThousandTokensUnderBudget() {
         let chunk = "The integral $\\int_0^1 x^2\\,dx = \\frac{1}{3}$ and a list:\n- item **bold**\n\n"
         let text = String(repeating: chunk, count: 110)  // ~8 KB, ~2,000 tokens
-        let clock = ContinuousClock()
-        let elapsed = clock.measure { _ = RichMarkdownParser.parse(text, streaming: true) }
-        #expect(elapsed < .milliseconds(50))
+        let runs = (0..<3).map { _ -> UInt64 in
+            let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            _ = RichMarkdownParser.parse(text, streaming: true)
+            return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start
+        }
+        let best = runs.min() ?? .max
+        print("PERF RichMarkdownParser 2,000 tokens: \(String(format: "%.1f", Double(best) / 1e6)) ms CPU (best of 3)")
+        #expect(best < 50_000_000)
     }
 }

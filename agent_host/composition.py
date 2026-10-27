@@ -6,6 +6,7 @@ closed on any plugin init or health problem."""
 from __future__ import annotations
 
 import os
+import time
 import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -723,6 +724,23 @@ def build_agent_runs(*, config: Config, infra: Any, orchestrator: Any, memory_ma
         )
         return isinstance(result, dict) and result.get("ok") is True
 
+    files_plugin = tool_executor.get("files")
+
+    async def undo_run_since(since_ms: int, tokens: list[str], plans: list[str],
+                             prompt_ids: frozenset[str]) -> list[Any]:
+        # Rewind: the run's direct changes and approved plans since the checkpoint, undone by
+        # the files engine newest first (owner-initiated; each op re-checked, protected places
+        # still need their own card).
+        changes = getattr(files_plugin, "changes", None)
+        if changes is None:
+            return []
+        return list(await runtime.run_blocking_with_timeout(
+            label="files.undo_since", timeout_seconds=tool_timeout_seconds, func=changes.undo_since,
+            kwargs={"since_ms": since_ms, "tokens": tokens, "proposed_plans": plans,
+                    "request_ids": prompt_ids, "now_ms": int(time.time() * 1000)},
+            request_id="run.rewind", method="run.rewind",
+        ))
+
     # Session 6: the owner's parallel chats and the runs share one governor. Runs count the
     # owner's working chats as load; a chat finishing admits the next queued run.
     chat_admission = infra.chat_admission
@@ -732,6 +750,7 @@ def build_agent_runs(*, config: Config, infra: Any, orchestrator: Any, memory_ma
             memory=memory_manager, active_tasks=active_prompt_tasks),
         governor=ConcurrencyGovernor(), clock=clock, audit=record_run_audit,
         computer_steer=infra.steer_live_computer, undo_file=undo_run_file,
+        undo_since=undo_run_since,
         spend_gate=spend_gate,  # Session 3's daily cap parks working runs
         external_load=chat_admission.load,
     )

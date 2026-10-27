@@ -427,19 +427,23 @@ enum PaletteLiveCatalog {
         }
 
         // Pause After This Step (`prompt.pause`): it finishes the step it is on, then waits;
-        // once it waits (or is about to) the row is Continue. Unavailable on a backend without it.
+        // once it waits the row is Continue, while it's about to it's Don't Pause (both
+        // `prompt.continue`). Unavailable on a backend without it. ⌘⌥P in the composer.
         var pause = PaletteItem(
             id: "pause", group: .run, icon: .pause, title: PaletteLiveCopy.pauseAfterStep,
             subtitle: PaletteCopy.notAvailableYet, keywords: PaletteLiveCopy.pauseKeywords,
-            verb: PaletteLiveCopy.pauseVerb,
+            shortcut: RunCardActions.pauseShortcut, verb: PaletteLiveCopy.pauseVerb,
             preview: PalettePreview(desc: PaletteCopy.pauseUnavailableDetail),
             run: nil, unavailableReason: PaletteCopy.notAvailableYet)
         if let label = input.pauseLabel, let goOn = actions.continueTask {
+            let aboutTo = label == ChatPause.Copy.pausing
             pause = PaletteItem(
-                id: "pause", group: .run, icon: .play, tone: .accent, title: PaletteLiveCopy.continueTask,
-                subtitle: label, keywords: PaletteLiveCopy.pauseKeywords + " continue resume go",
-                verb: PaletteLiveCopy.continueVerb,
-                preview: PalettePreview(desc: PaletteLiveCopy.continueDetail),
+                id: "pause", group: .run, icon: .play, tone: .accent,
+                title: aboutTo ? RunCardActions.cancelPauseTitle : PaletteLiveCopy.continueTask,
+                subtitle: label, keywords: PaletteLiveCopy.pauseKeywords + " continue resume go dont don't",
+                shortcut: RunCardActions.pauseShortcut, verb: PaletteLiveCopy.continueVerb,
+                preview: PalettePreview(desc: aboutTo ? RunCardActions.cancelPauseHelp + "."
+                                                      : PaletteLiveCopy.continueDetail),
                 run: { context in
                     goOn { ok in context.showToast(ok ? PaletteLiveCopy.continued : PaletteLiveCopy.continueNotSent) }
                     return .close
