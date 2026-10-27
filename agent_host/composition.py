@@ -376,6 +376,15 @@ def register_skills_and_background(*, server: Any, skill_service: Any, run_manag
     from agent_host.core.use_cases.manage_skills import SKILL_METHODS, SkillUseCases
 
     orchestrator.set_skill_prompt_source(skill_service)
+    # Projects (Session 4): project.* (owner-only) and each project's instructions in the prompt.
+    from agent_host.adapters.storage.project_store import FileProjectStore
+    from agent_host.core.use_cases.manage_projects import PROJECT_METHODS, ProjectUseCases
+    project_store = FileProjectStore(config.memory_root / "projects.json")
+    orchestrator.set_project_store(project_store)
+    projects = ProjectUseCases(store=project_store, run_blocking=runtime.run_blocking_with_timeout,
+                               timeout_seconds=timeout_seconds, broadcast=ipc_bridge.broadcast_lifecycle)
+    for method in PROJECT_METHODS:
+        server.register_handler(method, getattr(projects, "handle_" + method.split(".", 1)[1]))
     skills = SkillUseCases(service=skill_service, run_blocking=runtime.run_blocking_with_timeout,
                            timeout_seconds=timeout_seconds,
                            broadcast=ipc_bridge.broadcast_lifecycle)
@@ -388,7 +397,7 @@ def register_skills_and_background(*, server: Any, skill_service: Any, run_manag
     for method, handler in inbox.handlers().items():
         server.register_handler(method, handler)
     if callable(advertise := getattr(server, "advertise_feature", None)):
-        for feature in ("system.skill_events", "system.inbox_events"):
+        for feature in ("system.skill_events", "system.inbox_events", "system.project_events"):
             advertise(feature)
     return background
 
