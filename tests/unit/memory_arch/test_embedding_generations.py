@@ -122,3 +122,39 @@ def test_the_background_pass_runs_off_the_loop_and_stops_with_the_services(world
 
     assert asyncio.run(scenario()) is None
     assert manager.store.stale_semantic_ids(model="gemini-embedding-001", limit=5) == []
+
+
+def test_the_pass_never_sends_a_forgotten_memory_or_one_whose_chat_turned_memory_off(world):
+    """The same gates recall applies before anything leaves the Mac (security review)."""
+    manager, embed, session, ids = world
+    other = manager.create_session(title="Private").session_id
+    manager.record_interaction(session_id=other, memory_mode=MemoryMode.ON,
+                               user_prompt="I keep my diary notes in the blue notebook.",
+                               assistant_response="Noted.", model_name="m")
+    manager.set_session_mode(other, memory_mode=MemoryMode.OFF)
+    every = [row["memory_id"] for row in manager.store.semantic_index_candidates(limit=50)]
+    _age(manager, every)
+    forgotten = next(r.memory_id for r in manager.store.load_records_by_ids(ids)
+                     if "Lufthansa" in r.content)
+    manager.set_recall_governor(lambda _scope, _session: frozenset({forgotten}))
+    manager._embedding_service._cache.clear()            # every send is a real request
+    embed.texts.clear()
+    while rebuild_stale_vectors(manager, max_rows=2):
+        pass
+    assert not any("Lufthansa" in t or "diary" in t for t in embed.texts)
+    assert any("metric units" in t for t in embed.texts)                   # the rest re-embedded
+    assert manager.store.stale_semantic_ids(model="gemini-embedding-001", limit=50) == []
+
+
+def test_if_governance_cant_be_read_nothing_is_sent(world):
+    manager, embed, _session, ids = world
+    _age(manager, ids)
+
+    def broken(_scope, _session):
+        raise RuntimeError("knowledge store unavailable")
+
+    manager.set_recall_governor(broken)
+    embed.texts.clear()
+    assert rebuild_stale_vectors(manager, max_rows=10) == 0
+    assert embed.texts == [] and manager.store.stale_semantic_ids(
+        model="gemini-embedding-001", limit=50)                             # still stale: later
