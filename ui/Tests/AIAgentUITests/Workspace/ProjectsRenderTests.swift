@@ -49,6 +49,30 @@ struct ProjectsRenderTests {
         }
         #expect(env.sidebarSections.projects.first?.chats.map(\.title) == ["Plan the Q3 review"])
     }
+
+    @Test func aProjectTheBackendDoesntEnforceYetRendersItsFolderAndEnforce() async throws {
+        let workspaces = WorkspaceStore(persistence: InMemoryWorkspacePersistence(), auth: RenderAllowAuth())
+        _ = workspaces.addFolder("/Users/me/ledger-app")
+        let env = WorkspaceEnvironment(store: RunStore(), client: PreviewRunsClient(), workspaces: workspaces,
+                                       grantFolder: { _ in },
+                                       access: AccessModesModel(transport: EmptyAccessBackend(), ownerAuth: {}))
+        await env.connect()
+        #expect(!env.accessEnforced("ledger-app"))
+        #expect(env.projectFolders("ledger-app").map(\.path) == ["/Users/me/ledger-app"])
+        let shots = WorkspaceRender.allModes(ProjectPageView(env: env, projectID: "ledger-app").frame(width: 760, height: 560),
+                                             name: "project-page-not-enforced")
+        let light = try #require(shots.light)
+        let dark = try #require(shots.dark)
+        #expect(WorkspaceRender.meanLuminance(dark) < WorkspaceRender.meanLuminance(light))
+        #expect(ProjectFolderCopy.notEnforced
+                == "Not enforced yet. Chats and agent runs here use General's access (runs at most Edit) on all of General's folders, not just this project's.")
+    }
+}
+
+/// A backend that enforces nothing yet.
+@MainActor
+private final class EmptyAccessBackend: AccessModesTransport {
+    func sendAccessRPC(method: String, params: [String: AnyCodable]) async throws -> String { #"{"modes": []}"# }
 }
 
 @MainActor

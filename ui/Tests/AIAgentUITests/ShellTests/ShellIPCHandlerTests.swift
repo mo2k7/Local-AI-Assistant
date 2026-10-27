@@ -35,7 +35,8 @@ final class ShellBridgeHarness {
         let make: (ShellIPCHandler.SessionConfig) -> any ShellEngineSession = engine ?? { config in
             ShellSession(sessionId: config.sessionId, allowedRoots: config.allowedRoots.map { URL(fileURLWithPath: $0) },
                          home: URL(fileURLWithPath: config.home), path: config.basePath,
-                         hardDeniedWrites: config.hardDeniedWrites.map { URL(fileURLWithPath: $0) }, tempRoot: tempRoot,
+                         hardDeniedWrites: config.hardDeniedWrites.map { URL(fileURLWithPath: $0) },
+                         writeRoots: config.writeRoots?.map { URL(fileURLWithPath: $0) }, tempRoot: tempRoot,
                          graceSeconds: graceSeconds, privilegedProgram: privilegedProgram)
         }
         handler = ShellIPCHandler(ipc: client, state: shell, makeSession: make, jobsPollInterval: 0.2)
@@ -655,6 +656,10 @@ struct ShellIPCHandlerTests {
                 ["session_id": 5],
                 ["home": "relative"],
                 ["allowed_roots": "not-a-list"],
+                ["write_roots": "not-a-list"],
+                ["write_roots": ["relative/path"]],
+                ["write_roots": [h.fx.outside.path]],          // never wider than allowed_roots
+                ["write_roots": ["\(h.home)/../outside"]],
                 ["extra_write_paths": ["relative/path"]],
                 ["base_path": ""],
                 ["timeout_s": 0],
@@ -911,10 +916,11 @@ struct ShellCapabilityTests {
     @Test func capabilitiesFollowTheInjectedFile() {
         var asked: [String] = []
         let enabled = ShellCapabilities.current { path in asked.append(path); return "auth sufficient pam_tid.so\n" }
-        #expect(enabled == ["shell", "shell.install_protection.v1", "shell.sudo_touch_id"])
+        #expect(enabled == ["shell", "shell.install_protection.v1", "shell.write_roots.v1", "shell.sudo_touch_id"])
         #expect(asked == ["/etc/pam.d/sudo_local"])
-        #expect(ShellCapabilities.current { _ in nil } == ["shell", "shell.install_protection.v1"])
-        #expect(ShellCapabilities.current { _ in "#auth sufficient pam_tid.so" } == ["shell", "shell.install_protection.v1"])
+        #expect(ShellCapabilities.current { _ in nil } == ["shell", "shell.install_protection.v1", "shell.write_roots.v1"])
+        #expect(ShellCapabilities.current { _ in "#auth sufficient pam_tid.so" }
+                    == ["shell", "shell.install_protection.v1", "shell.write_roots.v1"])
     }
 
     @Test func deviceRegisterSendsTheShellCapabilities() async throws {
@@ -923,7 +929,8 @@ struct ShellCapabilityTests {
                                                 appVersion: "dev", capabilities: [.screenCapture, .localWorkspace],
                                                 supportedTools: [])
             let names = manifest.capabilityNames(shell: ShellCapabilities.current { _ in "auth sufficient pam_tid.so" })
-            #expect(names == ["local_workspace", "screen_capture", "shell", "shell.install_protection.v1", "shell.sudo_touch_id"])
+            #expect(names == ["local_workspace", "screen_capture", "shell", "shell.install_protection.v1",
+                              "shell.sudo_touch_id", "shell.write_roots.v1"])
             _ = try await h.client.registerDevice(manifest)
             let sent = try #require(h.backend.requests("device.register").first?.params["capabilities"] as? [String])
             #expect(sent.contains("shell"))

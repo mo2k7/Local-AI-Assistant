@@ -22,7 +22,7 @@ from typing import Any
 
 from agent_host.contracts.ports.access import (
     GENERAL_WORKSPACE_ID, MAX_WORKSPACE_FOLDERS, MODE_RANK, WorkspaceFolder, default_mode, folder_mode,
-    inside_any, is_workspace_id,
+    inside_any, is_workspace_id, unbound_mode,
 )
 from agent_host.contracts.types.agent_environment import AccessMode
 from agent_host.memory.sealed_file import SealedDocument
@@ -132,7 +132,18 @@ class AccessStateStore:
     def mode_for(self, workspace_id: str) -> AccessMode | None:
         with self._lock:
             entry = self._entries.get(workspace_id)
-        return entry.mode if entry is not None else None
+            general = self._entries.get(GENERAL_WORKSPACE_ID)
+        if entry is not None:
+            return entry.mode
+        if workspace_id == GENERAL_WORKSPACE_ID:
+            return None
+        # Never set up: General's choice, never looser than a project's default (the
+        # integrator's ruling: an unbound project's run is never looser than General).
+        return unbound_mode(general.mode if general is not None else None)
+
+    def configured(self, workspace_id: str) -> bool:
+        with self._lock:
+            return workspace_id in self._entries
 
     def folders_for(self, workspace_id: str) -> list[WorkspaceFolder]:
         with self._lock:
@@ -153,8 +164,8 @@ class AccessStateStore:
     def view(self, workspace_id: str) -> dict[str, Any]:
         with self._lock:
             entry = self._entries.get(workspace_id)
-        mode = entry.mode if entry is not None else default_mode(workspace_id)
-        last = entry.last_non_full_mode if entry is not None else default_mode(workspace_id)
+        mode = entry.mode if entry is not None else self._unset_mode(workspace_id)
+        last = entry.last_non_full_mode if entry is not None else self._unset_mode(workspace_id)
         folders = [{"path": f.path, "read_only": f.read_only,
                     "mode": folder_mode(mode, read_only=f.read_only).value}
                    for f in (entry.folders if entry is not None else ())]
@@ -168,6 +179,10 @@ class AccessStateStore:
         return [self.view(ws) for ws in sorted({GENERAL_WORKSPACE_ID, *known})]
 
     def effective(self, workspace_id: str) -> AccessMode:
+        return self.mode_for(workspace_id) or default_mode(workspace_id)
+
+    def _unset_mode(self, workspace_id: str) -> AccessMode:
+        """What a workspace without its own entry runs under, as the UI shows it."""
         return self.mode_for(workspace_id) or default_mode(workspace_id)
 
     def is_loosening(self, workspace_id: str, mode: AccessMode) -> bool:
@@ -197,10 +212,10 @@ class AccessStateStore:
             previous = self._entries.get(workspace_id)
             if previous is None and len(self._entries) >= MAX_WORKSPACES:
                 raise ValueError("too many workspaces")
-            current = previous.mode if previous is not None else default_mode(workspace_id)
+            current = previous.mode if previous is not None else self._unset_mode_locked(workspace_id)
             last = mode if mode != AccessMode.FULL else (
                 current if current != AccessMode.FULL else
-                (previous.last_non_full_mode if previous is not None else default_mode(workspace_id)))
+                (previous.last_non_full_mode if previous is not None else AccessMode.EDIT))
             folders = previous.folders if previous is not None else ()
             if folder is not None and workspace_id != GENERAL_WORKSPACE_ID \
                     and all(f.path != folder for f in folders):
@@ -250,10 +265,18 @@ class AccessStateStore:
         return self.view(workspace_id)
 
     def _fresh(self, workspace_id: str) -> AccessEntry:
+        """A first entry keeps the mode the workspace already ran under (never looser)."""
         if len(self._entries) >= MAX_WORKSPACES:
             raise ValueError("too many workspaces")
-        mode = default_mode(workspace_id)
-        return AccessEntry(mode, mode)
+        mode = self._unset_mode_locked(workspace_id)
+        return AccessEntry(mode, mode if mode != AccessMode.FULL else AccessMode.EDIT)
+
+    def _unset_mode_locked(self, workspace_id: str) -> AccessMode:
+        """`_unset_mode` with the lock held."""
+        general = self._entries.get(GENERAL_WORKSPACE_ID)
+        if workspace_id == GENERAL_WORKSPACE_ID:
+            return default_mode(workspace_id)
+        return unbound_mode(general.mode if general is not None else None) or default_mode(workspace_id)
 
     def _commit(self, workspace_id: str, entry: AccessEntry) -> None:
         """Saves first: the in-memory state changes only once the file holds it."""

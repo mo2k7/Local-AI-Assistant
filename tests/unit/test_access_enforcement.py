@@ -27,6 +27,11 @@ class Modes:
     def __init__(self, mode: AccessMode | None, folder: str | None = None) -> None:
         self.mode, self.folder = mode, folder
 
+    def configured(self, workspace_id: str) -> bool:
+
+        return self.mode_for(workspace_id) is not None
+
+
     def mode_for(self, workspace_id: str) -> AccessMode | None:
         return self.mode if workspace_id == "site" else None
 
@@ -39,6 +44,9 @@ class Modes:
 
     def read_only_folders(self) -> list[str]:
         return [self.folder] if self.mode == AccessMode.READ_ONLY and self.folder else []
+
+    def holder_of(self, path: str, *, besides: str | None = None) -> str | None:
+        return None  # one workspace: no other holds anything
 
 
 async def _run(ph: dict[str, Any], command: str, modes: Modes, *, answer: str = "once",
@@ -55,7 +63,7 @@ async def _run(ph: dict[str, Any], command: str, modes: Modes, *, answer: str = 
         execution_mode=ExecutionMode.DIRECT, request_approval=approve,
         send_event=ph["app"].send_event, send_control=ph["app"].send_control,
         client_connected=lambda: True,
-        client_capabilities=frozenset({"shell", "shell.install_protection.v1",
+        client_capabilities=frozenset({"shell", "shell.install_protection.v1", "shell.write_roots.v1",
                                        "shell.sudo_touch_id.v1"}),
         timeout_exempt=contextlib.nullcontext)
     token = bind_workspace(workspace)
@@ -178,6 +186,9 @@ def test_files_changes_are_refused_in_a_read_only_workspace(tmp_path) -> None:
 @pytest.mark.asyncio
 async def test_an_unbound_run_never_borrows_a_mode(ph) -> None:
     class AllFull(Modes):
+        def configured(self, workspace_id: str) -> bool:
+            return self.mode_for(workspace_id) is not None
+
         def mode_for(self, workspace_id: str) -> AccessMode | None:
             return AccessMode.FULL
 
@@ -193,7 +204,7 @@ async def test_an_unbound_run_never_borrows_a_mode(ph) -> None:
         execution_mode=ExecutionMode.DIRECT, request_approval=approve,
         send_event=ph["app"].send_event, send_control=ph["app"].send_control,
         client_connected=lambda: True,
-        client_capabilities=frozenset({"shell", "shell.install_protection.v1"}),
+        client_capabilities=frozenset({"shell", "shell.install_protection.v1", "shell.write_roots.v1"}),
         timeout_exempt=contextlib.nullcontext)
     await ph["plugin"].execute({"action": "run", "command": "sed -i s/a/b/ notes.txt"}, ctx=ctx)
     assert len(cards) == 1  # today's card, not Full Access
@@ -240,7 +251,7 @@ async def test_an_unbound_run_still_cant_change_a_read_only_folder(ph) -> None:
         execution_mode=ExecutionMode.DIRECT, request_approval=approve,
         send_event=ph["app"].send_event, send_control=ph["app"].send_control,
         client_connected=lambda: True,
-        client_capabilities=frozenset({"shell", "shell.install_protection.v1"}),
+        client_capabilities=frozenset({"shell", "shell.install_protection.v1", "shell.write_roots.v1"}),
         timeout_exempt=contextlib.nullcontext)
     result = await ph["plugin"].execute({"action": "run", "command": "sed -i s/a/b/ notes.txt"},
                                         ctx=ctx)
@@ -312,6 +323,11 @@ class _SiteReadOnly(Modes):
     def __init__(self, folder: str, general: AccessMode | None) -> None:
         super().__init__(AccessMode.READ_ONLY, folder)
         self.general = general
+
+    def configured(self, workspace_id: str) -> bool:
+
+        return self.mode_for(workspace_id) is not None
+
 
     def mode_for(self, workspace_id: str) -> AccessMode | None:
         return {"site": AccessMode.READ_ONLY, "general": self.general}.get(workspace_id)

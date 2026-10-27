@@ -115,7 +115,7 @@ class BridgeService:
         access = self._access()
         folders = access.folders_for(workspace) if access is not None and workspace else []
         if not folders and access is not None and workspace and workspace != GENERAL_WORKSPACE_ID \
-                and access.mode_for(workspace) is not None:
+                and access.configured(workspace):
             return []  # a project left without folders shares nothing (fail closed)
         candidates = [f.path for f in folders] if folders else [str(r) for r in self._roots()]
         shared: set[str] = set()

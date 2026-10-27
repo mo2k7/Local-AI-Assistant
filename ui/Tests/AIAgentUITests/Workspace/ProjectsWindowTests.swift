@@ -48,20 +48,25 @@ struct ProjectsWindowTests {
     @Test func aNewChatInAProjectOpensAndItsPromptsRunThere() async {
         let client = FakeProjectsClient()
         let env = window(client)
+        let chats = ChatProjects()
+        env.bindChatProjects(chats)
         await env.connect()
         await env.newChat(in: "ledger-app")
         #expect(env.navigation.destination == .chat("chat-1"))
-        #expect(ChatProjects.shared.workspace(for: "chat-1") == "ledger-app")
-        #expect(env.currentWorkspaceID == "ledger-app")
+        #expect(chats.project(for: "chat-1") == "ledger-app")
+        // No access engine here, so nothing enforces the project: its chat runs with General's access.
+        #expect(env.currentWorkspaceID == Workspace.generalID)
     }
 
     @Test func movingAChatUpdatesItsPromptsAtOnce() async {
         let client = FakeProjectsClient()
         let env = window(client, sessions: [session("s2", "Groceries", project: nil, at: 9)])
+        let chats = ChatProjects()
+        env.bindChatProjects(chats)
         await env.connect()
         await env.moveChat("s2", to: "ledger-app")
         #expect(client.chats["s2"] == .some("ledger-app"))
-        #expect(ChatProjects.shared.workspace(for: "s2") == "ledger-app")
+        #expect(chats.project(for: "s2") == "ledger-app")
         #expect(env.toast == "Moved to ledger-app.")
         await env.moveChat("s2", to: nil)
         #expect(env.toast == "Moved to Recents.")
