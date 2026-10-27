@@ -85,6 +85,10 @@ public enum MacSetupKit {
           createhomedir -c -u \(guestUser) >/dev/null 2>&1 || true
         fi
         id \(guestUser) >/dev/null
+        # Nothing a run schedules outlives it: no cron or at jobs for the guest user.
+        grep -qx \(guestUser) /usr/lib/cron/cron.deny 2>/dev/null || echo \(guestUser) >> /usr/lib/cron/cron.deny
+        grep -qx \(guestUser) /usr/lib/cron/at.deny 2>/dev/null || echo \(guestUser) >> /usr/lib/cron/at.deny
+        crontab -u \(guestUser) -r 2>/dev/null || true
 
         install -d -o root -g wheel -m 755 /usr/local/libexec/aiagent
         install -o root -g wheel -m 755 "$KIT/agentd-mac" \(installedBinary)

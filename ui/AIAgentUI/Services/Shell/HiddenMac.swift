@@ -65,6 +65,9 @@ final class HiddenMac: HiddenMacRunning {
     private var dirty = false
     /// VM commands that have ended: their waiting calls are refused (kept 10 minutes).
     private var endedRuns: [String: Date] = [:]
+    /// Held while the machine's folders change (boot, show, unmount): one change at a time,
+    /// so what `currentShares` says is what the machine shows.
+    private var shareGateHeld = false
     /// Calls admitted to the machine: their run and folders.
     private var admitted: [UUID: (runId: String, shares: [MacMachine.Share])] = [:]
     /// Calls in flight, admitted or waiting (the idle stop waits for none).
@@ -196,8 +199,24 @@ final class HiddenMac: HiddenMacRunning {
         }
     }
 
+    private func stillRetiring(_ running: any HiddenMacMachine) -> Bool {
+        machine === running && currentShares.contains(where: { !$0.readOnly })
+            && !admitted.values.contains(where: { $0.shares.contains { !$0.readOnly } })
+    }
+
+    private func gated<T>(_ body: () async throws -> T) async rethrows -> T {
+        while shareGateHeld { try? await Task.sleep(nanoseconds: 10_000_000) }
+        shareGateHeld = true  // no suspension since the check: the main actor makes this atomic
+        defer { shareGateHeld = false }
+        return try await body()
+    }
+
     /// The running machine showing exactly `shares` for `runId` (booting it if needed).
     private func prepare(secret: Data, shares: [MacMachine.Share], runId: String) async throws -> any HiddenMacMachine {
+        try await gated { try await prepareGated(secret: secret, shares: shares, runId: runId) }
+    }
+
+    private func prepareGated(secret: Data, shares: [MacMachine.Share], runId: String) async throws -> any HiddenMacMachine {
         if let booting {
             let ready = try await booting.value
             return try await show(shares, for: runId, on: ready, secret: secret)
@@ -264,20 +283,24 @@ final class HiddenMac: HiddenMacRunning {
     /// ends, the guest is cleared and the clone unmounted (nothing writes after its run's
     /// changes were collected).
     private func retireWritableShares() async {
-        guard let running = machine, currentShares.contains(where: { !$0.readOnly }),
-              !admitted.values.contains(where: { $0.shares.contains { !$0.readOnly } }) else { return }
-        if dirty {
-            do {
-                try await running.sweep()
-                dirty = false
-            } catch {
-                await shutDown()
-                return
+        await gated {
+            // Re-checked with the gate held, and again after the sweep: nothing else may have
+            // changed the machine or admitted a call that uses these clones meanwhile.
+            guard let running = machine, stillRetiring(running) else { return }
+            if dirty {
+                do {
+                    try await running.sweep()
+                    dirty = false
+                } catch {
+                    await shutDown()
+                    return
+                }
             }
+            guard stillRetiring(running) else { return }
+            currentShares = []
+            currentOwner = nil
+            await running.setShares([])
         }
-        currentShares = []
-        currentOwner = nil
-        await running.setShares([])
     }
 
     private func reserveLane(on ready: any HiddenMacMachine) async -> Int? {

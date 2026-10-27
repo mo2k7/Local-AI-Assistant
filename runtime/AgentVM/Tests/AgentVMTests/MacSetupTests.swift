@@ -105,6 +105,10 @@ final class MacSetupTests {
             "install -o root -g wheel -m 644 \"$KIT/com.aiagent.agentd-mac.plist\" /Library/LaunchDaemons/com.aiagent.agentd-mac.plist",
             "launchctl bootstrap system /Library/LaunchDaemons/com.aiagent.agentd-mac.plist",
             "dscl . create /Users/aiagent IsHidden 1",
+            // Nothing a run schedules outlives it: no cron or at jobs for the guest user.
+            "grep -qx aiagent /usr/lib/cron/cron.deny 2>/dev/null || echo aiagent >> /usr/lib/cron/cron.deny",
+            "grep -qx aiagent /usr/lib/cron/at.deny 2>/dev/null || echo aiagent >> /usr/lib/cron/at.deny",
+            "crontab -u aiagent -r 2>/dev/null || true",
         ] {
             #expect(script.contains(line + "\n"), "\(line)")
         }

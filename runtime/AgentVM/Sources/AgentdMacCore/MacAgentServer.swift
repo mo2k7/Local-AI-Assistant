@@ -136,19 +136,28 @@ public final class MacAgentServer: @unchecked Sendable {
     }
 
     /// Ends every process of the guest user: as root, a `kill -KILL -1` dropped to that
-    /// user reaches exactly its processes (itself included). Only between runs.
+    /// user reaches exactly its processes (itself included). Only between runs, and done
+    /// only once the kernel's process table shows none left (else an error: the host boots
+    /// the machine fresh instead).
     func sweep() -> (code: String, message: String)? {
         guard !anyRunActive() else { return ("busy", "a command is running; sweep between runs") }
         guard dropToAccount else { return ("unsupported", Self.sweepNeedsRoot) }
-        do {
-            let process = try MacProcess.start(command: "/bin/kill -KILL -1", cwd: "/", env: [
-                "PATH": Self.basePath, "HOME": config.account.home, "USER": config.account.name,
-            ], account: config.account, dropToAccount: true)
-            _ = process.wait(timeout: 10, killGrace: 1, drain: 1) { _, _ in }
-            return nil
-        } catch {
-            return ("spawn", "\(error)")
+        for attempt in 1...5 {
+            do {
+                let process = try MacProcess.start(command: "/bin/kill -KILL -1", cwd: "/", env: [
+                    "PATH": Self.basePath, "HOME": config.account.home, "USER": config.account.name,
+                ], account: config.account, dropToAccount: true)
+                _ = process.wait(timeout: 10, killGrace: 1, drain: 1) { _, _ in }
+            } catch {
+                return ("spawn", "\(error)")
+            }
+            usleep(useconds_t(100_000 * attempt))  // launchd reaps what was killed
+            guard let left = MacProcessTable.liveProcessCount(uid: config.account.uid) else {
+                return ("incomplete", "the process table can't be read")
+            }
+            if left == 0 { return nil }
         }
+        return ("incomplete", "processes of \(config.account.name) are still running")
     }
 
     func unregister(_ connection: MacAgentConnection) {

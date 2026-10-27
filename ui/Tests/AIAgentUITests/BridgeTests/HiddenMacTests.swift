@@ -54,8 +54,10 @@ private final class FakeMachine: HiddenMacMachine, @unchecked Sendable {
     func signal(lane: Int, _ sig: LaneSignal) { lock.withLock { signals.append((lane, sig)) } }
 
     var sweepError: Error?
+    var sweepDelay: UInt64 = 0
     func sweep() async throws {
         lock.withLock { events.append("sweep") }
+        if sweepDelay > 0 { try await Task.sleep(nanoseconds: sweepDelay) }
         if let sweepError { throw sweepError }
     }
 
@@ -282,6 +284,21 @@ final class HiddenMacTests {
         #expect(reply.code == 0)
         try await Task.sleep(nanoseconds: 100_000_000)
         #expect(machine.events == ["start:A", "end:A", "sweep", "shares:"])
+    }
+
+    /// Regression: unmounting a clone awaited its sweep while a new call showed its own
+    /// folders, then unmounted those too, mid-run.
+    @Test func unmountingAClonesNeverTakesAwayTheNextCallsFolders() async throws {
+        _ = try installed()
+        machine.sweepDelay = 300_000_000
+        let mac = hiddenMac()
+        _ = await mac.run(runId: "A", argv: ["true"], cwd: nil, stdin: Data(), roots: ["/r/site"],
+                          clones: ["/r/site": "/caches/workspaces/req-A/0"])
+        try await Task.sleep(nanoseconds: 50_000_000)  // A's unmount is sweeping now
+        let reply = await mac.run(runId: "B", argv: ["true"], cwd: nil, stdin: Data(), roots: ["/r/b"])
+        #expect(reply.code == 0)
+        let b = MacMachine.readOnlyShares(forRoots: ["/r/b"])[0].name
+        #expect(machine.events == ["start:A", "end:A", "sweep", "shares:", "shares:" + b, "start:B", "end:B"])
     }
 
     @Test func aWaitingCallWhoseRunEndsIsRefusedAndNeverMounts() async throws {

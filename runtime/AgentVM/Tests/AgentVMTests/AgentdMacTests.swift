@@ -497,3 +497,23 @@ extension AgentdMacTests {
         }
     }
 }
+
+/// The sweep counts what's left through the kernel's process table, not by trusting `kill`.
+@Test func theProcessTableCountsAUsersLiveProcesses() throws {
+    let mine = try #require(MacProcessTable.liveProcessCount(uid: getuid()))
+    #expect(mine >= 1)  // this test process, at least
+    #expect(MacProcessTable.liveProcessCount(uid: 4_242_424) == 0)
+}
+
+@Test func aChildIsListedWhileAliveAndNotAsAZombie() throws {
+    var pid: pid_t = 0
+    var argv: [UnsafeMutablePointer<CChar>?] = [strdup("/bin/sleep"), strdup("30"), nil]
+    defer { for pointer in argv { free(pointer) } }
+    #expect(posix_spawn(&pid, "/bin/sleep", nil, nil, &argv, environ) == 0)
+    #expect(MacProcessTable.livePids(uid: getuid())?.contains(pid) == true)
+    kill(pid, SIGKILL)
+    usleep(200_000)  // dead, not yet reaped: a zombie can't act, so it doesn't count
+    #expect(MacProcessTable.livePids(uid: getuid())?.contains(pid) == false)
+    var status: Int32 = 0
+    #expect(waitpid(pid, &status, 0) == pid)
+}
