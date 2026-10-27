@@ -14,12 +14,15 @@ enum WorkspaceRenderMode: String, CaseIterable, Sendable {
 @MainActor
 enum WorkspaceRender {
     static func image<V: View>(_ view: V, mode: WorkspaceRenderMode, name: String) -> CGImage? {
-        let content = view
+        let content = ZStack {
+            Color(nsColor: .windowBackgroundColor)
+            view
+        }
+            .fixedSize()
             .environment(\.staticSnapshotRendering, true)
             .environment(\.workspaceNowMs, RunFixtures.baseMs + 9 * 60_000)
             .environment(\.colorScheme, mode.scheme)
             .forceReducedMotion(mode == .reduceMotion)
-            .background(Color(nsColor: .windowBackgroundColor))
         var image: CGImage?
         NSAppearance(named: mode == .dark ? .darkAqua : .aqua)!.performAsCurrentDrawingAppearance {
             let renderer = ImageRenderer(content: content)
