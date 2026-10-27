@@ -343,8 +343,8 @@ final class HiddenMac: HiddenMacRunning {
         currentShares = []
         currentOwner = nil
         dirty = false
+        refresh()  // Ready at once: nothing runs on it from here
         await running.stop()
-        refresh()
     }
 
     // MARK: Setup
