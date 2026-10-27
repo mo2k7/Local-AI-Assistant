@@ -167,25 +167,47 @@ class LandingRecord:
     task_id: str
     steps: list[UndoStep] = field(default_factory=list)
     at: float = field(default_factory=time.time)
+    request_id: str = ""  # the prompt whose run landed it ("" for the owner's own answers)
 
 
 class LandingUndo:
     """Undo records for landed changes. Reversing checks every step first (all or
-    nothing) and never deletes: the item being undone goes to the Trash."""
+    nothing) and never deletes: the item being undone goes to the Trash.
 
-    def __init__(self, *, trash_dir: Path | None = None, max_records: int = 5_000) -> None:
+    Records are indexed by the prompt's request id (what `shell.landed` carries), so a
+    rewind finds a run's landings (`tokens_for`). In memory, like the records: a backend
+    restart forgets both, and a rewind after one finds nothing to undo."""
+
+    def __init__(self, *, trash_dir: Path | None = None, max_records: int = 5_000,
+                 clock: Callable[[], float] = time.time) -> None:
         self.trash_dir = trash_dir
         self._records: dict[str, LandingRecord] = {}
+        self._by_request: dict[str, list[str]] = {}
         self._max = max_records
+        self._clock = clock
         self._lock = threading.Lock()
 
-    def open_record(self, task_id: str) -> LandingRecord:
-        record = LandingRecord(token="land-" + uuid.uuid4().hex, task_id=task_id)
+    def open_record(self, task_id: str, request_id: str = "") -> LandingRecord:
+        record = LandingRecord(token="land-" + uuid.uuid4().hex, task_id=task_id,
+                               at=self._clock(), request_id=request_id)
         with self._lock:
             if len(self._records) >= self._max:
-                self._records.pop(next(iter(self._records)))
+                self._forget(next(iter(self._records)))
             self._records[record.token] = record
+            if request_id:
+                self._by_request.setdefault(request_id, []).append(record.token)
         return record
+
+    def _forget(self, token: str) -> None:
+        """Drops a record and its index entry (the lock is held)."""
+        record = self._records.pop(token, None)
+        if record is None or not record.request_id:
+            return
+        tokens = self._by_request.get(record.request_id, [])
+        if token in tokens:
+            tokens.remove(token)
+        if not tokens:
+            self._by_request.pop(record.request_id, None)
 
     def get(self, token: str) -> LandingRecord | None:
         with self._lock:
@@ -194,6 +216,19 @@ class LandingUndo:
     def tokens_for_task(self, task_id: str) -> list[str]:
         with self._lock:
             return [t for t, r in self._records.items() if r.task_id == task_id and r.steps]
+
+    def tokens_for(self, request_ids: set[str], since_ms: int) -> list[str]:
+        """The undo tokens of these prompts' landings at or after `since_ms` (epoch
+        milliseconds), newest first: the order a rewind reverses them in. A record that
+        landed nothing (every change refused or conflicted) has no token here."""
+        with self._lock:
+            found = [(record.at, order, token)
+                     for request_id in request_ids
+                     for order, token in enumerate(self._by_request.get(request_id, ()))
+                     if (record := self._records.get(token)) is not None and record.steps
+                     and record.at * 1000 >= since_ms]
+        # Newest first; within one prompt, the later-opened record first (equal clocks).
+        return [token for _, _, token in sorted(found, key=lambda f: (f[0], f[1]), reverse=True)]
 
     def reverse(self, token: str) -> list[str]:
         """Undoes one landing record; returns the paths put back or moved away."""
@@ -226,7 +261,7 @@ class LandingUndo:
                 os.rename(step.backup, step.path)
             touched.append(step.path)
         with self._lock:
-            self._records.pop(token, None)
+            self._forget(token)
         return touched
 
 
@@ -304,7 +339,8 @@ class Lander:
         return [os.path.realpath(r) for r in roots]
 
     def land(self, *, real_root: Path, clone_root: Path, changes: Sequence[Change],
-             baseline: Mapping[str, Fingerprint], task_id: str) -> LandingReport:
+             baseline: Mapping[str, Fingerprint], task_id: str,
+             request_id: str = "") -> LandingReport:
         real = os.path.realpath(real_root)
         if real not in self._granted():
             raise LandingError(f"{real_root} is not a granted folder")
@@ -358,10 +394,10 @@ class Lander:
                 group = _bulk_key(parts)
                 record = bulk.get(group) if group else None
                 if group and record is None:
-                    record = bulk[group] = self.undo.open_record(task_id)
+                    record = bulk[group] = self.undo.open_record(task_id, request_id)
                 try:
                     outcome = self._land_one(change, parts, real_fd, clone_fd, real, baseline,
-                                             task_id, record)
+                                             task_id, record, request_id)
                 except OSError as exc:
                     refused.append(Refused(change.relative, _os_reason(exc), False))
                     continue
@@ -378,8 +414,8 @@ class Lander:
 
     def _land_one(self, change: Change, parts: tuple[str, ...], real_fd: int, clone_fd: int,
                   real: str, baseline: Mapping[str, Fingerprint], task_id: str,
-                  shared: LandingRecord | None) -> Landed | Refused | Conflict:
-        record = shared or self.undo.open_record(task_id)
+                  shared: LandingRecord | None, request_id: str = "") -> Landed | Refused | Conflict:
+        record = shared or self.undo.open_record(task_id, request_id)
         name = parts[-1]
         real_path = os.path.join(real, *parts)
         if change.kind == "delete":

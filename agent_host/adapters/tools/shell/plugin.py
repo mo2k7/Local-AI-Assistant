@@ -951,6 +951,11 @@ class ShellPlugin:
 
     # ------------------------------------------------------------------ clone-and-land
 
+    def landing_undo(self) -> LandingUndo | None:
+        """The undo records of what VM edit runs landed (a rewind reverses a run's by
+        `tokens_for`); None before the shell is configured."""
+        return self._registry().lander.undo if self._home is not None else None
+
     def _registry(self) -> WorkspaceRegistry:
         assert self._home is not None
         if self._workspaces is None:
@@ -1065,9 +1070,10 @@ class ShellPlugin:
         task = current_task()
         task_id = task.task_id if task is not None else workspace_id
         changes = outcome.vm_changes or ()
+        request_id = str(getattr(ctx, "request_id", "") or "")
         try:
             reports = await asyncio.to_thread(self._registry().land, workspace_id,
-                                              outcome.vm_clones, changes, task_id)
+                                              outcome.vm_clones, changes, task_id, request_id)
         except Exception as exc:  # never lose the run's result over a landing failure
             logger.warning("shell: landing failed: %s", exc)
             return "Changes to your folders: none landed (the landing failed; nothing was changed)."
@@ -1091,7 +1097,7 @@ class ShellPlugin:
                 await send("landed", landing_event(
                     reports, run_id=run_id, session_id=str(getattr(ctx, "session_id", "")),
                     workspace_id=workspace_id, clones=outcome.vm_clones, summary=text,
-                    request_id=str(getattr(ctx, "request_id", "") or "")))
+                    request_id=request_id))
         return text
 
     # ------------------------------------------------------------------ planning
