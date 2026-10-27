@@ -75,6 +75,9 @@ struct ParallelPromptTrackingTests {
         backend.toolCall(a, name: "files", status: "pending", arguments: ["action": "list"])
         backend.result(b, "Fixed.")
         let alphaText = (0..<20).map { "alpha\($0) " }.joined()
+        // A deadline, not a pace: both chats share one socket and one ordered main-queue path by
+        // design (cheap: the chat gate streams five at once at p95 1.6 ms a frame). 30 s only
+        // runs out when the whole test process's main actor is starved.
         #expect(await eventually(30) { recorder.liveCompletions == ["Fixed."] && recorder.backgroundText(a) == alphaText })
 
         // Chat B, on screen, saw only its own text; chat A's arrived only as background events.
