@@ -732,6 +732,10 @@ class ShellPlugin:
         if guarded:
             # The harm guards hold in every chosen mode: Touch ID, never card-free.
             decision, carded = await self._approve_full(plan, ctx, command, timeout_s=timeout_s)
+        elif install and mode != AccessMode.FULL:
+            # A package's install scripts run as root in the agent's environment: the owner
+            # approves each install on a card, in every mode below Full.
+            decision, carded = await self._approve(plan, ctx, timeout_s=timeout_s)
         elif mode == AccessMode.EDIT and not plan.card_free and vm_eligible:
             # Edit Approved Files: inside the folder, no card; the VM edit lands with undo.
             decision, carded = "access_edit", False
@@ -816,12 +820,14 @@ class ShellPlugin:
                                          "start; nothing was run.")
                     self._audit_done(command, outcome)
                     return _failure(outcome.error or "The network proxy could not start.")
+        vm_install_run = install and vm_mode is True
         try:
             with (ctx.timeout_exempt() if carded else contextlib.nullcontext()):
                 outcome = await self._client.run(
                     session,
                     run_id=run_id,
-                    command=plan.executed,
+                    command=(shlex.join(install_argv(plan.executed) or [])
+                             if vm_install_run else plan.executed),
                     timeout_s=timeout_s,
                     background=background,
                     send_event=ctx.send_event,
@@ -841,7 +847,7 @@ class ShellPlugin:
                     vm=vm_mode,
                     vm_workspace=vm_workspace,
                     vm_proxy=_proxy_spec(vm_egress),
-                    vm_install=install and vm_mode is True,
+                    vm_install=vm_install_run,
                 )
         except asyncio.CancelledError:
             # M1 / Ruling 76f: the prompt went away mid-run (owner Stop, prompt timeout,
@@ -1472,21 +1478,54 @@ HOST_CARD_REASON = (
     "allowed; other sites ask once per task, since the agent could send them your data")
 
 
-#: Phase D: installs into the agent's own environment (kept between tasks): run as the
-#: VM's privileged lane after a disk snapshot.
-_INSTALL = re.compile(
-    r"^\s*(?:apk\s+add\b|pip3?\s+install\b(?!.*(?:\s--target|\s-t\s|\s--user\b|\s--prefix))"
-    r"|npm\s+(?:i|install)\s+(?:.*\s)?(?:-g|--global)\b|npx\s+--yes\s)", re.DOTALL)
+#: Phase D: installs into the agent's own environment (kept between tasks), run as the VM's
+#: privileged lane after a disk snapshot. Only one plain install of named packages: the
+#: command that runs is rebuilt from these checked words, never the model's raw text.
+_INSTALL_PROGRAMS: dict[tuple[str, str], frozenset[str]] = {
+    ("apk", "add"): frozenset({"--no-cache", "-q", "--quiet", "-U", "--update-cache", "--upgrade",
+                               "-u"}),
+    ("pip", "install"): frozenset({"-q", "--quiet", "-U", "--upgrade", "--no-deps",
+                                   "--no-cache-dir", "--pre"}),
+    ("pip3", "install"): frozenset({"-q", "--quiet", "-U", "--upgrade", "--no-deps",
+                                    "--no-cache-dir", "--pre"}),
+    ("npm", "install"): frozenset({"-g", "--global", "--no-fund", "--no-audit", "--silent"}),
+    ("npm", "i"): frozenset({"-g", "--global", "--no-fund", "--no-audit", "--silent"}),
+}
+#: A package name with an optional version spec (pip `==1.2`, npm `@1.2`, apk `=1.2-r0`).
+_PACKAGE = re.compile(r"[A-Za-z0-9@][A-Za-z0-9._+@/-]{0,213}(?:(?:==|>=|<=|~=|=|@)[A-Za-z0-9._*+-]{1,64})?")
 
 
 class _InstallRun(Exception):
     """Internal: this VM run installs into the environment (no workspace)."""
 
 
+def install_argv(command: str) -> list[str] | None:
+    """The checked argv of one plain install of named packages, else None."""
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        return None
+    if len(words) < 3 or len(words) > 64:
+        return None
+    allowed = _INSTALL_PROGRAMS.get((words[0], words[1]))
+    if allowed is None:
+        return None
+    flags = [w for w in words[2:] if w.startswith("-")]
+    packages = [w for w in words[2:] if not w.startswith("-")]
+    if not packages or any(flag not in allowed for flag in flags):
+        return None
+    if any(not _PACKAGE.fullmatch(name) or "://" in name or name.startswith(("/", ".", "~"))
+           or ".." in name for name in packages):
+        return None
+    if words[0] == "npm" and not ({"-g", "--global"} & set(flags)):
+        return None  # a project-local npm install writes the folder: an ordinary edit
+    return words
+
+
 def is_install_command(command: str) -> bool:
-    """One plain install of packages into the agent's environment (no chaining)."""
-    return (_INSTALL.match(command) is not None
-            and not any(token in command for token in (";", "&&", "||", "|", "`", "$(", "\n")))
+    return install_argv(command) is not None
 
 
 def vm_network_portable(command: str) -> bool:

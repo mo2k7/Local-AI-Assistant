@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_host.adapters.tools.shell.lander import (
-    Change, Fingerprint, Lander, LandingError, LandingReport, Refused, snapshot,
+    Change, Fingerprint, Lander, LandingError, LandingReport, Refused, fingerprint_of, snapshot,
 )
 from agent_host.contracts.types.receipts import (
     UNDO_WINDOW_MS, FileOpEntry, UndoSpec, new_op_id,
@@ -118,6 +118,39 @@ class WorkspaceRegistry:
                 state.conflicts.update(c.relative for c in report.conflicts)
             reports.append((root, report))
         return reports
+
+    def resolve_conflict(self, workspace_id: str, root: str, relative: str, keep: str,
+                         clone: str, task_id: str) -> LandingReport:
+        """The owner's answer to a conflict. "yours": the agent's copy is dropped (the next
+        run refreshes the clone with the owner's version). "agent": the agent's version lands
+        over the owner's, whose file goes to the Trash (undoable)."""
+        with self._lock:
+            state = (self._states.get(workspace_id) or {}).get(root)
+        if state is None or relative not in state.conflicts:
+            raise ValueError("no such conflict")
+        if keep == "yours":
+            with self._lock:
+                state.conflicts.discard(relative)
+            return LandingReport()
+        if keep != "agent":
+            raise ValueError("keep must be yours or agent")
+        current = os.lstat(os.path.join(root, relative)) if os.path.lexists(
+            os.path.join(root, relative)) else None
+        baseline = dict(state.baseline)
+        if current is not None:
+            baseline[relative] = fingerprint_of(current)
+        else:
+            baseline.pop(relative, None)
+        report = self.lander.land(real_root=Path(root), clone_root=Path(clone),
+                                  changes=[Change(0, relative, "upsert")], baseline=baseline,
+                                  task_id=task_id)
+        with self._lock:
+            for item in report.landed:
+                if item.fingerprint is not None:
+                    state.baseline[item.relative] = item.fingerprint
+            if report.landed:
+                state.conflicts.discard(relative)
+        return report
 
     def discard(self, workspace_id: str) -> None:
         with self._lock:

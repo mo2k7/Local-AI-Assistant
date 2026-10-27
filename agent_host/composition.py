@@ -256,6 +256,11 @@ def register_shell(
     server.register_handler("shell.jobs", handlers.handle_jobs)
     server.register_handler("shell.allow_list", handlers.handle_allow_list)
     server.register_handler("shell.allow_remove", handlers.handle_allow_remove)
+    from agent_host.adapters.tools.shell.landing_ipc import LandingIPCHandlers
+
+    landing = LandingIPCHandlers(plugin)  # VM edits: the owner's Undo and conflict answers
+    server.register_handler("shell.landing_undo", landing.handle_undo)
+    server.register_handler("shell.conflict_resolve", landing.handle_resolve)
     event_bus.subscribe("session.deleted", handlers.on_session_deleted)
     server.set_disconnect_handler(handlers.wrap_disconnect(disconnect_handler))
     if computer_shell is not None:
