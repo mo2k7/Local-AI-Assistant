@@ -230,9 +230,17 @@ background run:
   approval, a used-up budget, or for a retry. The error goes into the retry's task fenced as
   data (`<<<ERROR … ERROR>>>`, one line, angle brackets escaped), never as an instruction;
 - runs only while the app runs (owner decision). Closing a window never stops it; quitting the
-  app asks first, and a run stopped by a quit shows in the Inbox as stopped with Run Again.
-  Runs still working when the backend stopped come back after a restart as stopped results
-  (`The app quit before it finished.`), and their open questions and approvals are gone.
+  app asks first. When the owner chooses Quit, the app sends `inbox.quit` and quits once it
+  answers: those tasks show in the Inbox as stopped (`The app quit before it finished.`), with
+  Resume and Run Again, and never resume on their own.
+- **resumes once after a restart** (integrator for the owner, 2026-10-27): a task that was
+  working when the backend went down without the owner's Quit (a crash or a restart) comes back
+  (Session 7's durable runs) and resumes on its own through `run.resume`, with its history and
+  approved steps, at most once per task ever. Its Running row and its result say
+  `Resumed after the agent restarted.`; Stop stays available. It never resumes on its own after
+  the owner's Quit or Stop, a denied or expired card, at the daily spend cap, or with its budget
+  used up: its result then says why (`Not resumed on its own: …`), with Resume first and Run
+  Again second. Open questions and approvals never come back (their ids are dead).
 
 A background run's cost cap is its `RunSpec.budget.max_cost_usd` (the owner's "routine
 budget"). Reaching it asks "Budget reached" in the Inbox (`Continue` / `Stop`). Run in
@@ -247,7 +255,8 @@ background task still going, with its spend, a **Cap** menu (it sends `run.budge
 |---|---|---|
 | `run.background` | `id`, `on`? (default `true`) | `{"run": RunSnapshot}` |
 | `inbox.list` | none | `{"items": [InboxItem], "running": [RunningTask], "open_count", "running_background"}` |
-| `inbox.act` | `id`, `action` (`answer`, `dismiss` or `run_again`), `choice`? | `{"ok": true}`, plus `run_id` for `run_again` |
+| `inbox.act` | `id`, `action` (`answer`, `dismiss`, `run_again` or `resume`), `choice`? | `{"ok": true}`, plus `run_id` for `run_again` and `resume` |
+| `inbox.quit` | none | `{"ok": true, "marked": n}` once the owner's Quit is saved for the n tasks still working |
 
 - `inbox.list` items are newest first. `open_count` counts questions and approvals (what needs
   the owner); `running_background` counts background runs still working (the quit prompt).
@@ -263,8 +272,12 @@ background task still going, with its spend, a **Cap** menu (it sends `run.budge
 | `cost_usd` | number | Its estimated spend so far. |
 | `budget` | object | Its caps: `max_tokens`, `max_seconds`, `max_cost_usd`, each `null` for no cap. |
 
-- `answer` needs one of the question's `choices`. `dismiss` and `run_again` apply to results;
-  `run_again` starts the same task in the background and removes the old result.
+- `answer` needs one of the question's `choices`. `dismiss`, `run_again` and `resume` apply to
+  results; `run_again` starts the same task in the background and removes the old result;
+  `resume` (only when the result says `resumable`) goes on with the same run and its whole
+  history, back in the Running group, and removes the result until it ends again.
+- `RunningTask` is `run_id`, `title`, `state`, `started_ms`, `cost_usd`, `budget` and `note`
+  (`Resumed after the agent restarted.` or null).
 - Approvals are answered with `tool.confirm` (`request_id` = `approval.approval_id`), as on
   any card; the item leaves the Inbox when the card is resolved anywhere.
 
@@ -296,6 +309,8 @@ background task still going, with its spend, a **Cap** menu (it sends `run.budge
 | `retry_of` | string or null | The failed run this one retried. |
 | `retried_by` | string or null | The retry started for this run. |
 | `cost_usd` | number or null | Its estimated cost. |
+| `note` | string or null | `Resumed after the agent restarted.`, or `Not resumed on its own: …` after a restart. |
+| `resumable` | boolean | `inbox.list` only: the run is still there, stopped or failed, and wasn't retried, so Resume works. |
 
 An item disappears when it is answered (anywhere), dismissed, or a result is 30 days old; at
 most 200 items are kept (results go first).

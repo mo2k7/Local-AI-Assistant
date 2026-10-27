@@ -349,8 +349,8 @@ async def github_import_client() -> AsyncIterator[Any]:
             yield client
 
 
-def build_background(config: Config, runs: Any, broadcast: Any, record_audit: Any, clock: Any
-                     ) -> tuple[Any, Any]:
+def build_background(config: Config, runs: Any, broadcast: Any, record_audit: Any, clock: Any,
+                     spend_gate: Any = None) -> tuple[Any, Any]:
     """Background tasks and the Inbox (Session 2) over the run manager. The Inbox is kept
     beside the audit log, in the always-blocked state folder."""
     from agent_host.adapters.background.inbox_store import JsonInboxStore
@@ -363,7 +363,10 @@ def build_background(config: Config, runs: Any, broadcast: Any, record_audit: An
             await record_audit(event, {**data, "request_id": str(data.get("run_id", "inbox"))})
 
     store = JsonInboxStore(Path(config.audit_log_path).parent / "inbox.json")
-    service = BackgroundService(runs, Inbox(clock=clock), store, clock=clock, audit=record)
+    # Session 3's daily cap: a task stopped by a restart never resumes on its own at the cap.
+    spend_allowed = (lambda: bool(spend_gate.check().allowed)) if spend_gate is not None else None
+    service = BackgroundService(runs, Inbox(clock=clock), store, clock=clock, audit=record,
+                                spend_allowed=spend_allowed)
     use_cases = BackgroundUseCases(service=service, broadcast=broadcast)
     service.set_publisher(use_cases.publish, running_changed=use_cases.publish_running)
     return service, use_cases
@@ -372,7 +375,7 @@ def build_background(config: Config, runs: Any, broadcast: Any, record_audit: An
 def register_skills_and_background(*, server: Any, skill_service: Any, run_manager: Any,
                                    orchestrator: Any, approval_port: Any, runtime: Any,
                                    ipc_bridge: Any, timeout_seconds: float, config: Config,
-                                   record_audit: Any, clock: Any) -> Any:
+                                   record_audit: Any, clock: Any, spend_gate: Any = None) -> Any:
     """Session 2 (docs/skills-inbox-protocol.md): the SKILLS prompt block and skill.* handlers;
     background tasks over the run manager with their 24 h approval window (owner decision) on
     every approval wait; run.background and inbox.*. Returns the BackgroundService, which
@@ -395,7 +398,7 @@ def register_skills_and_background(*, server: Any, skill_service: Any, run_manag
     for method in SKILL_METHODS:
         server.register_handler(method, getattr(skills, "handle_" + method.split(".", 1)[1]))
     background, inbox = build_background(config, run_manager, ipc_bridge.broadcast_lifecycle,
-                                         record_audit, clock)
+                                         record_audit, clock, spend_gate)
     approval_port.set_window_policy(background.approval_window_ms)
     orchestrator.set_approval_window(background.approval_window_ms)
     for method, handler in inbox.handlers().items():

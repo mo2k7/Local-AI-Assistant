@@ -484,7 +484,11 @@ class BackgroundService:
         await self._ready.wait()
         marked = 0
         for run_id, tracked in list(self._tracked.items()):
-            if tracked.running and not tracked.quit_by_owner:
+            try:  # the run manager, not the flag: an ending may not be handled yet
+                ended = self._runs.get(RunId(run_id)).state.is_terminal
+            except RunNotFoundError:
+                ended = True
+            if tracked.running and not ended and not tracked.quit_by_owner:
                 self._tracked[run_id] = replace(tracked, quit_by_owner=True)
                 marked += 1
         await self._save()

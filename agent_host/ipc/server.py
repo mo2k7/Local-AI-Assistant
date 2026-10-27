@@ -59,7 +59,7 @@ _TRACE_METHODS = frozenset({
     "notes.list", "notes.create", "notes.update", "notes.delete", "notes.list_versions",
     "skill.list", "skill.get", "skill.set_enabled", "skill.decide", "skill.import_preview",
     "skill.import_confirm", "skill.export", "skill.remove",
-    "run.background", "inbox.list", "inbox.act",
+    "run.background", "inbox.list", "inbox.act", "inbox.quit",
     "reload", "version",
     # Agent runs (docs/runs-protocol.md)
     "run.start", "run.stop", "run.list", "run.subscribe", "run.unsubscribe", "run.steer",

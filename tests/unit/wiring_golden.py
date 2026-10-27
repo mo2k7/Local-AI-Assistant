@@ -95,6 +95,7 @@ GOLDEN_METHODS = [
     'run.background',
     'inbox.list',
     'inbox.act',
+    'inbox.quit',
     'session.create',
     'session.list',
     'session.list_since',
