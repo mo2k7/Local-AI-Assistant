@@ -263,41 +263,52 @@ enum MermaidLayout {
 
 struct MermaidView: View {
     let graph: MermaidGraph
+    /// False for Copy as Image: ImageRenderer can't draw an AppKit scroll view.
+    var scrolls = true
     private let placement: MermaidPlacement
 
-    init(graph: MermaidGraph) {
+    init(graph: MermaidGraph, scrolls: Bool = true) {
         self.graph = graph
+        self.scrolls = scrolls
         self.placement = MermaidLayout.layout(graph)
     }
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            ZStack(alignment: .topLeading) {
-                Canvas { context, _ in
-                    for edge in graph.edges {
-                        guard let from = placement.frames[edge.from], let to = placement.frames[edge.to] else { continue }
-                        draw(edge, from: from, to: to, in: &context)
-                    }
-                }
-                ForEach(graph.nodes, id: \.id) { node in
-                    if let frame = placement.frames[node.id] { nodeView(node).frame(width: frame.width, height: frame.height)
-                        .position(x: frame.midX, y: frame.midY) }
-                }
-                ForEach(Array(graph.edges.enumerated()), id: \.offset) { _, edge in
-                    if let label = edge.label, !label.isEmpty,
-                       let from = placement.frames[edge.from], let to = placement.frames[edge.to] {
-                        Text(verbatim: label).font(Theme.Fonts.caption).foregroundStyle(Theme.fg2)
-                            .padding(.horizontal, Theme.Spacing.xs)
-                            .background(Theme.panelBackground)
-                            .position(x: (from.midX + to.midX) / 2, y: (from.midY + to.midY) / 2)
-                    }
-                }
+        Group {
+            if scrolls {
+                ScrollView(.horizontal, showsIndicators: false) { drawing }
+            } else {
+                drawing
             }
-            .frame(width: placement.size.width, height: placement.size.height)
-            .padding(Theme.Spacing.s)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: graph.summary))
+    }
+
+    private var drawing: some View {
+        ZStack(alignment: .topLeading) {
+            Canvas { context, _ in
+                for edge in graph.edges {
+                    guard let from = placement.frames[edge.from], let to = placement.frames[edge.to] else { continue }
+                    draw(edge, from: from, to: to, in: &context)
+                }
+            }
+            ForEach(graph.nodes, id: \.id) { node in
+                if let frame = placement.frames[node.id] { nodeView(node).frame(width: frame.width, height: frame.height)
+                    .position(x: frame.midX, y: frame.midY) }
+            }
+            ForEach(Array(graph.edges.enumerated()), id: \.offset) { _, edge in
+                if let label = edge.label, !label.isEmpty,
+                   let from = placement.frames[edge.from], let to = placement.frames[edge.to] {
+                    Text(verbatim: label).font(Theme.Fonts.caption).foregroundStyle(Theme.fg2)
+                        .padding(.horizontal, Theme.Spacing.xs)
+                        .background(Theme.panelBackground)
+                        .position(x: (from.midX + to.midX) / 2, y: (from.midY + to.midY) / 2)
+                }
+            }
+        }
+        .frame(width: placement.size.width, height: placement.size.height)
+        .padding(Theme.Spacing.s)
     }
 
     @ViewBuilder private func nodeView(_ node: MermaidGraph.Node) -> some View {
