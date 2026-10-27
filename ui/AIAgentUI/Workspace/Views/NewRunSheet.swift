@@ -15,6 +15,8 @@ struct NewRunSheet: View {
     let availableSkills: [String]
     /// Best-of-N needs Session 3's `bestof.*` on the backend.
     let bestOfAvailable: Bool
+    /// Session 2's `run.background`; until the backend offers it the switch can't be turned on.
+    var backgroundAvailable = false
     let onCancel: () -> Void
     let onStart: (NewRunDraft) -> Void
 
@@ -57,7 +59,9 @@ struct NewRunSheet: View {
             HStack(spacing: 16) {
                 Toggle("Deep Think", isOn: $draft.deepThink)
                 Toggle("Run in Background", isOn: $draft.background)
-                    .help("Keeps running when you close the window; results land in the Inbox")
+                    .disabled(!backgroundAvailable)
+                    .help(backgroundAvailable ? "Keeps running when you close the window; results land in the Inbox"
+                                              : "Background runs need the background engine on the backend")
             }
             .toggleStyle(.checkbox)
             .font(Theme.Fonts.secondaryBody)

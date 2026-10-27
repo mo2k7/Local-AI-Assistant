@@ -154,6 +154,20 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
 - Xcode project `ui/AIAgent.xcodeproj`; SwiftPM manifest `ui/Package.swift`.
 - State is split into `AppState` / `ChatState` / `ConnectionState` / `UIThemeState` to scope SwiftUI re-renders — keep them isolated.
 - IPC is JSON-RPC 2.0 over WebSocket; incremental line-by-line streaming parser on the Swift side.
+- **Workspaces → Runs window** (Session 4, `ui/AIAgentUI/Workspace/`): sidebar Inbox · Mission Control ·
+  Workspaces (Run Board, History) · Skills · Settings; canvas = Run board + run inspector; the composer becomes
+  the selected agent's steer box (⏎ / ⌥⏎ / ⌘. through Session 1's `SteeringComposerModel`); Stop asks first.
+  The window shows it once the backend answers `run.list`, the single-task view otherwise; ⌥Space is quick
+  capture + steer sharing the window's `SteeringController`. Per-run data comes only from Session 1's
+  `RunEntry` (cards read `snapshot`/`latestSteer`, only the open run's timeline reads `events`); `BoardIndex`
+  republishes columns only on a column move. Never make a board or card read every run's snapshot.
+  Session 3's engines enter through `MissionLayoutProvider`/`MissionEvents` (routed in `SystemEventRouter`),
+  spend, Best-of-N, compare and report; workspaces and per-workspace access mode live in `WorkspaceStore`
+  (not enforced until Session 5's `access.*` is bound). Model text (answers, diffs) is untrusted: no links,
+  escaped invisibles, capped length (`RunAnswerText`).
+- **120 Hz gate** (`BoardPerformanceTests`): 8 runs at 20 tokens/s each into the real `RunStore` with the open
+  run streaming; main-thread CPU per frame at the display's max rate (≥120 Hz): best-of-3 p95 < half a frame
+  and worst < a frame. Keep it green; probe with the PERF lines it prints.
 
 ## Gotchas
 
