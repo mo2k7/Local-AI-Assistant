@@ -312,7 +312,7 @@ class ArchStore:
         return int(rows[0]["s"] or 0)
 
     def record_effect(self, run_id: str, intent: EffectIntent) -> None:
-        body = json.dumps(encode(intent), sort_keys=True)
+        body = self._seal_record("effect_intents", f"{run_id}/{intent.effect_id}", intent)
         with self._write() as conn:
             conn.execute("INSERT INTO effect_intents(run_id, effect_id, state, body) VALUES "
                          "(?,?,?,?) ON CONFLICT(run_id, effect_id) DO UPDATE SET "
@@ -321,12 +321,12 @@ class ArchStore:
 
     def effects(self, run_id: str) -> list[EffectIntent]:
         out = []
-        for row in self._read("SELECT body FROM effect_intents WHERE run_id=? ORDER BY rowid",
-                              (run_id,)):
-            try:
-                out.append(decode(EffectIntent, json.loads(row["body"])))
-            except (RecordCodecError, ValueError):
-                logger.warning("arch store: unreadable effect intent")
+        for row in self._read("SELECT effect_id, body FROM effect_intents WHERE run_id=? "
+                              "ORDER BY rowid", (run_id,)):
+            intent = self._open_record(EffectIntent, "effect_intents",
+                                       f"{run_id}/{row['effect_id']}", row["body"])
+            if intent is not None:
+                out.append(intent)
         return out
 
     def forget_run(self, run_id: str) -> None:
@@ -338,7 +338,7 @@ class ArchStore:
     # -- usage journal -------------------------------------------------------------
 
     def ingest(self, entry: UsageEntry) -> bool:
-        body = json.dumps(encode(entry), sort_keys=True)
+        body = self._seal_record("usage_calls", entry.call_id, entry)
         with self._write() as conn:
             row = conn.execute("SELECT status FROM usage_calls WHERE call_id=?",
                                (entry.call_id,)).fetchone()
@@ -361,15 +361,10 @@ class ArchStore:
                 clauses.append(f"{column}=?")
                 params.append(value)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        rows = self._read(f"SELECT body FROM usage_calls {where} ORDER BY at_ms, call_id "
-                          f"LIMIT ?", (*params, max(1, min(limit, 100_000))))
-        out = []
-        for row in rows:
-            try:
-                out.append(decode(UsageEntry, json.loads(row["body"])))
-            except (RecordCodecError, ValueError):
-                logger.warning("arch store: unreadable usage entry")
-        return out
+        rows = self._read(f"SELECT call_id, body FROM usage_calls {where} ORDER BY at_ms, "
+                          f"call_id LIMIT ?", (*params, max(1, min(limit, 100_000))))
+        return [entry for row in rows if (entry := self._open_record(
+            UsageEntry, "usage_calls", row["call_id"], row["body"])) is not None]
 
     def days(self) -> list[str]:
         return [row["local_day"] for row in self._read(
@@ -586,17 +581,15 @@ class ArchStore:
                                (run_id,)).fetchone()
             seq = int(row["s"] or 0) + 1
             conn.execute("INSERT INTO compaction_log(run_id, seq, at_ms, body) VALUES (?,?,?,?)",
-                         (run_id, seq, at_ms, json.dumps(encode(decision), sort_keys=True)))
+                         (run_id, seq, at_ms,
+                          self._seal_record("compaction_log", f"{run_id}/{seq}", decision)))
 
     def compactions(self, run_id: str) -> list[CompactionDecision]:
-        out = []
-        for row in self._read("SELECT body FROM compaction_log WHERE run_id=? ORDER BY seq",
-                              (run_id,)):
-            try:
-                out.append(decode(CompactionDecision, json.loads(row["body"])))
-            except (RecordCodecError, ValueError):
-                logger.warning("arch store: unreadable compaction record")
-        return out
+        rows = self._read("SELECT seq, body FROM compaction_log WHERE run_id=? ORDER BY seq",
+                          (run_id,))
+        return [decision for row in rows if (decision := self._open_record(
+            CompactionDecision, "compaction_log", f"{run_id}/{row['seq']}", row["body"]))
+            is not None]
 
     # -- small named documents (flags, migration progress) ------------------------------
 

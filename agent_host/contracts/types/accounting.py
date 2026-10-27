@@ -6,7 +6,9 @@ Money is ``Decimal`` US dollars; never float arithmetic. Token counts are ints o
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import contextvars
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -181,3 +183,22 @@ class UsageEntry:
             raise ValueError("attempt starts at 1")
         if len(self.local_day) != 10:
             raise ValueError("local_day must be YYYY-MM-DD")
+
+
+# Which kind of billed operation the code running in this context performs. Maintenance and
+# validation callers bind it so their model calls are never mistaken for the owner's chat.
+_OPERATION: contextvars.ContextVar[BilledOperation | None] = contextvars.ContextVar(
+    "billed_operation", default=None)
+
+
+@contextmanager
+def billed_operation(kind: BilledOperation) -> Iterator[None]:
+    token = _OPERATION.set(kind)
+    try:
+        yield
+    finally:
+        _OPERATION.reset(token)
+
+
+def current_operation() -> BilledOperation | None:
+    return _OPERATION.get()

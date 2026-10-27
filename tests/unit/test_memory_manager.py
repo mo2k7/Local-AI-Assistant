@@ -140,9 +140,10 @@ def test_prepare_prompt_context_includes_relevant_historical_turns(tmp_path, mon
         model_name="gemini-3-flash-preview",
     )
 
-    # Add enough filler turns to push the target interaction out of the
-    # recent window (list_recent_messages limit=20 means 20 messages = 10 turns).
-    for i in range(10):
+    # Add enough filler turns to push the target interaction out of the recent
+    # window. Session 7: the window is fixed per epoch of 20 messages (it holds
+    # 20-39), so 20 filler turns (42 messages) start the window at message 20.
+    for i in range(20):
         manager.record_interaction(
             session_id=session.session_id,
             memory_mode=MemoryMode.ON,
