@@ -284,6 +284,18 @@ final class RunStore {
         upsert(try await client.continueRun(id))
     }
 
+    /// The card's one pause control (and ⌘⌥P): Pause, Don't Pause while it's about to, or
+    /// Continue. An ended run has nothing to pause.
+    func togglePause(_ id: RunID) async throws {
+        guard let snapshot = entries[id]?.snapshot,
+              let control = RunCardActions.pauseControl(state: snapshot.state, reason: snapshot.reason) else { return }
+        if control == .pause {
+            try await pause(id)
+        } else {
+            try await continueRun(id)
+        }
+    }
+
     /// Rewind to a checkpoint; an ended run starts again, so the board follows it again.
     /// Returns how many file changes were undone.
     @discardableResult

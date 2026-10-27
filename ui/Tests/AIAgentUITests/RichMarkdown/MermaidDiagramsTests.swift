@@ -24,6 +24,17 @@ import Testing
             "Waiting>Working:", "Working>\(MermaidStateDiagram.endID):"])
     }
 
+    @Test func voiceOverReadsTheGraphWithStartEndAndEdgeLabels() throws {
+        guard case .flowchart(let state)? = MermaidDiagram.parse("stateDiagram\n[*] --> Idle\nIdle --> Working : a task\nWorking --> [*]") else {
+            Issue.record("not a graph"); return
+        }
+        #expect(state.summary == "Diagram: start to Idle, Idle to Working (a task), Working to end")
+        guard case .flowchart(let flow)? = MermaidDiagram.parse("graph LR\nA[Plan] -->|ok| B[Apply]") else {
+            Issue.record("not a graph"); return
+        }
+        #expect(flow.summary == "Diagram: Plan to Apply (ok)")
+    }
+
     @Test func compositeStatesAndNotesStayCode() {
         #expect(MermaidDiagram.parse("stateDiagram\nstate Busy {\n  A --> B\n}") == nil)
         #expect(MermaidDiagram.parse("stateDiagram\nnote right of A : hi") == nil)
@@ -125,8 +136,9 @@ import Testing
     }
 
     @Test func otherKindsStayCodeAndFlowchartsStillParse() {
-        #expect(MermaidDiagram.parse("gantt\ntitle Plan") == nil)
-        #expect(MermaidDiagram.parse("classDiagram\nA <|-- B") == nil)
+        #expect(MermaidDiagram.parse("journey\ntitle My day") == nil)
+        #expect(MermaidDiagram.parse("gitGraph\ncommit") == nil)
+        #expect(MermaidDiagram.parse("mindmap\n  root") == nil)
         if case .flowchart(let graph)? = MermaidDiagram.parse("graph LR\nA --> B") {
             #expect(graph.nodes.count == 2)
         } else {

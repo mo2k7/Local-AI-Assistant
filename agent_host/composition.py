@@ -6,6 +6,7 @@ closed on any plugin init or health problem."""
 from __future__ import annotations
 
 import os
+import time
 import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -723,6 +724,23 @@ def build_agent_runs(*, config: Config, infra: Any, orchestrator: Any, memory_ma
         )
         return isinstance(result, dict) and result.get("ok") is True
 
+    files_plugin = tool_executor.get("files")
+
+    async def undo_run_since(since_ms: int, tokens: list[str], plans: list[str],
+                             prompt_ids: frozenset[str]) -> list[Any]:
+        # Rewind: the run's direct changes and approved plans since the checkpoint, undone by
+        # the files engine newest first (owner-initiated; each op re-checked, protected places
+        # still need their own card).
+        changes = getattr(files_plugin, "changes", None)
+        if changes is None:
+            return []
+        return list(await runtime.run_blocking_with_timeout(
+            label="files.undo_since", timeout_seconds=tool_timeout_seconds, func=changes.undo_since,
+            kwargs={"since_ms": since_ms, "tokens": tokens, "proposed_plans": plans,
+                    "request_ids": prompt_ids, "now_ms": int(time.time() * 1000)},
+            request_id="run.rewind", method="run.rewind",
+        ))
+
     # Session 6: the owner's parallel chats and the runs share one governor. Runs count the
     # owner's working chats as load; a chat finishing admits the next queued run.
     chat_admission = infra.chat_admission
@@ -732,6 +750,7 @@ def build_agent_runs(*, config: Config, infra: Any, orchestrator: Any, memory_ma
             memory=memory_manager, active_tasks=active_prompt_tasks),
         governor=ConcurrencyGovernor(), clock=clock, audit=record_run_audit,
         computer_steer=infra.steer_live_computer, undo_file=undo_run_file,
+        undo_since=undo_run_since,
         spend_gate=spend_gate,  # Session 3's daily cap parks working runs
         external_load=chat_admission.load,
     )
@@ -1273,3 +1292,359 @@ def _wire_artifacts(services: MemoryArchServices, *, store: Any, memory: Any, to
 
     services.compactor = CompactionService(GeminiNativeHistory(), archive)
     add_usage_observer(services.observe_usage)
+
+
+# ---- run_server wiring, moved out of main.py unchanged (pinned by test_main_wiring_pin) --------
+# Each helper logs through the logger main.py passes in, so log records keep their source.
+
+
+def build_reliability(config: Any) -> tuple[Any, Any, Any, Any, Any, Any, Any]:
+    """The event bus and request reliability stores: (event_bus, request_lifecycle,
+    outbound_queue, tool_circuit_breaker, tool_idempotency_store, operation_journal,
+    runtime_self_check)."""
+    from agent_host.adapters.event_bus import InMemoryEventBus
+    event_bus = InMemoryEventBus()
+
+    from agent_host.core.reliability import (
+        ActiveRequestStore,
+        OperationJournal,
+        OutboundMessageQueue,
+        RequestLifecycleTracker,
+        RuntimeSelfCheck,
+        ToolCircuitBreaker,
+        ToolIdempotencyStore,
+    )
+
+    reliability_root = config.memory_root / "reliability"
+    active_request_store = ActiveRequestStore(reliability_root / "active_requests.json")
+    request_lifecycle = RequestLifecycleTracker(active_request_store)
+    from agent_host.memory.outbox_journal import MetadataOutboxJournal
+
+    outbound_queue = OutboundMessageQueue(MetadataOutboxJournal(
+        reliability_root / "ipc_outbox.jsonl", shared_roots=(config.memory_root,),
+    ))
+    tool_circuit_breaker = ToolCircuitBreaker()
+    tool_idempotency_store = ToolIdempotencyStore()
+    operation_journal = OperationJournal(reliability_root / "operation_journal.jsonl")
+    runtime_self_check = RuntimeSelfCheck(
+        lifecycle=request_lifecycle,
+        outbox=outbound_queue,
+        active_store=active_request_store,
+        circuit_breaker=tool_circuit_breaker,
+    )
+    return (event_bus, request_lifecycle, outbound_queue, tool_circuit_breaker,
+            tool_idempotency_store, operation_journal, runtime_self_check)
+
+
+def build_mode_handler_factory() -> Callable[[Any, dict], Any]:
+    """Mode handler factory (F2: DI): Plan, Teacher, else Direct."""
+    from agent_host.adapters.modes.direct import DirectModeHandler
+    from agent_host.adapters.modes.plan import PlanModeHandler
+    from agent_host.adapters.modes.teacher import TeacherModeHandler
+    from agent_host.contracts.types.domain import ExecutionMode
+
+    def _create_mode_handler(execution_mode: ExecutionMode, context: dict) -> Any:
+        if execution_mode == ExecutionMode.PLAN:
+            return PlanModeHandler(**{
+                k: v for k, v in context.items()
+                if k in ("is_followup", "requires_file_plan", "discovery_budget", "allowed_tools")
+            })
+        elif execution_mode == ExecutionMode.TEACHER:
+            return TeacherModeHandler(**{
+                k: v for k, v in context.items()
+                if k in ("memory_manager", "send_status", "session_id")
+            })
+        else:
+            return DirectModeHandler()
+
+    return _create_mode_handler
+
+
+def build_use_cases(*, memory_manager: Any, ipc_bridge: Any, runtime: Any,
+                    db_timeout_seconds: float, audit_logger: Any, event_bus: Any,
+                    gemini_client: Any) -> tuple[Any, Any, Any, Any]:
+    """The session / notes / memory / models use cases, then the audit event subscriber
+    (event bus → audit trail): (session_uc, notes_uc, memory_uc, models_uc)."""
+    from agent_host.core.services.prompt_service import _format_exception_message
+    from agent_host.core.use_cases.manage_session import SessionUseCases
+    from agent_host.core.use_cases.manage_notes import NotesUseCases
+    from agent_host.core.use_cases.manage_memory import MemoryUseCases
+    from agent_host.core.use_cases.manage_models import ModelsUseCases
+
+    session_uc = SessionUseCases(
+        memory_manager=memory_manager,
+        ipc_bridge=ipc_bridge,
+        run_blocking=runtime.run_blocking_with_timeout,
+        db_timeout_seconds=db_timeout_seconds,
+        audit_logger=audit_logger,
+        event_bus=event_bus,
+    )
+    notes_uc = NotesUseCases(
+        memory_manager=memory_manager,
+        ipc_bridge=ipc_bridge,
+        run_blocking=runtime.run_blocking_with_timeout,
+        db_timeout_seconds=db_timeout_seconds,
+        broadcast_session_refresh=runtime.broadcast_session_refresh,
+        event_bus=event_bus,
+    )
+    memory_uc = MemoryUseCases(
+        memory_manager=memory_manager,
+        ipc_bridge=ipc_bridge,
+        run_blocking=runtime.run_blocking_with_timeout,
+        db_timeout_seconds=db_timeout_seconds,
+        broadcast_session_refresh=runtime.broadcast_session_refresh,
+        event_bus=event_bus,
+    )
+    models_uc = ModelsUseCases(
+        gemini_client=gemini_client,
+        format_exception_message=_format_exception_message,
+    )
+
+    from agent_host.core.subscribers.audit_subscriber import AuditEventSubscriber
+    audit_subscriber = AuditEventSubscriber(audit_logger)
+    audit_subscriber.register(event_bus)
+    return session_uc, notes_uc, memory_uc, models_uc
+
+
+def build_ipc_meta_handlers(*, reload_manager: Any, ipc_bridge: Any,
+                            log: logging.Logger) -> tuple[Any, Any, Any]:
+    """The reload, version and ipc.ack handlers: (handle_reload, handle_version,
+    handle_ipc_ack)."""
+    import json
+
+    from agent_host.ipc.hot_reload import is_hot_reload_enabled
+    from agent_host.ipc.protocol import (
+        PROTOCOL_VERSION,
+        ErrorMessage,
+        IncomingRequest,
+        ResultMessage,
+        SystemMessage,
+    )
+    from agent_host.ipc.server import ClientConnection
+
+    async def handle_reload(request: IncomingRequest, client: ClientConnection) -> None:
+        """Handles reload requests from the SwiftUI frontend."""
+        request_id = request.id
+        trigger = request.params.get("trigger", "ipc")
+
+        log.info(f"Reload requested via IPC (trigger: {trigger})")
+
+        if not is_hot_reload_enabled():
+            await client.send(
+                ErrorMessage.invalid_request(
+                    request_id,
+                    "Hot reload is disabled in this environment",
+                ).to_bytes()
+            )
+            return
+
+        started_msg = SystemMessage.reload_started(request_id, trigger)
+        await client.send(started_msg.to_bytes())
+
+        event = reload_manager.reload_modules(trigger=trigger)
+
+        complete_msg = SystemMessage.reload_complete(
+            request_id,
+            success=event.success,
+            new_version=reload_manager.version,
+            error=event.error,
+        )
+        await client.send(complete_msg.to_bytes())
+
+        if event.success:
+            log.info(f"Reload complete. New version: {reload_manager.version}")
+        else:
+            log.error(f"Reload failed: {event.error}")
+
+    async def handle_version(request: IncomingRequest, client: ClientConnection) -> None:
+        """Handles version requests - returns protocol and code version."""
+        version_msg = SystemMessage.version_info(
+            request.id,
+            protocol_version=PROTOCOL_VERSION,
+            code_version=reload_manager.version,
+            features=[
+                "auth.hello",
+                "shell.install_protection.v1",
+                "system.approval_events",
+                "result.usage",
+                "device.register",
+                "prompt",
+                "prompt.execution_mode",
+                "prompt.input_paths",
+                "cancel",
+                "tool.confirm",
+                "ipc.ack",
+                "tool.execute_response",
+                "screen.capture_response",
+                "ping",
+                "reload",
+                "version",
+                "session.create",
+                "session.list",
+                "session.list_since",
+                "session.history",
+                "session.history_page",
+                "models.list",
+                "session.set_mode",
+                "session.rename",
+                "session.set_project",
+                "session.delete",
+                "session.delete_many",
+                "memory.list",
+                "memory.delete",
+                "notes.list",
+                "notes.create",
+                "notes.update",
+                "notes.delete",
+                "notes.list_versions",
+                "system.session_events",
+                "system.notes_events",
+                "system.memory_events",
+            ],
+        )
+        await client.send(version_msg.to_bytes())
+
+    async def handle_ipc_ack(request: IncomingRequest, client: ClientConnection) -> None:
+        """Record frontend acknowledgement for an outbound message."""
+        message_id = request.params.get("message_id")
+        if not isinstance(message_id, str) or not message_id.strip():
+            await client.send(
+                ErrorMessage.invalid_request(
+                    request.id,
+                    "Missing message_id for ipc.ack",
+                ).to_bytes()
+            )
+            return
+        acked = await ipc_bridge.ack_message_async(message_id.strip())
+        await client.send(
+            ResultMessage.create(
+                request.id,
+                json.dumps({"acked": acked, "message_id": message_id.strip()}),
+            ).to_bytes()
+        )
+
+    return handle_reload, handle_version, handle_ipc_ack
+
+
+def register_computer_use(server: Any, infra: Any) -> None:
+    # Live computer use (docs/computer-use-live-protocol.md): the app answers
+    # perceive/act with screen_state/act_result; owner input arrives as
+    # control/steer (and tool.confirm for guard cards). The session reasons on the
+    # owner's selected model through the existing Gemini client.
+    server.register_handler("computer.screen_state", infra.handle_computer_screen_state)
+    server.register_handler("computer.act_result", infra.handle_computer_act_result)
+    server.register_handler("computer.control", infra.handle_computer_control)
+    server.register_handler("computer.steer", infra.handle_computer_steer)
+    server.register_handler("computer.feedback", infra.handle_computer_feedback)
+    server.register_handler("computer.start", infra.handle_computer_start)
+    server.register_handler("computer.stop", infra.handle_computer_stop)
+    # Ruling 76: push-to-talk transcripts arrive only as computer.steer{kind:"say"}.
+
+
+def register_chat_data(server: Any, *, session_uc: Any, models_uc: Any, memory_uc: Any,
+                       notes_uc: Any) -> None:
+    """Sessions, models, memory and notes, in their registration order."""
+    server.register_handler("session.create", session_uc.handle_create)
+    server.register_handler("session.list", session_uc.handle_list)
+    server.register_handler("session.list_since", session_uc.handle_list_since)
+    server.register_handler("session.history", session_uc.handle_history)
+    server.register_handler("session.history_page", session_uc.handle_history_page)
+    server.register_handler("models.list", models_uc.handle_list)
+    server.register_handler("session.set_mode", session_uc.handle_set_mode)
+    server.register_handler("session.rename", session_uc.handle_rename)
+    server.register_handler("session.set_project", session_uc.handle_set_project)  # Projects (Session 4)
+    server.register_handler("session.delete", session_uc.handle_delete)
+    server.register_handler("session.delete_many", session_uc.handle_delete_many)
+    server.register_handler("memory.list", memory_uc.handle_list)
+    server.register_handler("memory.delete", memory_uc.handle_delete)
+    server.register_handler("notes.list", notes_uc.handle_list)
+    server.register_handler("notes.create", notes_uc.handle_create)
+    server.register_handler("notes.update", notes_uc.handle_update)
+    server.register_handler("notes.delete", notes_uc.handle_delete)
+    server.register_handler("notes.list_versions", notes_uc.handle_list_versions)
+
+
+def build_startup_workers(*, runtime_self_check: Any, db_metrics_interval_seconds: float,
+                          plan_mode_nlp_state: dict[str, Any], preload: Callable[[Any], Any],
+                          log: logging.Logger) -> tuple[Any, Any, Any]:
+    """run_server's background coroutines: (db_metrics_reporter, runtime_self_check_reporter,
+    plan_mode_nlp_preload_worker). ``preload`` is main's _preload_plan_mode_nlp_classifier."""
+    import asyncio
+    import time
+
+    from agent_host.core.services.prompt_service import _format_exception_message
+    from agent_host.memory.store import get_db_metrics_snapshot
+
+    async def _db_metrics_reporter() -> None:
+        while True:
+            await asyncio.sleep(max(1.0, db_metrics_interval_seconds))
+            snapshot = get_db_metrics_snapshot()
+            log.info(
+                "sqlite_metrics",
+                extra={
+                    "component": "db.metrics",
+                    "method": "sqlite",
+                    "duration_ms": None,
+                    "error_type": None,
+                    "error_message": None,
+                    "metrics": snapshot,
+                },
+            )
+
+    async def _runtime_self_check_reporter() -> None:
+        while True:
+            await asyncio.sleep(30.0)
+            snapshot = await runtime_self_check.run_once_async()
+            log.info(
+                "runtime_self_check",
+                extra={
+                    "component": "runtime.self_check",
+                    "method": "periodic",
+                    "duration_ms": None,
+                    "error_type": None,
+                    "error_message": None,
+                    "metrics": snapshot,
+                },
+            )
+
+    async def _plan_mode_nlp_preload_worker() -> None:
+        started = time.perf_counter()
+        try:
+            model_name = await asyncio.to_thread(preload, log)
+            plan_mode_nlp_state["ready"] = True
+            plan_mode_nlp_state["error"] = None
+            log.info(
+                "Plan clarification classifier warmup complete",
+                extra={
+                    "component": "plan_mode_nlp_preload",
+                    "method": "startup",
+                    "duration_ms": None,
+                    "error_type": None,
+                    "error_message": None,
+                    "model_name": model_name,
+                },
+            )
+        except Exception as exc:
+            plan_mode_nlp_state["ready"] = False
+            plan_mode_nlp_state["error"] = _format_exception_message(
+                exc,
+                fallback="plan clarification classifier unavailable",
+            )
+            log.error(
+                "Plan clarification classifier warmup failed: %s",
+                plan_mode_nlp_state["error"],
+            )
+        finally:
+            preload_ms = (time.perf_counter() - started) * 1000.0
+            log.info(
+                "plan_mode_nlp_preload_complete",
+                extra={
+                    "component": "plan_mode_nlp_preload",
+                    "method": "startup",
+                    "duration_ms": round(preload_ms, 3),
+                    "error_type": None if plan_mode_nlp_state["ready"] else "RuntimeError",
+                    "error_message": plan_mode_nlp_state["error"],
+                },
+            )
+
+    return _db_metrics_reporter, _runtime_self_check_reporter, _plan_mode_nlp_preload_worker

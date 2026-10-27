@@ -219,6 +219,7 @@ struct WorkspaceRootView: View {
             onFocus: { env.navigation.focusMode.toggle() },
             onStop: { Task { await env.stop(id) } },
             onResume: { Task { await env.resume(id) } },
+            onTogglePause: { Task { await env.togglePause(id) } },
             compareCandidates: env.mission == nil ? [] : env.index.allIDs.compactMap { other in
                 guard other != id, let run = env.store.entry(other), run.snapshot.state.isTerminal else { return nil }
                 return (id: other, title: run.snapshot.spec.task)
@@ -284,6 +285,9 @@ struct WorkspaceRootView: View {
                 .keyboardShortcut("f", modifiers: [.command, .shift])
             Button("Interrupt") { Task { await env.steering.handle(.period, modifiers: .command) } }
                 .keyboardShortcut(".", modifiers: .command)
+                .disabled(env.steering.target?.isLive != true)
+            Button("Pause or Continue") { Task { await env.togglePauseOfTarget() } }  // Session 1
+                .keyboardShortcut("p", modifiers: [.command, .option])
                 .disabled(env.steering.target?.isLive != true)
             Button("Let Go") { _ = env.navigation.escape() }
                 .keyboardShortcut(.escape, modifiers: [])
