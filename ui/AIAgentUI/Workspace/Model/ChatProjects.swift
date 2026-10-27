@@ -3,9 +3,10 @@
 //  AIAgentUI
 //
 //  Session 4 (Projects). Which project each chat belongs to, for the composer's prompts: a chat
-//  in a project sends that project as its workspace_id, so the project's access mode (Session 5),
-//  its agents' binding (Session 3's delegation) and its private memory all agree. A normal chat,
-//  or one the app doesn't know yet, sends General.
+//  in a project the backend enforces sends that project as its workspace_id, so the project's
+//  access mode (Session 5) and its agents' binding (Session 3's delegation) agree. A normal chat,
+//  one the app doesn't know yet, or one whose project isn't enforced yet sends General, so it never
+//  gets more access than General; its instructions and memory still follow its signed project.
 //
 
 import Foundation
@@ -27,6 +28,8 @@ final class ChatProjects {
     static let shared = ChatProjects()
 
     private var projectBySession: [String: String] = [:]
+    /// Whether the backend enforces a project's access; unknown fails closed to General.
+    var enforced: @MainActor (String) -> Bool = { _ in false }
 
     /// From the session list (AppState.sessions); a move updates one chat at once.
     func update(_ sessions: [SessionListItem]) {
@@ -38,9 +41,16 @@ final class ChatProjects {
         projectBySession[sessionID] = project
     }
 
+    /// The project a chat belongs to (nil for a normal chat or one the app doesn't know).
+    func project(for sessionID: String?) -> String? {
+        sessionID.flatMap { projectBySession[$0] }
+    }
+
     /// The workspace a prompt for `sessionID` runs in.
     func workspace(for sessionID: String?) -> String {
-        guard let sessionID, let project = projectBySession[sessionID] else { return AgentWorkspace.general }
+        guard let sessionID, let project = projectBySession[sessionID], enforced(project) else {
+            return AgentWorkspace.general
+        }
         return project
     }
 }

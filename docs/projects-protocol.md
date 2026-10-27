@@ -58,6 +58,30 @@ owner's general memory. Ring 0 names: `agent_host/contracts/types/projects.py`.
   (Session 5) under the same id.
 - A project never widens either.
 
+**Folders in the app (on Session 5's `access.*`, docs/access-protocol.md):**
+- A project holds up to 16 folders, each optionally Read Only (which only tightens).
+- Add Folder grants the folder (blocked check, Touch ID or password, the permission path), then
+  `access.add_folder`. The grant's approval covers that one add only: the same canonical folder
+  (symlinks resolved, NFC) and project, once, within 30 s, used up by any owner-auth request.
+  It never covers clearing Read Only, a mode loosening or anything else
+  (`OneShotOwnerApproval`).
+- A new project (`addWorkspace`) binds its folder with the grant's single approval, unless the
+  backend already holds that id tighter (then it asks). A refused or cancelled binding adds no
+  project.
+- Removing an editable folder is instant. Removing a Read Only one asks the owner: the folder
+  stays granted app-wide, so lifting the project's tightening would let General change it.
+  Clearing Read Only asks; setting it never does.
+- Launch never asks. A project the backend doesn't enforce yet stays unbound. Its chats send
+  `workspace_id: general`, so they never get more access than General has; their instructions
+  and memory still follow the chat's signed project. Its runs take Session 5's unregistered
+  path: a card before every change, across every granted folder. Its page says "Not enforced
+  yet. Chats here use General's access; agent runs here ask before every change. Neither is
+  limited to this project's folders yet."
+- The owner's first act binds it with one confirmation: Enforce…, a mode choice, or Add Folder
+  (which binds the project's own folder first).
+- Refusals are plain words that name the project holding a folder; the page states the Mac
+  shell's read gap verbatim.
+
 ## 3. Events
 
 Lifecycle broadcast `project` / `changed` `{project_id}`: ids only. The app reloads `project.list`.

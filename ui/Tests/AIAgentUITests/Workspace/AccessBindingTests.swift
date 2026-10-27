@@ -88,23 +88,48 @@ struct AccessBindingTests {
         #expect(h.backend.sets.isEmpty)
     }
 
-    @Test func aProjectTheBackendDoesntKnowRegistersItsFolderAndMode() async {
-        // Binding a folder the backend doesn't have loosens (its runs may then change it), so
-        // the backend takes it only with the owner's confirmation (Session 5 slice A).
+    // Binding a folder the backend doesn't have loosens (its runs may then change it), so the
+    // backend takes it only with the owner's confirmation (Session 5 slice A). Launch never asks:
+    // an unknown project stays unbound, so today's cards apply (it fails closed), until the
+    // owner's first act on it binds it with one confirmation.
+    @Test func launchNeverAsksAndAnUnknownProjectStaysUnbound() async {
         let h = Harness()
         await h.env.connect()
+        #expect(h.backend.sets.isEmpty)
+        #expect(h.ownerAuthCalls == 0)
+        #expect(!h.env.accessEnforced(h.ledgerID))
+        #expect(h.env.projectFolders(h.ledgerID).map(\.path) == ["/Users/me/ledger-app"])
+    }
+
+    @Test func enforcingAProjectBindsItsFolderAndModeWithOneConfirmation() async {
+        let h = Harness()
+        await h.env.connect()
+        await h.env.enforceProject(h.ledgerID)
         #expect(h.backend.sets == [["workspace_id": h.ledgerID, "mode": "edit", "folder": "/Users/me/ledger-app",
                                     "owner_authenticated": "true"]])
-        #expect(h.env.accessEnforced(h.ledgerID))
         #expect(h.ownerAuthCalls == 1)
+        #expect(h.env.accessEnforced(h.ledgerID))
+    }
+
+    @Test func theOwnersFirstModeChoiceBindsTheProjectWithOneConfirmation() async {
+        let h = Harness()
+        await h.env.connect()
+        await h.env.setMode(.readOnly)
+        #expect(h.ownerAuthCalls == 1)
+        #expect(h.backend.sets == [["workspace_id": h.ledgerID, "mode": "read_only", "folder": "/Users/me/ledger-app",
+                                    "owner_authenticated": "true"]])
+        #expect(h.env.accessEnforced(h.ledgerID))
+        #expect(h.env.accessMode(h.ledgerID) == .readOnly)
     }
 
     @Test func aDeclinedRegistrationLeavesTheProjectUnbound() async {
         let h = Harness()
         h.ownerAllows = false
         await h.env.connect()
+        await h.env.enforceProject(h.ledgerID)
         #expect(h.backend.sets.isEmpty)
         #expect(!h.env.accessEnforced(h.ledgerID))
+        #expect(h.env.toast == "Nothing changed. Touch ID didn\u{2019}t go through.")
     }
 
     @Test func aViewFromBeforeSeveralFoldersKeepsItsFolderKnown() async {

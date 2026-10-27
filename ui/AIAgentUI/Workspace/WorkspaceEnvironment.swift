@@ -99,6 +99,8 @@ final class WorkspaceEnvironment {
     @ObservationIgnored private var pendingUndo: PendingUndo?
     @ObservationIgnored private var pendingTask: Task<Void, Never>?
     @ObservationIgnored let pendingDeletes: PendingDeletePersisting?
+    /// The folder grant's Touch ID, bound to the one add that follows it (same folder, same project).
+    @ObservationIgnored let folderApproval: OneShotOwnerApproval?
 
     private(set) var spendStatus: SpendStatus?
     private(set) var bestOfGroups: [BestOfGroup] = []
@@ -113,7 +115,8 @@ final class WorkspaceEnvironment {
          skillsLibrary: SkillsLibraryModel? = nil,
          access: AccessModesModel? = nil,
          projects: ProjectsModel? = nil,
-         pendingDeletes: PendingDeletePersisting? = nil) {
+         pendingDeletes: PendingDeletePersisting? = nil,
+         folderApproval: OneShotOwnerApproval? = nil) {
         self.store = store
         self.client = client
         self.workspaces = workspaces
@@ -125,6 +128,7 @@ final class WorkspaceEnvironment {
         self.access = access
         self.projects = projects
         self.pendingDeletes = pendingDeletes
+        self.folderApproval = folderApproval
         self.index = BoardIndex(store: store)
         // The store resumes, rewinds and subscribes through the same client (Session 1).
         if store.client == nil { store.client = client }
@@ -159,7 +163,7 @@ final class WorkspaceEnvironment {
         case .board(let id), .history(let id), .project(let id): return id
         case .allChats(let id?): return id
         case .chat(let session):
-            let workspace = ChatProjects.shared.workspace(for: session)
+            let workspace = chatProjects.workspace(for: session)
             return workspace == AgentWorkspace.general ? Workspace.generalID : workspace
         default: return workspaces.selectedID
         }
@@ -240,7 +244,7 @@ final class WorkspaceEnvironment {
             toast = projects.lastError ?? "Couldn't start a chat. Try again."
             return
         }
-        ChatProjects.shared.set(id, project: projectID)
+        chatProjects.set(id, project: projectID)
         navigation.destination = .chat(id)
     }
 
@@ -251,7 +255,7 @@ final class WorkspaceEnvironment {
     func moveChat(_ sessionID: String, to projectID: String?) async {
         guard let projects else { return }
         if await projects.move(chat: sessionID, to: projectID) {
-            ChatProjects.shared.set(sessionID, project: projectID)
+            chatProjects.set(sessionID, project: projectID)
             toast = projectID.map { "Moved to \(projectName($0))." } ?? "Moved to Recents."
         } else {
             toast = projects.lastError
@@ -338,19 +342,111 @@ final class WorkspaceEnvironment {
         }
     }
 
+    // MARK: Project folders (Session 5's multi-folder access)
+
+    /// A project's folders in the order they were added (the first is the primary). Until the
+    /// backend enforces the project, its own folder from this window.
+    func projectFolders(_ projectID: String) -> [AccessFolder] {
+        if let access, access.entry(projectID).enforced { return access.entry(projectID).folders }
+        return [workspaces.workspace(projectID)?.folderPath].compactMap { $0 }
+            .map { AccessFolder(path: $0, readOnly: false, mode: .edit) }
+    }
+
+    /// Grant the folder (blocked check, Touch ID, the permission path), then add it to the project.
+    /// A project the backend doesn't enforce yet first binds its own folder (one confirmation), so
+    /// that folder stays the primary and the added one joins it.
+    func addProjectFolder(_ projectID: String, path: String) async {
+        guard let access else { return }
+        if !access.entry(projectID).enforced, workspaces.workspace(projectID)?.folderPath != nil {
+            do {
+                try await bindProject(projectID)
+            } catch {
+                toast = ProjectFolderCopy.message(for: error, projectName: projectName)
+                return
+            }
+        }
+        do {
+            try await grantFolder(path)
+        } catch let failure as WorkspaceFolderGrantFailure {
+            toast = failure.message
+            return
+        } catch {
+            toast = Self.addFolderFailed
+            return
+        }
+        folderApproval?.arm(path: path, project: projectID)
+        folderApproval?.begin(path: path, project: projectID)
+        defer { folderApproval?.end() }
+        do {
+            try await access.addFolder(path, to: projectID)
+            toast = "Added \((path as NSString).abbreviatingWithTildeInPath) to \(projectName(projectID))."
+        } catch {
+            toast = ProjectFolderCopy.message(for: error, projectName: projectName)
+        }
+    }
+
+    /// Which project each chat belongs to (the composer's `ChatProjects.shared` in the app).
+    @ObservationIgnored private(set) var chatProjects = ChatProjects.shared
+
+    /// A project's chats send it as their workspace only once the backend enforces it.
+    func bindChatProjects(_ chats: ChatProjects) {
+        chatProjects = chats
+        chats.enforced = { [weak self] id in self?.accessEnforced(id) ?? false }
+    }
+
+    /// The owner's explicit Enforce on a project the backend doesn't enforce yet: binds its
+    /// folder and mode with one confirmation (binding a folder loosens, Session 5 slice A).
+    func enforceProject(_ projectID: String) async {
+        do {
+            try await bindProject(projectID)
+        } catch is WorkspaceAccessDeclined {
+            toast = "Nothing changed. Touch ID didn\u{2019}t go through."
+        } catch {
+            toast = "Nothing changed. " + error.skillsInboxMessage
+        }
+    }
+
+    /// Registers a project's own folder and its mode from this window (never Full) with the backend.
+    private func bindProject(_ projectID: String) async throws {
+        guard let access, let workspace = workspaces.workspace(projectID), let folder = workspace.folderPath,
+              let mode = AgentAccessMode(rawValue: (workspace.mode == .full ? workspace.lastNonFullMode : workspace.mode).rawValue)
+        else { return }
+        try await access.set(mode, workspaceID: projectID, folder: folder)
+        mirror(access.entry(projectID).mode, projectID)
+    }
+
+    /// Removing an editable folder is instant; a Read Only one asks the owner (in AccessModesModel),
+    /// because the folder stays granted app-wide and General could then change it.
+    func removeProjectFolder(_ projectID: String, path: String) async {
+        guard let access else { return }
+        do {
+            try await access.removeFolder(path, from: projectID)
+            toast = "Removed \((path as NSString).abbreviatingWithTildeInPath) from the project."
+        } catch {
+            toast = ProjectFolderCopy.message(for: error, projectName: projectName, action: .remove)
+        }
+    }
+
+    /// Read Only tightens at once; clearing it asks the owner (in AccessModesModel).
+    func setProjectFolderReadOnly(_ projectID: String, path: String, _ readOnly: Bool) async {
+        guard let access else { return }
+        do {
+            try await access.setFolderReadOnly(path, in: projectID, readOnly)
+        } catch {
+            toast = ProjectFolderCopy.message(for: error, projectName: projectName, action: .change)
+        }
+    }
+
     /// Loads every workspace's mode. A workspace the backend knows (and General, which the
-    /// chat shares) shows the backend's; a project it doesn't know yet registers its folder and
-    /// the owner's mode from this window (never Full, so connecting never asks for Touch ID).
+    /// chat shares) shows the backend's. Connecting never asks: a project the backend doesn't
+    /// know stays unbound (today's cards apply) until the owner's first act on it binds it
+    /// (Enforce, a mode choice or Add Folder), since binding a folder needs the owner.
     private func connectAccess() async {
         guard let access, (try? await access.refresh()) != nil else { return }
         for workspace in workspaces.workspaces {
             let entry = access.entry(workspace.id)
             if entry.enforced || workspace.id == Workspace.generalID {
                 mirror(entry.mode, workspace.id)
-            } else if let folder = workspace.folderPath,
-                      let mode = AgentAccessMode(rawValue: (workspace.mode == .full ? workspace.lastNonFullMode : workspace.mode).rawValue) {
-                try? await access.set(mode, workspaceID: workspace.id, folder: folder)
-                mirror(access.entry(workspace.id).mode, workspace.id)
             }
         }
     }
@@ -723,7 +819,26 @@ final class WorkspaceEnvironment {
         }
         let workspace = workspaces.addFolder(path, name: name)
         // The backend binds the granted folder, so the new workspace's mode holds for its runs.
-        if let access { try? await access.set(.edit, workspaceID: workspace.id, folder: path) }
+        if let access {
+            // The grant's Touch ID covers binding exactly this folder to this new project, never a
+            // loosening. The baseline is the id's own entry, else General's mode capped at Edit
+            // (what an unregistered workspace runs under, Session 5 slice B), so an id held tighter
+            // or a Read Only General still asks.
+            let general = access.entry(AgentWorkspace.general).mode
+            let baseline = access.modes[workspace.id]?.mode ?? (general == .full ? .edit : general)
+            if !AccessModesModel.isLoosening(baseline, .edit) {
+                folderApproval?.arm(path: path, project: workspace.id)
+                folderApproval?.begin(path: path, project: workspace.id)
+            }
+            defer { folderApproval?.end() }
+            do {
+                try await access.set(.edit, workspaceID: workspace.id, folder: path)
+            } catch {
+                workspaces.remove(workspace.id)
+                toast = ProjectFolderCopy.message(for: error, projectName: projectName)
+                return nil
+            }
+        }
         // Projects (Session 4): a new workspace is a new project with the same id and name.
         if let projects, projects.isAvailable { _ = await projects.create(name: workspace.name, id: workspace.id) }
         navigation.destination = .board(workspace.id)

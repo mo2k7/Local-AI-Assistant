@@ -9,6 +9,9 @@
 //
 
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 struct ProjectPageView: View {
     @Bindable var env: WorkspaceEnvironment
@@ -82,11 +85,12 @@ struct ProjectPageView: View {
         }
     }
 
-    /// The project's folders (today one; Session 5's multi-folder binding adds rows) and its
-    /// access mode, granted and enforced where they always were.
+    /// The project's folders, each granted through the permission path and optionally Read Only
+    /// (only ever tightening); its access mode; the known Mac-shell read gap, stated plainly.
     private var folder: some View {
-        let folders = [env.workspaces.workspace(projectID)?.folderPath].compactMap { $0 }
+        let folders = env.projectFolders(projectID)
         let mode = env.accessMode(projectID)
+        let enforced = env.accessEnforced(projectID)
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("Folders").font(Theme.Fonts.rowTitle).foregroundStyle(Theme.fg1)
@@ -94,24 +98,76 @@ struct ProjectPageView: View {
                 WorkspaceChip(mode.title, color: AccessModePill.color(mode), symbol: mode.symbol)
                     .help(env.accessEnforced(projectID) ? "Enforced for every chat and run in this project"
                                                         : "Not enforced by the backend yet")
+                if env.access != nil {
+                    Button { chooseFolder() } label: { Label("Add Folder\u{2026}", systemImage: "folder.badge.plus") }
+                        .buttonStyle(WorkspaceButtonStyle(fill: false))
+                        .help("Grant a folder to this project. You approve it with Touch ID or your password.")
+                }
             }
             if folders.isEmpty {
                 Text("No folder: chats here can't change files.")
                     .font(Theme.Fonts.secondaryBody).foregroundStyle(Theme.fg2)
             }
-            ForEach(folders, id: \.self) { path in
-                Label {
-                    Text(verbatim: (path as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle)
-                } icon: {
-                    Image(systemName: "folder").foregroundStyle(Theme.fg2)
+            if env.access != nil && !enforced && !folders.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(verbatim: ProjectFolderCopy.notEnforced)
+                        .font(Theme.Fonts.secondaryBody).foregroundStyle(Theme.fg2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button("Enforce\u{2026}") { Task { await env.enforceProject(projectID) } }
+                        .buttonStyle(WorkspaceButtonStyle(fill: false))
+                        .help("Limit this project's chats and runs to its folders and mode. You approve it with Touch ID or your password.")
                 }
-                .font(Theme.Fonts.secondaryBody)
-                .foregroundStyle(Theme.fg1)
+            }
+            ForEach(folders, id: \.path) { item in
+                HStack(spacing: 8) {
+                    Label {
+                        Text(verbatim: (item.path as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle)
+                    } icon: {
+                        Image(systemName: item.readOnly ? "lock" : "folder").foregroundStyle(Theme.fg2)
+                    }
+                    .font(Theme.Fonts.secondaryBody)
+                    .foregroundStyle(Theme.fg1)
+                    Spacer(minLength: 8)
+                    if env.access != nil && enforced && !staticRendering {
+                        Toggle("Read Only", isOn: Binding(get: { item.readOnly }, set: { on in
+                            Task { await env.setProjectFolderReadOnly(projectID, path: item.path, on) }
+                        }))
+                        .toggleStyle(.checkbox)
+                        .font(Theme.Fonts.caption)
+                        .help(item.readOnly ? "Turning this off asks for Touch ID" : "The agent can read but not change it")
+                        Button { Task { await env.removeProjectFolder(projectID, path: item.path) } } label: {
+                            Image(systemName: "minus.circle")
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Theme.fg2)
+                        .accessibilityLabel(Text(verbatim: "Remove \((item.path as NSString).lastPathComponent)"))
+                    } else if item.readOnly {
+                        WorkspaceChip("Read Only", color: Theme.fg2, symbol: "lock")
+                    }
+                }
                 .padding(.vertical, 2)
             }
+            Text(verbatim: ProjectFolderCopy.readGap)
+                .font(Theme.Fonts.caption)
+                .foregroundStyle(Theme.fg3)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(10)
         .modifier(WorkspaceCardSurface())
+    }
+
+    private func chooseFolder() {
+        #if os(macOS)
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Add Folder"
+        panel.message = "Pick a folder for this project. You approve it with Touch ID or your password."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await env.addProjectFolder(projectID, path: url.standardizedFileURL.path) }
+        #endif
     }
 
     private var instructions: some View {
