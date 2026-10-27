@@ -68,7 +68,7 @@
   - `RunLayout(run_id, intent, panels: tuple[PanelSpec, ...], reason: LayoutReason, pinned: bool, layout_seq: int, can_undo: bool)` with `to_wire()`; `layout_for(run_id, intent, *, reason, pinned, layout_seq, can_undo) -> RunLayout`.
   - `mission.py`: `SpendStatus(day: str, spent_usd: float, limit_usd: float | None, blocked: bool, estimated: bool, reset: bool)`; `SpendCheck(allowed: bool, status: SpendStatus)`; `MissionRow(run_id, task, state: RunState, step, step_index, started_ms, ended_ms, tokens, cost_usd, files_touched, approvals_waiting, workspace_id, background, intent: LayoutIntent | None, group_id: str | None, variant: str | None)`; `MissionTotals(live, working, needs_you, queued, paused, ended, tokens, cost_usd, approvals_waiting, files_touched)`; `MissionSnapshot(version, at_ms, live: tuple[MissionRow,...], ended: tuple[MissionRow,...], ended_total: int, ended_cursor: str | None, totals, spend)`; `Approach(StrEnum)`: `direct thorough cautious inventive`; `BestOfState(StrEnum)`: `running comparing chosen cancelled`; `BestOfVariant(run_id, letter, approach, model)`; `BestOfGroup(group_id, task, workspace_id, mode, state, variants, chosen_run_id, follow_up_run_id, created_ms)`; `LandResult(kind: Literal["awaiting_approval","follow_up","landed"], run_id)`; `ComparedRun(run_id, task, state, model, tokens, cost_usd, duration_ms, files_touched, approvals, steps, answer)`; `DiffLine(op: Literal["same","added","removed"], text)`; `RunComparison(a, b, answer_diff, answer_diff_truncated, files_only_a, files_only_b, files_both, files_known: bool)`. Every type has `to_wire()`; floats rounded to 6 places.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_every_layout_uses_only_allowlisted_panels_and_has_timeline():
@@ -96,10 +96,10 @@ def test_run_layout_wire_is_ids_and_enums_only():
 
 `test_mission_contracts.py`: `test_snapshot_wire_round_numbers_and_shapes` (cost rounded to 6 places, `state` is the enum value, `ended_cursor` null when no more), `test_spend_status_blocked_requires_limit` (`blocked=True` with `limit_usd=None` raises `ValueError`), `test_frozen` (assigning a field raises `FrozenInstanceError`).
 
-- [ ] **Step 2: Run, expect `ModuleNotFoundError`.** `"$PY" -m pytest tests/unit/test_workspace_layout_contracts.py tests/unit/test_mission_contracts.py -q -p no:cacheprovider --no-cov`
-- [ ] **Step 3: Implement both modules** (stdlib only, `MappingProxyType` for the table).
-- [ ] **Step 4: Run, expect PASS; also `tests/unit/test_architecture_rules.py`.**
-- [ ] **Step 5: Commit** `feat(mission): layout and mission contracts`
+- [x] **Step 2: Run, expect `ModuleNotFoundError`.** `"$PY" -m pytest tests/unit/test_workspace_layout_contracts.py tests/unit/test_mission_contracts.py -q -p no:cacheprovider --no-cov`
+- [x] **Step 3: Implement both modules** (stdlib only, `MappingProxyType` for the table).
+- [x] **Step 4: Run, expect PASS; also `tests/unit/test_architecture_rules.py`.**
+- [x] **Step 5: Commit** `feat(mission): layout and mission contracts`
 
 ### Task 2: Model price table and usage observers
 
@@ -115,7 +115,7 @@ def test_run_layout_wire_is_ids_and_enums_only():
   - Table (USD per 1M tokens, in / out, long in / long out above 200,000 prompt tokens): `gemini-3.1-pro` 2.00/12.00/4.00/18.00 · `gemini-3-pro` 2.00/12.00/4.00/18.00 · `gemini-3.5-flash` 1.50/9.00 · `gemini-3-flash` 0.50/3.00 · `gemini-3.1-flash-lite` 0.25/1.50 · `gemini-2.5-pro` 1.25/10.00/2.50/15.00 · `gemini-2.5-flash-lite` 0.10/0.40 · `gemini-2.5-flash` 0.30/2.50.
   - `usage.py`: `add_usage_observer(fn: Callable[[ModelCallUsage], None]) -> None`, `remove_usage_observer(fn) -> None`; `report_model_usage` calls the bound sink, then every observer, each in its own `try` (a raising observer is logged by type name only).
 
-- [ ] **Step 1: Failing tests**
+- [x] **Step 1: Failing tests**
 
 ```python
 def test_flash_lite_not_billed_as_flash():
@@ -136,10 +136,10 @@ def test_unreported_counts_are_estimated_not_free():
 
 `test_usage_observers.py`: `test_observer_sees_calls_without_a_bound_sink`, `test_raising_observer_does_not_break_sink_or_others`, `test_remove_observer_stops_delivery`, `test_observer_called_from_worker_thread` (`asyncio.to_thread(report_model_usage, call)`).
 
-- [ ] **Step 2: Run, expect failures.**
-- [ ] **Step 3: Implement.** The observer list is a module-level tuple swapped under a lock (copy-on-write, so reads are lock-free on any thread).
-- [ ] **Step 4: Run both files plus `tests/unit/test_desktop_usage.py`; expect PASS.**
-- [ ] **Step 5: Commit** `feat(mission): model price table and usage observers`
+- [x] **Step 2: Run, expect failures.**
+- [x] **Step 3: Implement.** The observer list is a module-level tuple swapped under a lock (copy-on-write, so reads are lock-free on any thread).
+- [x] **Step 4: Run both files plus `tests/unit/test_desktop_usage.py`; expect PASS.**
+- [x] **Step 5: Commit** `feat(mission): model price table and usage observers`
 
 ### Task 3: Spend ledger, store and model-call guard
 
@@ -157,7 +157,7 @@ def test_unreported_counts_are_estimated_not_free():
   - Limits: `MIN_LIMIT_USD = 0.01`, `MAX_LIMIT_USD = 10_000.0`; `blocked = limit is not None and spent >= limit`.
   - `JsonSpendStore(path: Path)`: file `config.memory_root.parent / "mission" / "spend.json"`, `{"version": 1, "day", "spent_usd", "estimated", "limit_usd"}`, atomic write (temp + `os.replace`), mode 0600, parent 0700, refuses files > 64 KiB or non-regular files.
 
-- [ ] **Step 1: Failing tests** (fake clock + in-memory store):
+- [x] **Step 1: Failing tests** (fake clock + in-memory store):
 
 ```python
 def test_spend_limit_blocks_new_runs():
@@ -182,10 +182,10 @@ def test_on_change_fires_once_per_flush_window(): ...
 
 `test_spend_store.py`: `test_round_trip_atomic_and_private_mode` (0600), `test_wrong_types_raise_adapter_error`, `test_oversized_file_refused`, `test_symlink_refused`.
 
-- [ ] **Step 2: Run, expect failures.**
-- [ ] **Step 3: Implement.** On a corrupt store, move the file aside as `spend.json.corrupt` and start at 0 with `reset=True`. A readable limit is always kept.
-- [ ] **Step 4: Run, expect PASS.**
-- [ ] **Step 5: Commit** `feat(mission): daily spend ledger with a model-call guard`
+- [x] **Step 2: Run, expect failures.**
+- [x] **Step 3: Implement.** On a corrupt store, move the file aside as `spend.json.corrupt` and start at 0 with `reset=True`. A readable limit is always kept.
+- [x] **Step 4: Run, expect PASS.**
+- [x] **Step 5: Commit** `feat(mission): daily spend ledger with a model-call guard`
 
 ### Task 4: Enforce the cap: prompts, model calls, error reason
 
@@ -197,11 +197,11 @@ def test_on_change_fires_once_per_flush_window(): ...
 - Consumes: `SpendGatePort`, `SpendLimitReachedError`, `check_model_call`.
 - Produces: error `{"reason": "spend_limit_reached", "spent_usd": float, "limit_usd": float}` (code -32600), message `"Today's spend limit ($X.XX) is reached. Raise it to continue."`. `InfrastructureHandlers` gains keyword `spend_gate: SpendGatePort | None = None`.
 
-- [ ] **Step 1: Failing tests:** `test_prompt_refused_with_reason_when_over_limit` (fake client; no admission counted), `test_gemini_client_checks_guard_before_sdk_call` (guard raises → fake SDK never called, for the aio, stream and sync paths), `test_orchestrator_maps_spend_error_to_reason` (process a prompt whose model raises `SpendLimitReachedError` → `send_request_error` gets `data.reason == "spend_limit_reached"`), `test_guard_unset_is_noop`.
-- [ ] **Step 2: Run, expect failures.**
-- [ ] **Step 3: Implement** the three small edits. `send_request_error` gets `data={"reason": ..., "spent_usd": ..., "limit_usd": ...}`.
-- [ ] **Step 4: Run plus `tests/unit/test_redesign_protocol_doc.py tests/unit/test_gemini_*.py`; expect PASS.**
-- [ ] **Step 5: Commit** `feat(mission): the daily cap refuses new prompts and stops model calls`
+- [x] **Step 1: Failing tests:** `test_prompt_refused_with_reason_when_over_limit` (fake client; no admission counted), `test_gemini_client_checks_guard_before_sdk_call` (guard raises → fake SDK never called, for the aio, stream and sync paths), `test_orchestrator_maps_spend_error_to_reason` (process a prompt whose model raises `SpendLimitReachedError` → `send_request_error` gets `data.reason == "spend_limit_reached"`), `test_guard_unset_is_noop`.
+- [x] **Step 2: Run, expect failures.**
+- [x] **Step 3: Implement** the three small edits. `send_request_error` gets `data={"reason": ..., "spent_usd": ..., "limit_usd": ...}`.
+- [x] **Step 4: Run plus `tests/unit/test_redesign_protocol_doc.py tests/unit/test_gemini_*.py`; expect PASS.**
+- [x] **Step 5: Commit** `feat(mission): the daily cap refuses new prompts and stops model calls`
 
 ### Task 5: Task classifier and layout hysteresis
 
@@ -218,7 +218,7 @@ def test_on_change_fires_once_per_flush_window(): ...
   - Task keyword rules weigh 1 each (case-insensitive word match): code `bug fix refactor compile build test function repo commit code`, research `research compare find look up sources latest news`, document `pdf document report essay contract summarise summarize`, data `csv spreadsheet chart plot table dataset average`, computer `click "open the app" "fill in" "fill out" "on screen" safari finder`.
   - `LayoutTracker(run_id: RunId, initial: RunLayout)`: `observe(intent: LayoutIntent | None) -> RunLayout | None` (switches only after **2 consecutive** non-null signals for the same new intent; `None` is ignored; a different intent restarts the streak; never while pinned), `pin() -> RunLayout`, `unpin() -> RunLayout`, `undo() -> RunLayout | None` (back to the previous layout, pinned, reason `undone`; `None` when there's nothing to undo), `choose(intent) -> RunLayout` (owner pick: pinned, reason `owner`), `current: RunLayout`. Every change bumps `layout_seq`.
 
-- [ ] **Step 1: Failing tests**
+- [x] **Step 1: Failing tests**
 
 ```python
 def test_classifier_rules_pick_code_for_diff_heavy_runs():
@@ -238,8 +238,8 @@ def test_layout_intent_stable_across_steps():
 
 Also: `test_computer_tools_win_outright`, `test_inconclusive_returns_none` (one weight-1 signal), `test_task_keywords_alone_can_decide` (`"Plot the CSV averages"` → data), `test_pin_freezes_layout`, `test_undo_restores_previous_and_pins`, `test_undo_with_no_history_returns_none`, `test_choose_pins_owner_intent`, `test_layout_seq_increments_on_every_change`.
 
-- [ ] **Step 2: Run, expect failures.** — [ ] **Step 3: Implement.** — [ ] **Step 4: PASS.**
-- [ ] **Step 5: Commit** `feat(workspace): task classifier and layout hysteresis`
+- [x] **Step 2: Run, expect failures.** — [ ] **Step 3: Implement.** — [ ] **Step 4: PASS.**
+- [x] **Step 5: Commit** `feat(workspace): task classifier and layout hysteresis`
 
 ### Task 6: Layout service, workspace memory and model hint
 
@@ -256,10 +256,10 @@ Also: `test_computer_tools_win_outright`, `test_inconclusive_returns_none` (one 
   - `JsonLayoutStore(path)`: `memory_root.parent / "mission" / "layouts.json"`, `{"version": 1, "workspaces": {id: {"intent", "at_ms"}}}`, LRU cap 500, same file hygiene as Task 3; a corrupt file is moved aside and memory starts empty.
   - `GeminiLayoutHint(client, model: str = "gemini-2.5-flash-lite")`: one call with a fixed instruction, the task truncated to 2,000 chars, and the reply constrained to the six intent names. Any error or other output → `None`. The call goes through `GeminiClient.classify_text`, so the spend guard and usage observers apply.
 
-- [ ] **Step 1: Failing tests** (fake `RunManagerPort` yielding scripted events; fake memory; fake hint):
+- [x] **Step 1: Failing tests** (fake `RunManagerPort` yielding scripted events; fake memory; fake hint):
   `test_remembered_layout_used_for_next_run_in_workspace`, `test_hint_used_only_when_rules_inconclusive` (task "Plot the CSV" → no hint call), `test_hint_failure_falls_back_to_chat`, `test_tool_events_switch_after_two_signals_and_publish_once`, `test_pinned_run_ignores_tools`, `test_layout_event_payload_ids_and_enums_only` (every value is a str in the enum/id vocabulary, a bool or an int), `test_tracker_cap_evicts_oldest_ended`, `test_get_unknown_run_raises`; store tests as in Task 3; `test_hint_rejects_non_enum_reply`.
-- [ ] **Step 2: fail** — [ ] **Step 3: implement** — [ ] **Step 4: PASS**
-- [ ] **Step 5: Commit** `feat(workspace): layout service with per-workspace memory and a model hint`
+- [x] **Step 2: fail** — [ ] **Step 3: implement** — [ ] **Step 4: PASS**
+- [x] **Step 5: Commit** `feat(workspace): layout service with per-workspace memory and a model hint`
 
 ### Task 7: Run facts book
 
@@ -270,7 +270,7 @@ Also: `test_computer_tools_win_outright`, `test_inconclusive_returns_none` (one 
 **Interfaces:**
 - Produces: `RunFacts(run_id, answer: str, answer_truncated: bool, steps: tuple[str, ...], tools: Mapping[str, int], approvals: int, approvals_denied: int, finished_outcome: str | None)`; `RunFactsBook(*, max_ended: int = 200, max_answer_chars: int = 64_000, max_steps: int = 200)`: `on_event(event: RunEvent)`, `get(run_id) -> RunFacts | None`. TEXT deltas append to the answer. A STATUS after TEXT starts a new answer segment, and the last segment wins (the final answer). TOOL `summary` values append to the steps. APPROVAL/APPROVAL_RESOLVED count. FINISHED sets the outcome. Ended runs evict oldest-first past `max_ended`.
 
-- [ ] Steps 1–5 as above. Tests: `test_final_answer_is_last_text_segment`, `test_caps_truncate_and_flag`, `test_eviction_keeps_live_runs`, `test_denied_approvals_counted`. Commit `feat(mission): per-run facts from run events`.
+- [x] Steps 1–5 as above. Tests: `test_final_answer_is_last_text_segment`, `test_caps_truncate_and_flag`, `test_eviction_keeps_live_runs`, `test_denied_approvals_counted`. Commit `feat(mission): per-run facts from run events`.
 
 ### Task 8: Mission control snapshot and change events
 
@@ -283,8 +283,8 @@ Also: `test_computer_tools_win_outright`, `test_inconclusive_returns_none` (one 
 - Consumes: `RunManagerPort.list()`, `SpendLedger.status()`, `LayoutService.get`, `BestOfN.group_of(run_id)` (Task 10; optional).
 - Produces: `MissionControl(runs, spend, clock, *, layouts=None, groups=None, broadcast: Callable[[str, str, dict], Awaitable[int]])`: `snapshot(*, ended_limit: int = 50, ended_cursor: str | None = None) -> MissionSnapshot`, `async on_event(event)`, `on_spend(status)`, `async run(stop)`. Live rows are all non-terminal runs, ordered `needs_you`, `working`, `paused`, `queued`, then `started_ms` ascending. Ended rows go newest `ended_ms` first, paged; the cursor is an opaque `f"{ended_ms}:{run_id}"` string. `ended_total` counts every ended run the run manager lists. `ended_limit` is 1..200. Totals are over every listed run. `version` increments on each change. Change events are coalesced to at most one per 500 ms: `broadcast("mission", "changed", {"version", "totals": totals.to_wire(), "spend": {"spent_usd", "limit_usd", "blocked"}})`, numbers only.
 
-- [ ] **Step 1: Failing tests:** `test_mission_snapshot_aggregates_runs` (3 fake snapshots: working 1,200 tokens $0.01; needs_you 2 approvals; done 3 files → totals and spend embedded), `test_live_rows_order_needs_you_first`, `test_ended_rows_page_with_count_and_cursor_never_dropped` (120 ended runs → 50 + cursor; following the cursor yields all 120 exactly once), `test_mission_changed_is_coalesced` (10 events inside 500 ms → 1 broadcast), `test_mission_event_has_numbers_only`, `test_rows_carry_intent_and_group`.
-- [ ] Steps 2–5. Commit `feat(mission): live overview snapshot with paged ended runs`.
+- [x] **Step 1: Failing tests:** `test_mission_snapshot_aggregates_runs` (3 fake snapshots: working 1,200 tokens $0.01; needs_you 2 approvals; done 3 files → totals and spend embedded), `test_live_rows_order_needs_you_first`, `test_ended_rows_page_with_count_and_cursor_never_dropped` (120 ended runs → 50 + cursor; following the cursor yields all 120 exactly once), `test_mission_changed_is_coalesced` (10 events inside 500 ms → 1 broadcast), `test_mission_event_has_numbers_only`, `test_rows_carry_intent_and_group`.
+- [x] Steps 2–5. Commit `feat(mission): live overview snapshot with paged ended runs`.
 
 ### Task 9: Run report and run comparison
 
@@ -298,7 +298,7 @@ Also: `test_computer_tools_win_outright`, `test_inconclusive_returns_none` (one 
   - `render_report(snapshot, facts, *, paths: tuple[str, ...] | None, now_ms: int) -> RunReportDoc(title, filename, markdown)`. Sections in order: `# <title>`, a summary table (State, Started, Duration, Model, Tokens, Cost (≈ when estimated), Files changed, Approvals), `## Steps` (numbered), `## Files changed` (when known), `## Result` (the answer). `md_inline(text)` escapes `\ ` `` ` `` `* _ [ ] # | < >` in table cells, titles and steps. The answer keeps its Markdown, but `<` becomes `&lt;` (no raw HTML). `filename` = `"Run report - " + title` with only `[A-Za-z0-9 ._-]` kept, ≤ 80 chars, + `.md`.
   - `compare_runs(a: tuple[RunSnapshot, RunFacts | None, tuple[str,...] | None], b: ...) -> RunComparison`: line diff of the two answers (`difflib.SequenceMatcher`, `autojunk=False`); each side is capped to 2,000 lines and the diff to 600 lines (`answer_diff_truncated`); file sets when both sides are known (`files_known`); metrics come from the snapshots.
 
-- [ ] Tests: `test_report_markdown_has_sections_and_escapes_untrusted_text` (step `"| # <b>"` is escaped; answer `<script>` → `&lt;script>`), `test_report_marks_estimated_cost`, `test_filename_is_sanitized`, `test_compare_runs_diffs_answers_and_metrics`, `test_compare_caps_large_answers`, `test_compare_files_unknown_when_no_journal`. Commit `feat(mission): Markdown run reports and run comparison`.
+- [x] Tests: `test_report_markdown_has_sections_and_escapes_untrusted_text` (step `"| # <b>"` is escaped; answer `<script>` → `&lt;script>`), `test_report_marks_estimated_cost`, `test_filename_is_sanitized`, `test_compare_runs_diffs_answers_and_metrics`, `test_compare_caps_large_answers`, `test_compare_files_unknown_when_no_journal`. Commit `feat(mission): Markdown run reports and run comparison`.
 
 ### Task 10: Best-of-N with a write-free variant phase
 
@@ -316,7 +316,7 @@ Also: `test_computer_tools_win_outright`, `test_inconclusive_returns_none` (one 
   - `FollowUpLander(runs)`: winner `needs_you` → `LandResult("awaiting_approval", winner.id)` (the owner approves its pending plan card); winner `done` → `runs.start(RunSpec(task=FOLLOW_UP.format(...), mode=group.mode, model=winner.spec.model, workspace_id, skills, budget, deep_think))` → `LandResult("follow_up", new_id)`. `FOLLOW_UP = "Carry out this task using the approach from variant {label}. Ask before any change, as usual.\n\nTask:\n{task}\n\nChosen approach:\n{answer}"`, with the answer cut so the whole text fits `MAX_TASK_CHARS`.
   - `group_id` = `"bestof-" + uuid4().hex`; at most 50 groups kept (oldest finished evicted).
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
 
 ```python
 async def test_best_of_n_lands_only_the_chosen_variant():
@@ -333,7 +333,7 @@ async def test_best_of_n_lands_only_the_chosen_variant():
 ```
 
 Also: `test_variants_are_write_free_plan_mode`, `test_default_approaches_and_letters`, `test_n_outside_2_to_4_rejected`, `test_spend_blocked_refuses_best_of_n` (no run started), `test_partial_start_failure_stops_started_variants`, `test_choose_twice_is_idempotent_and_other_winner_refused`, `test_choose_failed_or_working_variant_refused`, `test_follow_up_lander_needs_you_awaits_approval`, `test_follow_up_lander_done_starts_follow_up_in_owner_mode`, `test_variant_task_fits_max_chars`.
-- [ ] Steps 2–5. Commit `feat(orchestration): best-of-N with write-free variants and one landing`.
+- [x] Steps 2–5. Commit `feat(orchestration): best-of-N with write-free variants and one landing`.
 
 ### Task 11: IPC handlers
 
@@ -351,8 +351,8 @@ Also: `test_variants_are_write_free_plan_mode`, `test_default_approaches_and_let
   - `bestof.start{task, n, workspace_id?, mode?, model?, deep_think?, approaches?, models?, budget?}` → `BestOfGroup` (`mode` is the winner's mode, `direct` or `teacher`; `plan` is refused because variants already plan); `bestof.get{group_id}`, `bestof.list{}`, `bestof.choose{group_id, run_id}`, `bestof.cancel{group_id}`, `bestof.compare{group_id}` → `{group_id, comparisons: [RunComparison]}`. Audit: `mission.bestof_start {group_id, n, task_digest}` and `mission.bestof_choose {group_id, run_id}`.
   - Error mapping: `ValueError` param problems → `invalid_params`; unknown run/group → `not_found`; `variant_not_ready` → `busy`; `variant_failed`/`already_chosen` → `superseded`; `SpendLimitReachedError` → `spend_limit_reached`; Session 1's `too_many_runs` passes through.
 
-- [ ] **Step 1: Failing tests:** one happy-path test per method (decode `content`, compare with `to_wire`), plus `test_raising_limit_without_owner_auth_refused`, `test_lowering_limit_needs_no_owner_auth`, `test_clearing_limit_is_loosening`, `test_loosening_refused_when_audit_fails`, `test_bestof_start_refuses_plan_mode`, `test_bestof_start_over_cap_returns_spend_reason`, `test_report_unknown_run_not_found`, `test_audit_records_have_no_text`.
-- [ ] Steps 2–5. Commit `feat(mission): UI-only IPC for mission, spend, layout, compare, report, best-of-N`.
+- [x] **Step 1: Failing tests:** one happy-path test per method (decode `content`, compare with `to_wire`), plus `test_raising_limit_without_owner_auth_refused`, `test_lowering_limit_needs_no_owner_auth`, `test_clearing_limit_is_loosening`, `test_loosening_refused_when_audit_fails`, `test_bestof_start_refuses_plan_mode`, `test_bestof_start_over_cap_returns_spend_reason`, `test_report_unknown_run_not_found`, `test_audit_records_have_no_text`.
+- [x] Steps 2–5. Commit `feat(mission): UI-only IPC for mission, spend, layout, compare, report, best-of-N`.
 
 ### Task 12: Composition, protocol doc, UI-only list, fixtures
 
@@ -365,8 +365,8 @@ Also: `test_variants_are_write_free_plan_mode`, `test_default_approaches_and_let
 - `docs/mission-protocol.md` has sections: 1 Overview and lanes · 2 Methods (one per method: params table, result object, errors) · 3 Notifications (`run.layout`, `mission.changed`) · 4 Objects · 5 Spend and the cap (incl. what Session 1's engine does at the cap) · 6 Best-of-N (write-free phase, landing, VM later) · 7 Layout table · 8 Privacy (events numbers-only; audit fields) · 9 Rate limits (every method 30 per 10 s).
 - Doc test: every fixture parses and equals the `to_wire()` of the object built in the test; every method in `MissionUseCases.handlers()` has a `### \`name\`` heading; every heading names a registered method; the layout table in §7 equals `LAYOUT_PANELS`.
 
-- [ ] **Step 1: Failing tests** (`test_mission_protocol_doc_lists_exactly_the_methods`, `test_fixtures_match_builders`, `test_layout_table_matches_contract`, `test_ui_only_list_includes_session3_families`, `test_composition_registers_spend_without_run_manager`, `test_composition_registers_everything_with_run_manager`).
-- [ ] Steps 2–5. Run the doc, regression and architecture suites too. Commit `feat(mission): wire mission control and document the protocol`.
+- [x] **Step 1: Failing tests** (`test_mission_protocol_doc_lists_exactly_the_methods`, `test_fixtures_match_builders`, `test_layout_table_matches_contract`, `test_ui_only_list_includes_session3_families`, `test_composition_registers_spend_without_run_manager`, `test_composition_registers_everything_with_run_manager`).
+- [x] Steps 2–5. Run the doc, regression and architecture suites too. Commit `feat(mission): wire mission control and document the protocol`.
 
 ### Task 13: Swift — models, client, focus mode, PDF reports
 
@@ -383,18 +383,18 @@ Also: `test_variants_are_write_free_plan_mode`, `test_default_approaches_and_let
   - `enum RunReportPDF { static func render(_ doc: RunReportDocument) throws -> Data }`: A4 (595×842 pt), 48 pt margins, Markdown → `AttributedString(markdown:options: .inlineOnlyPreservingWhitespace)` per line, block structure (headings, lists, table rows) mapped to Theme fonts, CoreText paging.
 - Tests decode the shared JSON fixtures from `tests/fixtures/mission/` (path from `#filePath`), so the Swift decoder and the Python doc test pin the same bytes.
 
-- [ ] **Step 1: Failing tests:** `decodesEveryMissionFixture`, `layoutNotificationDecodes`, `raisingLimitRunsOwnerAuthFirst`, `loweringLimitSkipsOwnerAuth`, `ownerAuthFailureSendsNothing`, `focusToggleNeedsARun`, `focusShortcutIsCommandShiftF`, `pdfStartsWithHeaderAndHasPages`, `longReportPaginates`.
-- [ ] **Step 2:** `swift test --package-path ui --filter Mission` → compile failure.
-- [ ] **Step 3: Implement.** — [ ] **Step 4:** PASS, and `swift build --package-path ui`.
-- [ ] **Step 5: Commit** `feat(ui): mission models, client, focus mode and PDF run reports`
+- [x] **Step 1: Failing tests:** `decodesEveryMissionFixture`, `layoutNotificationDecodes`, `raisingLimitRunsOwnerAuthFirst`, `loweringLimitSkipsOwnerAuth`, `ownerAuthFailureSendsNothing`, `focusToggleNeedsARun`, `focusShortcutIsCommandShiftF`, `pdfStartsWithHeaderAndHasPages`, `longReportPaginates`.
+- [x] **Step 2:** `swift test --package-path ui --filter Mission` → compile failure.
+- [x] **Step 3: Implement.** — [ ] **Step 4:** PASS, and `swift build --package-path ui`.
+- [x] **Step 5: Commit** `feat(ui): mission models, client, focus mode and PDF run reports`
 
 ### Task 14: Docs, status, land on main
 
 **Files:**
 - Modify: `CLAUDE.md` (append a "Mission control, layouts, Best-of-N" block under the security invariants: the cap and its guard, write-free variants, data-only panels, numbers-only events), `docs/superpowers/plans/2026-10-26-power-features-sessions.md` (Status row 3), this plan (check boxes).
 
-- [ ] **Step 1:** `"$PY" -m ruff check .` and `"$PY" -m mypy agent_host` in the worktree: clean.
-- [ ] **Step 2:** `git merge main` in the worktree. Resolve conflicts there (if Session 1's engine has landed, wire `RunManager` into the Task 12 block). Re-run the touched suites.
-- [ ] **Step 3:** Take the merge lock (parallel-sessions §3), `git -C "<main>" merge --ff-only feat/mission-control`.
-- [ ] **Step 4:** With the lock held, in the main checkout: `poetry run pytest tests --ignore=tests/integration -q -p no:cacheprovider --no-cov` (0 failures), `swift build --package-path ui`, `swift test --package-path ui`, `scripts/start_latest_app.sh frontend --assemble-only`. Fix forward if anything is red.
-- [ ] **Step 5:** Release the lock; send Sessions 1, 2 and 4 the protocol doc path and field names.
+- [x] **Step 1:** `"$PY" -m ruff check .` and `"$PY" -m mypy agent_host` in the worktree: clean.
+- [x] **Step 2:** `git merge main` in the worktree. Resolve conflicts there (if Session 1's engine has landed, wire `RunManager` into the Task 12 block). Re-run the touched suites.
+- [x] **Step 3:** Take the merge lock (parallel-sessions §3), `git -C "<main>" merge --ff-only feat/mission-control`.
+- [x] **Step 4:** With the lock held, in the main checkout: `poetry run pytest tests --ignore=tests/integration -q -p no:cacheprovider --no-cov` (0 failures), `swift build --package-path ui`, `swift test --package-path ui`, `scripts/start_latest_app.sh frontend --assemble-only`. Fix forward if anything is red.
+- [x] **Step 5:** Release the lock; send Sessions 1, 2 and 4 the protocol doc path and field names.
