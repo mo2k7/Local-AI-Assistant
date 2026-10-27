@@ -197,3 +197,12 @@ def test_layout_table_matches_contract():
 def test_doc_states_the_privacy_rules():
     privacy = section("8. Privacy")
     assert "numbers only" in privacy and "never task" in privacy
+
+
+def test_redesign_features_table_lists_session3_families():
+    text = (ROOT / "docs/redesign-protocol.md").read_text()
+    features = re.findall(r"^## 5\. Features\n(.*?)(?=^## )", text, re.M | re.S)[0]
+    rows = {cells[0].strip("` ") for cells in
+            (line.split("|")[1:-1] for line in features.splitlines() if line.startswith("| `"))}
+    assert {"spend.*", "mission.snapshot", "layout.*", "run.compare", "run.report",
+            "bestof.*"} <= rows

@@ -21,6 +21,8 @@ protocol RunsClient: AnyObject {
     func rewindRun(_ id: RunID, checkpoint: String) async throws -> (run: RunSnapshot, undone: Int)
     func setRunBudget(_ id: RunID, _ budget: RunBudget) async throws -> RunSnapshot
     func answerRun(_ id: RunID, questionID: String, choice: String) async throws
+    /// A run's legacy confirm card (permission, computer-use task): `tool.confirm` by run id.
+    func confirmRunApproval(_ id: String, approved: Bool) async throws
 }
 
 enum RunsClientError: Error, Equatable {
@@ -98,6 +100,10 @@ extension IPCClient: RunsClient {
     func answerRun(_ id: RunID, questionID: String, choice: String) async throws {
         _ = try await sendRunRPC(method: "run.answer", params: [
             "id": AnyCodable(id), "question_id": AnyCodable(questionID), "choice": AnyCodable(choice)])
+    }
+
+    func confirmRunApproval(_ id: String, approved: Bool) async throws {
+        try await confirmToolExecution(requestId: id, approved: approved)
     }
 }
 #endif

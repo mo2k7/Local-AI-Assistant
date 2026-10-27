@@ -125,8 +125,10 @@ def test_invalid_params_raises_value_error() -> None:
 # ---------------------------------------------------------------------------
 
 RUN_REPLIES = ["shell.output", "shell.done", "shell.stop", "shell.jobs",
-               "computer.screen_state", "computer.act_result"]
-OWNER_CONTROLS = ["tool.confirm", "computer.control", "computer.stop"]
+               "computer.screen_state", "computer.act_result",
+               "run.subscribe"]  # agent runs: a board subscribes to every live run at once
+OWNER_CONTROLS = ["tool.confirm", "computer.control", "computer.stop",
+                  "run.stop", "run.steer", "run.answer"]  # agent runs: the owner's own controls
 
 
 class _Clock:
@@ -215,7 +217,7 @@ def test_owner_controls_have_their_own_bounded_bucket(clock: _Clock) -> None:
     for method in OWNER_CONTROLS:
         assert limiter.check("c1", method) is True
     allowed = sum(limiter.check("c1", "computer.control") for _ in range(1000))
-    assert allowed == limiter.OWNER_CONTROL_MAX - 3
+    assert allowed == limiter.OWNER_CONTROL_MAX - len(OWNER_CONTROLS)
     assert limiter.check("c1", "shell.done") is True  # a flood of controls stalls no run
 
 

@@ -175,6 +175,10 @@ struct MenuBarView: View {
             Button(action: { AgentWindowController.shared.show(tab: .timeline) }) {
                 Label("Open Workspace", systemImage: "macwindow")
             }
+            Button(action: { RunBoardWindowController.shared.show() }) {
+                Label("Run Board", systemImage: IconKey.list.systemName)
+            }
+            .keyboardShortcut("b", modifiers: [.command, .shift])
             Button(action: { FloatingPanelController.shared.toggle() }) {
                 Label(
                     appState.isPanelVisible ? "Hide Panel" : "Show Panel",
