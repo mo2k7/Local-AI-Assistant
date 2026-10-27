@@ -42,6 +42,21 @@ enum BackgroundTaskLauncher {
     }
 }
 
+/// The copy and symbols every Inbox / Skills entry point shares (workspace toolbar, the
+/// panel's menu, the menu bar extra, Window menu).
+enum BackgroundEntryPoints {
+    static func inboxTitle(openCount: Int) -> String {
+        openCount > 0 ? "Inbox (\(openCount))" : "Inbox"
+    }
+
+    static func inboxSymbol(openCount: Int) -> String {
+        openCount > 0 ? "bell.badge" : "bell"
+    }
+
+    static let skillsTitle = "Skills"
+    static let skillsSymbol = "book"
+}
+
 #if os(macOS)
 @MainActor
 final class BackgroundWindows: NSObject, NSWindowDelegate {

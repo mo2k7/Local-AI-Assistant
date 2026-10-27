@@ -189,8 +189,8 @@ struct MenuBarView: View {
             .keyboardShortcut("b", modifiers: [.command, .shift])
             // Session 2: the Inbox (what needs you) and the Skills library.
             Button(action: { BackgroundWindows.shared.showInbox() }) {
-                Label(inbox.openCount > 0 ? "Inbox (\(inbox.openCount))" : "Inbox",
-                      systemImage: "bell")
+                Label(BackgroundEntryPoints.inboxTitle(openCount: inbox.openCount),
+                      systemImage: BackgroundEntryPoints.inboxSymbol(openCount: inbox.openCount))
             }
             Button(action: { BackgroundWindows.shared.showSkills() }) {
                 Label("Skills", systemImage: "book")

@@ -150,3 +150,19 @@ final class FakeRunsClient: BackgroundRunStarting {
     }
 }
 #endif
+
+#if os(macOS)
+@MainActor
+@Suite struct BackgroundEntryPointTests {
+    @Test func inboxEntryShowsWhatNeedsYou() {
+        #expect(BackgroundEntryPoints.inboxTitle(openCount: 0) == "Inbox")
+        #expect(BackgroundEntryPoints.inboxTitle(openCount: 2) == "Inbox (2)")
+        #expect(BackgroundEntryPoints.inboxSymbol(openCount: 0) == "bell")
+        #expect(BackgroundEntryPoints.inboxSymbol(openCount: 1) == "bell.badge")
+        #expect(NSImage(systemSymbolName: BackgroundEntryPoints.inboxSymbol(openCount: 1),
+                        accessibilityDescription: nil) != nil)
+        #expect(NSImage(systemSymbolName: BackgroundEntryPoints.skillsSymbol,
+                        accessibilityDescription: nil) != nil)
+    }
+}
+#endif
