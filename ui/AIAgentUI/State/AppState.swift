@@ -2841,6 +2841,9 @@ final class AppState: ObservableObject {
 
     /// Agent runs (`run.*`, docs/runs-protocol.md): the Run board's client.
     var runsClient: any RunsClient { ipcClient }
+    /// The running chat prompt's request id (what `prompt.steer` corrects), and the client.
+    var currentPromptRequestID: String? { ipcClient.currentRequestId }
+    var promptSteering: any PromptSteering { ipcClient }
 
     /// Handles a screen capture request from the backend.
     /// Automatically captures the screen via ScreenCaptureService and sends the result back.

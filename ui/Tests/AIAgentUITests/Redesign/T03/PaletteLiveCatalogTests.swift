@@ -144,6 +144,28 @@ struct PaletteLiveCatalogTests {
         #expect(waiting.makeAsk("x")?.isEnabled == false)
     }
 
+    @Test func whileRunningAskIsACorrectionWhenTheBackendTakesOne() {
+        let r = Recorder()
+        var corrected: [String] = []
+        var focused = 0
+        var a = actions(r)
+        a.correct = { corrected.append($0) }
+        a.focusComposer = { focused += 1 }
+        let catalog = PaletteLiveCatalog.build(input(.running), actions: a)
+        let ask = catalog.makeAsk("skip the installers")!
+        #expect(ask.isEnabled && ask.subtitle == "Sends as a correction · applies from the next step")
+        let model = run(ask, in: catalog)
+        #expect(corrected == ["skip the installers"] && r.asked.isEmpty)
+        #expect(model.toast?.text == "Correction sent · applies from the next step")
+        let row = catalog.items.first { $0.id == "correct" }!
+        #expect(row.isEnabled)
+        _ = run(row, in: catalog)
+        #expect(focused == 1)
+
+        let waiting = PaletteLiveCatalog.build(input(.waiting), actions: a)
+        #expect(waiting.makeAsk("x")?.subtitle == "Sends as a correction · applies after you answer the card")
+    }
+
     @Test func replyingToAPlanSaysSo() {
         let catalog = PaletteLiveCatalog.build(input(.replying), actions: actions(Recorder()))
         let ask = catalog.makeAsk("yes, go ahead")!

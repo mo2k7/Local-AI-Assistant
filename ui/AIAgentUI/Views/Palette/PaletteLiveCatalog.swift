@@ -81,6 +81,11 @@ struct PaletteActions {
     var clearMessages: (@MainActor () -> Void)?
     /// Opens Settings at a pane or a tool's section. T13 wires the Settings window.
     var openSettings: (@MainActor (SettingsDeepLink) -> Void)?
+    /// Sends `text` as a correction to the running task (`prompt.steer`); nil when the
+    /// backend can't take one.
+    var correct: (@MainActor (_ text: String) -> Void)?
+    /// Puts the caret in the composer.
+    var focusComposer: (@MainActor () -> Void)?
 
     init(ask: (@MainActor (String, ExecutionMode?) -> Void)? = nil,
          stop: (@MainActor () -> Void)? = nil,
@@ -93,7 +98,11 @@ struct PaletteActions {
          noteFromReply: (@MainActor (@escaping @MainActor (String) -> Void) -> Void)? = nil,
          openTerminal: (@MainActor () -> Void)? = nil,
          clearMessages: (@MainActor () -> Void)? = nil,
-         openSettings: (@MainActor (SettingsDeepLink) -> Void)? = nil) {
+         openSettings: (@MainActor (SettingsDeepLink) -> Void)? = nil,
+         correct: (@MainActor (String) -> Void)? = nil,
+         focusComposer: (@MainActor () -> Void)? = nil) {
+        self.correct = correct
+        self.focusComposer = focusComposer
         self.ask = ask
         self.stop = stop
         self.setMode = setMode
@@ -128,6 +137,11 @@ enum PaletteLiveCopy {
     static let pauseVerb = "Pause"
     static let pauseKeywords = "hold wait"
     static let sendCorrection = "Send a Correction…"
+    static let correctionHowTo = "Type it here and press ⏎, or in the composer"
+    static let correctionAppliesNext = "Sends as a correction · applies from the next step"
+    static let correctionAfterCard = "Sends as a correction · applies after you answer the card"
+    static let correctionDetail =
+        "The agent reads it before its next step. It never answers an approval card, and every action still asks as before."
     static let correctionVerb = "Write"
     static let correctionKeywords = "steer change tell"
 
@@ -355,14 +369,24 @@ enum PaletteLiveCatalog {
             preview: PalettePreview(desc: PaletteCopy.pauseUnavailableDetail),
             run: nil, unavailableReason: PaletteCopy.notAvailableYet)
 
-        // STUB(T03): corrections while a task runs need `prompt.steer` (BACKEND.md R7).
-        // Nothing is sent as a new prompt while a run is active.
-        let correct = PaletteItem(
+        // Corrections while a task runs (`prompt.steer`): typed here they are the Ask row;
+        // this row puts the caret in the composer. Nothing is sent as a new prompt while a
+        // run is active, and a backend that can't take corrections says so.
+        var correct = PaletteItem(
             id: "correct", group: .run, icon: .pencil, tone: .accent, title: PaletteLiveCopy.sendCorrection,
             subtitle: PaletteCopy.correctionsUnavailable, keywords: PaletteLiveCopy.correctionKeywords,
             verb: PaletteLiveCopy.correctionVerb,
             preview: PalettePreview(desc: PaletteCopy.correctionsUnavailableDetail),
             run: nil, unavailableReason: PaletteCopy.correctionsUnavailable)
+        if actions.correct != nil, let focus = actions.focusComposer {
+            correct.subtitle = PaletteLiveCopy.correctionHowTo
+            correct.preview = PalettePreview(desc: PaletteLiveCopy.correctionDetail)
+            correct.unavailableReason = nil
+            correct.run = { _ in
+                focus()
+                return .close
+            }
+        }
         return [stop, pause, correct]
     }
 
@@ -754,9 +778,23 @@ enum PaletteLiveCatalog {
         guard !raw.isEmpty else { return nil }
         let shown = TimelineFormat.display(raw, limit: 200)
         let title = "“" + shown + "”"
+        if input.agentState.isBusy, let correct = actions.correct {
+            // "Ask the Agent" is a correction while a task runs (never a new prompt).
+            let waiting = input.agentState == .waiting
+            let subtitle = waiting ? PaletteLiveCopy.correctionAfterCard : PaletteLiveCopy.correctionAppliesNext
+            return PaletteItem(
+                id: "ask", group: .ask, icon: .brain, tone: .accent, title: title,
+                subtitle: subtitle, verb: PaletteLiveCopy.sendCorrectionVerb,
+                preview: PalettePreview(
+                    title: PaletteCopy.groupAsk, subtitle: subtitle, quote: shown,
+                    desc: PaletteLiveCopy.correctionDetail),
+                run: { _ in
+                    correct(raw)
+                    return .toast(waiting ? ComposerCopy.correctionAfterCard : ComposerCopy.correctionSent)
+                })
+        }
         if input.agentState.isBusy {
-            // STUB(T03): "Ask the Agent" becomes a correction while a task runs, which needs
-            // `prompt.steer` (BACKEND.md R7). Until then it is listed, says so, and sends nothing
+            // A backend without `prompt.steer`: listed, says so, and sends nothing
             // (never as a new prompt while a run is active).
             return PaletteItem(
                 id: "ask", group: .ask, icon: .brain, tone: .accent, title: title,
