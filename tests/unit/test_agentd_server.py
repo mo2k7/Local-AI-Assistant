@@ -877,3 +877,67 @@ def test_guest_mac_cli_picks_its_ticket_by_digest(tmp_path) -> None:
     ticketed = subprocess.run([sys.executable, str(script), "open", "report.pdf"], env=env,
                               capture_output=True, text=True, check=False)
     assert ticketed.returncode == 127 and "bridge" in ticketed.stderr  # no socket outside a run
+
+
+class _GatedSpawner(FakeSpawner):
+    """A spawn that waits for the test: signals can arrive while the run is starting."""
+
+    def __init__(self, make: Callable[[], FakeProcess]) -> None:
+        super().__init__(make)
+        self.entered = asyncio.Event()
+        self.gate = asyncio.Event()
+
+    async def start(self, run: proto.RunRequest, lane: int, env: dict[str, str], *,
+                    mac_socket: str | None = None, netns: int | None = None) -> FakeProcess:
+        self.entered.set()
+        await self.gate.wait()
+        return await super().start(run, lane, env, mac_socket=mac_socket, netns=netns)
+
+
+def test_a_signal_sent_while_the_run_starts_is_delivered() -> None:
+    """Regression: a Stop that arrived before the process existed was dropped, so the
+    command ran on. The strongest signal sent meanwhile is delivered once it starts."""
+    async def body() -> None:
+        proc = FakeProcess([], hang=True)
+        spawner = _GatedSpawner(lambda: proc)
+        client, task = await _connect(agentd.AgentServer(SECRET, spawner))
+        await client.handshake()
+        await client.send(_run_msg(run_id="job"))
+        await asyncio.wait_for(spawner.entered.wait(), 2)
+        await client.send({"type": "signal", "run_id": "other", "sig": "KILL"})  # not this run
+        await client.send({"type": "signal", "run_id": "job", "sig": "TERM"})
+        await client.send({"type": "signal", "run_id": "job", "sig": "KILL"})
+        await client.send({"type": "signal", "run_id": "job", "sig": "INT"})  # weaker: KILL stays
+        await asyncio.sleep(0.05)  # agentd reads all three while the spawn waits
+        spawner.gate.set()
+        frame = await client.recv()
+        assert frame == {"type": "exit", "run_id": "job", "code": None, "signal": 9,
+                         "timed_out": False}
+        assert proc.signals == ["KILL"]
+        client.writer.close()
+        await task
+
+    _go(body)
+
+
+def test_a_signal_while_starting_is_not_carried_into_the_next_run() -> None:
+    async def body() -> None:
+        procs = [FakeProcess([], hang=True), FakeProcess([], code=0)]
+        spawner = _GatedSpawner(lambda: procs.pop(0))
+        client, task = await _connect(agentd.AgentServer(SECRET, spawner))
+        await client.handshake()
+        await client.send(_run_msg(run_id="a"))
+        await asyncio.wait_for(spawner.entered.wait(), 2)
+        await client.send({"type": "signal", "run_id": "a", "sig": "KILL"})
+        await asyncio.sleep(0.05)
+        spawner.gate.set()
+        first = await client.recv()
+        assert first is not None and first["signal"] == 9
+        await client.send(_run_msg(run_id="b"))
+        second = await client.recv()
+        assert second == {"type": "exit", "run_id": "b", "code": 0, "signal": None,
+                          "timed_out": False}
+        client.writer.close()
+        await task
+
+    _go(body)

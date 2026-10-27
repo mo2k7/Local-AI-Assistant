@@ -72,6 +72,7 @@ DEFAULT_PIDS_MAX = 4096
 QUEUE_HIGH_WATER = 64  # output chunks buffered before agentd stops reading a run's pipes
 
 SIGNAL_NUMBERS = {"INT": signal.SIGINT, "TERM": signal.SIGTERM, "KILL": signal.SIGKILL}
+SIGNAL_SEVERITY = {"INT": 1, "TERM": 2, "KILL": 3}
 
 
 def run_environment(run: proto.RunRequest, extra: Mapping[str, str],
@@ -162,6 +163,10 @@ class _Connection:
         self._run_task: asyncio.Task[None] | None = None
         self._proc: RunningProcess | None = None
         self._run_id: str | None = None
+        # The run still starting, and the strongest signal sent meanwhile (delivered once
+        # its process exists: a Stop pressed at once must not be lost).
+        self._starting: str | None = None
+        self._pending_signal: str | None = None
 
     async def handle(self) -> None:
         try:
@@ -228,6 +233,7 @@ class _Connection:
                 except proto.ProtocolError as exc:
                     await self._send_error("bad_request", str(exc))
                     continue
+                self._starting, self._pending_signal = run.run_id, None
                 self._run_task = asyncio.create_task(self._execute(run))
             elif kind == "sync":
                 # Before the host snapshots the environment disk: everything on it now.
@@ -239,6 +245,11 @@ class _Connection:
                     await self._send_error("bad_request", "sig must be INT, TERM or KILL")
                 elif self._proc is not None and msg.get("run_id") == self._run_id:
                     self._proc.signal(sig)
+                elif self._proc is None and msg.get("run_id") == self._starting \
+                        and self._run_task is not None and not self._run_task.done():
+                    pending = self._pending_signal
+                    if pending is None or SIGNAL_SEVERITY[sig] > SIGNAL_SEVERITY[pending]:
+                        self._pending_signal = sig
             else:
                 await self._send_error("bad_request", f"unknown message type {kind!r}")
 
@@ -275,6 +286,7 @@ class _Connection:
             network.close()
 
     async def _refuse_spawn(self, run: proto.RunRequest, why: str) -> None:
+        self._starting = self._pending_signal = None
         await self._send_error("spawn", why)
         await self._send({"type": "exit", "run_id": run.run_id, "code": 127,
                           "signal": None, "timed_out": False})
@@ -309,6 +321,9 @@ class _Connection:
             await self._refuse_spawn(run, f"{type(exc).__name__}: {exc}")
             return
         self._proc, self._run_id = proc, run.run_id
+        pending, self._pending_signal, self._starting = self._pending_signal, None, None
+        if pending is not None:
+            proc.signal(pending)
         pump = asyncio.create_task(self._pump(run.run_id, proc))
         waiter = asyncio.ensure_future(proc.wait())
         timed_out = False
@@ -351,6 +366,8 @@ class _Connection:
             return
         if self._proc is not None:
             self._proc.signal("KILL")
+        else:
+            self._pending_signal = "KILL"  # still starting: killed the moment it exists
         try:
             await asyncio.wait_for(asyncio.shield(task), self.server.kill_grace_s + 3)
         except (TimeoutError, asyncio.CancelledError):
