@@ -106,6 +106,9 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   or clearing the limit needs owner auth; lowering never does. Panels are the fixed native `PanelKind`
   allowlist fed data only. Best-of-N variants run in Plan mode (write-free); choosing stops the rest first
   and the winner acts under normal cards. `run.layout`/`mission.changed` carry ids, enums and numbers only.
+  Lead + workers: the model tools `delegate`/`collect` start child runs (depth 1, ≤6 live and ≤24 per lead, not in
+  Plan mode, spend cap applies, a child's caps never exceed what a run lead has left) with the lead's mode, model and
+  workspace and no broader access; `collect` reads only the caller's own children (mission-protocol §10).
 
 - Skills, background tasks, Inbox (Session 2; `docs/skills-inbox-protocol.md`): skill text is
   untrusted guidance — it never grants a permission or approves a card. Only name + description
