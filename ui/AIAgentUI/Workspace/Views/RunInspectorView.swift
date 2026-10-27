@@ -55,21 +55,17 @@ struct RunInspectorView: View {
     @Namespace private var panels
     @ReducedMotion private var reduceMotion
 
+    /// Reads only the snapshot: a streaming answer re-renders the timeline panel, not this.
     var body: some View {
         let snapshot = entry.snapshot
-        let events = entry.events
-        let toolNames = RunPresentation.toolNames(events: events)
         let info = layout.layout(for: entry.id)
-        let items = RunPresentation.timeline(events: events, isLive: RunPresentation.isLive(snapshot.state))
         VStack(alignment: .leading, spacing: 0) {
             header(snapshot, info: info)
             pins(snapshot)
-            panelGrid(info, items: items, isLive: RunPresentation.isLive(snapshot.state))
+            panelGrid(info, isLive: RunPresentation.isLive(snapshot.state))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .onChange(of: toolNames, initial: true) { _, names in
-            layout.observe(runID: entry.id, toolNames: names)
-        }
+        .background { InspectorLayoutObserver(entry: entry, layout: layout) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(verbatim: snapshot.spec.task))
     }
@@ -136,13 +132,13 @@ struct RunInspectorView: View {
         .padding(.bottom, 4)
     }
 
-    private func panelGrid(_ info: RunLayoutInfo, items: [RunTimelineItem], isLive: Bool) -> some View {
+    private func panelGrid(_ info: RunLayoutInfo, isLive: Bool) -> some View {
         let columns = PanelArrangement.columns(info.slots, narrow: !wide)
         return HStack(alignment: .top, spacing: Theme.Spacing.s) {
             ForEach(Array(columns.enumerated()), id: \.offset) { _, column in
                 VStack(spacing: Theme.Spacing.s) {
                     ForEach(column) { slot in
-                        panel(slot, items: items, isLive: isLive)
+                        panel(slot, isLive: isLive)
                             .matchedGeometryEffect(id: slot.id, in: panels)
                             .layoutPriority(slot.isPrimary || slot.kind == "timeline" ? 1 : 0)
                             .transition(.opacity)
@@ -155,17 +151,52 @@ struct RunInspectorView: View {
     }
 
     @ViewBuilder
-    private func panel(_ slot: PanelSlot, items: [RunTimelineItem], isLive: Bool) -> some View {
+    private func panel(_ slot: PanelSlot, isLive: Bool) -> some View {
         switch slot.kind {
         case "timeline":
-            RunPanelCard(kind: slot.kind) { RunTimelinePanel(items: items, runIsLive: isLive, actions: actions) }
+            RunPanelCard(kind: slot.kind) { RunTimelineEvents(entry: entry, runIsLive: isLive, actions: actions) }
                 .frame(maxHeight: .infinity)
         case "terminal":
-            RunPanelCard(kind: slot.kind) { RunTerminalPanel(items: items) }
+            RunPanelCard(kind: slot.kind) { RunTerminalEvents(entry: entry) }
                 .frame(minHeight: 96, maxHeight: 220)
         default:
             RunPanelCard(kind: slot.kind) { RunEmptyPanel(kind: slot.kind) }
                 .frame(height: 92)
         }
+    }
+}
+
+/// Tells the layout which tools the run used; the only inspector piece besides the timeline
+/// and terminal panels that reads the run's events.
+private struct InspectorLayoutObserver: View {
+    let entry: RunEntry
+    let layout: any RunLayoutProviding
+
+    var body: some View {
+        Color.clear
+            .onChange(of: RunPresentation.toolNames(events: entry.events), initial: true) { _, names in
+                layout.observe(runID: entry.id, toolNames: names)
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// The timeline panel, reading the run's events itself.
+private struct RunTimelineEvents: View {
+    let entry: RunEntry
+    let runIsLive: Bool
+    let actions: RunInspectorActions
+
+    var body: some View {
+        RunTimelinePanel(items: RunPresentation.timeline(events: entry.events, isLive: runIsLive),
+                         runIsLive: runIsLive, actions: actions)
+    }
+}
+
+private struct RunTerminalEvents: View {
+    let entry: RunEntry
+
+    var body: some View {
+        RunTerminalPanel(items: RunPresentation.timeline(events: entry.events, isLive: false))
     }
 }

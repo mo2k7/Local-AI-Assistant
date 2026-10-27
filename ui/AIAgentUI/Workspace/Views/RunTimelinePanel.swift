@@ -24,20 +24,11 @@ struct RunTimelinePanel: View {
         } else if staticRendering {
             rows(Array(items.suffix(12)))
         } else {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    rows(items)
-                }
-                .onChange(of: items.last) { _, last in
-                    guard let last else { return }
-                    if reduceMotion {
-                        proxy.scrollTo(last.id, anchor: .bottom)
-                    } else {
-                        withAnimation(WorkspaceMotion.layout) { proxy.scrollTo(last.id, anchor: .bottom) }
-                    }
-                }
-                .onAppear { if let last = items.last { proxy.scrollTo(last.id, anchor: .bottom) } }
+            // Pinned to the newest step as it grows, with no per-token scroll animation.
+            ScrollView {
+                rows(items)
             }
+            .defaultScrollAnchor(.bottom)
         }
     }
 
@@ -45,6 +36,7 @@ struct RunTimelinePanel: View {
         LazyVStack(alignment: .leading, spacing: 2) {
             ForEach(list) { item in
                 RunTimelineRow(item: item, runIsLive: runIsLive, actions: actions)
+                    .equatable()
                     .id(item.id)
                     .transition(reduceMotion ? .opacity : .offset(y: Motion.riseOffset).combined(with: .opacity))
             }
@@ -53,10 +45,15 @@ struct RunTimelinePanel: View {
     }
 }
 
-struct RunTimelineRow: View {
+struct RunTimelineRow: View, Equatable {
     let item: RunTimelineItem
     let runIsLive: Bool
     let actions: RunInspectorActions
+
+    /// Rows re-render only when their item changes (the actions are the same run's).
+    nonisolated static func == (lhs: RunTimelineRow, rhs: RunTimelineRow) -> Bool {
+        lhs.item == rhs.item && lhs.runIsLive == rhs.runIsLive
+    }
 
     /// `run.rewind` refuses ended runs, so only a live run's checkpoints offer Rewind.
     static func canRewind(_ item: RunTimelineItem, runIsLive: Bool) -> Bool {

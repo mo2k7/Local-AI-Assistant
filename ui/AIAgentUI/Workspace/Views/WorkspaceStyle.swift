@@ -130,23 +130,21 @@ struct KeyHint: View {
     }
 }
 
+/// A run's state dot; a working run's dot pulses. The pulse is an SF Symbol effect, drawn by
+/// the system rather than re-running the view every frame, so eight live dots cost nothing
+/// per frame (tokens.md: breathing dot → `.symbolEffect(.pulse)`). Reduce Motion: still.
 struct LiveDot: View {
     let color: Color
     var live = false
     var size: CGFloat = 8
     @ReducedMotion private var reduceMotion
-    @State private var breathing = false
 
     var body: some View {
-        Circle()
-            .fill(color)
+        Image(systemName: "circle.fill")
+            .font(.system(size: size))
+            .foregroundStyle(color)
+            .symbolEffect(.pulse, options: .repeating, isActive: live && !reduceMotion)
             .frame(width: size, height: size)
-            .scaleEffect(breathing ? Motion.breatheScale : 1)
-            .opacity(breathing ? 1 : (live ? Motion.breatheMinOpacity : 1))
-            .onAppear { breathing = live && !reduceMotion }
-            .onChange(of: live) { _, now in breathing = now && !reduceMotion }
-            .animation(Motion.loop(.easeInOut(duration: Motion.breathePeriod / 2).repeatForever(autoreverses: true),
-                                   reduceMotion: reduceMotion), value: breathing)
             .accessibilityHidden(true)
     }
 }
