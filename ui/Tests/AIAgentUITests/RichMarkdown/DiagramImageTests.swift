@@ -21,7 +21,9 @@ import Testing
 
     @Test func everyKindRendersAPNGAtTwiceItsSizeInBothAppearances() throws {
         for source in ["graph LR\nA[Plan] --> B[Apply]", "sequenceDiagram\nA->>B: hi",
-                       "pie\n\"a\" : 1\n\"b\" : 3", "stateDiagram\n[*] --> Idle\nIdle --> [*]"] {
+                       "pie\n\"a\" : 1\n\"b\" : 3", "stateDiagram\n[*] --> Idle\nIdle --> [*]",
+                       "classDiagram\nclass A {\n  +run()\n}\nA <|-- B", "erDiagram\nA ||--o{ B : has",
+                       "gantt\ndateFormat YYYY-MM-DD\nsection S\nT : 2026-01-01, 3d"] {
             let kind = try diagram(source)
             let light = try #require(DiagramImage.render(kind, colorScheme: .light), "\(source)")
             let dark = try #require(DiagramImage.render(kind, colorScheme: .dark), "\(source)")

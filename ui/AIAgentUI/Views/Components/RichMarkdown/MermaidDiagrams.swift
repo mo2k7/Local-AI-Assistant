@@ -11,9 +11,11 @@ import Charts
 import SwiftUI
 
 enum MermaidDiagram: Equatable, Sendable {
+    /// Flowcharts, state, class and entity-relationship diagrams: one native graph.
     case flowchart(MermaidGraph)
     case sequence(MermaidSequence)
     case pie(MermaidPie)
+    case gantt(MermaidGantt)
 
     /// Diagram source is model text: past these limits it shows as code, so a huge diagram can't
     /// stall the main thread (the flowchart layout is about nodes² × edges) or stretch the canvas.
@@ -27,7 +29,8 @@ enum MermaidDiagram: Equatable, Sendable {
 
     static func parse(_ source: String) -> MermaidDiagram? {
         guard source.count <= maxSourceCharacters else { return nil }
-        if let graph = MermaidFlowchart.parse(source) ?? MermaidStateDiagram.parse(source) {
+        if let graph = MermaidFlowchart.parse(source) ?? MermaidStateDiagram.parse(source)
+            ?? MermaidClassDiagram.parse(source) ?? MermaidERDiagram.parse(source) {
             guard graph.nodes.count <= maxNodes, graph.edges.count <= maxEdges else { return nil }
             return .flowchart(graph)
         }
@@ -36,6 +39,7 @@ enum MermaidDiagram: Equatable, Sendable {
             return .sequence(sequence)
         }
         if let pie = MermaidPie.parse(source) { return .pie(pie) }
+        if let gantt = MermaidGantt.parse(source) { return .gantt(gantt) }
         return nil
     }
 

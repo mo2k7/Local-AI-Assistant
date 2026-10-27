@@ -235,7 +235,9 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
 - Xcode project `ui/AIAgent.xcodeproj`; SwiftPM manifest `ui/Package.swift`.
 - State is split into `AppState` / `ChatState` / `ConnectionState` / `UIThemeState` to scope SwiftUI re-renders — keep them isolated.
 - IPC is JSON-RPC 2.0 over WebSocket; incremental line-by-line streaming parser on the Swift side.
-- Rich chat (`Views/Components/RichMarkdown/`): native Markdown + math, no web views or JS. Math renders through
+- Rich chat (`Views/Components/RichMarkdown/`): native Markdown + math + Mermaid (flowchart, state, sequence, pie,
+  class, ER, Gantt; Copy as Image / Copy Source), no web views or JS. Diagram source is model text: size-capped,
+  labels shortened, and a `click`/`link`/`callback` line (or anything not drawn faithfully) shows the block as code. Math renders through
   the `MathTypesetting` seam, else as Unicode (`TeXUnicode`); `run`-domain events route in `SystemEventRouter`
   (synchronous, beside `computer`), never through `AppState.handleSystemEvent`.
 - **Workspaces → Runs window** (Session 4, `ui/AIAgentUI/Workspace/`): sidebar Inbox · Mission Control ·

@@ -136,8 +136,9 @@ import Testing
     }
 
     @Test func otherKindsStayCodeAndFlowchartsStillParse() {
-        #expect(MermaidDiagram.parse("gantt\ntitle Plan") == nil)
-        #expect(MermaidDiagram.parse("classDiagram\nA <|-- B") == nil)
+        #expect(MermaidDiagram.parse("journey\ntitle My day") == nil)
+        #expect(MermaidDiagram.parse("gitGraph\ncommit") == nil)
+        #expect(MermaidDiagram.parse("mindmap\n  root") == nil)
         if case .flowchart(let graph)? = MermaidDiagram.parse("graph LR\nA --> B") {
             #expect(graph.nodes.count == 2)
         } else {

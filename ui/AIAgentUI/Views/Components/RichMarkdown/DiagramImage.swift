@@ -22,6 +22,7 @@ struct MermaidDiagramDrawing: View {
         case .flowchart(let graph): MermaidView(graph: graph, scrolls: scrolls)
         case .sequence(let sequence): MermaidSequenceView(diagram: sequence, scrolls: scrolls)
         case .pie(let pie): MermaidPieView(pie: pie)
+        case .gantt(let gantt): MermaidGanttView(gantt: gantt, scrolls: scrolls)
         }
     }
 }
