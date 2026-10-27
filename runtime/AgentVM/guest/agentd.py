@@ -428,6 +428,7 @@ def prepare_guest(cfg: GuestConfig) -> str | None:
     _mount("envstore", ENV_UPPER, "tmpfs", MS_NOSUID | MS_NODEV, "mode=0700")
     for sub in ("upper", "work"):
         os.makedirs(f"{ENV_UPPER}/{sub}", mode=0o755, exist_ok=True)
+        os.chmod(f"{ENV_UPPER}/{sub}", 0o755)  # the overlay root takes the upper root's mode
     _mount("agentenv", ENV_ROOT, "overlay", 0,
            f"lowerdir=/,upperdir={ENV_UPPER}/upper,workdir={ENV_UPPER}/work")
     for mount in cfg.mounts:
@@ -435,7 +436,7 @@ def prepare_guest(cfg: GuestConfig) -> str | None:
         os.makedirs(source, mode=0o700, exist_ok=True)
         flags = MS_NOSUID | MS_NODEV | (MS_RDONLY if mount.read_only else 0)
         _mount(mount.tag, source, "virtiofs", flags)
-        os.makedirs(ENV_ROOT + mount.path, mode=0o755, exist_ok=True)
+        _makedirs_traversable(ENV_ROOT, mount.path)
     _write(LANES_PATH, f"{cfg.lanes}\n")
     try:
         root = "/sys/fs/cgroup"
@@ -450,6 +451,16 @@ def prepare_guest(cfg: GuestConfig) -> str | None:
     except OSError as exc:
         print(f"agentd: cgroups unavailable ({exc}); runs have no limits", file=sys.stderr)
         return None
+
+
+def _makedirs_traversable(root: str, path: str) -> None:
+    """Creates `path` under `root` with every new component 0755 (a lane walks it)."""
+    current = root
+    for part in path.strip("/").split("/"):
+        current += "/" + part
+        if not os.path.isdir(current):
+            os.mkdir(current, 0o755)
+            os.chmod(current, 0o755)
 
 
 class ChildReaper:
@@ -814,6 +825,7 @@ async def serve_vsock(server: AgentServer, lanes: int) -> None:
 
 
 def main() -> None:
+    os.umask(0o022)  # agent-init ran with 077 for the secret; lanes must traverse what we create
     with open(CONFIG_PATH, encoding="utf-8") as handle:
         cfg = parse_config(handle.read())
     if os.path.exists(PREPARED_PATH):
