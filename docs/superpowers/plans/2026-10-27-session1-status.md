@@ -53,6 +53,19 @@ no live model calls. Earlier landings: d09f5ac0 / 5d2bd287 (runs, steering, rich
   seen again on main in Session 3's landing check. That's the shell-send race this landing
   fixes (9cc80abf).
 
+- Landing check (main 58d96344 merged in, the Swift and Python suites run in parallel):
+  Python 9237 passed and 5 failed, all the same `chat_busy` handoff race:
+  - `test_sensitive_paths_never_reach_the_model`
+  - `test_tail_follow_in_the_foreground_times_out_card_less`
+  - `test_background_job_listed_stopped_and_gone`
+  - `test_secrets_never_reach_model_audit_or_drawer`
+  - `test_card_less_round_trip_budget`
+
+  Alone, 4 pass and the sensitive-paths test fails in 1 of 6 runs. In that run the turn is a
+  `chat_busy` refusal 0.5 ms after the request, with no shell call made, so nothing was read
+  and no card was skipped. It also passes on a clean main. Session 6's second chat_busy fix is
+  queued. Swift: 2515/2515.
+
 ## Not in this landing
 
 - **Part C: rewind undoes a run's VM landings.** On `feat/runs-rewind-vm`
