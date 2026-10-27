@@ -124,7 +124,8 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   binds folders (each checked against the blocked set, in one workspace only; a folder's own Read Only only
   tightens); a prompt or run is bound to the workspace it names (`workspace_id`: the chat sends
   `general`, a run its `RunSpec`'s), a mode applies only after the owner chooses it, an unbound run never
-  borrows a looser one, no run in any mode changes a Read Only workspace's folder (the lander re-checks each
+  borrows a looser one (a workspace never set up runs under General's chosen mode, capped at Edit, with
+  General's folders; with none chosen, today's cards), no run in any mode changes a Read Only workspace's folder (the lander re-checks each
   landed path); a run of a project the owner set up uses only its own folders: the files tool reads only those
   and changes only the editable ones, the host shell's sandbox writes only there (`shell.run` `write_roots`),
   and a write into another workspace's folder is refused before any card in every mode (host-shell reads stay

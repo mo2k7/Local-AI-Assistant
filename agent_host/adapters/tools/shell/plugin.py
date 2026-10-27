@@ -1065,8 +1065,9 @@ class ShellPlugin:
         general, a workspace never set up, or no access store: every granted folder, as
         before. Reads are not narrowed on the host (the VM shell replaces it, Phase J)."""
         workspace = current_workspace()
-        if self._access is None or workspace is None or workspace == GENERAL_WORKSPACE_ID:
-            return None
+        if self._access is None or workspace is None or workspace == GENERAL_WORKSPACE_ID \
+                or not self._access.configured(workspace):
+            return None  # general, and a project never set up, keep General's folders
         mode = self._access.mode_for(workspace)
         if mode is None:
             return None
@@ -1110,7 +1111,9 @@ class ShellPlugin:
         roots = self._vm_roots()
         folders = (self._access.folders_for(workspace)
                    if self._access is not None and workspace is not None else [])
-        chosen = (self._access.mode_for(workspace) if self._access is not None and workspace else None)
+        chosen = (self._access.mode_for(workspace)
+                  if self._access is not None and workspace and self._access.configured(workspace)
+                  else None)
         if not folders:
             # A project the owner set up but left without folders changes nothing (fail
             # closed); general, and a workspace never chosen, keep the granted folders.

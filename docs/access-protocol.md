@@ -15,7 +15,7 @@ Every RPC answers with one workspace's view (`access.list` with all of them as `
 | `workspace_id` | 1–64 of `A-Z a-z 0-9 . _ -`; `general` is the chat without a project. |
 | `mode` | `read_only`, `edit` or `full`. |
 | `last_non_full_mode` | What Full returns to on relaunch (Full never survives one). |
-| `enforced` | False until the owner first chooses (a mode or a folder): today's cards apply. |
+| `enforced` | False until the owner first chooses (a mode or a folder): the workspace then runs under General's access (below). |
 | `folders` | `[{path, read_only, mode}]` in the order they were added; the first is the primary. `mode` is the folder's effective mode: the workspace's, or `read_only` when the folder is marked Read Only (a folder's own flag only ever tightens). `general` has none. |
 | `folder` | The first folder's path, or null (callers that predate several folders). |
 
@@ -77,6 +77,14 @@ up (any but `general`, with a chosen mode). Such a run:
 - **hidden Mac**: sees exactly its folders (read-only), never another workspace's;
 - **every run**: the shell refuses, before any card, a change inside any Read Only folder
   (every workspace's), and the lander re-checks each landed path.
+
+A workspace the owner never set up (any but `general`, no entry of its own: an unbound
+project's board runs keep their project id) runs under General's access: General's chosen
+mode, never looser than a project's default (General Full counts as Edit), with General's
+folders; when General has no chosen mode either, today's cards apply. Its view reports that
+mode with `enforced: false`, and a first choice for it counts loosening from it (so choosing
+Edit while General is Read Only asks the owner); a folder added to it keeps the mode it ran
+under. A missing or corrupt store is the same rule with nothing chosen (cards).
 
 A project the owner set up without folders fails closed: nothing to read or change through
 the files tool, no writable folder for the shell (`write_roots: []`), nothing shared with the

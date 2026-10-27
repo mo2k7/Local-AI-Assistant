@@ -165,6 +165,11 @@ def test_a_session_follows_its_chat_workspaces_mode() -> None:
         def __init__(self) -> None:
             self.modes: dict[str, AccessMode] = {"site": FULL}
 
+        def configured(self, workspace_id: str) -> bool:
+
+            return self.mode_for(workspace_id) is not None
+
+
         def mode_for(self, workspace_id: str) -> AccessMode | None:
             if workspace_id == "broken":
                 raise OSError("unreadable")
