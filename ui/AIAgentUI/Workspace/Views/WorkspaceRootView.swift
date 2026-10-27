@@ -200,7 +200,9 @@ struct WorkspaceRootView: View {
             },
             onCompare: { other in Task { await env.compare(id, with: other) } },
             canExport: env.mission != nil && entry.snapshot.state.isTerminal,
-            onExport: { pdf in Task { await exportReport(id, pdf: pdf) } })
+            onExport: { pdf in Task { await exportReport(id, pdf: pdf) } },
+            approvalResponder: env.approvalResponder,
+            onConfirm: { approval, approved in Task { await env.confirm(approvalID: approval, approved: approved) } })
     }
 
     /// Saves the run's report (journal-built Markdown, or Session 3's PDF of it).

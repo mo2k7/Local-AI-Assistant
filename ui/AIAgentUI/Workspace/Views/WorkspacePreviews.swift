@@ -583,4 +583,21 @@ enum PreviewWorkspace {
         .preferredColorScheme(.light).forceReducedMotion()
 }
 
+#Preview("RunApprovalsSection · Light") {
+    RunApprovalsSection(entry: PreviewWorkspace.store.entry("run-demo-4")!, responder: nil, onConfirm: { _, _ in }).frame(width: 400)
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.light)
+}
+
+#Preview("RunApprovalsSection · Dark") {
+    RunApprovalsSection(entry: PreviewWorkspace.store.entry("run-demo-4")!, responder: nil, onConfirm: { _, _ in }).frame(width: 400)
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.dark)
+}
+
+#Preview("RunApprovalsSection · Reduce Motion") {
+    RunApprovalsSection(entry: PreviewWorkspace.store.entry("run-demo-4")!, responder: nil, onConfirm: { _, _ in }).frame(width: 400)
+        .redesignPreviewCanvas()
+        .preferredColorScheme(.light).forceReducedMotion()
+}
 #endif

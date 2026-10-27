@@ -23,6 +23,9 @@ struct RunInspectorActions {
     var onCompare: @MainActor (_ otherRunID: String) -> Void = { _ in }
     var canExport = false
     var onExport: @MainActor (_ pdf: Bool) -> Void = { _ in }
+    /// The run's approvals answer right here too (shared rule 3).
+    var approvalResponder: (any ApprovalResponding)?
+    var onConfirm: @MainActor (_ approvalID: String, _ approved: Bool) -> Void = { _, _ in }
 }
 
 enum InspectorCopy {
@@ -67,6 +70,7 @@ struct RunInspectorView: View {
         VStack(alignment: .leading, spacing: 0) {
             header(snapshot, info: info)
             pins(snapshot)
+            RunApprovalsSection(entry: entry, responder: actions.approvalResponder, onConfirm: actions.onConfirm)
             panelGrid(info, isLive: RunPresentation.isLive(snapshot.state))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
