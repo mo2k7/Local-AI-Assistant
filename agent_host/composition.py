@@ -1238,7 +1238,9 @@ def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any,
         compact_running=services.request_compaction if store is not None else None,
         fresh_window=fresh_window if store is not None else None,
         knowledge=services.knowledge, session_title=lambda session_id: str(
-            getattr(memory.get_session(session_id), "title", "") or ""))
+            getattr(memory.get_session(session_id), "title", "") or ""),
+        projects=lambda: [(str(p.project_id), p.name) for p in getattr(
+            getattr(orchestrator, "_project_store", None), "list_projects", lambda: [])()])
     for name, handler in use_cases.handlers().items():
         server.register_handler(name, handler)
     return services

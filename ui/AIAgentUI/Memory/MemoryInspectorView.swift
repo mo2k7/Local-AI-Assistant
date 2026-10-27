@@ -20,9 +20,21 @@ struct MemoryInspectorView: View {
         VStack(alignment: .leading, spacing: Theme.Spacing.m) {
             header
             addRow
-            SegmentedPill(selection: $model.filter, segments: MemoryInspectorModel.Filter.allCases.map {
-                .init($0, title: $0.title)
-            })
+            HStack(spacing: Theme.Spacing.s) {
+                SegmentedPill(selection: $model.filter, segments: MemoryInspectorModel.Filter.allCases.map {
+                    .init($0, title: $0.title)
+                })
+                Picker("Project", selection: $model.projectFilter) {
+                    Text(MemoryInspectorCopy.allProjects).tag(String?.none)
+                    Text(MemoryInspectorCopy.general).tag(String?.some(""))
+                    ForEach(model.projects, id: \.id) { project in
+                        Text(MemoryInspectorCopy.project(project)).tag(String?.some(project.id))
+                    }
+                }
+                .labelsHidden()
+                .fixedSize()
+                .accessibilityIdentifier("memory.inspector.project")
+            }
             TextField(MemoryInspectorCopy.searchPlaceholder, text: $model.query)
                 .textFieldStyle(.roundedBorder)
                 .font(Theme.Fonts.body)
@@ -102,6 +114,8 @@ struct MemoryInspectorView: View {
                 if !record.isCurrent {
                     CapsuleBadge(MemoryInspectorCopy.state(record.state), color: Theme.fg3, size: .small)
                 }
+                CapsuleBadge(MemoryInspectorCopy.project(record.project),
+                             color: record.project.id.isEmpty ? Theme.fg3 : Theme.info, size: .small)
                 Spacer()
             }
             if editing == record.id {

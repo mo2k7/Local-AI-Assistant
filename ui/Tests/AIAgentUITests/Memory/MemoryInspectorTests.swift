@@ -18,10 +18,12 @@ private final class FakeKnowledge: KnowledgeClient {
 
 private func record(_ id: String, kind: String = "inferred_note", trust: String = "assistant_inferred",
                     state: String = "active", text: String = "Booked flights for May",
-                    title: String = "Trips", undo: Int64? = nil) -> String {
+                    title: String = "Trips", undo: Int64? = nil, project: (String, String)? = nil) -> String {
     let owner = trust == "owner_stated" || trust == "owner_approved"
     let undoPart = undo.map { #","undo_until_ms":\#($0)"# } ?? ""
-    return #"{"id":"\#(id)","kind":"\#(kind)","scope":"general","trust":"\#(trust)","owner_stated":\#(owner),"state":"\#(state)","text":"\#(text)","text_available":true,"source":{"origin":"migration","session_id":"s1","session_title":"\#(title)","message_id":"m1"},"created_ms":1,"updated_ms":2,"superseded_by":""\#(undoPart)}"#
+    let scope = project.map { "project:\($0.0)" } ?? "general"
+    let projectPart = project.map { #","project":{"id":"\#($0.0)","name":"\#($0.1)"}"# } ?? ""
+    return #"{"id":"\#(id)","kind":"\#(kind)","scope":"\#(scope)","trust":"\#(trust)","owner_stated":\#(owner),"state":"\#(state)","text":"\#(text)","text_available":true,"source":{"origin":"migration","session_id":"s1","session_title":"\#(title)","message_id":"m1"},"created_ms":1,"updated_ms":2,"superseded_by":""\#(undoPart)\#(projectPart)}"#
 }
 
 private func listing(_ records: String...) -> String {
@@ -42,6 +44,7 @@ private func listing(_ records: String...) -> String {
         #expect(model.state == .loaded && model.records.count == 3)
         #expect(client.calls.first?.0 == "knowledge.list")
         #expect(client.calls.first?.1["include_inactive"]?.value as? Bool == true)
+        #expect(client.calls.first?.1["scope"]?.value as? String == "all")   // every project
         #expect(model.visible.map(\.id) == ["k-1", "mem:2"])          // current
         model.filter = .preferences
         #expect(model.visible.map(\.id) == ["k-1"])
@@ -132,6 +135,48 @@ private func listing(_ records: String...) -> String {
         let model = MemoryInspectorModel(client: client)
         await model.load()
         #expect(model.state == .failed)
+    }
+
+    @Test func everyMemorySaysWhoseItIsAndTheFilterShowsOneProject() async {
+        let client = FakeKnowledge()
+        client.replies["knowledge.list"] = #"{"scope":"all","projects":[{"id":"a","name":"Ledger App"}],"records":[\#(record("k-1", kind: "owner_preference", trust: "owner_stated", text: "Use the ledger template", title: "", project: ("a", "Ledger App"))),\#(record("mem:2"))]}"#
+        let model = MemoryInspectorModel(client: client)
+        await model.load()
+        #expect(model.projects == [.init(id: "a", name: "Ledger App")])
+        #expect(MemoryInspectorCopy.project(model.records[0].project) == "Ledger App")
+        #expect(MemoryInspectorCopy.project(model.records[1].project) == "General · all chats")
+        model.projectFilter = "a"
+        #expect(model.visible.map(\.id) == ["k-1"])
+        model.projectFilter = ""
+        #expect(model.visible.map(\.id) == ["mem:2"])
+        model.projectFilter = nil
+        #expect(model.visible.count == 2)
+    }
+
+    @Test func aChangeTouchesOnlyThatProjectsCopyAndANewOneGoesWhereYouAre() async {
+        let client = FakeKnowledge()
+        client.replies["knowledge.list"] = #"{"scope":"all","projects":[{"id":"a","name":"Ledger App"}],"records":[\#(record("k-1", kind: "owner_preference", trust: "owner_stated", title: "", project: ("a", "Ledger App")))]}"#
+        client.replies["knowledge.forget"] = #"{"record":\#(record("k-1", kind: "owner_preference", trust: "owner_stated", state: "forgotten", title: "", undo: 9_999_999_999_999, project: ("a", "Ledger App"))),"undo_until_ms":9999999999999}"#
+        client.replies["knowledge.remember"] = #"{"record":\#(record("k-2", kind: "owner_preference", trust: "owner_stated", title: "", project: ("a", "Ledger App")))}"#
+        let model = MemoryInspectorModel(client: client)
+        await model.load()
+        await model.forget(model.records[0])
+        #expect(client.calls.last?.1["scope"]?.value as? String == "project:a")
+        model.projectFilter = "a"
+        _ = await model.addPreference("Round to cents")
+        #expect(client.calls.last?.0 == "knowledge.remember")
+        #expect(client.calls.last?.1["scope"]?.value as? String == "project:a")
+        model.projectFilter = nil
+        client.replies["knowledge.remember"] = #"{"record":\#(record("k-3", kind: "owner_preference", trust: "owner_stated", title: ""))}"#
+        _ = await model.addPreference("Answer briefly")
+        #expect(client.calls.last?.1["scope"]?.value as? String == "general")
+    }
+
+    @Test func aRecordFromAnOlderBackendStillKnowsItsProjectFromItsScope() throws {
+        let json = #"{"id":"k-1","kind":"owner_preference","scope":"project:zz","trust":"owner_stated","owner_stated":true,"state":"active","text":"t","text_available":true,"source":{"origin":"owner","session_id":"","session_title":"","message_id":""},"created_ms":1,"updated_ms":1,"superseded_by":""}"#
+        let decoded = try JSONDecoder().decode(KnowledgeRecord.self, from: Data(json.utf8))
+        #expect(decoded.project == .init(id: "zz", name: ""))
+        #expect(MemoryInspectorCopy.project(decoded.project) == "A project")
     }
 
     @Test func theWordsAreThePlainOnes() {

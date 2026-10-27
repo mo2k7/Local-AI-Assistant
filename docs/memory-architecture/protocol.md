@@ -90,7 +90,10 @@ The Mac app (`ui/AIAgentUI/Memory/ContextCompaction.swift`):
 ## 4. `knowledge.*`: the memory inspector (M10, spec §20.2, §21.1)
 
 UI-only, answered only for the Mac app's own connection (`owner_auth_required` otherwise).
-`scope` is `general` (default) or `project:<id>`; a project reads itself plus general.
+`scope` is `general` (default) or `project:<id>`; a project reads itself plus general. Memory is
+private per project (Session 4): every record says whose it is (`project`), a change must name
+the record's own scope (another project's scope answers `not_found`), and a project's records reach
+only that project's prompts. The chat's signed project binding decides, never a caller's argument.
 
 A record on the wire:
 
@@ -102,7 +105,8 @@ A record on the wire:
  "text": "…(at most 4,000 characters)", "text_available": true,
  "source": {"origin": "owner" | "migration" | …, "session_id": "…", "session_title": "…",
             "message_id": "…"},
- "created_ms": 0, "updated_ms": 0, "superseded_by": "", "undo_until_ms": 0}
+ "created_ms": 0, "updated_ms": 0, "superseded_by": "", "undo_until_ms": 0,
+ "project": {"id": "" | "<project id>", "name": "" | "<project name>"}}
 ```
 
 `mem:<id>` records govern the existing long-term memories (their text is read from that store, never
@@ -110,7 +114,7 @@ copied); `k-…` records were stated or approved here.
 
 | Method | Params | Reply |
 |---|---|---|
-| `knowledge.list` | `scope?`, `include_inactive?` | `{scope, records}`. First purges what was forgotten more than 30 s ago (for a `mem:` record, the memory itself is deleted). |
+| `knowledge.list` | `scope?` (or `"all"`: general and every project, each record once), `include_inactive?` | `{scope, records, projects: [{id, name}]}`. First purges what was forgotten more than 30 s ago (for a `mem:` record, the memory itself is deleted). |
 | `knowledge.history` | `id`, `scope?` | `{versions}`, newest first |
 | `knowledge.forget` | `id`, `scope?` | `{record, undo_until_ms}`. Leaves recall and the prompt at once. |
 | `knowledge.undo_forget` | `id`, `scope?` | `{record}`; `expired` once the 30 s window has passed |

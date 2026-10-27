@@ -137,3 +137,31 @@ def test_only_the_owner_makes_a_preference(world):
     assert bad["error"]["data"]["reason"] == "invalid_params"
     other = _call(handlers, "knowledge.list", {"scope": "project:elsewhere"})
     assert stated["id"] in {r["id"] for r in other["records"]}   # general reads into a project
+
+
+def test_every_memory_shows_its_project_and_changes_touch_only_that_copy(world):
+    _, knowledge, _, _, _ = world
+    from agent_host.contracts.types.memory_arch import Provenance, RecordKind, TrustClass
+
+    in_a = knowledge.remember(kind=RecordKind.OWNER_PREFERENCE, scope="project:a",
+                              text="Use the ledger template.", trust=TrustClass.OWNER_STATED,
+                              provenance=Provenance("owner"))
+    handlers = MemoryArchUseCases(
+        manifests=None, knowledge=knowledge,
+        projects=lambda: [("a", "Ledger App"), ("b", "Garden")]).handlers()
+    everything = _call(handlers, "knowledge.list", {"scope": "all"})
+    assert everything["projects"] == [{"id": "a", "name": "Ledger App"},
+                                      {"id": "b", "name": "Garden"}]
+    by_id = {r["id"]: r for r in everything["records"]}
+    assert by_id[in_a.record_id]["project"] == {"id": "a", "name": "Ledger App"}
+    general = [r for r in everything["records"] if r["scope"] == "general"]
+    assert general and all(r["project"] == {"id": "", "name": ""} for r in general)
+    assert len(everything["records"]) == len(by_id)                 # general listed once
+    # Another project can't touch A's copy; A's own scope can.
+    other = _call(handlers, "knowledge.forget", {"id": in_a.record_id, "scope": "project:b"})
+    assert other["error"]["data"]["reason"] == "not_found"
+    mine = _call(handlers, "knowledge.forget", {"id": in_a.record_id, "scope": "project:a"})
+    assert mine["record"]["state"] == "forgotten" and mine["record"]["scope"] == "project:a"
+    added = _call(handlers, "knowledge.remember", {"text": "Round to cents.", "kind": "preference",
+                                                   "scope": "project:b"})["record"]
+    assert added["scope"] == "project:b" and added["project"]["name"] == "Garden"

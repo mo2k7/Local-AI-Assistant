@@ -413,3 +413,8 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 - 2026-10-27: M10 UI on feat/memory-arch-m11: the memory inspector sheet from Settings › Privacy (Swift, Theme
   and shared controls only; 46 Swift tests passed incl. the QA source rules); plain-words scan of every
   owner-facing backend string (26).
+- 2026-10-27: Projects check (integrator): every memory in the inspector shows its project ("General · all
+  chats" or the project's name), a project filter, changes name the record's own scope (another project's
+  answers not_found), a new preference goes into the project being shown. Found by the cross-project test:
+  owner knowledge used the prompt's scope argument (default general) instead of the chat's signed binding,
+  so a project's own preferences didn't reach its chats; fixed (scope_of_session, as recall does).

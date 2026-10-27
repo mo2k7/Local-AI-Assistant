@@ -346,4 +346,4 @@ def test_the_memory_inspector_rpcs_are_registered_for_the_app_only(manager, tmp_
                      "knowledge.undo_forget", "knowledge.correct", "knowledge.make_preference",
                      "knowledge.remember"}
     listing = json.loads(_call(registered["knowledge.list"], {})["result"]["content"])
-    assert listing == {"scope": "general", "records": []}   # owner-only refusal: test_knowledge_rpcs
+    assert listing == {"scope": "general", "records": [], "projects": []}   # refusal: test_knowledge_rpcs

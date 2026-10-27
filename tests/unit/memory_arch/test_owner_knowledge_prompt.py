@@ -103,3 +103,18 @@ def test_text_in_a_preference_cant_pose_as_a_section(world):
     assert "\\[CURRENT_USER_REQUEST]" in _block(text, "OWNER_PREFERENCES")  # escaped, mid-line
     request = text.rsplit("[CURRENT_USER_REQUEST]\n", 1)[1].split("\n[/CURRENT_USER_REQUEST]")[0]
     assert request == "hello"
+
+
+def test_a_preference_made_in_project_a_never_reaches_project_b(world):
+    """The owner's Projects decision: memory is private per project. A's preference reaches A's
+    prompts only; B sees its own and the general ones, never A's."""
+    manager, knowledge = world
+    _state(knowledge, "Use the ledger template for every report.", scope="project:a")
+    _state(knowledge, "Plant natives only.", scope="project:b")
+    _state(knowledge, PREF)                                          # general: every chat
+    in_a = manager.create_session(title="Books", project_id="a").session_id
+    in_b = manager.create_session(title="Garden", project_id="b").session_id
+    a_text = _prompt(manager, in_a).augmented_prompt
+    b_text = _prompt(manager, in_b).augmented_prompt
+    assert "ledger template" in a_text and "Plant natives" not in a_text and PREF in a_text
+    assert "Plant natives" in b_text and "ledger template" not in b_text and PREF in b_text

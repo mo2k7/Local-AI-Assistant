@@ -13,6 +13,12 @@ import Foundation
 
 /// One memory, as `knowledge.*` sends it.
 struct KnowledgeRecord: Decodable, Identifiable, Equatable, Sendable {
+    /// Whose memory it is: a project's (private to it) or general ("" id, every chat).
+    struct ProjectRef: Decodable, Equatable, Hashable, Sendable {
+        let id: String
+        let name: String
+    }
+
     struct Source: Decodable, Equatable, Sendable {
         let origin: String
         let sessionId: String
@@ -40,15 +46,36 @@ struct KnowledgeRecord: Decodable, Identifiable, Equatable, Sendable {
     let updatedMs: Int64
     let supersededBy: String
     let undoUntilMs: Int64?
+    let project: ProjectRef
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, scope, trust, state, text, source
+        case id, kind, scope, trust, state, text, source, project
         case ownerStated = "owner_stated"
         case textAvailable = "text_available"
         case createdMs = "created_ms"
         case updatedMs = "updated_ms"
         case supersededBy = "superseded_by"
         case undoUntilMs = "undo_until_ms"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = try c.decode(String.self, forKey: .kind)
+        scope = try c.decode(String.self, forKey: .scope)
+        trust = try c.decode(String.self, forKey: .trust)
+        ownerStated = try c.decode(Bool.self, forKey: .ownerStated)
+        state = try c.decode(String.self, forKey: .state)
+        text = try c.decode(String.self, forKey: .text)
+        textAvailable = try c.decode(Bool.self, forKey: .textAvailable)
+        source = try c.decode(Source.self, forKey: .source)
+        createdMs = try c.decode(Int64.self, forKey: .createdMs)
+        updatedMs = try c.decode(Int64.self, forKey: .updatedMs)
+        supersededBy = try c.decode(String.self, forKey: .supersededBy)
+        undoUntilMs = try c.decodeIfPresent(Int64.self, forKey: .undoUntilMs)
+        // An older backend sends no project: the scope still says whose it is.
+        project = try c.decodeIfPresent(ProjectRef.self, forKey: .project)
+            ?? ProjectRef(id: scope.hasPrefix("project:") ? String(scope.dropFirst(8)) : "", name: "")
     }
 
     var isCurrent: Bool { state == "active" }
@@ -118,6 +145,15 @@ enum MemoryInspectorCopy {
         }
     }
 
+    static let allProjects = "All memories"
+    static let general = "General · all chats"
+
+    /// Whose memory it is (memory is private per project).
+    static func project(_ project: KnowledgeRecord.ProjectRef) -> String {
+        if project.id.isEmpty { return general }
+        return project.name.isEmpty ? "A project" : project.name
+    }
+
     static func from(_ source: KnowledgeRecord.Source) -> String {
         if !source.sessionTitle.isEmpty { return "From “\(source.sessionTitle)”" }
         switch source.origin {
@@ -161,10 +197,14 @@ final class MemoryInspectorModel {
     /// The undo window of the latest forget (the backend keeps it for 30 s).
     struct PendingUndo: Equatable, Sendable {
         let id: String
+        let scope: String
         let until: Date
     }
 
     private(set) var records: [KnowledgeRecord] = []
+    private(set) var projects: [KnowledgeRecord.ProjectRef] = []
+    /// nil: every memory; "": general only; an id: that project's own memories.
+    var projectFilter: String?
     private(set) var state: LoadState = .idle
     private(set) var pendingUndo: PendingUndo?
     private(set) var message: String?
@@ -174,7 +214,7 @@ final class MemoryInspectorModel {
     private let client: KnowledgeClient?
     private let now: () -> Date
 
-    init(client: KnowledgeClient?, scope: String = "general", now: @escaping () -> Date = Date.init) {
+    init(client: KnowledgeClient?, scope: String = "all", now: @escaping () -> Date = Date.init) {
         self.client = client
         self.scope = scope
         self.now = now
@@ -188,9 +228,10 @@ final class MemoryInspectorModel {
         case .preferences: filtered = records.filter { $0.isCurrent && $0.isPreference }
         case .history: filtered = records.filter { !$0.isCurrent }
         }
+        let owned = projectFilter.map { id in filtered.filter { $0.project.id == id } } ?? filtered
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !needle.isEmpty else { return filtered }
-        return filtered.filter { $0.text.lowercased().contains(needle)
+        guard !needle.isEmpty else { return owned }
+        return owned.filter { $0.text.lowercased().contains(needle)
             || $0.source.sessionTitle.lowercased().contains(needle) }
     }
 
@@ -205,8 +246,13 @@ final class MemoryInspectorModel {
         do {
             let content = try await client.knowledgeRPC("knowledge.list", [
                 "scope": AnyCodable(scope), "include_inactive": AnyCodable(true)])
-            struct Reply: Decodable { let records: [KnowledgeRecord] }
-            records = try JSONDecoder().decode(Reply.self, from: Data(content.utf8)).records
+            struct Reply: Decodable {
+                let records: [KnowledgeRecord]
+                let projects: [KnowledgeRecord.ProjectRef]?
+            }
+            let reply = try JSONDecoder().decode(Reply.self, from: Data(content.utf8))
+            records = reply.records
+            projects = reply.projects ?? []
             state = .loaded
         } catch {
             state = .failed
@@ -214,11 +260,12 @@ final class MemoryInspectorModel {
     }
 
     func forget(_ record: KnowledgeRecord) async {
-        guard let reply = await change("knowledge.forget", ["id": AnyCodable(record.id)]) else { return }
+        guard let reply = await change("knowledge.forget", ["id": AnyCodable(record.id)],
+                                       scope: record.scope) else { return }
         replace(reply.record)
         let until = reply.undoUntilMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
             ?? now().addingTimeInterval(30)
-        pendingUndo = PendingUndo(id: record.id, until: until)
+        pendingUndo = PendingUndo(id: record.id, scope: record.scope, until: until)
         message = MemoryInspectorCopy.forgotten
     }
 
@@ -229,7 +276,8 @@ final class MemoryInspectorModel {
             message = MemoryInspectorCopy.tooLate
             return
         }
-        guard let reply = await change("knowledge.undo_forget", ["id": AnyCodable(pending.id)]) else { return }
+        guard let reply = await change("knowledge.undo_forget", ["id": AnyCodable(pending.id)],
+                                       scope: pending.scope) else { return }
         replace(reply.record)
         message = nil
     }
@@ -238,23 +286,28 @@ final class MemoryInspectorModel {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty, words != record.text else { return }
         guard let reply = await change("knowledge.correct", ["id": AnyCodable(record.id),
-                                                            "text": AnyCodable(words)]) else { return }
+                                                            "text": AnyCodable(words)],
+                                       scope: record.scope) else { return }
         await reloadQuietly(adding: reply.record)
         message = MemoryInspectorCopy.corrected
     }
 
     func makePreference(_ record: KnowledgeRecord) async {
         guard record.canBecomePreference,
-              let reply = await change("knowledge.make_preference", ["id": AnyCodable(record.id)]) else { return }
+              let reply = await change("knowledge.make_preference", ["id": AnyCodable(record.id)],
+                                       scope: record.scope) else { return }
         await reloadQuietly(adding: reply.record)
         message = MemoryInspectorCopy.madePreference
     }
 
     func addPreference(_ text: String) async -> Bool {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Into the project being shown (private to it), else general (every chat).
+        let target = projectFilter.flatMap { $0.isEmpty ? nil : "project:\($0)" } ?? "general"
         guard !words.isEmpty,
               let reply = await change("knowledge.remember", ["text": AnyCodable(words),
-                                                             "kind": AnyCodable("preference")]) else { return false }
+                                                             "kind": AnyCodable("preference")],
+                                       scope: target) else { return false }
         records.insert(reply.record, at: 0)
         message = MemoryInspectorCopy.added
         return true
@@ -274,7 +327,8 @@ final class MemoryInspectorModel {
         }
     }
 
-    private func change(_ method: String, _ params: [String: AnyCodable]) async -> ChangeReply? {
+    /// Every change names the record's own scope: it touches that project's copy only.
+    private func change(_ method: String, _ params: [String: AnyCodable], scope: String) async -> ChangeReply? {
         guard let client else { return nil }
         var params = params
         params["scope"] = AnyCodable(scope)

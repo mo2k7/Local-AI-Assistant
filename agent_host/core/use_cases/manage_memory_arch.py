@@ -26,9 +26,11 @@ class MemoryArchUseCases:
                  compact_running: Callable[[str], bool] | None = None,
                  fresh_window: Callable[[str], bool] | None = None,
                  knowledge: Any = None,
-                 session_title: Callable[[str], str] | None = None) -> None:
+                 session_title: Callable[[str], str] | None = None,
+                 projects: Callable[[], list[tuple[str, str]]] | None = None) -> None:
         self._manifests = manifests
         self._knowledge, self._session_title = knowledge, session_title
+        self._projects = projects
         self._flags, self._on_flag = flags, on_flag
         self._compact_running, self._fresh_window = compact_running, fresh_window
 
@@ -94,8 +96,21 @@ class MemoryArchUseCases:
             raise ValueError("id (1-128 characters) is required")
         return record_id
 
-    def _wire(self, record: Any, text: str | None) -> dict[str, Any]:
+    def _project_list(self) -> list[tuple[str, str]]:
+        if self._projects is None:
+            return []
+        try:
+            return [(str(pid), str(name)) for pid, name in self._projects()]
+        except Exception:
+            return []
+
+    def _wire(self, record: Any, text: str | None,
+              names: Mapping[str, str] | None = None) -> dict[str, Any]:
         from agent_host.contracts.types.memory_arch import PREFERENCE_TRUST, RecordState
+
+        if names is None:
+            names = dict(self._project_list())
+        project_id = record.scope[len("project:"):] if record.scope.startswith("project:") else ""
 
         session_id = record.provenance.session_id
         title = ""
@@ -113,23 +128,41 @@ class MemoryArchUseCases:
                        "session_title": title[:200], "message_id": record.provenance.message_id},
             "created_ms": record.created_ms, "updated_ms": record.updated_ms,
             "superseded_by": record.superseded_by or "",
+            # Memory is private per project (Session 4): every record says whose it is.
+            "project": {"id": project_id, "name": names.get(project_id, "") if project_id else ""},
         }
         if record.state == RecordState.FORGOTTEN and record.valid_until_ms is not None:
             wire["undo_until_ms"] = record.valid_until_ms
         return wire
 
     async def _knowledge_list(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        """One scope, or ``scope: "all"``: general and every project, each record once and
+        labelled with its project (the app's inspector)."""
         import asyncio
 
-        scope, scopes = self._scopes(params)
         include = params.get("include_inactive", False) is True
+        everything = params.get("scope") == "all"
+        scope, _ = ("all", ()) if everything else self._scopes(params)
 
-        def read() -> list[dict[str, Any]]:
-            self._knowledge.purge_expired(scopes=scopes)     # forgotten past its undo window
-            return [self._wire(v.record, v.text)
-                    for v in self._knowledge.listing(scope=scope, include_inactive=include)]
+        def read() -> tuple[list[tuple[str, str]], list[dict[str, Any]]]:
+            projects = self._project_list()
+            names = dict(projects)
+            wanted = (["general", *(f"project:{pid}" for pid, _ in projects)] if everything
+                      else [scope])
+            out: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for each in wanted:
+                self._knowledge.purge_expired(scopes=(each,))   # forgotten past its undo window
+                for view in self._knowledge.listing(scope=each, include_inactive=include):
+                    if view.record.record_id in seen or (everything and view.record.scope != each):
+                        continue
+                    seen.add(view.record.record_id)
+                    out.append(self._wire(view.record, view.text, names))
+            return projects, out
 
-        return {"scope": scope, "records": await asyncio.to_thread(read)}
+        projects, records = await asyncio.to_thread(read)
+        return {"scope": scope, "records": records,
+                "projects": [{"id": pid, "name": name} for pid, name in projects]}
 
     async def _knowledge_history(self, params: Mapping[str, Any]) -> dict[str, Any]:
         import asyncio

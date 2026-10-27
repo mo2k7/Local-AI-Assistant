@@ -530,7 +530,9 @@ class MemoryManager:
         source = self._knowledge_source
         if source is not None and mode == MemoryMode.ON:
             try:
-                owner = source(scope, session_id, prompt)
+                # The chat's signed project binding decides (as for recall), never a caller's
+                # argument: a project's knowledge reaches only that project's chats.
+                owner = source(self.scope_of_session(session_id).wire, session_id, prompt)
             except Exception:  # noqa: BLE001 - without it the prompt goes on, without them
                 logger.warning("Owner knowledge unavailable for session %s", session_id)
                 gaps = (*gaps, "owner preferences unavailable")
