@@ -369,10 +369,11 @@ class MissionServices:
 
     def __init__(self, *, spend: Any, handlers: dict[str, Any], runs: Any = None,
                  layout_store: Any = None, layouts: Any = None, mission: Any = None,
-                 facts: Any = None, best_of: Any = None) -> None:
+                 facts: Any = None, best_of: Any = None, delegation: Any = None) -> None:
         self.spend, self.handlers, self._runs = spend, handlers, runs
         self._layout_store = layout_store
         self.layouts, self.mission, self.facts, self.best_of = layouts, mission, facts, best_of
+        self.delegation = delegation
         self._pump: Any = None
 
     def register(self, server: Any) -> None:
@@ -424,9 +425,21 @@ class MissionServices:
         await self.spend.stop()
 
 
+def _run_id_of(request_id: str) -> Any:
+    """The run a prompt's request id belongs to (``<run id>`` or ``<run id>.N``), else None."""
+    from agent_host.contracts.types import runs as run_types
+
+    finder = getattr(run_types, "run_id_of", None)
+    if finder is not None:
+        return finder(request_id)
+    base = request_id.split(".", 1)[0]
+    return run_types.RunId(base) if run_types.is_run_id(base) else None
+
+
 def build_mission_control(*, spend: Any, state_dir: Path, server: Any, ipc_bridge: Any,
                           audit_logger: Any, gemini_client: Any, clock: Any, owner_auth: Any,
-                          run_manager: Any = None) -> MissionServices:
+                          run_manager: Any = None, orchestrator: Any = None,
+                          permission_classifier: Any = None) -> MissionServices:
     """Wire Session 3. Without a run manager only ``spend.*`` is registered; the cap still
     refuses prompts and stops model calls."""
     from agent_host.contracts.types.ipc_messages import SystemMessage
@@ -457,12 +470,36 @@ def build_mission_control(*, spend: Any, state_dir: Path, server: Any, ipc_bridg
     mission = MissionControl(run_manager, spend, clock, broadcast=ipc_bridge.broadcast_lifecycle,
                              layouts=layouts, groups=best_of)
     spend.on_change(mission.on_spend)
+    delegation = _wire_delegation(run_manager, spend=spend, clock=clock,
+                                  audit_logger=audit_logger, orchestrator=orchestrator,
+                                  permission_classifier=permission_classifier)
     uc = MissionUseCases(spend=spend, owner_auth=owner_auth, audit=audit_logger, clock=clock,
                          runs=run_manager, layouts=layouts, mission=mission, facts=facts,
                          best_of=best_of)
     return MissionServices(spend=spend, handlers=uc.handlers(), runs=run_manager,
                            layout_store=layout_store, layouts=layouts, mission=mission,
-                           facts=facts, best_of=best_of)
+                           facts=facts, best_of=best_of, delegation=delegation)
+
+
+def _wire_delegation(run_manager: Any, *, spend: Any, clock: Any, audit_logger: Any,
+                     orchestrator: Any, permission_classifier: Any) -> Any:
+    """Lead + workers: the chat agent's ``delegate``/``collect`` tools (Session 3)."""
+    from agent_host.contracts.types.approval import PermissionClass
+    from agent_host.core.orchestration.delegation import DelegationService
+
+    def audit(event: str, data: dict[str, Any]) -> None:
+        audit_logger.log_event(event, data)
+
+    delegation = DelegationService(run_manager, run_id_of=_run_id_of, spend=spend, clock=clock,
+                                   audit=audit)
+    if orchestrator is not None:
+        orchestrator.set_delegation(delegation)
+    if permission_classifier is not None:
+        # Starting an agent changes nothing itself; each agent asks before its own changes.
+        permission_classifier.register("delegate", lambda _request: PermissionClass(
+            required=False, note="Starting an agent needs no permission: each agent asks "
+                                 "before its own changes. Call delegate now."))
+    return delegation
 
 
 def build_agent_runs(*, config: Config, infra: Any, orchestrator: Any, memory_manager: Any,
