@@ -65,7 +65,7 @@ struct ProjectsRenderTests {
         let dark = try #require(shots.dark)
         #expect(WorkspaceRender.meanLuminance(dark) < WorkspaceRender.meanLuminance(light))
         #expect(ProjectFolderCopy.notEnforced
-                == "Not enforced yet. Chats here use General's access; agent runs here ask before every change. Neither is limited to this project's folders yet.")
+                == "Not enforced yet. Chats and agent runs here use General's access (runs at most Edit) on all of General's folders, not just this project's.")
     }
 }
 

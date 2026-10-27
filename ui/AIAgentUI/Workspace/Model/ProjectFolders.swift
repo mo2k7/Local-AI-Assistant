@@ -61,9 +61,9 @@ enum ProjectFolderCopy {
     enum Action { case add, remove, change }
 
     /// Shown on the project page while the backend doesn't enforce the project yet: its chats send
-    /// General (ChatProjects), and its runs take Session 5's unregistered path (a card before every
-    /// change, across every granted folder).
-    static let notEnforced = "Not enforced yet. Chats here use General's access; agent runs here ask before every change. Neither is limited to this project's folders yet."
+    /// General (ChatProjects), and its runs use General's access too, at most Edit (Session 5's
+    /// `unbound_mode`), on all of General's folders.
+    static let notEnforced = "Not enforced yet. Chats and agent runs here use General's access (runs at most Edit) on all of General's folders, not just this project's."
 
     /// A refused folder change in plain words (Session 5's `data.folder_problem`).
     static func message(for error: Error, projectName: (String) -> String, action: Action = .add) -> String {

@@ -73,10 +73,10 @@ owner's general memory. Ring 0 names: `agent_host/contracts/types/projects.py`.
   Clearing Read Only asks; setting it never does.
 - Launch never asks. A project the backend doesn't enforce yet stays unbound. Its chats send
   `workspace_id: general`, so they never get more access than General has; their instructions
-  and memory still follow the chat's signed project. Its runs take Session 5's unregistered
-  path: a card before every change, across every granted folder. Its page says "Not enforced
-  yet. Chats here use General's access; agent runs here ask before every change. Neither is
-  limited to this project's folders yet."
+  and memory still follow the chat's signed project. Its runs use General's access
+  too, at most Edit (Session 5's `unbound_mode`), on all of General's folders. Its page says
+  "Not enforced yet. Chats and agent runs here use General's access (runs at most Edit) on all
+  of General's folders, not just this project's."
 - The owner's first act binds it with one confirmation: Enforce…, a mode choice, or Add Folder
   (which binds the project's own folder first).
 - Refusals are plain words that name the project holding a folder; the page states the Mac
