@@ -18,13 +18,15 @@ from agent_host.contracts.ports.clock import Clock
 from agent_host.contracts.ports.owner_auth import (
     OwnerAuthClaim, OwnerAuthVerifier, owner_auth_error_reason, verify_asserted_claim,
 )
-from agent_host.contracts.ports.runs import RunManagerPort, RunNotFoundError
+from agent_host.contracts.ports.runs import RunManagerPort, RunNotFoundError, TooManyRunsError
 from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.errors import AdapterError, SpendLimitReachedError
 from agent_host.contracts.types.ipc_errors import RequestRefused, reason_error, refusal_error
 from agent_host.contracts.types.ipc_messages import ResultMessage
 from agent_host.contracts.types.mission import Approach
-from agent_host.contracts.types.runs import RunBudget, RunId, RunSpec, is_run_id
+from agent_host.contracts.types.runs import (
+    DEFAULT_WORKSPACE_ID, RunBudget, RunId, RunSpec, is_run_id,
+)
 from agent_host.contracts.types.workspace_layout import LayoutIntent
 from agent_host.core.mission.compare import compare_runs
 from agent_host.core.mission.facts import RunFactsBook
@@ -108,6 +110,9 @@ class MissionUseCases:
                 extra = {key: value for key, value in data.items() if key != "reason"}
                 await client.send(reason_error(request.id, "spend_limit_reached", str(exc),
                                                extra=extra).to_bytes())
+                return
+            except TooManyRunsError as exc:
+                await client.send(reason_error(request.id, "cap", str(exc)[:200]).to_bytes())
                 return
             except (RunNotFoundError, GroupNotFoundError):
                 await client.send(reason_error(request.id, "not_found",
@@ -246,7 +251,7 @@ class MissionUseCases:
         if mode is ExecutionMode.PLAN:
             raise _invalid("variants already plan; pick direct or teacher for the winner")
         spec = RunSpec(task=params.get("task"),  # type: ignore[arg-type]
-                       workspace_id=params.get("workspace_id", "default"), mode=mode,
+                       workspace_id=params.get("workspace_id", DEFAULT_WORKSPACE_ID), mode=mode,
                        model=params.get("model"), deep_think=params.get("deep_think", False),
                        budget=RunBudget.from_wire(params.get("budget")))
         approaches = params.get("approaches")

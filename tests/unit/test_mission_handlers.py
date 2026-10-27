@@ -301,3 +301,17 @@ async def test_audit_records_have_no_text():
     assert "Secret" not in json.dumps(data)
     assert data["task_digest"].startswith("sha256:") and len(data["task_digest"]) == 39
     assert data["n"] == 2
+
+
+@pytest.mark.asyncio
+async def test_bestof_start_over_the_live_run_cap_is_cap():
+    from agent_host.contracts.ports.runs import TooManyRunsError
+
+    env = build()
+
+    async def full(spec, *, client=None):
+        raise TooManyRunsError("At most 50 runs can be live at once")
+
+    env.runs.start = full
+    reply = await call(env, "bestof.start", task="t", n=2)
+    assert reply.reason() == "cap"

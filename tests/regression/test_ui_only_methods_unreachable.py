@@ -22,6 +22,8 @@ UI_ONLY_METHODS: tuple[str, ...] = (
     "plan.approve", "prompt.steer", "prompt.pause", "prompt.resume",
     "shell.rerun", "shell.history", "privacy.*", "history.*", "audit.status", "owner_auth.*",
     "tool.confirm", "shell.allow_list", "shell.allow_remove",
+    # Session 3 (docs/mission-protocol.md)
+    "layout.*", "mission.*", "spend.*", "bestof.*", "run.compare", "run.report",
 )
 _D21_REQUIRED = frozenset({
     "permissions.*", "rules.*", "folders.*", "task.*", "files.undo", "files.plan_update",

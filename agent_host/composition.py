@@ -250,3 +250,119 @@ def register_shell(
             hard_denied_writes=client.hard_denied_writes,
         ))
     return handlers
+
+
+# ---------------------------------------------------------------------------
+# Session 3: daily spend cap, task-aware layouts, mission control, best-of-N
+# ---------------------------------------------------------------------------
+
+
+def build_spend_ledger(state_dir: Path, clock: Any) -> Any:
+    """The daily spend ledger (``<state>/mission/spend.json``). Built before the run manager,
+    which asks it before every model call (``spend_gate``)."""
+    from agent_host.adapters.storage.spend_store import JsonSpendStore
+    from agent_host.core.mission.spend import SpendLedger
+
+    return SpendLedger(JsonSpendStore(state_dir / "spend.json"), clock)
+
+
+class MissionServices:
+    """Session 3's services. ``start`` installs the usage observer and the model-call guard
+    and starts one ``watch_all`` pump (facts → layouts → mission); ``stop`` undoes all of it."""
+
+    def __init__(self, *, spend: Any, handlers: dict[str, Any], runs: Any = None,
+                 layout_store: Any = None, layouts: Any = None, mission: Any = None,
+                 facts: Any = None, best_of: Any = None) -> None:
+        self.spend, self.handlers, self._runs = spend, handlers, runs
+        self._layout_store = layout_store
+        self.layouts, self.mission, self.facts, self.best_of = layouts, mission, facts, best_of
+        self._pump: Any = None
+
+    def register(self, server: Any) -> None:
+        for name, handler in self.handlers.items():
+            server.register_handler(name, handler)
+
+    async def start(self) -> None:
+        import asyncio
+
+        from agent_host.contracts.types.usage import (
+            add_usage_observer, install_model_call_guard,
+        )
+
+        await self.spend.start()
+        add_usage_observer(self.spend.record)
+        install_model_call_guard(self.spend.guard)
+        if self._layout_store is not None:
+            await asyncio.to_thread(self._layout_store.load)
+        if self._runs is not None:
+            self._pump = asyncio.create_task(self._pump_events())
+
+    async def _pump_events(self) -> None:
+        async for event in self._runs.watch_all():
+            for stage in (self.facts.on_event, self.layouts.on_event, self.mission.on_event):
+                try:
+                    result = stage(event)
+                    if hasattr(result, "__await__"):
+                        await result
+                except Exception:
+                    logger.exception("mission event stage failed")
+
+    async def stop(self) -> None:
+        import asyncio
+
+        from agent_host.contracts.types.usage import (
+            install_model_call_guard, remove_usage_observer,
+        )
+
+        if self._pump is not None:
+            self._pump.cancel()
+            await asyncio.gather(self._pump, return_exceptions=True)
+            self._pump = None
+        if self.layouts is not None:
+            await self.layouts.settle()
+        if self.mission is not None:
+            await self.mission.close()
+        install_model_call_guard(None)
+        remove_usage_observer(self.spend.record)
+        await self.spend.stop()
+
+
+def build_mission_control(*, spend: Any, state_dir: Path, server: Any, ipc_bridge: Any,
+                          audit_logger: Any, gemini_client: Any, clock: Any, owner_auth: Any,
+                          run_manager: Any = None) -> MissionServices:
+    """Wire Session 3. Without a run manager only ``spend.*`` is registered; the cap still
+    refuses prompts and stops model calls."""
+    from agent_host.contracts.types.ipc_messages import SystemMessage
+    from agent_host.core.use_cases.mission_handlers import MissionUseCases
+
+    if run_manager is None:
+        uc = MissionUseCases(spend=spend, owner_auth=owner_auth, audit=audit_logger, clock=clock)
+        return MissionServices(spend=spend, handlers=uc.handlers())
+
+    from agent_host.adapters.llm.layout_hint import GeminiLayoutHint
+    from agent_host.adapters.storage.layout_store import JsonLayoutStore
+    from agent_host.core.mission.facts import RunFactsBook
+    from agent_host.core.mission.service import MissionControl
+    from agent_host.core.orchestration.best_of_n import BestOfN
+    from agent_host.core.orchestration.follow_up_lander import FollowUpLander
+    from agent_host.core.workspace.service import LayoutService
+
+    async def publish_layout(layout: Any) -> None:
+        # Envelope id = run id, like the run manager's own run.* notifications.
+        server.enqueue_broadcast(SystemMessage.lifecycle_event(
+            layout.run_id, domain="run", action="layout", payload=layout.to_wire()).to_bytes())
+
+    layout_store = JsonLayoutStore(state_dir / "layouts.json")
+    hint = GeminiLayoutHint(gemini_client) if gemini_client is not None else None
+    facts = RunFactsBook()
+    layouts = LayoutService(run_manager, layout_store, hint, publish_layout, clock=clock)
+    best_of = BestOfN(run_manager, spend, FollowUpLander(run_manager), facts, clock)
+    mission = MissionControl(run_manager, spend, clock, broadcast=ipc_bridge.broadcast_lifecycle,
+                             layouts=layouts, groups=best_of)
+    spend.on_change(mission.on_spend)
+    uc = MissionUseCases(spend=spend, owner_auth=owner_auth, audit=audit_logger, clock=clock,
+                         runs=run_manager, layouts=layouts, mission=mission, facts=facts,
+                         best_of=best_of)
+    return MissionServices(spend=spend, handlers=uc.handlers(), runs=run_manager,
+                           layout_store=layout_store, layouts=layouts, mission=mission,
+                           facts=facts, best_of=best_of)

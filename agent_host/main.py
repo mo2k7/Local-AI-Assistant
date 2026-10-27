@@ -544,6 +544,11 @@ async def run_server(
 
     from agent_host.adapters.runtime.resource_sampler import MacResourceSampler
 
+    # --- Session 3: daily spend cap (docs/mission-protocol.md §5). Built before the run
+    # manager, which asks it before every model call (RunManager(spend_gate=spend_ledger)).
+    from agent_host.composition import build_mission_control, build_spend_ledger
+    spend_ledger = build_spend_ledger(config.memory_root.parent / "mission", approval_clock)
+
     orchestrator = PromptOrchestrator(
         parallel_tools=os.environ.get("AI_AGENT_PARALLEL_TOOLS", "1").strip().lower()
         not in {"0", "false", "no", "off"},
@@ -649,7 +654,19 @@ async def run_server(
         computer_checkpoints=computer_checkpoints,
         approval_responses=approval_responses,
         owner_auth=build_owner_auth_verifier(),
+        spend_gate=spend_ledger,
     )
+
+    # --- Session 3: layouts, mission control, best-of-N. The run services need the run
+    # manager; until main.py builds one (Session 1), only spend.* is registered.
+    session3_run_manager = None  # Session 1: set to `run_manager`
+    mission_services = build_mission_control(
+        spend=spend_ledger, state_dir=config.memory_root.parent / "mission", server=server,
+        ipc_bridge=ipc_bridge, audit_logger=audit_logger, gemini_client=gemini_client,
+        clock=approval_clock, owner_auth=build_owner_auth_verifier(),
+        run_manager=session3_run_manager,
+    )
+    mission_services.register(server)
 
     # ------------------------------------------------------------------
     # Use case instances (session / memory / notes / models handlers)
@@ -955,6 +972,7 @@ async def run_server(
 
     # Start server
     try:
+        await mission_services.start()
         socket_bind_started = time.perf_counter()
         await server.start()
         socket_bind_ms = (time.perf_counter() - socket_bind_started) * 1000.0
@@ -1016,6 +1034,7 @@ async def run_server(
             await asyncio.gather(*active_prompt_tasks.values(), return_exceptions=True)
         await reload_manager.stop()
         await server.stop()
+        await mission_services.stop()
         try:
             # Disconnect/finished callbacks can still own durable lifecycle work.
             # Drain that work before refusing new submissions on the isolated lanes.

@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from agent_host.contracts.types.mission import SpendStatus
-from agent_host.contracts.types.runs import RunEventKind, RunSpec, RunState
+from agent_host.contracts.types.runs import DEFAULT_WORKSPACE_ID, RunEventKind, RunSpec, RunState
 from agent_host.contracts.types.workspace_layout import LayoutIntent
 from agent_host.core.mission.service import MissionControl
 from tests.unit.mission_fakes import Clock, FakeRuns, snapshot
@@ -52,7 +52,7 @@ def test_mission_snapshot_aggregates_runs():
     assert snap.spend.spent_usd == 0.25
     assert [r.task for r in snap.live] == ["b", "a"] and [r.task for r in snap.ended] == ["c"]
     working = snap.live[1]
-    assert working.step == "Running tests" and working.workspace_id == "default"
+    assert working.step == "Running tests" and working.workspace_id == DEFAULT_WORKSPACE_ID
 
 
 def test_live_rows_order_needs_you_first():

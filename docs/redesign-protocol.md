@@ -270,6 +270,14 @@ that constant. Listing a method family here reserves its boundary; it does not a
 - `tool.confirm`
 - `shell.allow_list`
 - `shell.allow_remove`
+- `layout.*`
+- `mission.*`
+- `spend.*`
+- `bestof.*`
+- `run.compare`
+- `run.report`
+
+Session 3's methods above are specified in [mission-protocol.md](mission-protocol.md).
 
 ## 7. Enums
 
