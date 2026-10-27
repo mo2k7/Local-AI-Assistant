@@ -39,7 +39,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | ID | Requirement | Status | Evidence |
 |---|---|---|---|
 | 2.1 | Verify architecture facts against the repo | completed | integration-plan §1 |
-| 2.2 | Address separate price tables (unify) | planned | M1 |
+| 2.2 | Address separate price tables (unify) | tested | `core/mission/pricing.call_cost` is a facade over the one `PriceCatalog`; Session 3's exact-value tests pass unchanged |
 | 2.3 | Address the retired embedding model in long-term memory | planned | M3 (ADR-0006) |
 | 2.4 | Do not rebuild runs, approvals, skills, receipts, Mission Control, VM | planned | additive seams only |
 | 2.5 | Do not add: web UI, study mode, scheduled routines/triggers, default spend cap, auto-archiving, global access mode, provider migration/orchestration rewrite | planned | ADR-0002; review at every milestone |
@@ -48,20 +48,20 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 ### §3 Non-negotiable invariants (code-level contracts + regression tests)
 | ID | Requirement | Status | Evidence |
 |---|---|---|---|
-| 3.1a | Complete original user message preserved; optimizer never summarizes/rewrites/truncates/paraphrases it | planned | M3 `test_prompt_preservation.py` |
+| 3.1a | Complete original user message preserved; optimizer never summarizes/rewrites/truncates/paraphrases it | tested | `tests/unit/memory_arch/test_prompt_preservation.py` (40k-char messy prompt byte-exact) |
 | 3.1b | Every new natural-language request interpreted by the selected model | planned | M7/M8 tests (no router call, no reuse of answers) |
-| 3.1c | Active task prompts and steering verbatim in model-visible context or verified continuation | planned | M3 fix of `_with_progress` 4,000-char cut; M5 protection |
+| 3.1c | Active task prompts and steering verbatim in model-visible context or verified continuation | tested | stored request no longer cut (6,000+1,800), replay no longer cut (4,000); fenced, marker-neutralized; current request not duplicated |
 | 3.1d | Compaction never silently replaces active instructions with a lossy summary | planned | M5 |
 | 3.1e | Archiving a prompt ≠ the model still has it | planned | M5 validation |
 | 3.1f | Security redactions stay security behavior | planned | M2 archive stores redacted content only |
-| 3.1g | Oversize prompt: never truncate; surface the limitation; only an evaluated full-coverage strategy | planned | M3 `ContextTooLarge` |
+| 3.1g | Oversize prompt: never truncate; surface the limitation; only an evaluated full-coverage strategy | tested | `ContextTooLarge` + plain-words refusal in `process_prompt`; request closed so it isn't replayed |
 | 3.2a | Preserve provider, model snapshot, reasoning config | planned | M1 journal (`model_version`), M2 checkpoint stamp |
 | 3.2b | No cheaper-model routing for planning/validation/compaction/synthesis | planned | test: every internal model call uses the run's model |
 | 3.2c | Deterministic code only for mechanical work | planned | M4 |
 | 3.2d | Embeddings find candidates only; never judgment, never exclude mandatory evidence | planned | M3 |
 | 3.2e | No output-limit reductions that truncate | planned | test: no `max_output_tokens` lowered by optimizer |
 | 3.2f | Model version changes are explicit configuration changes | planned | M1 capability registry, M7 alias drift |
-| 3.2g | Preserve native continuation objects; never fabricate/decode/rewrite/expose hidden reasoning | planned | M2 codec tests; scan for dummy signatures |
+| 3.2g | Preserve native continuation objects; never fabricate/decode/rewrite/expose hidden reasoning | tested | `test_gemini_continuation.py` (byte-exact round trip, dummy-signature scan); wired in M2 |
 | 3.2h | Measure outcomes, not just effort parity | planned | M11 |
 | 3.3a | Model untrusted; memory/procedures/approvals create no authority | planned | M8 tests |
 | 3.3b | Every effect through the executor + current authorization | planned | M4/M8 |
@@ -104,18 +104,18 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 |---|---|---|---|
 | 6.1 | 14 logical contracts (reuse existing ports) | planned | integration-plan §2 |
 | 6.2 | Core records: RunIdentity, SourceReference, MemoryRecord, ExecutionNode, SemanticResult, Procedure with all listed fields | planned | `contracts/types/memory_arch.py` |
-| 6.3 | One transactional SQLite strategy; no Redis/remote vector DB/broker | planned | ADR-0001 |
-| 6.4 | Indexes, temp files, journals, backups follow storage security | planned | ADR-0001, 0600 + blocked folder + encrypted payloads; test |
+| 6.3 | One transactional SQLite strategy; no Redis/remote vector DB/broker | tested | `adapters/storage/arch_store.py`, `test_arch_store.py` |
+| 6.4 | Indexes, temp files, journals, backups follow storage security | tested | 0600/0700, AES-GCM with row-bound AAD, secure_delete, WAL checked for plaintext |
 | 6.5 | Transactions, event sequence numbers, optimistic versions; never hold a write transaction across a network call | planned | M2 tests |
 
 ### §7 Model provider capabilities
 | ID | Requirement | Status | Evidence |
 |---|---|---|---|
 | 7.1 | Gemini first; actual endpoint and SDK version | completed | GenerateContent, google-genai 1.62.0 |
-| 7.2 | Capability record with all 15 fields | planned | M1 |
-| 7.3 | Documentation and verification dates pinned | in progress | `docs/memory-architecture/provider-capabilities.md` |
+| 7.2 | Capability record with all 15 fields | tested | `adapters/llm/gemini_capabilities.py`; used for the context limit |
+| 7.3 | Documentation and verification dates pinned | completed | `DocRef`s in the registry; `docs/memory-architecture/provider-capabilities.md` (M1) |
 | 7.4 | Thought signatures + response structure preserved exactly; never flatten to text history | planned | M2 codec; runs keep native history across restart |
-| 7.5 | OpenAI/Anthropic adapters: not present → marked unsupported, no compatibility claimed from mocks | planned | registry entries `supported=False` |
+| 7.5 | OpenAI/Anthropic adapters: not present → marked unsupported, no compatibility claimed from mocks | tested | `UNSUPPORTED_PROVIDERS` |
 | 7.6 | No generic summary-string interface discarding provider objects | planned | compaction keeps native parts |
 | 7.7 | Provider/model change starts a new continuation; never pass another provider's opaque objects | planned | M2 codec stamp check |
 | 7.8 | No managed-agent migration for compaction | completed | ADR-0002 |
@@ -123,12 +123,12 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 ### §8 Context assembly and retrieval
 | ID | Requirement | Status | Evidence |
 |---|---|---|---|
-| 8.1 | Manifest: items+reasons, source versions, mandatory constraints, native deps, token estimate+uncertainty, omitted items+why, evidence gaps, cache-prefix identity, policy version | planned | M3 |
-| 8.2 | Layout A–E without reordering roles/chronology/tool pairs | planned | M3 |
+| 8.1 | Manifest: items+reasons, source versions, mandatory constraints, native deps, token estimate+uncertainty, omitted items+why, evidence gaps, cache-prefix identity, policy version | tested | `core/context/assembler.py`; stored per prompt (`context.manifest`) |
+| 8.2 | Layout A–E without reordering roles/chronology/tool pairs | tested | structured layout; selection by priority, output in source order |
 | 8.3 | Volatile values out of stable prefixes | planned | M3 test on system instruction |
 | 8.4 | Stable checkpoint epoch + appended deltas; validated rollover only | planned | M3/M5 |
 | 8.5 | Retrieval pipeline 1–8 | planned | M3 |
-| 8.6 | Token/evidence budgeting, not universal top-k | planned | M3 |
+| 8.6 | Token/evidence budgeting, not universal top-k | tested | `ContextPolicy` budgets |
 | 8.7 | Exhaustive tasks: full enumeration or explicit coverage | planned | M3/M4 |
 | 8.8 | Enough original material for nuance; IDs/summaries ≠ evidence | planned | M3 |
 | 8.9 | Incomplete retrieval marked and expanded/fallback | planned | M3 |
@@ -228,8 +228,8 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 |---|---|---|---|
 | 18.1 | One authoritative service replacing duplicated calculations | planned | M1 |
 | 18.2 | PriceCatalog fields (provider…verification date) | planned | M1 |
-| 18.3 | Decimal/integer money | planned | M1 |
-| 18.4 | Historical rate versions | planned | M1 (Argon 2026-12-01, 3.6/3.8 Flash 2027-01-01) |
+| 18.3 | Decimal/integer money | tested | `PriceCatalog` |
+| 18.4 | Historical rate versions | tested | Argon 2026-12-01, 3.6/3.8 Flash 2027-01-01 |
 | 18.5 | UsageLedger fields (ids, model identity, raw envelope, disjoint quantities, reasoning subset, tools, compaction/validation, local estimates, tier, rate version, status) | planned | M1 |
 | 18.6 | No double-counted reasoning; fields not assumed exclusive | planned | M1 tests |
 | 18.7 | Idempotent ingestion + reconciliation | planned | M1 |
@@ -271,7 +271,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 ### §22 Milestones
 | ID | Milestone | Status | Commits | Tests |
 |---|---|---|---|---|
-| M0 | Discovery and baseline | completed | (this commit) | targeted baseline |
+| M0 | Discovery and baseline + independent slice | tested (landing queued after Session 1) | 7e67a3be…c3dcbcdc | memory_arch suite, full suite pre-lock |
 | M1 | Provider capabilities and unified accounting | planned | | |
 | M2 | Exact archive, native state, durable checkpoints | planned | | |
 | M3 | Four-layer context assembly and retrieval | planned | | |
@@ -352,3 +352,19 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 ## Log
 
 - 2026-10-27: M0 discovery done; seams agreed with Sessions 3, 4, 6; integrator relayed owner rulings.
+- 2026-10-27: Integrator ruling: land the independent M0 slice early (assembler + fix wired; contracts,
+  codecs, store as wired or labeled foundations; PriceCatalog only as THE price source; the journal
+  held for M1 to merge with Session 6's ledger). Done: `call_cost` is the catalog's facade; the journal
+  is held (`/Users/muhammadabdullah/Developer/session7-held/`, and commit 31e448f6).
+- 2026-10-27: Bugs found and fixed with regression tests: stored request cut to 6,000+1,800 chars;
+  replayed anchor cut to 4,000; current request duplicated as an unfinished anchor; redundant summary
+  sent twice; empty notes sent; quoted text could pose as section markers (fence + escape every
+  bracket-led line by full Unicode line boundaries, skipping whitespace and Cf characters).
+- Foundations on the branch, consumed next: continuation codec (M2 durable runs), knowledge service
+  (L3, wired with the inspector), usage tables in arch.db (M1 journal).
+- Session 4 seam: `MemoryManager.scope_may_read` public, `set_session_move_listener(fn)` (d3a1f03a on
+  feat/runs-redesign); `KnowledgeService.on_session_moved` implements the move rule (ADR-0012).
+- Session 1 seam (agreed): hook RunManager's emit path on CHECKPOINT, `on_finish` after FINISHED,
+  `RunControl.restore(history, checkpoints)`, persist/restore `_Run.attempts` and `session_id`,
+  intent revision bumped by steer/rewind/pin/unpin/resume/pause/continue. Waits for Session 1's
+  current edit (ac329a67) to land.
