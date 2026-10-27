@@ -83,9 +83,45 @@ import Testing
         #expect(thirds.percentages.reduce(0, +) == 100)
     }
 
+    /// Model text: values that overflow (`1e307 * 100`) or sum to infinity must never trap.
+    @Test func aPieWithHugeValuesIsCodeAndPercentagesNeverTrap() {
+        #expect(MermaidDiagram.parse("pie\n\"a\" : 1e307\n\"b\" : 1e307") == nil)
+        #expect(MermaidDiagram.parse("pie\n" + (0..<(MermaidPie.maxSlices + 1)).map { "\"s\($0)\" : 1" }.joined(separator: "\n")) == nil)
+        let extreme = MermaidPie(title: nil, slices: [.init(label: "a", value: .greatestFiniteMagnitude),
+                                                      .init(label: "b", value: .greatestFiniteMagnitude)], showData: false)
+        #expect(extreme.percentages == [0, 0])  // an infinite total reads as nothing, never a trap
+        let empty = MermaidPie(title: nil, slices: [.init(label: "a", value: 0)], showData: false)
+        #expect(empty.percentages == [0])  // 0 / 0 is NaN: Int(NaN) would trap
+        let largest = MermaidPie(title: nil, slices: [.init(label: "a", value: MermaidPie.maxValue),
+                                                      .init(label: "b", value: MermaidPie.maxValue)], showData: false)
+        #expect(largest.percentages == [50, 50])
+    }
+
     @Test func aPieWithANegativeOrMissingValueIsCode() {
         #expect(MermaidDiagram.parse("pie\n\"a\" : -3") == nil)
         #expect(MermaidDiagram.parse("pie\n\"a\" : lots") == nil)
+    }
+
+    /// Model text: a diagram too big to lay out on the main thread, or too long, shows as code.
+    @Test func oversizedDiagramsAreCode() {
+        let manyNodes = "graph TD\n" + (0...MermaidDiagram.maxNodes).map { "N\($0) --> N\($0 + 1)" }.joined(separator: "\n")
+        #expect(MermaidDiagram.parse(manyNodes) == nil)
+        let manyStates = "stateDiagram\n" + (0...MermaidDiagram.maxNodes).map { "S\($0) --> S\($0 + 1)" }.joined(separator: "\n")
+        #expect(MermaidDiagram.parse(manyStates) == nil)
+        let crowd = "sequenceDiagram\n" + (0...MermaidDiagram.maxParticipants).map { "participant P\($0)" }.joined(separator: "\n")
+        #expect(MermaidDiagram.parse(crowd) == nil)
+        let chatty = "sequenceDiagram\n" + (0...MermaidDiagram.maxRows).map { _ in "A->>B: hi" }.joined(separator: "\n")
+        #expect(MermaidDiagram.parse(chatty) == nil)
+        #expect(MermaidDiagram.parse("graph TD\nA --> B\n%%" + String(repeating: "x", count: MermaidDiagram.maxSourceCharacters)) == nil)
+    }
+
+    @Test func longLabelsAreShortenedSoTheyCantStretchTheDrawing() throws {
+        let long = String(repeating: "w", count: 300)
+        guard case .sequence(let diagram)? = MermaidDiagram.parse("sequenceDiagram\nparticipant A as \(long)\nA->>A: \(long)") else {
+            Issue.record("not a sequence"); return
+        }
+        #expect(diagram.participants[0].label.count == MermaidDiagram.maxLabelCharacters + 1)  // + "…"
+        if case .message(_, _, let text, _, _) = diagram.rows[0] { #expect(text.count == MermaidDiagram.maxTextCharacters + 1) }
     }
 
     @Test func otherKindsStayCodeAndFlowchartsStillParse() {

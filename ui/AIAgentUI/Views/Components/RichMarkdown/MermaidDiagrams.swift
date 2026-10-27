@@ -15,12 +15,33 @@ enum MermaidDiagram: Equatable, Sendable {
     case sequence(MermaidSequence)
     case pie(MermaidPie)
 
+    /// Diagram source is model text: past these limits it shows as code, so a huge diagram can't
+    /// stall the main thread (the flowchart layout is about nodes² × edges) or stretch the canvas.
+    static let maxSourceCharacters = 20_000
+    static let maxNodes = 120
+    static let maxEdges = 300
+    static let maxParticipants = 24
+    static let maxRows = 400
+    static let maxLabelCharacters = 40
+    static let maxTextCharacters = 120
+
     static func parse(_ source: String) -> MermaidDiagram? {
-        if let graph = MermaidFlowchart.parse(source) { return .flowchart(graph) }
-        if let graph = MermaidStateDiagram.parse(source) { return .flowchart(graph) }
-        if let sequence = MermaidSequence.parse(source) { return .sequence(sequence) }
+        guard source.count <= maxSourceCharacters else { return nil }
+        if let graph = MermaidFlowchart.parse(source) ?? MermaidStateDiagram.parse(source) {
+            guard graph.nodes.count <= maxNodes, graph.edges.count <= maxEdges else { return nil }
+            return .flowchart(graph)
+        }
+        if let sequence = MermaidSequence.parse(source) {
+            guard sequence.participants.count <= maxParticipants, sequence.rows.count <= maxRows else { return nil }
+            return .sequence(sequence)
+        }
         if let pie = MermaidPie.parse(source) { return .pie(pie) }
         return nil
+    }
+
+    /// `text` cut to `limit` characters with "…".
+    static func shortened(_ text: String, _ limit: Int) -> String {
+        text.count > limit ? String(text.prefix(limit)) + "\u{2026}" : text
     }
 
     /// Mermaid statements: one per line (or `;`), comments and blank lines dropped.
@@ -72,7 +93,9 @@ enum MermaidStateDiagram {
                    let asRange = rest.range(of: " as ") {
                     let label = String(rest[rest.index(after: rest.startIndex)..<close])
                     guard let id = node(String(rest[asRange.upperBound...]), start: false) else { return nil }
-                    if let index = graph.nodes.firstIndex(where: { $0.id == id }) { graph.nodes[index].label = label }
+                    if let index = graph.nodes.firstIndex(where: { $0.id == id }) {
+                        graph.nodes[index].label = MermaidDiagram.shortened(label, MermaidDiagram.maxLabelCharacters)
+                    }
                 } else if node(rest, start: false) == nil {
                     return nil
                 }
@@ -95,7 +118,10 @@ enum MermaidStateDiagram {
                 guard let id = node(String(statement[..<colon]), start: false),
                       let index = graph.nodes.firstIndex(where: { $0.id == id }) else { return nil }
                 let text = statement[statement.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-                if !text.isEmpty { graph.nodes[index].label += " \u{2014} " + text }
+                if !text.isEmpty {
+                    graph.nodes[index].label = MermaidDiagram.shortened(
+                        graph.nodes[index].label + " \u{2014} " + text, MermaidDiagram.maxTextCharacters)
+                }
                 continue
             }
             if node(statement, start: false) == nil { return nil }
@@ -137,10 +163,13 @@ struct MermaidSequence: Equatable, Sendable {
             let id = raw.trimmingCharacters(in: .whitespaces)
             guard !id.isEmpty, !id.contains(" ") || label != nil else { return nil }
             if let index = diagram.participants.firstIndex(where: { $0.id == id }) {
-                if let label { diagram.participants[index].label = label }
+                if let label {
+                    diagram.participants[index].label = MermaidDiagram.shortened(label, MermaidDiagram.maxLabelCharacters)
+                }
                 return index
             }
-            diagram.participants.append(Participant(id: id, label: label ?? id, isActor: actor))
+            diagram.participants.append(Participant(
+                id: id, label: MermaidDiagram.shortened(label ?? id, MermaidDiagram.maxLabelCharacters), isActor: actor))
             return diagram.participants.count - 1
         }
         let arrows: [(String, Bool, Head)] = [("-->>", true, .arrow), ("->>", false, .arrow), ("--x", true, .cross),
@@ -178,7 +207,8 @@ struct MermaidSequence: Equatable, Sendable {
                 }
                 let indices = names.compactMap { participant($0) }
                 guard indices.count == names.count, let first = indices.min(), let last = indices.max() else { return nil }
-                diagram.rows.append(.note(first: first, last: last, text: text))
+                diagram.rows.append(.note(first: first, last: last,
+                                          text: MermaidDiagram.shortened(text, MermaidDiagram.maxTextCharacters)))
                 continue
             }
             guard let colon = statement.firstIndex(of: ":") else { return nil }
@@ -189,7 +219,8 @@ struct MermaidSequence: Equatable, Sendable {
             let left = head[..<range.lowerBound]
             let right = head[range.upperBound...].trimmingCharacters(in: CharacterSet(charactersIn: "+- "))
             guard let from = participant(String(left)), let to = participant(right) else { return nil }
-            diagram.rows.append(.message(from: from, to: to, text: text, dashed: dashed, head: kind))
+            diagram.rows.append(.message(from: from, to: to, text: MermaidDiagram.shortened(text, MermaidDiagram.maxTextCharacters),
+                                         dashed: dashed, head: kind))
         }
         return diagram.participants.isEmpty ? nil : diagram
     }
@@ -387,6 +418,10 @@ struct MermaidPie: Equatable, Sendable {
     var slices: [Slice]
     var showData: Bool
 
+    /// Model text past these limits shows as code: sums stay finite, the legend readable.
+    static let maxSlices = 64
+    static let maxValue: Double = 1e15
+
     /// `pie [showData] [title …]` then `"Label" : value` lines (positive numbers).
     static func parse(_ source: String) -> MermaidPie? {
         let statements = MermaidDiagram.statements(source)
@@ -401,9 +436,9 @@ struct MermaidPie: Equatable, Sendable {
             guard statement.hasPrefix("\""), let close = statement.dropFirst().firstIndex(of: "\""),
                   let colon = statement[close...].firstIndex(of: ":"),
                   let value = Double(statement[statement.index(after: colon)...].trimmingCharacters(in: .whitespaces)),
-                  value.isFinite, value > 0 else { return nil }
+                  value.isFinite, value > 0, value <= maxValue, pie.slices.count < maxSlices else { return nil }
             let label = String(statement[statement.index(after: statement.startIndex)..<close])
-            pie.slices.append(Slice(label: label, value: value))
+            pie.slices.append(Slice(label: MermaidDiagram.shortened(label, MermaidDiagram.maxLabelCharacters), value: value))
         }
         return pie.slices.isEmpty ? nil : pie
     }
@@ -411,8 +446,12 @@ struct MermaidPie: Equatable, Sendable {
     /// Whole percentages that add up to 100 (largest remainder).
     var percentages: [Int] {
         let total = slices.reduce(0) { $0 + $1.value }
-        let exact = slices.map { $0.value * 100 / total }
-        var whole = exact.map { Int($0) }
+        // Shares first (never overflows); a sum that isn't finite gives zeros, never a trap.
+        let exact = slices.map { $0.value / total * 100 }
+        guard total.isFinite, total > 0, exact.allSatisfy({ $0.isFinite && $0 >= 0 }) else {
+            return slices.map { _ in 0 }
+        }
+        var whole = exact.map { Int($0.rounded(.down)) }
         // Largest remainder first; a tie goes to the bigger slice, then the earlier one.
         let order = exact.indices.sorted { a, b in
             let ra = exact[a] - Double(whole[a]), rb = exact[b] - Double(whole[b])
@@ -420,7 +459,7 @@ struct MermaidPie: Equatable, Sendable {
             if slices[a].value != slices[b].value { return slices[a].value > slices[b].value }
             return a < b
         }
-        for index in order.prefix(100 - whole.reduce(0, +)) { whole[index] += 1 }
+        for index in order.prefix(max(0, 100 - whole.reduce(0, +))) { whole[index] += 1 }
         return whole
     }
 
