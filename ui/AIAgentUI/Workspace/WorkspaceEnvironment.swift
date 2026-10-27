@@ -114,19 +114,27 @@ final class WorkspaceEnvironment {
 
     // MARK: Sync
 
+    /// Live runs this connection subscribed to (subscriptions end with the connection).
+    @ObservationIgnored private var subscribed: Set<RunID> = []
+
     /// Probes `run.*`, then loads every run and subscribes the live ones.
     func connect() async {
+        subscribed.removeAll()
         await availability.probe { _ = try await client.listRuns() }
         guard availability.isAvailable else { return }
-        await load()
+        await sync()
     }
 
-    func load() async {
+    func load() async { await sync() }
+
+    /// Lists runs and subscribes each live one once, so runs started elsewhere (routines,
+    /// background runs, another window) appear and stream.
+    func sync() async {
         guard let runs = try? await client.listRuns() else { return }
         for snapshot in runs { store.upsert(snapshot) }
-        for snapshot in runs where !snapshot.state.isTerminal {
-            let fromSeq = store.entry(snapshot.id)?.lastSeq ?? 0
-            _ = try? await client.subscribeRun(snapshot.id, fromSeq: fromSeq)
+        for snapshot in runs where !snapshot.state.isTerminal && !subscribed.contains(snapshot.id) {
+            subscribed.insert(snapshot.id)
+            _ = try? await client.subscribeRun(snapshot.id, fromSeq: store.entry(snapshot.id)?.lastSeq ?? 0)
         }
         index.rebuild()
         reconcile()

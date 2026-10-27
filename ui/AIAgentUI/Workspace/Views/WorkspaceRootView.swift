@@ -79,6 +79,12 @@ struct WorkspaceRootView: View {
                 try? await Task.sleep(for: .seconds(15))
             }
         }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                await env.sync()
+            }
+        }
     }
 
     private var inspectorShown: Binding<Bool> {

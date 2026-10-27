@@ -46,6 +46,18 @@ struct WorkspaceEnvironmentTests {
         #expect(client.subscribed == ["w1"])
     }
 
+    @Test func syncPicksUpRunsStartedElsewhereAndSubscribesEachOnce() async {
+        let client = PreviewRunsClient()
+        client.listed = [snap("w1", .working)]
+        let env = environment(client: client)
+        await env.connect()
+        client.listed = [snap("w1", .working), snap("bg1", .working, started: 9), snap("d9", .done)]
+        await env.sync()
+        await env.sync()
+        #expect(env.store.entry("bg1") != nil)
+        #expect(client.subscribed == ["w1", "bg1"])
+    }
+
     @Test func stopAnswerRewindCallTheClient() async {
         let client = PreviewRunsClient()
         let env = environment(client: client)
