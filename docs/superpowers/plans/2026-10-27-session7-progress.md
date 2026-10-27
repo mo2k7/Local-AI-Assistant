@@ -237,7 +237,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | 18.7 | Idempotent ingestion + reconciliation | tested | `test_a_repeat_of_the_same_call_is_stored_once`, `test_a_late_report_reconciles_an_unknown_attempt` |
 | 18.8 | All surfaces consume it: run cards, Mission Control, daily limits, receipts, reports | in progress | run cards, Mission Control, the daily cap and the meter price through the one catalog and the one event stream; receipts in M10; M11 report uses the catalog |
 | 18.9 | No monetary cap by default | planned | Session 3 tests kept |
-| 18.10 | With a cap: atomic reservations across runs, reconcile, pause at safe boundaries, explain overshoot, never downgrade model/effort | in progress | `core/accounting/reservations.py` tested (10, incl. `concurrent_calls_cannot_jointly_overshoot`, `every_exit_path_releases`); wiring M1/M9 with Session 3's gate |
+| 18.10 | With a cap: atomic reservations across runs, reconcile, pause at safe boundaries, explain overshoot, never downgrade model/effort | tested | each Gemini call path holds its expected cost (catalog) under Session 3's limit; a concurrent call that would pass it is refused with the cap's own error before any request; every exit releases; no limit, no holds (test_spend_reservations_wired, test_reservations) |
 | 18.11 | Estimates displayed as estimates | planned | M1/M10 |
 
 ### §19 Cost optimization policy
@@ -282,7 +282,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | M6 | Typed plans and dependency graph | tested | e2b2f781, bf88a576 | test_plans (incl. 300-input property test), test_semantic_reuse cascades |
 | M7 | Semantic intermediate reuse | disabled pending evidence (implemented, tested, flag off) | e2b2f781 | test_semantic_reuse |
 | M8 | Reusable procedures | tested | e2b2f781 | test_procedures, test_artifact_tool |
-| M9 | Scheduler and concurrency | in progress | scheduler + reservations tested, not wired | test_scheduler, test_reservations |
+| M9 | Scheduler and concurrency | in progress | feat/memory-arch-m11: spend reservations wired; prefix scheduling not wired (available: false) | test_spend_reservations_wired (4), test_reservations (10), test_scheduler (7) |
 | M10 | UI, migration, rollout | planned | | |
 | M11 | Quality and cost release gate | ready, awaiting the owner's supervised run ($15 authorized) | feat/memory-arch-m11 | test_m11_budget, test_m11_budget_client, test_m11_runner_report, test_m11_dry_run; full dry run 27/27 runs |
 
@@ -403,3 +403,6 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
   forgotten/superseded/revoked memories from the next prompt (fail closed), every memory adopted
   with its provenance (startup migration + as saved), Session 4's move rule wired. Decision: legacy
   task_state = history, not TASK_CHOICE (conversation outcomes are task_state; ADR-0012). 620 passed.
+- 2026-10-27: M9 (part) on feat/memory-arch-m11: spend reservations wired into every Gemini call path
+  (stream, retry, async), installed with Session 3's guard. 725 passed across spend, mission, usage,
+  streaming and memory-arch suites.

@@ -25,7 +25,7 @@ from google.genai import types
 from google.genai import errors as genai_errors
 
 from agent_host.contracts.ports.llm_provider import CancellationSignal, StreamCallback
-from agent_host.contracts.types.usage import check_model_call
+from agent_host.contracts.types.usage import check_model_call, model_call_hold
 
 # Canonical definitions in contracts/types/errors.py; re-exported for backward compat.
 from agent_host.contracts.types.errors import (  # noqa: F401
@@ -754,9 +754,10 @@ class GeminiClient:
         delay = self.retry_delay
         for attempt in range(self.max_retries + 1):
             try:
-                response = await self._client.aio.models.generate_content(
-                    model=model_name, contents=contents, config=config,
-                )
+                with model_call_hold(model_name, contents, config):   # Session 7 (M9)
+                    response = await self._client.aio.models.generate_content(
+                        model=model_name, contents=contents, config=config,
+                    )
                 self._report_usage(model_name, response)
                 return response
             except genai_errors.APIError as e:
@@ -1059,6 +1060,10 @@ class GeminiClient:
 
         check_cancelled()
         check_model_call()  # the daily spend cap (raises SpendLimitReachedError)
+        # Session 7 (M9): hold the call's expected cost under the daily limit until it ends;
+        # entered before the try, so a refusal stays the cap's own error.
+        hold = model_call_hold(model_name, contents, config)
+        hold.__enter__()
         stream = None
         reported = False
         parts: list[types.Part] = []
@@ -1146,6 +1151,7 @@ class GeminiClient:
                     close()
                 except Exception:
                     logger.warning("Could not close completed model stream iterator")
+            hold.__exit__(None, None, None)
 
     def _execute_with_retry(
         self,
@@ -1174,6 +1180,10 @@ class GeminiClient:
         delay = self.retry_delay
         
         for attempt in range(self.max_retries + 1):
+            # Session 7 (M9): hold this try's expected cost under the daily limit; entered
+            # outside the try, so a refusal stays the cap's own error.
+            hold = model_call_hold(model_name, contents, config)
+            hold.__enter__()
             try:
                 logger.debug(f"API call attempt {attempt + 1}/{self.max_retries + 1}")
                 logger.info(f"[MODEL_VERIFICATION] Calling API with model='{model_name}'")
@@ -1233,6 +1243,8 @@ class GeminiClient:
                 raise GeminiClientError(
                     f"Unexpected error with no details ({e.__class__.__name__})"
                 )
+            finally:
+                hold.__exit__(None, None, None)
             
             # Wait before retrying (only if not the last attempt)
             if attempt < self.max_retries:

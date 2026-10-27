@@ -522,6 +522,46 @@ def build_usage_meter(*, state_dir: Path, clock: Any, server: Any, ipc_bridge: A
 # ---------------------------------------------------------------------------
 
 
+def expected_call_cost(model: str, contents: Any, config: Any) -> Any:
+    """M9: what one model call is expected to cost (Decimal USD), from the one catalog: its text
+    at about 4 characters per token at the model's input rate, plus its output limit (at most
+    2,048 tokens when unset or larger) at the output rate. A model the catalog doesn't know uses
+    the highest rates in force. An estimate for holding room under the daily limit, never a
+    price: the ledger records the real cost."""
+    from datetime import date
+    from decimal import Decimal
+
+    from agent_host.adapters.llm.budget_client import _text_of
+    from agent_host.core.accounting.price_catalog import DEFAULT_CATALOG
+
+    text = _text_of(contents)
+    if config is not None:
+        text += _text_of(getattr(config, "system_instruction", None))
+        text += _text_of(getattr(config, "tools", None))
+    limit = getattr(config, "max_output_tokens", None) if config is not None else None
+    output = min(limit, 2_048) if isinstance(limit, int) and limit > 0 else 2_048
+    card, _ = DEFAULT_CATALOG.rate_for("gemini", model, on=date.today())
+    if card is None:
+        card = DEFAULT_CATALOG.fallback_rates("gemini", model, on=date.today())
+    return (Decimal(len(text) // 4 + 1) * card.input_per_m
+            + Decimal(output) * card.output_per_m) / Decimal(1_000_000)
+
+
+def build_call_reserver(spend: Any) -> tuple[Any, Any]:
+    """M9 (spec §18.10): the daily limit's reservation book over Session 3's spend ledger, and
+    the reserver the Gemini client holds around every call. No limit, nothing reserved."""
+    from agent_host.core.accounting.reservations import ReservationBook
+
+    book = ReservationBook(limit_usd=lambda: spend.status().limit_usd,
+                           spent_usd=lambda: spend.status().spent_usd,
+                           day=lambda: spend.status().day)
+
+    def reserver(model: str, contents: Any, config: Any) -> Any:
+        return book.hold(expected_call_cost(model, contents, config))
+
+    return reserver, book
+
+
 def build_spend_ledger(state_dir: Path, clock: Any) -> Any:
     """The daily spend ledger (``<state>/mission/spend.json``). Built before the run manager,
     which asks it before every model call (``spend_gate``)."""
@@ -544,6 +584,7 @@ class MissionServices:
         self.archive, self.history = archive, history
         self.layouts, self.mission, self.facts, self.best_of = layouts, mission, facts, best_of
         self.delegation = delegation
+        self.reservations: Any = None        # Session 7 (M9): the daily limit's open holds
         self._pump: Any = None
 
     def register(self, server: Any) -> None:
@@ -560,6 +601,11 @@ class MissionServices:
         await self.spend.start()
         add_usage_observer(self.spend.record)
         install_model_call_guard(self.spend.guard)
+        # Session 7 (M9): concurrent calls hold their expected cost under the same limit.
+        from agent_host.contracts.types.usage import install_model_call_reserver
+
+        reserver, self.reservations = build_call_reserver(self.spend)
+        install_model_call_reserver(reserver)
         if self.helper_caps is not None:
             await asyncio.to_thread(self.helper_caps.load)
         if self.archive is not None:
@@ -599,6 +645,9 @@ class MissionServices:
         if self.mission is not None:
             await self.mission.close()
         install_model_call_guard(None)
+        from agent_host.contracts.types.usage import install_model_call_reserver
+
+        install_model_call_reserver(None)
         remove_usage_observer(self.spend.record)
         await self.spend.stop()
 

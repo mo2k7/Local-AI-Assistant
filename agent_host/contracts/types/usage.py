@@ -13,7 +13,8 @@ import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Final, Literal, Protocol
+from contextlib import AbstractContextManager, nullcontext
+from typing import Any, Final, Literal, Protocol
 
 from agent_host.contracts.types.errors import SpendLimitReachedError
 
@@ -311,6 +312,30 @@ _MODEL_CALL_GUARD: Callable[[], None] | None = None
 def install_model_call_guard(guard: Callable[[], None] | None) -> None:
     global _MODEL_CALL_GUARD
     _MODEL_CALL_GUARD = guard
+
+
+# Session 7 (M9, spec §18.10): with a daily limit set, each model call holds its expected cost
+# for as long as it runs, so calls running at once can't jointly pass the limit. The reserver is
+# installed with Session 3's guard; the hold raises SpendLimitReachedError before any request.
+ModelCallReserver = Callable[[str, Any, Any], AbstractContextManager[object]]
+_MODEL_CALL_RESERVER: ModelCallReserver | None = None
+
+
+def install_model_call_reserver(reserver: ModelCallReserver | None) -> None:
+    global _MODEL_CALL_RESERVER
+    _MODEL_CALL_RESERVER = reserver
+
+
+def model_call_hold(model: str, contents: Any, config: Any) -> AbstractContextManager[object]:
+    """Enter before the request, exit when the call ends (every path)."""
+    reserver = _MODEL_CALL_RESERVER
+    if reserver is None:
+        return nullcontext()
+    try:
+        return reserver(model, contents, config)
+    except Exception as exc:  # building the hold never blocks a call (only its refusal does)
+        logger.warning("spend reservation skipped: %s", type(exc).__name__)
+        return nullcontext()
 
 
 def check_model_call() -> None:
