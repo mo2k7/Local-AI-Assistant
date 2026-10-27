@@ -50,6 +50,7 @@ struct ParallelChatsAppTests {
     /// Opens `id` freshly loaded from the (empty) fake history, whatever an earlier run left
     /// in the test process's saved window state.
     private func openFresh(_ app: AppState, _ id: String, other: String) async throws {
+        app.parkedChats.removeAll()  // an earlier test's chats parked on the shared app state
         await app.switchSession(try session(app, other))
         await app.switchSession(try session(app, id))
         #expect(await eventually(5) { app.activeSessionId == id && !app.isSessionHistoryLoading })
@@ -135,6 +136,32 @@ struct ParallelChatsAppTests {
         #expect(fixture.app.messageRows.count <= 50)
         #expect(fixture.app.messageRows.last?.content == "Answer 99")
         #expect(fixture.client.prompts.isEmpty)
+    }
+
+    @Test func stoppingAChatFromTheSidebarStopsOnlyThatChat() async throws {
+        let backend = try FakeChatBackend(rpcContent: ChatFixtures.rpc)
+        let app = AppState.shared
+        let client = app.ipcClientForSkillsInbox
+        client.configureAuthToken("parallel-chats-test-3")
+        try await client.connect(toWebSocketURL: backend.start())
+        defer { client.disconnect(); backend.stop() }
+        #expect(await eventually(10) { app.isConnected && app.sessions.count == 2 && !app.isSessionHistoryLoading })
+        try await openFresh(app, "chat-a", other: "chat-b")
+        #expect(await app.sendPrompt(text: "Long task", extraInputPaths: []))
+        let a = try await prompt(backend, 1)
+        await app.switchSession(try session(app, "chat-b"))
+        #expect(await eventually(5) { app.activeSessionId == "chat-b" && !app.isSessionHistoryLoading })
+        #expect(await app.sendPrompt(text: "Quick one", extraInputPaths: []))
+        let b = try await prompt(backend, 2)
+
+        await app.stopChat("chat-a")  // the sidebar's Stop on the chat off screen
+        #expect(await eventually(5) { backend.requests("cancel").count == 1 })
+        #expect(backend.requests("cancel").first?.params["request_id"] as? String == a)
+        backend.error(a, code: -32800, message: "Request cancelled by user")
+        #expect(await eventually(5) { ParallelChats.shared.activity("chat-a") == .idle })
+        #expect(client.currentRequestId == b, "the chat on screen keeps answering")
+        backend.result(b, "Done.")
+        #expect(await eventually(5) { client.inFlightRequestIds.isEmpty })
     }
 
     @Test func anApprovalCardStaysInItsOwnChat() async throws {

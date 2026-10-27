@@ -5210,6 +5210,15 @@ extension AppState {
         ipcClient.forget(parked.requestId)
     }
 
+    /// Stop a chat's answer from the sidebar, on screen or not (parallel chats).
+    func stopChat(_ sessionId: String) async {
+        if sessionId == activeSessionId {
+            await ipcClient.cancel()
+        } else if let parked = parkedChats[sessionId] {
+            await ipcClient.cancel(requestId: parked.requestId)
+        }
+    }
+
     /// The chat on screen ended its prompt.
     func foregroundPromptEnded() {
         UsageMeterStore.shared.foregroundRequestID = nil

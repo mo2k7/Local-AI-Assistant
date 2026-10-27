@@ -149,6 +149,15 @@ struct DesktopWorkspaceView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(!canChangeSession)
+                        .contextMenu {
+                            // Session 6: stop a chat that is answering, without opening it.
+                            let activity = ParallelChats.shared.activity(session.sessionId)
+                            if activity == .working || activity == .needsYou {
+                                Button("Stop Answering", systemImage: "stop.circle") {
+                                    Task { await appState.stopChat(session.sessionId) }
+                                }
+                            }
+                        }
                         .accessibilityAddTraits(session.sessionId == appState.activeSessionId ? [.isSelected] : [])
                         .help(canChangeSession ? ApprovalDisplayText.visible(session.title) : "Answer the visible decision before switching sessions")
                     }
