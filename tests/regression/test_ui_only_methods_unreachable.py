@@ -26,6 +26,8 @@ UI_ONLY_METHODS: tuple[str, ...] = (
     "layout.*", "mission.*", "spend.*", "bestof.*", "run.compare", "run.report",
     # Session 2 (docs/skills-inbox-protocol.md)
     "skill.*", "inbox.*", "run.background",
+    # Session 7 (docs/memory-architecture/protocol.md)
+    "context.*",
 )
 _D21_REQUIRED = frozenset({
     "permissions.*", "rules.*", "folders.*", "task.*", "files.undo", "files.plan_update",

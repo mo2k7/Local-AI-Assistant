@@ -166,3 +166,12 @@ def assemble(candidates: Sequence[ContextCandidate], policy: ContextPolicy,
         native_dependencies=("limit_unknown",) if available is None else (),
         created_ms=now_ms(), scope=scope)
     return text, manifest
+
+
+def context_too_large_message(exc: ContextTooLarge, model: str | None) -> str:
+    """What the owner reads when the request can't fit (plain words, no internals)."""
+    name = model or "the selected model"
+    return (f"This request is too long for {name} to read at once: it needs about "
+            f"{exc.needed_tokens:,} tokens, and the model takes about {exc.available_tokens:,}. "
+            "I didn't shorten or skip any of it. You can split it into parts, attach fewer or "
+            "smaller files, or pick a model that reads more at once.")

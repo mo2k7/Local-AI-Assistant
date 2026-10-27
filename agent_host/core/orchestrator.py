@@ -34,6 +34,7 @@ from agent_host.core.parallel_tools import (
     unanswered_payloads,
 )
 from agent_host.core.tool_scheduler import ToolScheduler
+from agent_host.core.context.assembler import ContextTooLarge, context_too_large_message
 from agent_host.core.runs.control import INTERRUPTED_TEXT, RunStepHooks, StepInterrupted
 from agent_host.contracts.types.tool_context import (
     NoteToolContext,
@@ -288,6 +289,9 @@ class PromptOrchestrator:
         # None means the interception branch reports the tool as unavailable
         # instead of leaking the delegation marker to the model.
         self._computer_use_launcher: Any = None
+        # Session 7: the memory architecture's per-prompt services (the selected model's
+        # context limit and the L1 manifest sink). None keeps today's behavior.
+        self._memory_arch: Any = None
         # Pending computer_use TASK approvals: prompt request_id → owning
         # client address. The future itself lives in the shared
         # ``_pending_tool_confirmations`` (answered by ``tool.confirm``); this
@@ -750,6 +754,11 @@ class PromptOrchestrator:
         """Wire the computer-use session entry point (set from main.py)."""
         self._computer_use_launcher = launcher
 
+    def set_memory_arch(self, services: Any | None) -> None:
+        """Session 7: ``input_limit(model) -> int | None`` and
+        ``record_manifest(request_id, session_id, manifest)`` (composition root)."""
+        self._memory_arch = services
+
     def set_delegation(self, delegation: Any | None) -> None:
         """Session 3, lead + workers: the ``delegate``/``collect`` tools (composition root)."""
         self._delegation = delegation
@@ -987,19 +996,40 @@ class PromptOrchestrator:
             if pre_gen_msg:
                 await _send_mode_status(pre_gen_msg)
 
-            prepared = await self._run_blocking(
-                label="db.prepare_prompt_context",
-                timeout_seconds=self._db_timeout_seconds,
-                func=self._memory_manager.prepare_prompt_context,
-                args=(),
-                kwargs={
-                    "session_id": session_id,
-                    "prompt": prompt,
-                    "memory_mode": memory_mode,
-                },
-                request_id=request_id,
-                method=request.method,
-            )
+            memory_arch = self._memory_arch
+            context_kwargs: dict[str, Any] = {}
+            if memory_arch is not None:
+                context_kwargs["input_limit_tokens"] = memory_arch.input_limit(model)
+            try:
+                prepared = await self._run_blocking(
+                    label="db.prepare_prompt_context",
+                    timeout_seconds=self._db_timeout_seconds,
+                    func=self._memory_manager.prepare_prompt_context,
+                    args=(),
+                    kwargs={
+                        "session_id": session_id,
+                        "prompt": prompt,
+                        "memory_mode": memory_mode,
+                        **context_kwargs,
+                    },
+                    request_id=request_id,
+                    method=request.method,
+                )
+            except ContextTooLarge as too_large:
+                # Spec 3.1: never truncate the owner's request to make it fit. Say so, and
+                # close the request so it isn't replayed as unfinished work.
+                text = context_too_large_message(too_large, model or self._config.model_name)
+                await _save_progress("complete", "Not sent: too large for the model.")
+                await _sync_delivery_retention()
+                await self._ipc_bridge.send_request_message(
+                    client=client, request_id=request_id, payload=_final_result(text),
+                    require_in_flight=True)
+                await self._ipc_bridge.send_request_message(
+                    client=client, request_id=request_id,
+                    payload=StatusUpdate.complete(request_id).to_bytes(), require_in_flight=True)
+                return
+            if memory_arch is not None and getattr(prepared, "manifest", None) is not None:
+                memory_arch.record_manifest(str(request_id), session_id, prepared.manifest)
             prompt_for_model = prepared.augmented_prompt
             resolved_user_prompt = prompt
             clarification_context_block = ""

@@ -613,3 +613,55 @@ def build_agent_runs(*, config: Config, infra: Any, orchestrator: Any, memory_ma
         await run_uc.client_disconnected(client)
 
     return run_manager, run_uc, handle_client_disconnect
+
+
+# ---------------------------------------------------------------------------
+# Session 7: memory and execution architecture (docs/memory-architecture/)
+# ---------------------------------------------------------------------------
+
+
+class MemoryArchServices:
+    """Per-prompt services the orchestrator asks for: the selected model's context limit
+    (capability registry + the cached model catalog, never a fetch) and the L1 manifest log."""
+
+    def __init__(self, *, store: Any, gemini_client: Any) -> None:
+        from agent_host.core.knowledge.manifests import ManifestLog
+
+        self.store = store
+        self._gemini = gemini_client
+        self.manifests = ManifestLog(store, store) if store is not None else None
+
+    def input_limit(self, model: str | None) -> int | None:
+        from agent_host.adapters.llm.gemini_capabilities import capabilities_for, with_catalog
+
+        name = (model or getattr(self._gemini, "model_name", "") or "").strip()
+        if not name:
+            return None
+        catalog = getattr(self._gemini, "_cached_models", None) or []
+        return with_catalog(capabilities_for("gemini", name), catalog, name).context_input_limit
+
+    def record_manifest(self, request_id: str, session_id: str, manifest: Any) -> None:
+        if self.manifests is not None:
+            self.manifests.record(request_id, session_id, manifest)
+
+
+def build_memory_architecture(*, config: Config, memory_manager: Any, orchestrator: Any,
+                              gemini_client: Any, server: Any) -> MemoryArchServices:
+    """Open ``<memory_root>/arch.db`` (key: the memory master key's ``memory-arch`` purpose
+    key, Keychain-backed), wire the orchestrator and register the UI-only ``context.*`` RPCs.
+    A store that can't open degrades to today's behavior (no manifests), never a failed start."""
+    from agent_host.adapters.storage.arch_store import ArchStore
+    from agent_host.contracts.ports.memory_arch import ArchStoreUnavailable
+    from agent_host.core.use_cases.manage_memory_arch import MemoryArchUseCases
+
+    store: Any = None
+    try:
+        store = ArchStore(config.memory_root,
+                          key=memory_manager.store.purpose_key("memory-arch"))
+    except (ArchStoreUnavailable, ValueError) as exc:
+        logger.warning("memory architecture store unavailable: %s", exc)
+    services = MemoryArchServices(store=store, gemini_client=gemini_client)
+    orchestrator.set_memory_arch(services)
+    for name, handler in MemoryArchUseCases(manifests=services.manifests).handlers().items():
+        server.register_handler(name, handler)
+    return services

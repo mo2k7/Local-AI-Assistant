@@ -682,6 +682,10 @@ async def run_server(
         orchestrator=orchestrator, permission_classifier=permission_classifier,
     )
     mission_services.register(server)
+    from agent_host.composition import build_memory_architecture  # Session 7
+    build_memory_architecture(config=config, memory_manager=memory_manager,
+                              orchestrator=orchestrator, gemini_client=gemini_client,
+                              server=server)
 
     # ------------------------------------------------------------------
     # Use case instances (session / memory / notes / models handlers)

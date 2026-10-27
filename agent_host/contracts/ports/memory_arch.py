@@ -9,7 +9,7 @@ filter before anything is returned (Session 4's rule).
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Protocol
+from typing import Any, Protocol
 
 from agent_host.contracts.types.accounting import UsageEntry
 from agent_host.contracts.types.memory_arch import (
@@ -134,3 +134,11 @@ class CompactionLogPort(Protocol):
     def log_compaction(self, run_id: str, decision: CompactionDecision, at_ms: int) -> None: ...
 
     def compactions(self, run_id: str) -> list[CompactionDecision]: ...
+
+
+class DocStorePort(Protocol):
+    """Small encrypted named documents (indexes, flags, migration progress)."""
+
+    def get_doc(self, name: str) -> dict[str, Any] | None: ...
+
+    def put_doc(self, name: str, value: dict[str, Any]) -> None: ...
