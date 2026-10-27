@@ -24,6 +24,7 @@ enum ComposerKey: Equatable, Sendable {
     case commandDigit(Int)
     case commandShiftD
     case commandPeriod
+    case commandOptionReturn   // ⌘⌥⏎: Run in Background (Session 2)
 }
 
 enum ComposerTextMetrics {
@@ -257,7 +258,7 @@ final class ComposerNSTextView: NSTextView {
 
     private static func isCommandKey(_ key: ComposerKey) -> Bool {
         switch key {
-        case .commandDigit, .commandShiftD, .commandPeriod: return true
+        case .commandDigit, .commandShiftD, .commandPeriod, .commandOptionReturn: return true
         default: return false
         }
     }
@@ -268,6 +269,9 @@ final class ComposerNSTextView: NSTextView {
         let shift = flags.contains(.shift)
         let chars = event.charactersIgnoringModifiers ?? ""
         if command {
+            if flags.contains(.option), event.keyCode == 36 || event.keyCode == 76 {
+                return .commandOptionReturn
+            }
             if chars == "." { return .commandPeriod }
             if shift, chars.lowercased() == "d" { return .commandShiftD }
             if !shift, let digit = Int(chars), (1...3).contains(digit) { return .commandDigit(digit) }

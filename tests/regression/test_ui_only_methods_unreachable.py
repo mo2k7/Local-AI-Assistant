@@ -24,6 +24,8 @@ UI_ONLY_METHODS: tuple[str, ...] = (
     "tool.confirm", "shell.allow_list", "shell.allow_remove",
     # Session 3 (docs/mission-protocol.md)
     "layout.*", "mission.*", "spend.*", "bestof.*", "run.compare", "run.report",
+    # Session 2 (docs/skills-inbox-protocol.md)
+    "skill.*", "inbox.*", "run.background",
 )
 _D21_REQUIRED = frozenset({
     "permissions.*", "rules.*", "folders.*", "task.*", "files.undo", "files.plan_update",

@@ -1,0 +1,29 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "skill_frontmatter",
+  "title": "SKILL.md frontmatter",
+  "description": "The keys the agent reads from a skill's SKILL.md. Other keys of the open SKILL.md format (license, allowed-tools, metadata, ...) are ignored by the parser and never grant anything. Not a tool schema: it lives in a subfolder so the tool catalog never loads it.",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+      "description": "Lowercase letters, digits and hyphens; equal to the skill's folder name."
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^[^<>\\x00-\\x1f\\x7f\\u2028\\u2029]*$",
+      "description": "When to use the skill. Shown to the model as one line: the parser NFKC-normalizes it and collapses line breaks; no XML tags or control characters."
+    },
+    "modes": {
+      "type": "array",
+      "items": {"enum": ["code", "research", "assistant"]},
+      "uniqueItems": true,
+      "description": "The skill sets it belongs to. Missing or empty: every mode."
+    }
+  },
+  "required": ["name", "description"],
+  "additionalProperties": false
+}

@@ -25,7 +25,7 @@ enum QASource {
     /// Folders that are entirely redesign code.
     static let redesignFolders = [
         "Components/Redesign", "Composer", "ComputerUse/Live", "History", "Notes", "Palette",
-        "PlanReview", "Receipt", "Timeline",
+        "PlanReview", "Receipt", "Timeline", "Background",
         // Session 4: the Workspaces → Runs window (outside Views/).
         "../Workspace", "../Workspace/Model", "../Workspace/Views",
     ]

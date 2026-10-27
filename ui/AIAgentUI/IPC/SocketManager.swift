@@ -299,7 +299,8 @@ final class SocketManager {
             streamingAnimation: streamingAnimation,
             browseProfile: browseProfile,
             deepThink: deepThink,
-            correlationId: correlationId
+            correlationId: correlationId,
+            skillMode: SkillModeStore.shared.mode(for: sessionId).rawValue
         )
         guard let json = request.toJSONString() else {
             throw SocketError.encodingError

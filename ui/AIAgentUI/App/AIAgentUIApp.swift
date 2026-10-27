@@ -126,6 +126,13 @@ struct AIAgentUIApp: App {
                 }
                 .keyboardShortcut(",", modifiers: .command)
             }
+            // Session 2: the Inbox and the Skills library.
+            CommandGroup(after: .windowList) {
+                Button("Inbox") { BackgroundWindows.shared.showInbox() }
+                    .keyboardShortcut("i", modifiers: [.command, .shift])
+                Button("Skills") { BackgroundWindows.shared.showSkills() }
+                    .keyboardShortcut("k", modifiers: [.command, .shift])
+            }
         }
     }
 }
@@ -155,6 +162,7 @@ struct MenuBarView: View {
     
     @EnvironmentObject var appState: AppState
     @ObservedObject var connectionState: ConnectionState = .shared
+    @ObservedObject var inbox: InboxModel = .shared
     
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -179,6 +187,14 @@ struct MenuBarView: View {
                 Label("Run Board", systemImage: IconKey.list.systemName)
             }
             .keyboardShortcut("b", modifiers: [.command, .shift])
+            // Session 2: the Inbox (what needs you) and the Skills library.
+            Button(action: { BackgroundWindows.shared.showInbox() }) {
+                Label(BackgroundEntryPoints.inboxTitle(openCount: inbox.openCount),
+                      systemImage: BackgroundEntryPoints.inboxSymbol(openCount: inbox.openCount))
+            }
+            Button(action: { BackgroundWindows.shared.showSkills() }) {
+                Label("Skills", systemImage: "book")
+            }
             Button(action: { FloatingPanelController.shared.toggle() }) {
                 Label(
                     appState.isPanelVisible ? "Hide Panel" : "Show Panel",
