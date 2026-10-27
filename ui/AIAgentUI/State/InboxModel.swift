@@ -112,8 +112,21 @@ final class InboxModel: ObservableObject {
     /// While the Inbox is open: refresh the Running group's spend every `interval`, but only
     /// while a background task runs (nothing else changes without an `inbox` event).
     func followRunning(every interval: Duration) async {
-        while !Task.isCancelled {
-            try? await Task.sleep(for: interval)
+        let (ticks, tick) = AsyncStream<Void>.makeStream()
+        let clock = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: interval)
+                tick.yield()
+            }
+            tick.finish()
+        }
+        await followRunning(ticks: ticks)
+        clock.cancel()
+    }
+
+    /// One refresh per tick while a task runs; ends when the ticks do or the task is cancelled.
+    func followRunning(ticks: AsyncStream<Void>) async {
+        for await _ in ticks {
             guard !Task.isCancelled else { return }
             if !running.isEmpty { await reload() }
         }

@@ -138,27 +138,42 @@ import Testing
         #expect(model.running == [Self.task])
     }
 
-    @Test func followRunningRefreshesOnlyWhileTasksRun() async {
+    @Test func followRunningRefreshesOncePerTickOnlyWhileTasksRun() async {
         let transport = FakeSkillsInboxTransport()
         transport.inbox = InboxListWire(items: [], openCount: 0, runningBackground: 1,
                                         running: [Self.task])
         let model = inbox(transport)
         await model.reload()
         func lists() -> Int { transport.calls.filter { $0 == "inbox.list" }.count }
-        let follow = Task { await model.followRunning(every: .milliseconds(20)) }
-        // Counts, not wall time: a busy machine slows the loop but can't fake a refresh.
-        #expect(await Self.eventually { lists() >= 4 })          // the reload + 3 follows
+        // Ticks by hand, not a clock: exact counts however busy the machine is (a starved main
+        // actor only delays them; the deadline is a hang guard, not the assertion).
+        let (ticks, tick) = AsyncStream<Void>.makeStream()
+        let follow = Task { await model.followRunning(ticks: ticks) }
+        tick.yield(); tick.yield(); tick.yield()
+        #expect(await Self.eventually { lists() == 4 })                       // one per tick
         transport.inbox.running = []
         transport.inbox.runningBackground = 0
-        #expect(await Self.eventually { model.running.isEmpty })  // one refresh saw it end
-        let settled = lists()
-        try? await Task.sleep(for: .milliseconds(200))            // ten more intervals
-        #expect(lists() == settled)                                // nothing runs: no refresh
-        follow.cancel()
-        await follow.value
+        tick.yield()
+        #expect(await Self.eventually { lists() == 5 && model.running.isEmpty }) // saw it end
+        tick.yield(); tick.yield(); tick.yield()
+        tick.finish()
+        await follow.value                                                     // all taken
+        #expect(lists() == 5)                                                  // none ran
     }
 
-    private static func eventually(within seconds: Double = 10,
+    @Test func followingOnAClockEndsWhenTheViewGoesAway() async {
+        let transport = FakeSkillsInboxTransport()
+        transport.inbox = InboxListWire(items: [], openCount: 0, runningBackground: 1,
+                                        running: [Self.task])
+        let model = inbox(transport)
+        await model.reload()
+        let follow = Task { await model.followRunning(every: .milliseconds(5)) }
+        #expect(await Self.eventually { transport.calls.filter { $0 == "inbox.list" }.count >= 2 })
+        follow.cancel()
+        await follow.value               // returns: no refresh loop outlives its view
+    }
+
+    private static func eventually(within seconds: Double = 120,
                                    _ condition: @MainActor () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(seconds)
         while !condition() {
