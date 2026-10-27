@@ -116,7 +116,11 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   reports commands/approved plans it can't undo. The Run board allows a plain Allow only for `request_permission`
   (as the chat does); approval-port cards keep owner auth, computer-use tasks their own panel. Code-block Run
   starts a run after the owner confirms the exact command (fenced as data). The blackboard lives in the
-  blocked memory root.
+  blocked memory root. Each start of a run's prompt has its own request id (`<run id>.<n>` after a rewind of an
+  ended run or `run.resume`; map with `run_id_of`), because the conversation store refuses a reused event id;
+  never weaken that guard. `run.resume` (stopped/failed only) keeps the whole history, undoes nothing.
+  `prompt.steer` corrects the owner's own running chat prompt the same way (owning connection only; a note never
+  answers a card). Typing a correction while this chat's card waits denies that card (never approves).
 
 ## Code Style
 
