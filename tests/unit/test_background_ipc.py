@@ -234,10 +234,61 @@ async def test_bad_params_are_refused(env: Env, method: str, params: dict, reaso
 
 
 @pytest.mark.asyncio
-async def test_run_background_on_an_ended_run_is_expired(env: Env) -> None:
-    run = await env.runs.start(RunSpec(task="x"), client=env.client)
-    await env.runs.finish(run, RunState.DONE)
-    assert (await env.call("run.background", id=run))["reason"] == "expired"
+async def test_run_background_on_a_run_that_just_ended_files_its_result(
+        env: Env, tmp_path: Path) -> None:
+    """Run in Background is run.start then run.background: a task that ended in between still
+    lands in the Inbox as a background result (the real run manager takes the flag), and is
+    never counted as running."""
+    run = await env.runs.start(RunSpec(task="What time is it in Tokyo?"), client=env.client)
+    await env.runs.finish(run, RunState.DONE, sentence="Answered.")
+    await env.wait(lambda: len(env.service.items()) == 1)  # its ending is already in
+    reply = await env.call("run.background", id=run)
+    assert reply["ok"] and reply["run"]["background"] is True
+    await env.wait(lambda: any(i.background for i in env.service.items()))
+    listed = await env.call("inbox.list")
+    [item] = [i for i in listed["items"] if i["run_id"] == run]
+    assert item["background"] is True and item["result"]["outcome"] == "done"
+    assert item["result"]["sentence"] == "Answered."
+    assert listed["running_background"] == 0 and listed["running"] == []
+    await env.service.stop()
+    relaunched = Env(tmp_path)  # the next launch never calls it "the app quit"
+    await relaunched.service.start()
+    try:
+        [item] = (await relaunched.call("inbox.list"))["items"]
+        assert item["result"]["outcome"] == "done" and item["result"]["error"] is None
+    finally:
+        await relaunched.service.stop()
+
+
+@pytest.mark.asyncio
+async def test_inbox_list_while_the_inbox_restores_waits_for_the_saved_results(
+        tmp_path: Path) -> None:
+    from tests.unit.test_background_service import _SlowLoadStore
+
+    earlier = Env(tmp_path)
+    await earlier.service.start()
+    run = await earlier.service.start_background(RunSpec(task="Last night's report"),
+                                                 earlier.client)
+    await earlier.runs.finish(run, RunState.DONE, sentence="Wrote the report.")
+    await earlier.wait(lambda: len(earlier.service.items()) == 1)
+    await earlier.service.stop()
+
+    env = Env(tmp_path)
+    store = _SlowLoadStore(tmp_path / "inbox.json")
+    env.service = BackgroundService(env.runs, Inbox(clock=_Clock()), store, clock=_Clock())
+    env.uc = BackgroundUseCases(service=env.service, broadcast=env.uc._broadcast)
+    starting = asyncio.create_task(env.service.start())
+    await env.wait(store.loading.is_set)
+    listing = asyncio.create_task(env.call("inbox.list"))
+    await asyncio.wait({listing}, timeout=0.3)
+    store.release.set()
+    await starting
+    try:
+        listed = await listing
+        assert [i["run_id"] for i in listed["items"]] == [run]
+        assert listed["items"][0]["result"]["sentence"] == "Wrote the report."
+    finally:
+        await env.service.stop()
 
 
 @pytest.mark.asyncio

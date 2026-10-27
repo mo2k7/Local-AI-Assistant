@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import stat
+import threading
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -216,6 +217,84 @@ async def test_previous_launch_runs_show_stopped_and_open_items_expire(tmp_path:
         assert item.id not in {i.id for i in env.service.items()}
     finally:
         await env.service.stop()
+
+
+class _SlowLoadStore(JsonInboxStore):
+    """A startup load that waits in its worker thread until released (a busy Mac)."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(path)
+        self.loading, self.release = threading.Event(), threading.Event()
+
+    def load(self) -> InboxSnapshot:
+        self.loading.set()
+        assert self.release.wait(10), "the test never released the load"
+        return super().load()
+
+
+@pytest.mark.asyncio
+async def test_a_run_moved_to_the_background_while_the_inbox_restores_reports_its_ending(
+        tmp_path: Path) -> None:
+    """Seen on the real server under load: a run backgrounded while the Inbox was still
+    loading its saved state was saved as running, read back by that load as "running at the
+    last quit", and shown as "The app quit before it finished" (stopped) although it was done."""
+    env = Env(tmp_path)
+    store = _SlowLoadStore(tmp_path / "inbox.json")
+    env.service = BackgroundService(env.runs, Inbox(clock=_Clock()), store, clock=_Clock())
+    starting = asyncio.create_task(env.service.start())
+    await until(store.loading.is_set)
+    run = await env.runs.start(RunSpec(task="Ship the build"), client=env.client)
+    moving = asyncio.create_task(env.service.set_background(run, True, env.client))
+    await asyncio.wait({moving}, timeout=0.5)  # unguarded, the move saves at once
+    # It ends before the Inbox is watching: its FINISHED event reaches no one.
+    await env.runs.finish(run, RunState.DONE, sentence="Shipped the build.")
+    store.release.set()
+    await starting
+    await moving
+    try:
+        await env.settle()
+        [item] = env.service.items()
+        assert item.run_id == run and item.kind is InboxKind.RESULT and item.background
+        assert item.result["outcome"] == "done" and item.result["state"] == "done"
+        assert item.result["error"] is None
+        assert env.service.running_background() == 0
+    finally:
+        await env.service.stop()
+    relaunched = Env(tmp_path)
+    await relaunched.service.start()
+    try:
+        [item] = relaunched.service.items()
+        assert item.result["outcome"] == "done"  # never "the app quit" on the next launch
+    finally:
+        await relaunched.service.stop()
+
+
+@pytest.mark.asyncio
+async def test_backgrounding_a_run_that_just_ended_keeps_its_ending(tmp_path: Path) -> None:
+    """Background pressed as the run's last step lands: the run is over, so it is never
+    tracked as running, and a later launch never turns its result into "the app quit"."""
+    env = Env(tmp_path)
+    await env.service.start()
+    run = await env.runs.start(RunSpec(task="Tidy Downloads"), client=env.client)
+    await env.runs.finish(run, RunState.DONE, sentence="Tidied 12 files.")
+    await env.settle()
+    try:
+        await env.service.set_background(run, True, env.client)
+        await env.settle()
+        [item] = env.service.items()
+        assert item.result["outcome"] == "done" and item.background
+        assert item.result["sentence"] == "Tidied 12 files."
+        assert env.service.running_background() == 0
+        assert len(env.runs.started) == 1  # an ended run is never retried or restarted
+    finally:
+        await env.service.stop()
+    relaunched = Env(tmp_path)
+    await relaunched.service.start()
+    try:
+        [item] = relaunched.service.items()
+        assert item.result["outcome"] == "done" and item.result["error"] is None
+    finally:
+        await relaunched.service.stop()
 
 
 @pytest.mark.asyncio

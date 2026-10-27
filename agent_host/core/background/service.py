@@ -114,25 +114,42 @@ class BackgroundService:
         self._last_client: object | None = None
         self._watcher: asyncio.Task[None] | None = None
         self._save_lock = asyncio.Lock()
+        # The Inbox acts only once start() restored the saved state and watches runs: a run
+        # moved before that was read back as "running at the last quit" and lost its ending.
+        self._ready = asyncio.Event()
+        self._ready.set()  # nothing to restore until start() begins
+        self._watching = asyncio.Event()
 
     # ---- lifecycle --------------------------------------------------------------------
 
     async def start(self) -> None:
-        saved = await asyncio.to_thread(self._store.load)
-        self._inbox.restore(saved.items)
-        changes: list[InboxChange] = []
-        for item in self._inbox.items():  # their cards and questions died with the old process
-            if item.kind in (InboxKind.APPROVAL, InboxKind.QUESTION):
-                changes += [c for c in [self._inbox.close(item.id)] if c is not None]
-        for tracked in saved.tracked:
-            if tracked.running:
-                changes += self._inbox.add(self._quit_result(tracked))
-            self._tracked[tracked.run_id] = replace(tracked, running=False)
-        changes += self._inbox.prune()
-        self._forget_untracked_specs()
-        await self._save()
-        await self._emit(changes)
-        self._watcher = asyncio.create_task(self._watch(), name="background-inbox-watch")
+        self._ready.clear()
+        try:
+            saved = await asyncio.to_thread(self._store.load)
+            self._inbox.restore(saved.items)
+            changes: list[InboxChange] = []
+            for item in self._inbox.items():  # their cards and questions died with the old process
+                if item.kind in (InboxKind.APPROVAL, InboxKind.QUESTION):
+                    changes += [c for c in [self._inbox.close(item.id)] if c is not None]
+            for tracked in saved.tracked:
+                if tracked.running:
+                    changes += self._inbox.add(self._quit_result(tracked))
+                self._tracked[tracked.run_id] = replace(tracked, running=False)
+            changes += self._inbox.prune()
+            self._forget_untracked_specs()
+            await self._save()
+            await self._emit(changes)
+            self._watcher = asyncio.create_task(self._watch(), name="background-inbox-watch")
+            # Ready once the stream listens, so no run's ending falls between the two.
+            listening = asyncio.ensure_future(self._watching.wait())
+            await asyncio.wait({listening, self._watcher}, return_when=asyncio.FIRST_COMPLETED)
+            listening.cancel()
+        finally:
+            self._ready.set()
+
+    async def ready(self) -> None:
+        """Until start() restored the saved state and watches runs (the Inbox's RPCs wait)."""
+        await self._ready.wait()
 
     async def stop(self) -> None:
         watcher, self._watcher = self._watcher, None
@@ -166,6 +183,7 @@ class BackgroundService:
             pending = asyncio.ensure_future(anext(events))
             try:
                 await asyncio.sleep(0)  # the stream is listening: nothing from here is missed
+                self._watching.set()
                 if resumed:
                     try:
                         await self._catch_up()
@@ -305,19 +323,37 @@ class BackgroundService:
 
     async def set_background(self, run_id: RunId, on: bool, client: object | None, *,
                              persist: bool = True) -> RunSnapshot:
+        await self._ready.wait()
         snapshot = await self._runs.set_background(run_id, on)
+        changes: list[InboxChange] = []
         if on:
+            # Background pressed as its last step landed: it is over, so it is never tracked
+            # as running (a later launch would call it quit) and its ending goes in now.
+            ended = snapshot.state.is_terminal
             self._tracked[run_id] = TrackedRun(run_id, snapshot.spec.to_wire(),
-                                               snapshot.started_ms)
+                                               snapshot.started_ms, running=not ended)
             if client is not None:
                 self._clients[run_id] = client
+            if ended:
+                changes = self._inbox.apply(self._ending(snapshot), snapshot)
         else:
             self._tracked.pop(run_id, None)
             self._clients.pop(run_id, None)
-        if persist:
+        if persist or changes:
             await self._save()
+        await self._emit(changes)
         await self._announce_running()
         return snapshot
+
+    def _ending(self, snapshot: RunSnapshot) -> RunEvent:
+        """An ended run's FINISHED event, keeping the receipt its own event already gave."""
+        earlier = self._inbox.get(f"inbox-result-{snapshot.id}")
+        before = (earlier.result if earlier is not None else None) or {}
+        outcome = {RunState.DONE: "done", RunState.FAILED: "failed"}.get(snapshot.state,
+                                                                         "stopped")
+        return RunEvent(id=snapshot.id, seq=1, kind=RunEventKind.FINISHED, payload={
+            "outcome": before.get("outcome") or outcome, "task_id": before.get("task_id"),
+            "sentence": before.get("sentence"), "error": before.get("error", snapshot.error)})
 
     async def start_background(self, spec: RunSpec, client: object | None, *,
                                persist: bool = True) -> RunId:
@@ -367,6 +403,7 @@ class BackgroundService:
 
     async def act(self, item_id: str, action: str, choice: str | None,
                   client: object | None) -> dict[str, Any]:
+        await self._ready.wait()
         item = self._inbox.get(item_id)
         if item is None:
             raise InboxItemGone("That item is no longer in the Inbox.")

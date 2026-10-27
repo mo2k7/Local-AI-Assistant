@@ -219,11 +219,26 @@ async def test_skill_ipc_is_registered_on_the_real_server(harness) -> None:
 
 
 @pytest.mark.anyio
-async def test_a_background_run_reports_in_the_inbox(harness) -> None:
+@pytest.mark.parametrize("slow_restore", [False, True], ids=["plain", "slow_restore"])
+async def test_a_background_run_reports_in_the_inbox(harness, monkeypatch,
+                                                     slow_restore: bool) -> None:
     """Session 2 acceptance on the real server: run.start → run.background → the result
-    reaches inbox.list."""
+    reaches inbox.list. slow_restore: the Inbox's startup load is still running (a busy Mac;
+    seen at load 195), so the run is moved, and ends, before the Inbox watches. It once came
+    back "stopped" (read back as "the app quit") although it was done."""
     import json as _json
+    import time as _time
 
+    from agent_host.adapters.background.inbox_store import JsonInboxStore
+
+    if slow_restore:
+        load = JsonInboxStore.load
+
+        def slow_load(self):  # type: ignore[no-untyped-def]
+            _time.sleep(1.0)  # in its worker thread, as the real load runs
+            return load(self)
+
+        monkeypatch.setattr(JsonInboxStore, "load", slow_load)
     run_task, server, client, _ = await _start(harness)
     client.is_local_owner = True
 
