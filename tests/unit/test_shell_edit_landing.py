@@ -211,7 +211,7 @@ async def _edit(ph: dict[str, Any], command: str) -> dict[str, Any]:
         execution_mode=ExecutionMode.DIRECT, request_approval=approve,
         send_event=ph["app"].send_event, send_control=ph["app"].send_control,
         client_connected=lambda: True,
-        client_capabilities=frozenset({"shell", "shell.install_protection.v1"}),
+        client_capabilities=frozenset({"shell", "shell.install_protection.v1", "shell.write_roots.v1"}),
         timeout_exempt=contextlib.nullcontext)
     result = await ph["plugin"].execute({"action": "run", "command": command}, ctx=ctx)
     assert isinstance(result, Success)

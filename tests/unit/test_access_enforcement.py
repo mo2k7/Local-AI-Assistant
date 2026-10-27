@@ -40,6 +40,9 @@ class Modes:
     def read_only_folders(self) -> list[str]:
         return [self.folder] if self.mode == AccessMode.READ_ONLY and self.folder else []
 
+    def holder_of(self, path: str, *, besides: str | None = None) -> str | None:
+        return None  # one workspace: no other holds anything
+
 
 async def _run(ph: dict[str, Any], command: str, modes: Modes, *, answer: str = "once",
                workspace: str = "site") -> tuple[dict[str, Any], list[Any]]:
@@ -55,7 +58,7 @@ async def _run(ph: dict[str, Any], command: str, modes: Modes, *, answer: str = 
         execution_mode=ExecutionMode.DIRECT, request_approval=approve,
         send_event=ph["app"].send_event, send_control=ph["app"].send_control,
         client_connected=lambda: True,
-        client_capabilities=frozenset({"shell", "shell.install_protection.v1",
+        client_capabilities=frozenset({"shell", "shell.install_protection.v1", "shell.write_roots.v1",
                                        "shell.sudo_touch_id.v1"}),
         timeout_exempt=contextlib.nullcontext)
     token = bind_workspace(workspace)
@@ -193,7 +196,7 @@ async def test_an_unbound_run_never_borrows_a_mode(ph) -> None:
         execution_mode=ExecutionMode.DIRECT, request_approval=approve,
         send_event=ph["app"].send_event, send_control=ph["app"].send_control,
         client_connected=lambda: True,
-        client_capabilities=frozenset({"shell", "shell.install_protection.v1"}),
+        client_capabilities=frozenset({"shell", "shell.install_protection.v1", "shell.write_roots.v1"}),
         timeout_exempt=contextlib.nullcontext)
     await ph["plugin"].execute({"action": "run", "command": "sed -i s/a/b/ notes.txt"}, ctx=ctx)
     assert len(cards) == 1  # today's card, not Full Access
@@ -240,7 +243,7 @@ async def test_an_unbound_run_still_cant_change_a_read_only_folder(ph) -> None:
         execution_mode=ExecutionMode.DIRECT, request_approval=approve,
         send_event=ph["app"].send_event, send_control=ph["app"].send_control,
         client_connected=lambda: True,
-        client_capabilities=frozenset({"shell", "shell.install_protection.v1"}),
+        client_capabilities=frozenset({"shell", "shell.install_protection.v1", "shell.write_roots.v1"}),
         timeout_exempt=contextlib.nullcontext)
     result = await ph["plugin"].execute({"action": "run", "command": "sed -i s/a/b/ notes.txt"},
                                         ctx=ctx)

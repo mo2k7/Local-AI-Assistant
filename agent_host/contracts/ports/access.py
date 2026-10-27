@@ -75,6 +75,11 @@ class AccessModes(Protocol):
         mode, changes anything inside them (fail closed by path)."""
         ...
 
+    def holder_of(self, path: str, *, besides: str | None = None) -> str | None:
+        """The workspace (other than `besides`) whose folder is `path`, holds it or is
+        inside it; None when no other workspace's folder overlaps it."""
+        ...
+
 
 def _canonical(path: str) -> str:
     # APFS compares names case- and normalization-insensitively.

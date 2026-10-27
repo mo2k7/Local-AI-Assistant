@@ -373,6 +373,7 @@ class ShellSessionClient:
         run_id: str | None = None,
         log_read_job_id: str | None = None,
         egress: ProxyHandle | None = None,
+        write_roots: Sequence[str] | None = None,
     ) -> RunOutcome:
         """Send one ``shell.run`` and wait for its ``shell.done`` (see the module rules).
 
@@ -412,6 +413,10 @@ class ShellSessionClient:
         }
         if log_read_job_id is not None:
             payload["log_read_job_id"] = log_read_job_id
+        if write_roots is not None:
+            # Slice B: a project's run writes only in its own editable folders (each inside
+            # allowed_roots); reads and the cwd keep allowed_roots.
+            payload["write_roots"] = list(write_roots)
         if vm == "edit" and vm_workspace is not None:
             # Clone-and-land: an approved edit may run in the VM against its workspace's
             # clones; shell.done.vm_changes then says what to land.
