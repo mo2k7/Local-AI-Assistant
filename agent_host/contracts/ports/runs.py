@@ -23,6 +23,18 @@ class RunEndedError(RuntimeError):
     """The run already ended; the operation needs a live run."""
 
 
+class TooManyRunsError(RuntimeError):
+    """``run.start`` while the live-run limit is reached."""
+
+
+class UnknownQuestionError(LookupError):
+    """``answer`` for a question the run doesn't have open, or a choice it doesn't offer."""
+
+
+class UnknownCheckpointError(LookupError):
+    """``rewind`` to a checkpoint the run doesn't have."""
+
+
 class RunManagerPort(Protocol):
     async def start(self, spec: RunSpec, *, client: object | None = None) -> RunId:
         """Admit a run. It starts ``queued`` and works once a run slot is free.
