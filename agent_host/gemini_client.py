@@ -959,6 +959,7 @@ class GeminiClient:
                 model_name, getattr(metadata, "prompt_token_count", None),
                 getattr(metadata, "candidates_token_count", None),
                 getattr(metadata, "thoughts_token_count", None),
+                cached=getattr(metadata, "cached_content_token_count", None),
             )
         except ValueError:
             return
