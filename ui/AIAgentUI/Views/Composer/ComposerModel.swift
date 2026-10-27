@@ -13,6 +13,8 @@ import Foundation
 // MARK: - Copy (Composer.copy.md, verbatim where the deck has the string)
 
 enum ComposerCopy {
+    /// Session 1: pause after this step (`prompt.pause` / `prompt.continue`).
+    static let continueTip = "Continue: go on from the next step"
     static let placeholderDirect = "Ask me anything…"
     static let placeholderPlan = "Describe the outcome. You approve a plan first…"
     static let placeholderTeacher = "Ask, and each step gets explained…"
@@ -400,6 +402,9 @@ enum ComposerSteering {
 }
 
 enum ComposerText {
+    /// The hint while the running task waits after a step.
+    static func pausedHint(_ label: String) -> String { label + " · Continue to go on" }
+
     static func placeholder(state: ComposerAgentState, mode: ExecutionMode, canSteer: Bool = false) -> String {
         switch state {
         case .running: return canSteer ? ComposerCopy.placeholderSteer : ComposerCopy.correctionsUnavailable

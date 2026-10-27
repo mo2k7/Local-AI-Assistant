@@ -107,6 +107,7 @@ enum PaletteLiveSource {
                 stepLabel: status.label)
         }
 
+        if agentState.isBusy { input.pauseLabel = ChatPause.shared.label(for: appState.currentPromptRequestID) }
         input.shell = shellSummary(shellState)
         return input
     }
@@ -152,6 +153,27 @@ enum PaletteLiveSource {
                 }
             }
             actions.focusComposer = { chatState.requestComposerFocus() }
+        }
+        if appState.supportsBackendFeature("prompt.pause") {
+            func control(_ pause: Bool) -> @MainActor (@escaping @MainActor (Bool) -> Void) -> Void {
+                { done in
+                    guard let requestID = appState.currentPromptRequestID else { return done(false) }
+                    Task { @MainActor in
+                        do {
+                            if pause {
+                                try await ChatPause.shared.pause(requestID: requestID, client: appState.promptPausing)
+                            } else {
+                                try await ChatPause.shared.resume(requestID: requestID, client: appState.promptPausing)
+                            }
+                            done(true)
+                        } catch {
+                            done(false)
+                        }
+                    }
+                }
+            }
+            actions.pause = control(true)
+            actions.continueTask = control(false)
         }
         return actions
     }

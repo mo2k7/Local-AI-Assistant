@@ -14,8 +14,8 @@
 //    (`AppState.sendPrompt`).
 //
 //  What has no data or no path is not invented: Recent Files and For What's on
-//  Screen are left out, and corrections / pause while a task runs are listed as
-//  unavailable (`STUB(T03)`, BACKEND.md R7 / R10).
+//  Screen are left out (BACKEND.md R10). Corrections (`prompt.steer`) and Pause After
+//  This Step (`prompt.pause`) are listed as unavailable when the backend can't take them.
 //
 
 import Foundation
@@ -64,6 +64,8 @@ struct PaletteLiveInput {
 
     var agentState: ComposerAgentState = .idle
     var runningTask: RunningTask?
+    /// The running task's pause ("Pauses after this step", "Paused after step 2"), if any.
+    var pauseLabel: String?
     var mode: ExecutionMode = .direct
     var deepThink = false
     var attachmentCount = 0
@@ -103,6 +105,10 @@ struct PaletteActions {
     var correct: (@MainActor (_ text: String, _ done: @escaping @MainActor (Bool) -> Void) -> Void)?
     /// Puts the caret in the composer.
     var focusComposer: (@MainActor () -> Void)?
+    /// Pause after this step (`prompt.pause`) / go on (`prompt.continue`); each calls back
+    /// with whether the backend took it. nil when the backend can't.
+    var pause: (@MainActor (_ done: @escaping @MainActor (Bool) -> Void) -> Void)?
+    var continueTask: (@MainActor (_ done: @escaping @MainActor (Bool) -> Void) -> Void)?
 
     init(ask: (@MainActor (String, ExecutionMode?) -> Void)? = nil,
          stop: (@MainActor () -> Void)? = nil,
@@ -152,6 +158,15 @@ enum PaletteLiveCopy {
     static let factElapsed = "Elapsed"
     static let pauseAfterStep = "Pause After This Step"
     static let pauseVerb = "Pause"
+    static let pauseHowTo = "Finishes this step, then waits"
+    static let pauseDetail = "The task finishes the step it is on, then waits before the next one. Continue when you're ready; Stop still ends it."
+    static let pauseSent = "Pauses after this step"
+    static let pauseNotSent = "Pause not sent"
+    static let continueTask = "Continue"
+    static let continueVerb = "Continue"
+    static let continueDetail = "The task goes on from the next step."
+    static let continued = "Continued"
+    static let continueNotSent = "Continue not sent"
     static let pauseKeywords = "hold wait"
     static let sendCorrection = "Send a Correction…"
     static let correctionHowTo = "Type it here and press ⏎, or in the composer"
@@ -408,13 +423,33 @@ enum PaletteLiveCatalog {
             stop.unavailableReason = PaletteCopy.notAvailableYet
         }
 
-        // STUB(T03): normal prompts can't pause after a step — no pause IPC (BACKEND.md R7).
-        let pause = PaletteItem(
+        // Pause After This Step (`prompt.pause`): it finishes the step it is on, then waits;
+        // once it waits (or is about to) the row is Continue. Unavailable on a backend without it.
+        var pause = PaletteItem(
             id: "pause", group: .run, icon: .pause, title: PaletteLiveCopy.pauseAfterStep,
             subtitle: PaletteCopy.notAvailableYet, keywords: PaletteLiveCopy.pauseKeywords,
             verb: PaletteLiveCopy.pauseVerb,
             preview: PalettePreview(desc: PaletteCopy.pauseUnavailableDetail),
             run: nil, unavailableReason: PaletteCopy.notAvailableYet)
+        if let label = input.pauseLabel, let goOn = actions.continueTask {
+            pause = PaletteItem(
+                id: "pause", group: .run, icon: .play, tone: .accent, title: PaletteLiveCopy.continueTask,
+                subtitle: label, keywords: PaletteLiveCopy.pauseKeywords + " continue resume go",
+                verb: PaletteLiveCopy.continueVerb,
+                preview: PalettePreview(desc: PaletteLiveCopy.continueDetail),
+                run: { context in
+                    goOn { ok in context.showToast(ok ? PaletteLiveCopy.continued : PaletteLiveCopy.continueNotSent) }
+                    return .close
+                })
+        } else if let ask = actions.pause {
+            pause.subtitle = PaletteLiveCopy.pauseHowTo
+            pause.preview = PalettePreview(desc: PaletteLiveCopy.pauseDetail)
+            pause.unavailableReason = nil
+            pause.run = { context in
+                ask { ok in context.showToast(ok ? PaletteLiveCopy.pauseSent : PaletteLiveCopy.pauseNotSent) }
+                return .close
+            }
+        }
 
         // Corrections while a task runs (`prompt.steer`): typed here they are the Ask row;
         // this row puts the caret in the composer. Nothing is sent as a new prompt while a

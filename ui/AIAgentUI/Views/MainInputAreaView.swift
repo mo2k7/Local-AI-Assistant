@@ -40,8 +40,12 @@ struct MainInputAreaView: View {
             hostBanner: hostBanner,
             onDismissHostBanner: isFileDropTargeted ? nil : { appState.lastError = nil },
             actions: actions,
-            externalFocusRequest: chatState.composerFocusRequest
+            externalFocusRequest: chatState.composerFocusRequest,
+            pausedLabel: chatState.status.isBusy ? ChatPause.shared.label(for: appState.currentPromptRequestID) : nil
         )
+        .onChange(of: chatState.status.isBusy) { _, busy in
+            if !busy { ChatPause.shared.promptEnded(nil) }  // a prompt that ended isn't paused
+        }
         #if os(iOS)
         .padding(.bottom, ThemeConstants.spacingXS) // Extra clearance above the home indicator
         #endif
@@ -146,8 +150,24 @@ struct MainInputAreaView: View {
                     }
                 }
                 #endif
-            }
+            },
+            continueTask: continueAction
         )
+    }
+
+    /// Session 1: the paused chat prompt goes on (`prompt.continue`), when the backend can.
+    private var continueAction: (@MainActor () -> Void)? {
+        guard appState.supportsBackendFeature("prompt.continue") else { return nil }
+        return {
+            guard let requestID = appState.currentPromptRequestID else { return }
+            Task { @MainActor in
+                do {
+                    try await ChatPause.shared.resume(requestID: requestID, client: appState.promptPausing)
+                } catch {
+                    appState.lastError = PaletteLiveCopy.continueNotSent
+                }
+            }
+        }
     }
 
     /// Corrections while it runs, when the backend takes them.
