@@ -223,19 +223,28 @@ async def test_skill_ipc_is_registered_on_the_real_server(harness) -> None:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("slow_restore", [False, True], ids=["plain", "slow_restore"])
-async def test_a_background_run_reports_in_the_inbox(harness, monkeypatch,
-                                                     slow_restore: bool) -> None:
+@pytest.mark.parametrize("startup", ["plain", "slow_restore", "late_inbox"])
+async def test_a_background_run_reports_in_the_inbox(harness, monkeypatch, startup: str) -> None:
     """Session 2 acceptance on the real server: run.start → run.background → the result
     reaches inbox.list. slow_restore: the Inbox's startup load is still running (a busy Mac;
-    seen at load 195), so the run is moved, and ends, before the Inbox watches. It once came
-    back "stopped" (read back as "the app quit") although it was done."""
+    seen at load 195), so the run is moved, and ends, before the Inbox watches. late_inbox:
+    the backend is still starting the services before the Inbox (seen at load 143). Both once
+    came back "stopped" (read back as "the app quit") although the run was done."""
     import json as _json
     import time as _time
 
     from agent_host.adapters.background.inbox_store import JsonInboxStore
+    from agent_host.core.background.service import BackgroundService
 
-    if slow_restore:
+    if startup == "late_inbox":
+        start = BackgroundService.start
+
+        async def late_start(self):  # type: ignore[no-untyped-def]
+            await asyncio.sleep(1.0)  # the mission and usage stores start first
+            await start(self)
+
+        monkeypatch.setattr(BackgroundService, "start", late_start)
+    if startup == "slow_restore":
         load = JsonInboxStore.load
 
         def slow_load(self):  # type: ignore[no-untyped-def]

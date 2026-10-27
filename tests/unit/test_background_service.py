@@ -270,6 +270,43 @@ async def test_a_run_moved_to_the_background_while_the_inbox_restores_reports_it
 
 
 @pytest.mark.asyncio
+async def test_a_run_moved_before_the_inbox_starts_waits_for_it(tmp_path: Path) -> None:
+    """The backend was still starting its other services: an Inbox that acted before start()
+    began saved over the last launch's results and read the moved run back as quit."""
+    earlier = Env(tmp_path)
+    await earlier.service.start()
+    last_night = await earlier.service.start_background(RunSpec(task="Last night's report"),
+                                                        earlier.client)
+    await earlier.runs.finish(last_night, RunState.DONE, sentence="Wrote the report.")
+    await until(lambda: len(earlier.service.items()) == 1)
+    await earlier.service.stop()
+
+    env = Env(tmp_path)  # not started yet
+    run = await env.runs.start(RunSpec(task="Ship the build"), client=env.client)
+    moving = asyncio.create_task(env.service.set_background(run, True, env.client))
+    await asyncio.wait({moving}, timeout=0.5)  # unguarded, the move saves at once
+    await env.runs.finish(run, RunState.DONE, sentence="Shipped.")  # before the Inbox watches
+    await env.service.start()
+    await moving
+    try:
+        await env.settle()
+        items = {item.run_id: item for item in env.service.items()}
+        assert set(items) == {last_night, run}
+        assert items[last_night].result["sentence"] == "Wrote the report."
+        assert items[run].result["outcome"] == "done" and items[run].background
+        assert env.service.running_background() == 0
+    finally:
+        await env.service.stop()
+    relaunched = Env(tmp_path)
+    await relaunched.service.start()
+    try:
+        assert {i.run_id: i.result["outcome"] for i in relaunched.service.items()} == {
+            last_night: "done", run: "done"}
+    finally:
+        await relaunched.service.stop()
+
+
+@pytest.mark.asyncio
 async def test_backgrounding_a_run_that_just_ended_keeps_its_ending(tmp_path: Path) -> None:
     """Background pressed as the run's last step lands: the run is over, so it is never
     tracked as running, and a later launch never turns its result into "the app quit"."""

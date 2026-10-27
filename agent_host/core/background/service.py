@@ -115,9 +115,9 @@ class BackgroundService:
         self._watcher: asyncio.Task[None] | None = None
         self._save_lock = asyncio.Lock()
         # The Inbox acts only once start() restored the saved state and watches runs: a run
-        # moved before that was read back as "running at the last quit" and lost its ending.
+        # moved before that saved over the last launch's results, was read back as "running
+        # at the last quit" and lost its ending. Set by start(), never before it.
         self._ready = asyncio.Event()
-        self._ready.set()  # nothing to restore until start() begins
         self._watching = asyncio.Event()
 
     # ---- lifecycle --------------------------------------------------------------------
