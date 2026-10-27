@@ -818,6 +818,7 @@ async def run_server(
                 "models.list",
                 "session.set_mode",
                 "session.rename",
+                "session.set_project",
                 "session.delete",
                 "session.delete_many",
                 "memory.list",
@@ -898,6 +899,7 @@ async def run_server(
     server.register_handler("models.list", models_uc.handle_list)
     server.register_handler("session.set_mode", session_uc.handle_set_mode)
     server.register_handler("session.rename", session_uc.handle_rename)
+    server.register_handler("session.set_project", session_uc.handle_set_project)  # Projects (Session 4)
     server.register_handler("session.delete", session_uc.handle_delete)
     server.register_handler("session.delete_many", session_uc.handle_delete_many)
     server.register_handler("memory.list", memory_uc.handle_list)

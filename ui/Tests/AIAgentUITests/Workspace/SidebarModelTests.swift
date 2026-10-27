@@ -1,0 +1,63 @@
+#if os(macOS)
+import Foundation
+import Testing
+@testable import AIAgentApp
+
+// Projects (Session 4): the Claude.ai-style sidebar. Projects A→Z, each with its newest chats and
+// View all; Recents holds normal chats; a chat of an unknown or trashed project never shows as a
+// normal chat.
+
+private func chat(_ id: String, _ project: String?, _ activity: Double, title: String? = nil) -> SidebarChat {
+    SidebarChat(id: id, title: title ?? "Chat \(id)", projectID: project, lastActivity: activity)
+}
+
+@Suite("Projects sidebar model")
+struct SidebarModelTests {
+    @Test func projectsSortByNameAndListTheirNewestChats() {
+        let sections = SidebarModel.sections(
+            projects: [SidebarProjectInfo(id: "thesis", name: "Thesis"), SidebarProjectInfo(id: "ledger-app", name: "Ledger App")],
+            chats: [chat("a1", "ledger-app", 10), chat("a2", "ledger-app", 30), chat("t1", "thesis", 20)])
+        #expect(sections.projects.map(\.id) == ["ledger-app", "thesis"])
+        #expect(sections.projects[0].chats.map(\.id) == ["a2", "a1"])
+        #expect(sections.projects[0].totalChats == 2)
+        #expect(!sections.projects[0].showsViewAll)
+        #expect(sections.recents.isEmpty)
+    }
+
+    @Test func aProjectShowsFiveChatsThenViewAll() {
+        let chats = (1...7).map { chat("c\($0)", "ledger-app", Double($0)) }
+        let project = SidebarModel.sections(projects: [SidebarProjectInfo(id: "ledger-app", name: "Ledger")], chats: chats).projects[0]
+        #expect(project.chats.map(\.id) == ["c7", "c6", "c5", "c4", "c3"])
+        #expect(project.chats.count == SidebarModel.chatsPerProject)
+        #expect(project.totalChats == 7)
+        #expect(project.showsViewAll)
+    }
+
+    @Test func recentsHoldNormalChatsNewestFirstThenViewAll() {
+        let chats = (1...10).map { chat("n\($0)", nil, Double($0)) } + [chat("p1", "ledger-app", 99)]
+        let sections = SidebarModel.sections(projects: [SidebarProjectInfo(id: "ledger-app", name: "Ledger")], chats: chats)
+        #expect(sections.recents.map(\.id) == ["n10", "n9", "n8", "n7", "n6", "n5", "n4", "n3"])
+        #expect(sections.recentsTotal == 10)
+        #expect(sections.showsAllRecents)
+        #expect(!sections.recents.contains { $0.id == "p1" })
+    }
+
+    @Test func chatsOfAnUnknownOrTrashedProjectAreNeverShownAsNormalChats() {
+        let sections = SidebarModel.sections(projects: [SidebarProjectInfo(id: "ledger-app", name: "Ledger")],
+                                             chats: [chat("x", "thesis", 5), chat("n", nil, 1)])
+        #expect(sections.recents.map(\.id) == ["n"])
+        #expect(sections.projects[0].chats.isEmpty)
+    }
+
+    @Test func viewAllListsEveryChatOfAScopeNewestFirst() {
+        let chats = (1...12).map { chat("c\($0)", $0 % 2 == 0 ? "ledger-app" : nil, Double($0)) }
+        #expect(SidebarModel.allChats(in: "ledger-app", chats: chats).map(\.id) == ["c12", "c10", "c8", "c6", "c4", "c2"])
+        #expect(SidebarModel.allChats(in: nil, chats: chats).map(\.id) == ["c11", "c9", "c7", "c5", "c3", "c1"])
+    }
+
+    @Test func tiesKeepAStableOrder() {
+        let sections = SidebarModel.sections(projects: [], chats: [chat("b", nil, 1), chat("a", nil, 1)])
+        #expect(sections.recents.map(\.id) == ["a", "b"])
+    }
+}
+#endif

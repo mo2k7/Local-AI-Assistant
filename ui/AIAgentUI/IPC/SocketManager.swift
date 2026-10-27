@@ -301,7 +301,8 @@ final class SocketManager {
             deepThink: deepThink,
             correlationId: correlationId,
             skillMode: SkillModeStore.shared.mode(for: sessionId).rawValue,
-            workspaceId: AgentWorkspace.general
+            // Projects (Session 4): a chat in a project runs in that project's workspace.
+            workspaceId: ChatProjects.shared.workspace(for: sessionId)
         )
         guard let json = request.toJSONString() else {
             throw SocketError.encodingError
