@@ -60,7 +60,7 @@ def _canonical(path: str) -> str:
 def inside_any(path: str, folders: list[str]) -> bool:
     """``path`` (resolved) is one of ``folders`` or inside one, compared as APFS does."""
     candidate = _canonical(path)
-    return any(candidate == f or candidate.startswith(f + "/")
+    return any(candidate == f or candidate.startswith(f if f.endswith("/") else f + "/")
                for f in (_canonical(folder) for folder in folders))
 
 

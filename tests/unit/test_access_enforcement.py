@@ -268,6 +268,7 @@ def test_read_only_folders_compare_as_apfs_does() -> None:
     assert inside_any("/Users/O/Site/x.txt", ["/users/o/site"])
     assert inside_any("/Users/o/Cafe\u0301/x", ["/Users/o/Caf\u00e9"])  # NFD vs NFC
     assert not inside_any("/Users/o/site2/x", ["/Users/o/site"])
+    assert inside_any("/anything/at/all", ["/"]) and inside_any("/x", ["//"])
 
 
 def test_unbound_apply_and_undo_check_their_recorded_paths(tmp_path) -> None:
