@@ -1000,6 +1000,11 @@ async def run_server(
 
     # Start server
     try:
+        # Before the first await: a Plan Mode prompt then always finds the warm-up to wait
+        # for (it was refused as "startup failed" while services started), and it warms
+        # alongside them.
+        plan_mode_nlp_preload_task = asyncio.create_task(_plan_mode_nlp_preload_worker())
+        infra.set_nlp_preload_task(plan_mode_nlp_preload_task)
         await mission_services.start()
         await usage_meter.start()
         await background.start()
@@ -1016,8 +1021,6 @@ async def run_server(
                 "error_message": None,
             },
         )
-        plan_mode_nlp_preload_task = asyncio.create_task(_plan_mode_nlp_preload_worker())
-        infra.set_nlp_preload_task(plan_mode_nlp_preload_task)
         self_check_task = asyncio.create_task(_runtime_self_check_reporter())
         if db_metrics_enabled:
             db_metrics_task = asyncio.create_task(_db_metrics_reporter())
