@@ -12,6 +12,12 @@ from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
 HeldChangeKind = Literal["added", "changed", "deleted", "link"]
+
+
+def held_workspace_id(run_id: str) -> str:
+    """A held variant's workspace (its clone), named after the run so that every start of its
+    prompt (a resume or rewind is ``<run id>.<n>``) edits the same copy."""
+    return f"held-{run_id}"
 SendShellEvent = Callable[[str, Mapping[str, Any]], Awaitable[bool]]
 
 

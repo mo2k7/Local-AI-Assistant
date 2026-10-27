@@ -113,3 +113,32 @@ async def test_an_overflowing_change_list_means_nothing_lands(ph, held, monkeypa
     (_, report), = registry.release(run["vm_workspace"]["id"], "task-x")
     assert report.landed == () and [r.relative for r in report.refused] == ["notes.txt"]
     assert (ph["proj"] / "notes.txt").read_text() == "hello\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("attempt", ["", ".2"])
+async def test_a_held_runs_workspace_is_named_after_the_run_not_the_attempt(ph, held,  # noqa: F811
+                                                                          attempt) -> None:
+    import contextlib
+
+    from agent_host.contracts.types.tool_context import ShellToolContext
+    from agent_host.contracts.ports.held_edits import held_workspace_id
+    from agent_host.contracts.types.domain import ExecutionMode
+    from tests.unit.test_shell_edit_landing import ADDR
+
+    run_id = "run-" + "f" * 32
+
+    async def approve(request):
+        return "once"
+
+    ph["app"].edit = ("notes.txt", "bye\n")
+    ctx = ShellToolContext(
+        request_id=run_id + attempt, session_id="chat-1", client_address=ADDR,
+        execution_mode=ExecutionMode.DIRECT, request_approval=approve,
+        send_event=ph["app"].send_event, send_control=ph["app"].send_control,
+        client_connected=lambda: True,
+        client_capabilities=frozenset({"shell", "shell.install_protection.v1"}),
+        timeout_exempt=contextlib.nullcontext)
+    await ph["plugin"].execute({"action": "run", "command": "sed -i s/a/b/ notes.txt"}, ctx=ctx)
+    run, = [p for p in ph["app"].runs if p.get("vm") == "edit"]
+    assert run["vm_workspace"]["id"] == held_workspace_id(run_id) == "held-" + run_id

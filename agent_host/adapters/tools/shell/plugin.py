@@ -103,6 +103,8 @@ from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.errors import AgentError, ErrorCode
 from agent_host.contracts.types.result import Failure, Result, Success
 from agent_host.contracts.types.task_context import current_task
+from agent_host.contracts.ports.held_edits import held_workspace_id
+from agent_host.contracts.types.runs import run_id_of
 from agent_host.contracts.ports.access import (
     GENERAL_WORKSPACE_ID, AccessModes, current_workspace, folder_mode, inside_any, held_edits,
 )
@@ -834,6 +836,9 @@ class ShellPlugin:
         vm_mode: bool | str = vm
         vm_workspace: dict[str, Any] | None = None
         workspace_id = _workspace_id(ctx)
+        held_run = run_id_of(str(getattr(ctx, "request_id", "") or "")) if held else None
+        if held_run is not None:  # one copy per variant run, across every start of its prompt
+            workspace_id = held_workspace_id(held_run)
         vm_egress: ProxyHandle | None = None
         if (not vm and decision in ("once", "always", "allow_store", "access_edit")
                 and (edit_eligible or net_eligible) and proxy is None):
