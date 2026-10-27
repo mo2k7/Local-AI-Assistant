@@ -75,8 +75,8 @@ Progress and the full checklist: `docs/superpowers/plans/2026-10-27-session7-pro
 ## 6. Verification
 
 - Python: memory-arch suite plus the shared suites after each step (526 usage/spend, 620 memory,
-  725 spend/mission, 893 knowledge, 732 after the main merge); full suite on the branch: see the
-  log (`/tmp/s7/full-m11.log`), recorded here before the lock.
+  725 spend/mission, 893 knowledge, 732 after the main merge). Full suite on the branch before
+  the lock, niced at load ~60–120: **9366 passed, 0 failed**, 10 skipped (24:53).
 - mypy clean (378 files); ruff clean; main.py 1212 (guard 1500); `test_main_wiring_pin` passes.
 - Swift via `swift-slot.sh`: inspector, flags, compaction, settings and QA source-rule suites
   (38 passed on the last run).
