@@ -59,11 +59,12 @@ _MAX_RETRY_ERROR_CHARS = 2000
 
 
 def _fence_safe(error: str) -> str:
-    """One line, no control/format/separator characters, no fence markers."""
+    """One NFKC line with no control/format/separator characters and no angle brackets at
+    all (they become ‹ ›), so nothing in it can form or close the fence."""
+    normalized = unicodedata.normalize("NFKC", error)
     spaced = "".join(" " if char.isspace() or unicodedata.category(char) in
-                     {"Cc", "Cf", "Zl", "Zp"} else char for char in error)
-    line = " ".join(spaced.split())
-    return line.replace("<<<ERROR", "<<ERROR").replace("ERROR>>>", "ERROR>>")
+                     {"Cc", "Cf", "Zl", "Zp"} else char for char in normalized)
+    return " ".join(spaced.split()).replace("<", "‹").replace(">", "›")
 
 
 def retry_task(task: str, error: str) -> str | None:
