@@ -252,7 +252,8 @@ async def test_a_background_run_reports_in_the_inbox(harness, monkeypatch, start
             return load(self)
 
         monkeypatch.setattr(JsonInboxStore, "load", slow_load)
-    run_task, server, client, _ = await _start(harness)
+    # The slow variants go in mid-startup on purpose: the Inbox must be robust to it.
+    run_task, server, client, _ = await _start(harness, mid_startup=startup != "plain")
     client.is_local_owner = True
 
     async def call(request_id: str, method: str, **params: object) -> dict:
