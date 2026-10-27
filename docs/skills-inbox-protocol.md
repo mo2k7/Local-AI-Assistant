@@ -310,7 +310,9 @@ background task still going, with its spend, a **Cap** menu (it sends `run.budge
 | `retried_by` | string or null | The retry started for this run. |
 | `cost_usd` | number or null | Its estimated cost. |
 | `note` | string or null | `Resumed after the agent restarted.`, or `Not resumed on its own: …` after a restart. |
-| `resumable` | boolean | `inbox.list` only: the run is still there, stopped or failed, and wasn't retried, so Resume works. |
+
+`inbox.list` adds `resumable` (boolean) to each `result`: the run is still there, stopped or
+failed, and wasn't retried, so Resume works. It is worked out when listed, never stored.
 
 An item disappears when it is answered (anywhere), dismissed, or a result is 30 days old; at
 most 200 items are kept (results go first).
