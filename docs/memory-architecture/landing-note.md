@@ -126,10 +126,18 @@ sections, receipt usage and Settings › Privacy "What's sent to Gemini"; M11 ev
 benchmark runner (live part blocked, ADR-0011) and the cost/quality report. Model-written summary
 compaction is not implemented (blocked on live evaluation).
 
-## 9. Verification (filled at landing)
+## 9. Verification
 
-- Python: `memory_arch` 317 passed; with the runs and architecture suites, 530 passed; `mypy
-  agent_host` clean (357 files); `ruff` clean.
-- Swift: `swift build` green; filtered suites 78 passed through `swift-slot.sh`.
-- Pending: merge main after Session 6, the Session 6 gate, the full Python suite niced, and the
-  `LANDING=1` full Swift run under the lock.
+Before the lock (branch at 46c5f2b7, main merged through Session 6 at 62b03168):
+- Python full suite (niced, load ~140–180): 9115 passed, 4 failed. Of those, the redesign-protocol
+  list-order test was a merge slip, now fixed (249 doc and UI-only tests pass); the 3 shell-workload
+  tests pass alone (7.6 s at load 114), so they were load.
+- Touched suites after the merge: 713 passed (memory-arch plus Session 6, 3 and 1 suites); after the
+  last fixes, memory-arch plus the architecture rules: 353 passed. `mypy agent_host` clean
+  (364 files), `ruff` clean, `main.py` 1495 lines (guard 1500).
+- Swift via `swift-slot.sh`: the merged suites passed (107; Session 6's timing gates skip outside
+  `AI_AGENT_PERF_GATE=1`). Session 6's chat performance gate run alone at high load: 5 of 6 passed;
+  `switchingChatsTakesUnder100Milliseconds` worst 136 ms vs 100 ms (per-switch CPU 0.4–6 ms). This
+  branch adds one empty loop on that path; the re-run at lower load is recorded below.
+- Under the lock: merge main again, the landing check (`LANDING=1` full Swift, full Python), then
+  fast-forward.
