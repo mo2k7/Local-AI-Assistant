@@ -4,8 +4,8 @@
 //
 //  Native Markdown + LaTeX for chat, notes and documents (power features Session 1, no web
 //  views). Paragraphs are one `Text` each (Markdown runs + math), so text stays selectable;
-//  math renders through `MathTypesetting` when one is installed, else as Unicode math text
-//  (`TeXUnicode`). While streaming, unfinished math shows a placeholder, never raw TeX.
+//  math renders through `MathTypesetting` (SwiftMath on macOS) when it can, else as Unicode
+//  math text (`TeXUnicode`). While streaming, unfinished math shows a placeholder, never raw TeX.
 //  Fonts and colors come from `Theme` only; math uses the body font size.
 //
 
@@ -31,7 +31,13 @@ struct RenderedMath {
 @MainActor
 enum MathTypesetters {
     /// The installed typesetter; nil draws math as Unicode text.
-    static var current: MathTypesetting?
+    static var current: MathTypesetting? = {
+        #if os(macOS)
+        SwiftMathTypesetter()
+        #else
+        nil
+        #endif
+    }()
 }
 
 enum RichMarkdownStyle: Sendable {
@@ -84,7 +90,8 @@ enum RichMarkdownText {
     static func mathText(_ tex: String, color: Color) -> Text {
         #if os(macOS)
         if let math = MathTypesetters.current?.render(tex, fontSize: mathFontSize, color: color, display: false) {
-            return Text(Image(nsImage: math.image)).baselineOffset(-math.descent)
+            return Text(Image(nsImage: math.image).renderingMode(.template)).foregroundColor(color)
+                .baselineOffset(-math.descent)
         }
         #endif
         return Text(verbatim: TeXUnicode.convert(tex)).italic()
@@ -277,7 +284,8 @@ private struct RichDisplayMathView: View {
         #if os(macOS)
         if let math = MathTypesetters.current?.render(tex, fontSize: RichMarkdownText.mathFontSize,
                                                        color: Theme.fg1, display: true) {
-            Image(nsImage: math.image).accessibilityLabel(Text(verbatim: TeXUnicode.convert(tex)))
+            Image(nsImage: math.image).renderingMode(.template).foregroundStyle(Theme.fg1)
+                .accessibilityLabel(Text(verbatim: TeXUnicode.convert(tex)))
         } else {
             unicode
         }

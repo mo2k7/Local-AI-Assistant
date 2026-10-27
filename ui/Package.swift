@@ -22,6 +22,8 @@ let package = Package(
         .package(path: "AIAgentCore"),
         // The agent's Linux VM runtime (agent environment).
         .package(path: "../runtime/AgentVM"),
+        // Rich chat (Session 1): native LaTeX typesetting, offline (MIT; owner approved 2026-10-27).
+        .package(url: "https://github.com/mgriebling/SwiftMath.git", exact: "1.7.3"),
     ],
     targets: [
         // Main executable target with all UI components
@@ -30,6 +32,7 @@ let package = Package(
             dependencies: [
                 .product(name: "AIAgentCore", package: "AIAgentCore"),
                 .product(name: "AgentVM", package: "AgentVM", condition: .when(platforms: [.macOS])),
+                .product(name: "SwiftMath", package: "SwiftMath"),
             ],
             path: "AIAgentUI",
             exclude: [
