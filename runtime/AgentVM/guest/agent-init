@@ -56,7 +56,7 @@ ip link set lo up 2>/dev/null || ifconfig lo 127.0.0.1 up 2>/dev/null
 mark "stage 2"
 # virtio_rng first: until the kernel's random pool is seeded, getrandom() (Python's
 # `random` import) blocks, which cost ~10 s of boot without the host's entropy device.
-for module in virtio_rng vsock vmw_vsock_virtio_transport virtiofs overlay ext4; do
+for module in virtio_rng virtio_blk vsock vmw_vsock_virtio_transport virtiofs overlay ext4; do
     have_module "$module" || fail "module $module"
 done
 mark "modules"

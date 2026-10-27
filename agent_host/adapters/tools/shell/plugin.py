@@ -724,6 +724,7 @@ class ShellPlugin:
             self._audit_decision(ctx, command, assessment, "sticky_deny", plan,
                                  run_id=run_id, background=background, timeout_s=timeout_s)
             return _failure(STICKY_DENY_TEXT)
+        install = net_eligible and is_install_command(plan.executed)
         vm_eligible = edit_eligible or net_eligible
         guarded = mode is not None and not plan.card_free and (
             classify_command_harm(plan.executed) is not None
@@ -789,7 +790,11 @@ class ShellPlugin:
                 and (edit_eligible or net_eligible) and proxy is None):
             edit_roots = self._edit_roots(workspace)
             try:
+                if install:  # the agent's own environment: no workspace, nothing to land
+                    raise _InstallRun
                 refresh = await asyncio.to_thread(self._registry().prepare, workspace_id, edit_roots)
+            except _InstallRun:
+                vm_mode = True
             except (ValueError, OSError) as exc:
                 logger.info("shell: edit stays on the host engine: %s", exc)
                 if decision == "access_edit":  # card-free only with undo: never on the host
@@ -798,19 +803,19 @@ class ShellPlugin:
                 vm_mode = "edit"
                 vm_workspace = {"id": workspace_id, "refresh": refresh, "roots": edit_roots,
                                 "required": decision == "access_edit"}
-                if net_eligible:
-                    # Legacy (no chosen mode): the owner approved this networked command,
-                    # so any public host; a chosen mode asks per unknown host.
-                    policy = VmEgressPolicy(
-                        mode=mode or AccessMode.FULL, memory=self._hosts, task_id=workspace_id,
-                        approve=lambda host: self._approve_host(ctx, host))
-                    try:
-                        vm_egress = await VmEgressProxy().start(policy, run_id=run_id)
-                    except Exception:
-                        outcome = RunOutcome(run_id, error="The agent's network proxy could not "
-                                             "start; nothing was run.")
-                        self._audit_done(command, outcome)
-                        return _failure(outcome.error or "The network proxy could not start.")
+            if vm_mode is not False and net_eligible:
+                # Legacy (no chosen mode): the owner approved this networked command, so
+                # any public host; a chosen mode asks per unknown host.
+                policy = VmEgressPolicy(
+                    mode=mode or AccessMode.FULL, memory=self._hosts, task_id=workspace_id,
+                    approve=lambda host: self._approve_host(ctx, host))
+                try:
+                    vm_egress = await VmEgressProxy().start(policy, run_id=run_id)
+                except Exception:
+                    outcome = RunOutcome(run_id, error="The agent's network proxy could not "
+                                         "start; nothing was run.")
+                    self._audit_done(command, outcome)
+                    return _failure(outcome.error or "The network proxy could not start.")
         try:
             with (ctx.timeout_exempt() if carded else contextlib.nullcontext()):
                 outcome = await self._client.run(
@@ -836,6 +841,7 @@ class ShellPlugin:
                     vm=vm_mode,
                     vm_workspace=vm_workspace,
                     vm_proxy=_proxy_spec(vm_egress),
+                    vm_install=install and vm_mode is True,
                 )
         except asyncio.CancelledError:
             # M1 / Ruling 76f: the prompt went away mid-run (owner Stop, prompt timeout,
@@ -1459,10 +1465,28 @@ def vm_mount_point_ok(path: str) -> bool:
 
 
 #: Phase C: tools a networked command may use in the VM (through its egress proxy).
-VM_NETWORK_PROGRAMS = VM_EDIT_PROGRAMS | frozenset({"curl", "wget", "pip", "pip3", "npm", "npx"})
+VM_NETWORK_PROGRAMS = VM_EDIT_PROGRAMS | frozenset({"curl", "wget", "pip", "pip3", "npm", "npx",
+                                                    "apk"})
 HOST_CARD_REASON = (
     "A command in the agent's environment wants to reach this site. Package mirrors are always "
     "allowed; other sites ask once per task, since the agent could send them your data")
+
+
+#: Phase D: installs into the agent's own environment (kept between tasks): run as the
+#: VM's privileged lane after a disk snapshot.
+_INSTALL = re.compile(
+    r"^\s*(?:apk\s+add\b|pip3?\s+install\b(?!.*(?:\s--target|\s-t\s|\s--user\b|\s--prefix))"
+    r"|npm\s+(?:i|install)\s+(?:.*\s)?(?:-g|--global)\b|npx\s+--yes\s)", re.DOTALL)
+
+
+class _InstallRun(Exception):
+    """Internal: this VM run installs into the environment (no workspace)."""
+
+
+def is_install_command(command: str) -> bool:
+    """One plain install of packages into the agent's environment (no chaining)."""
+    return (_INSTALL.match(command) is not None
+            and not any(token in command for token in (";", "&&", "||", "|", "`", "$(", "\n")))
 
 
 def vm_network_portable(command: str) -> bool:

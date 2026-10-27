@@ -45,6 +45,8 @@ actor AgentVMRunner {
     private var stoppedRuns: Set<String> = []
     private var startFailure: String?
     private var workspaces: [String: (roots: [String], workspace: ClonedWorkspace, used: Date)] = [:]
+    /// The persistent environment (Phase D): what the agent installs survives restarts.
+    private let snapshots = EnvironmentSnapshots(disk: AgentVMRunner.assetDirectory.appendingPathComponent("env.img"))
 
     /// The resolved roots to mount when `cwd` lies inside one of them, else nil.
     nonisolated static func eligibleRoots(cwd: String, allowedRoots: [URL]) -> [String]? {
@@ -75,16 +77,30 @@ actor AgentVMRunner {
     }
 
     func run(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
-             proxy: VMProxySpec? = nil, onOutput: @escaping @Sendable (Data) -> Void) async -> Output? {
+             proxy: VMProxySpec? = nil, install: Bool = false,
+             onOutput: @escaping @Sendable (Data) -> Void) async -> Output? {
         guard startFailure == nil,
               let roots = Self.eligibleRoots(cwd: cwd, allowedRoots: allowedRoots),
               let machine = await machine(for: roots) else { return nil }
         let lane = await machine.acquireLane()
         lanesByRun[runId] = lane
+        if install {  // a snapshot to roll back to if the VM dies mid-install
+            do {
+                try await machine.sync(lane: lane)
+                try snapshots.beginInstall(snapshot: try snapshots.snapshot())
+            } catch {
+                lanesByRun[runId] = nil
+                await machine.releaseLane(lane)
+                return Output(exitCode: nil, output: "", timedOut: false, stopped: false,
+                              notice: "The agent's environment couldn't take a snapshot before installing, so nothing was installed.")
+            }
+        }
+        defer { if install { snapshots.finishInstall() } }
         let streamed = StreamFlag()
         let output: Output?
         do {
-            let result = try await machine.run(command, lane: lane, cwd: cwd, timeout: timeout,
+            let result = try await machine.run(command, lane: lane, cwd: cwd,
+                                               user: install ? .privileged : .lane, timeout: timeout,
                                                proxy: Self.laneProxy(proxy), runId: runId,
                                                onOutput: { _, data in
                                                    streamed.set()
@@ -205,7 +221,7 @@ actor AgentVMRunner {
         if let machine, mountedRoots == roots, machine.isHealthy { return machine }
         if let current = machine {
             guard lanesByRun.isEmpty else { return nil }  // busy with other folders: host engine
-            await current.stop()
+            await current.shutdown()
             machine = nil
         }
         let kernel = Self.assetDirectory.appendingPathComponent("Image")
@@ -219,6 +235,13 @@ actor AgentVMRunner {
         config.laneUID = Int(getuid())
         config.shares = Self.shares(for: roots)
         if (try? ClonedWorkspace.preparedBase()) != nil { config.workspacesFolder = ClonedWorkspace.defaultBase }
+        do {  // an install the app or VM died in is rolled back before the VM boots
+            try snapshots.ensureDisk()
+            try snapshots.recoverIfInterrupted()
+            config.environmentDisk = snapshots.disk
+        } catch {
+            config.environmentDisk = nil  // nothing persists this time; the VM still runs
+        }
         let next = LinuxMachine(config)
         do {
             try await next.start()

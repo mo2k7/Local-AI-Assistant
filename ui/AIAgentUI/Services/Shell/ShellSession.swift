@@ -41,6 +41,9 @@ struct ShellRunRequest: Sendable {
     /// Wire `vm_proxy` (Phase C): the run's guarded egress proxy on the host; the VM has no
     /// other way out.
     var vmProxy: VMProxySpec? = nil
+    /// Wire `vm_install` (Phase D): an install into the agent's own environment (apk, pip,
+    /// npm -g): run as the VM's privileged lane, with a disk snapshot first.
+    var vmInstall: Bool = false
 }
 
 struct VMProxySpec: Sendable, Equatable {
@@ -406,7 +409,8 @@ actor ShellSession {
             } else {
                 output = await AgentVMRunner.shared.run(runId: r.runId, command: r.command, cwd: cwd,
                                                         allowedRoots: allowedRoots, timeout: timeout,
-                                                        proxy: r.vmProxy, onOutput: { sink.ingest($0) })
+                                                        proxy: r.vmProxy, install: r.vmInstall,
+                                                        onOutput: { sink.ingest($0) })
             }
             if let output {
                 let notice = [pendingNotice, cwdNotice, output.notice].compactMap { $0 }.first

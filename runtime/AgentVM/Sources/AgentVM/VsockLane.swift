@@ -47,6 +47,7 @@ final class VsockLane: @unchecked Sendable {
     private var pending: [[String: Any]] = []
     private var active: ActiveRun?
     private var closed = false
+    private var syncWaiter: CheckedContinuation<Void, Error>?
 
     final class ActiveRun: @unchecked Sendable {
         let runId: String
@@ -153,8 +154,23 @@ final class VsockLane: @unchecked Sendable {
     }
 
     private func handle(_ frame: [String: Any]) {
+        if frame["type"] as? String == "synced" {
+            lock.lock()
+            let waiter = syncWaiter
+            syncWaiter = nil
+            lock.unlock()
+            waiter?.resume()
+            return
+        }
         let runId = frame["run_id"] as? String
         lock.lock()
+        if frame["type"] as? String == "error", active == nil, let waiter = syncWaiter {
+            syncWaiter = nil  // an agent that doesn't know sync (or refused it)
+            lock.unlock()
+            waiter.resume(throwing: AgentVMError.agentRefused(code: frame["code"] as? String ?? "error",
+                                                              message: frame["message"] as? String ?? ""))
+            return
+        }
         guard let run = active, runId == nil || runId == run.runId else { lock.unlock(); return }
         switch frame["type"] as? String {
         case "out":
@@ -254,6 +270,30 @@ final class VsockLane: @unchecked Sendable {
         }
     }
 
+    /// Asks agentd to flush every write (an idle lane only), waiting for its answer.
+    func sync(timeout: Double) async throws {
+        let frame = try AgentdProtocol.encode(["type": "sync"])
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            lock.lock()
+            if closed || syncWaiter != nil {
+                lock.unlock()
+                continuation.resume(throwing: AgentVMError.laneClosed(lane: index))
+                return
+            }
+            syncWaiter = continuation
+            lock.unlock()
+            send(frame)
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                let waiter = self.syncWaiter
+                self.syncWaiter = nil
+                self.lock.unlock()
+                waiter?.resume(throwing: AgentVMError.timedOut(lane: self.index, seconds: timeout, tail: "sync"))
+            }
+        }
+    }
+
     /// INT/TERM to the running command's process group; KILL ends its whole namespace.
     func signal(_ sig: LaneSignal) {
         lock.lock()
@@ -297,7 +337,10 @@ final class VsockLane: @unchecked Sendable {
         active = nil
         let continuation = run?.continuation
         run?.continuation = nil
+        let waiter = syncWaiter
+        syncWaiter = nil
         lock.unlock()
         continuation?.resume(throwing: AgentVMError.laneClosed(lane: index))
+        waiter?.resume(throwing: AgentVMError.laneClosed(lane: index))
     }
 }

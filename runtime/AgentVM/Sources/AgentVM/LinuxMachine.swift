@@ -224,6 +224,9 @@ public final class LinuxMachine: @unchecked Sendable {
         /// The app's run workspaces (APFS clones), shared read-write as `ws`: an edit run
         /// binds its clone over a granted folder's path (agentd checks both ends).
         public var workspacesFolder: URL? = nil
+        /// The persistent environment disk (Phase D, /dev/vda): the overlay's upper layer, so
+        /// what the agent installs survives restarts. nil: a tmpfs (nothing persists).
+        public var environmentDisk: URL? = nil
 
         public init(kernel: URL, initialRamdisk: URL) {
             self.kernel = kernel
@@ -317,6 +320,15 @@ public final class LinuxMachine: @unchecked Sendable {
             config.serialPorts = [serialPort(reading: console.toGuest, writing: console.fromGuest)]
             config.socketDevices = [VZVirtioSocketDeviceConfiguration()]
         }
+        if configuration.bootMode == .agent, let disk = configuration.environmentDisk {
+            do {
+                let attachment = try VZDiskImageStorageDeviceAttachment(
+                    url: disk, readOnly: false, cachingMode: .automatic, synchronizationMode: .full)
+                config.storageDevices = [VZVirtioBlockDeviceConfiguration(attachment: attachment)]
+            } catch {
+                throw AgentVMError.invalidConfiguration("environment disk: \(error)")
+            }
+        }
         config.directorySharingDevices = shares.map { share in
             let device = VZVirtioFileSystemDeviceConfiguration(tag: share.tag)
             device.share = VZSingleDirectoryShare(directory: VZSharedDirectory(
@@ -394,6 +406,7 @@ public final class LinuxMachine: @unchecked Sendable {
             "mounts": shares.map { ["tag": $0.tag, "path": $0.guestPath, "ro": $0.readOnly] as [String: Any] },
         ]
         if workspaceShare != nil { guestConfig["workspaces_tag"] = Self.workspacesTag }
+        if configuration.environmentDisk != nil { guestConfig["env_disk"] = true }
         let configLine = String(decoding: try AgentdProtocol.canonicalJSON(guestConfig), as: UTF8.self)
         console.write(AgentdProtocol.hex(secret) + "\n" + configLine + "\n")
         let deadline = started.addingTimeInterval(timeout)
@@ -522,6 +535,12 @@ public final class LinuxMachine: @unchecked Sendable {
                                          onOutput: onOutput)
     }
 
+    /// Flushes the guest's writes (before the host snapshots the environment disk).
+    public func sync(lane: Int = 0, timeout: Double = 30) async throws {
+        guard vm != nil, lanes.indices.contains(lane) else { throw AgentVMError.notRunning }
+        try await lanes[lane].sync(timeout: timeout)
+    }
+
     /// INT/TERM to the lane's running command; KILL ends its namespace (agent mode).
     public func signal(lane: Int, _ sig: LaneSignal) {
         guard lanes.indices.contains(lane) else { return }
@@ -556,6 +575,15 @@ public final class LinuxMachine: @unchecked Sendable {
             interrupt(lane: lane)  // free the lane for the next command
             throw AgentVMError.timedOut(lane: lane, seconds: timeout, tail: tail)
         }
+    }
+
+    /// A routine stop: the guest flushes its writes (the environment disk) first, then the
+    /// VM stops. Use `stop()` for the kill switch (at once, no flush).
+    public func shutdown(syncTimeout: Double = 5) async {
+        if configuration.bootMode == .agent, let lane = lanes.firstIndex(where: { !$0.isBusy && !$0.isClosed }) {
+            try? await sync(lane: lane, timeout: syncTimeout)
+        }
+        await stop()
     }
 
     /// Stops the VM at once (the kill switch path).

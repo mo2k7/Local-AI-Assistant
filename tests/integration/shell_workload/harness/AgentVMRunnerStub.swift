@@ -27,7 +27,8 @@ actor AgentVMRunner {
     }
 
     func run(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
-             proxy: VMProxySpec? = nil, onOutput: @escaping @Sendable (Data) -> Void) async -> Output? {
+             proxy: VMProxySpec? = nil, install: Bool = false,
+             onOutput: @escaping @Sendable (Data) -> Void) async -> Output? {
         nil
     }
 

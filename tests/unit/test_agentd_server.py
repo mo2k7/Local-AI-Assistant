@@ -490,3 +490,26 @@ def test_tunnel_names_the_lane_then_pipes_both_ways() -> None:
         lane_server.close()
 
     _go(body)
+
+
+
+def test_sync_flushes_and_answers() -> None:
+    async def body() -> None:
+        synced: list[str] = []
+        server = agentd.AgentServer(SECRET, FakeSpawner(lambda: FakeProcess([])),
+                                    sync=lambda: synced.append("sync"))
+        client, task = await _connect(server)
+        await client.handshake()
+        await client.send({"type": "sync"})
+        assert await client.recv() == {"type": "synced"} and synced == ["sync"]
+        client.writer.close()
+        await task
+
+    _go(body)
+
+
+def test_guest_config_env_disk_flag() -> None:
+    assert agentd.parse_config(_cfg(env_disk=True)).env_disk is True
+    assert agentd.parse_config(_cfg()).env_disk is False
+    with pytest.raises(ValueError):
+        agentd.parse_config(_cfg(env_disk="yes"))

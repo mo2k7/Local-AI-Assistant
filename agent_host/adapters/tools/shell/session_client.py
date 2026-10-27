@@ -368,6 +368,7 @@ class ShellSessionClient:
         vm: bool | str = False,
         vm_workspace: Mapping[str, Any] | None = None,
         vm_proxy: Mapping[str, Any] | None = None,
+        vm_install: bool = False,
         run_id: str | None = None,
         log_read_job_id: str | None = None,
         egress: ProxyHandle | None = None,
@@ -418,6 +419,9 @@ class ShellSessionClient:
         elif vm is True:
             # Agent environment: a card-free read-only run may use the agent's Linux VM.
             payload["vm"] = True
+        if vm is True and vm_install:
+            # Phase D: an install into the agent's own environment (privileged lane).
+            payload["vm_install"] = True
         if vm and vm_proxy is not None:
             # Phase C: the VM's only way out, this run's guarded egress proxy.
             payload["vm_proxy"] = dict(vm_proxy)

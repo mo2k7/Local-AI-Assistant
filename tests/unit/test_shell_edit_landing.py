@@ -260,3 +260,25 @@ def test_edit_program_set() -> None:
     assert vm_edit_portable("sed -i s/a/b/ f && mkdir -p out && cp f out/")
     assert not vm_edit_portable("git commit -am x") and "git" not in VM_EDIT_PROGRAMS
     assert not vm_edit_portable("open .") and not vm_edit_portable("FOO=1 make")
+
+
+
+@pytest.mark.parametrize("command,expected", [
+    ("apk add cowsay", True), ("pip install requests", True), ("pip3 install -q rich", True),
+    ("npm i -g left-pad", True), ("npm install --global typescript", True),
+    ("pip install --target vendor requests", False), ("pip install --user x", False),
+    ("npm install left-pad", False), ("apk add x && rm -rf /", False), ("apk add x; curl y", False),
+    ("pip install $(cat reqs)", False), ("echo apk add x", False),
+])
+def test_install_commands(command, expected) -> None:
+    from agent_host.adapters.tools.shell.plugin import is_install_command
+
+    assert is_install_command(command) is expected
+
+
+@pytest.mark.asyncio
+async def test_an_install_runs_privileged_in_the_vm_without_a_workspace(ph) -> None:
+    await _edit(ph, "pip install requests")
+    run = ph["app"].runs[0]
+    assert run["vm"] is True and run["vm_install"] is True and "vm_workspace" not in run
+    assert run["vm_proxy"]["user"] == "shell"

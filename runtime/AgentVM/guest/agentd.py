@@ -54,6 +54,7 @@ CGROUP_ROOT = "/sys/fs/cgroup/agentd"
 # pivots into it, so agentd, its interpreter and /run/agentd are out of every lane's reach.
 ENV_ROOT = RUN_DIR + "/env"
 ENV_UPPER = RUN_DIR + "/envstore"
+ENV_DISK = "/dev/vda"  # the persistent environment (Phase D): ext4, made on first boot
 SHARES_DIR = RUN_DIR + "/shares"
 OLD_ROOT = "/.oldroot"
 PYTHON_FLAGS = ("-I", "-S")  # never load site-packages (.pth files) into agentd
@@ -82,7 +83,9 @@ def run_environment(run: proto.RunRequest, extra: Mapping[str, str],
     if run.user == "lane":
         env.update(HOME="/tmp", USER="lane", LOGNAME="lane")
     else:
-        env.update(HOME="/root", USER="root", LOGNAME="root")
+        # Installs into the agent's own environment (Alpine marks system Python as
+        # externally managed; this is the agent's machine, not the owner's).
+        env.update(HOME="/root", USER="root", LOGNAME="root", PIP_BREAK_SYSTEM_PACKAGES="1")
     env.update({k: v for k, v in run.env.items() if k not in RESERVED_ENV})
     env.update(extra)
     if run.proxy is not None:
@@ -213,6 +216,10 @@ class _Connection:
                     await self._send_error("bad_request", str(exc))
                     continue
                 self._run_task = asyncio.create_task(self._execute(run))
+            elif kind == "sync":
+                # Before the host snapshots the environment disk: everything on it now.
+                self.server.sync()
+                await self._send({"type": "synced"})
             elif kind == "signal":
                 sig = msg.get("sig")
                 if sig not in proto.SIGNALS:
@@ -321,6 +328,7 @@ class GuestConfig:
     time: float
     mounts: tuple[Mount, ...]
     workspaces_tag: str | None = None  # read-write share of the run workspaces (binds only)
+    env_disk: bool = False  # keep the agent's installs on /dev/vda (else a tmpfs)
 
 
 def is_valid_mount_point(path: str) -> bool:
@@ -365,8 +373,11 @@ def parse_config(text: str) -> GuestConfig:
     if workspaces is not None and (not isinstance(workspaces, str) or not _TAG.fullmatch(workspaces)
                                    or workspaces in {m.tag for m in mounts}):
         raise ValueError("invalid workspaces tag")
+    env_disk = raw.get("env_disk", False)
+    if not isinstance(env_disk, bool):
+        raise ValueError("env_disk must be a boolean")
     return GuestConfig(lanes=lanes, lane_uid=uid, time=float(now), mounts=tuple(mounts),
-                       workspaces_tag=workspaces)
+                       workspaces_tag=workspaces, env_disk=env_disk)
 
 
 # ---------------------------------------------------------------------------------------
@@ -447,7 +458,8 @@ def prepare_guest(cfg: GuestConfig) -> str | None:
     os.makedirs(OLD_ROOT, mode=0o700, exist_ok=True)
     for path in (ENV_ROOT, ENV_UPPER, SHARES_DIR):
         os.makedirs(path, mode=0o700, exist_ok=True)
-    _mount("envstore", ENV_UPPER, "tmpfs", MS_NOSUID | MS_NODEV, "mode=0700")
+    if not (cfg.env_disk and _mount_env_disk()):
+        _mount("envstore", ENV_UPPER, "tmpfs", MS_NOSUID | MS_NODEV, "mode=0700")
     for sub in ("upper", "work"):
         os.makedirs(f"{ENV_UPPER}/{sub}", mode=0o755, exist_ok=True)
         os.chmod(f"{ENV_UPPER}/{sub}", 0o755)  # the overlay root takes the upper root's mode
@@ -477,6 +489,29 @@ def prepare_guest(cfg: GuestConfig) -> str | None:
     except OSError as exc:
         print(f"agentd: cgroups unavailable ({exc}); runs have no limits", file=sys.stderr)
         return None
+
+
+def _mount_env_disk() -> bool:
+    """The persistent environment: ext4 on /dev/vda (formatted on first boot), holding the
+    overlay's upper layer, so what the agent installs survives restarts. False when there
+    is no disk (the caller falls back to a tmpfs)."""
+    import subprocess
+
+    if not os.path.exists(ENV_DISK):
+        return False
+    flags = MS_NOSUID | MS_NODEV
+    try:
+        _mount(ENV_DISK, ENV_UPPER, "ext4", flags)
+    except OSError:
+        # A blank disk: make the filesystem once. (A damaged one the host rolls back.)
+        made = subprocess.run(["mkfs.ext4", "-q", "-F", "-L", "agentenv", "-m", "0", ENV_DISK],
+                              capture_output=True, check=False)
+        if made.returncode != 0:
+            print(f"agentd: mkfs failed: {made.stderr[-300:]!r}", file=sys.stderr)
+            return False
+        _mount(ENV_DISK, ENV_UPPER, "ext4", flags)
+    os.chmod(ENV_UPPER, 0o700)
+    return True
 
 
 def _makedirs_traversable(root: str, path: str) -> None:

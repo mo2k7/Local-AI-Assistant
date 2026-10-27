@@ -705,6 +705,11 @@ struct ShellRunPayload {
             run.vmEdit = edit
         default: return refuse("invalid vm")
         }
+        switch payload["vm_install"] {
+        case nil: break
+        case let install as Bool where run.vm && run.vmEdit == nil: run.vmInstall = install
+        default: return refuse("invalid vm_install")
+        }
         if let rawProxy = payload["vm_proxy"] {
             guard run.vm, let proxy = ShellWire.vmProxy(rawProxy) else { return refuse("invalid vm_proxy") }
             run.vmProxy = proxy

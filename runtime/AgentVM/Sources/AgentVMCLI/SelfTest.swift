@@ -77,6 +77,9 @@ enum SelfTest {
         } catch {
             report.check("edit checks ran", false, String(describing: error))
         }
+        if flags.contains("--persist") {
+            await persistChecks(report: report)
+        }
         if flags.contains("--network") {
             do {
                 try await networkChecks(machine, report: report)
@@ -151,6 +154,58 @@ enum SelfTest {
         let metadata = try await machine.run("curl -s -m 10 -o /dev/null -w '%{http_code}' http://169.254.169.254/latest/",
                                              lane: 3, timeout: 30, proxy: proxy)
         report.check("the metadata address is refused", trimmed(metadata) != "200", trimmed(metadata))
+    }
+
+    /// Phase D: what a privileged run installs survives a reboot (the environment disk);
+    /// an install the VM dies in the middle of is rolled back at the next start.
+    static func persistChecks(report: Report) async {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("agentvm-env-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: dir) }
+        let snapshots = EnvironmentSnapshots(disk: dir.appendingPathComponent("env.img"))
+        func boot() async throws -> LinuxMachine {
+            var config = LinuxMachine.Configuration(kernel: assets.appendingPathComponent("Image"),
+                                                    initialRamdisk: assets.appendingPathComponent("agent-rootfs.cpio.gz"))
+            config.laneCount = 2
+            config.laneUID = Int(getuid())
+            config.environmentDisk = snapshots.disk
+            try snapshots.recoverIfInterrupted()
+            let machine = LinuxMachine(config)
+            try await machine.start(timeout: 30)
+            return machine
+        }
+        do {
+            try snapshots.ensureDisk(logicalBytes: 2 << 30)
+            let first = try await boot()
+            let install = try await first.run("mkdir -p /opt/kept && echo installed > /opt/kept/tool && "
+                                              + "echo 'print(6*7)' > /usr/local/bin/agent-tool.py", lane: 0,
+                                              user: .privileged, timeout: 30)
+            report.check("a privileged install writes the environment", install.exitCode == 0, trimmed(install))
+            let mounted = try await first.run("grep -c ' /run/agentd/envstore ext4' /proc/mounts || true", lane: 1,
+                                              user: .privileged)
+            report.check("the environment disk is mounted (ext4)", trimmed(mounted) == "0",  // masked from lanes
+                         trimmed(mounted))
+            await first.shutdown()
+            let second = try await boot()
+            let kept = try await second.run("cat /opt/kept/tool && python3 /usr/local/bin/agent-tool.py", lane: 1)
+            report.check("installs survive a restart", trimmed(kept) == "installed\n42",
+                         trimmed(kept) + "\n" + String(first.bootLog.suffix(800)))
+            // An install the VM dies in the middle of.
+            try await second.sync()
+            let snap = try snapshots.snapshot()
+            try snapshots.beginInstall(snapshot: snap)
+            _ = try await second.run("echo partial > /opt/kept/half-done && sync", lane: 0, user: .privileged)
+            await second.stop()  // no finishInstall: the crash
+            let third = try await boot()
+            let after = try await third.run("test -e /opt/kept/half-done; echo $?; cat /opt/kept/tool", lane: 0)
+            report.check("an interrupted install is rolled back at start", trimmed(after) == "1\ninstalled",
+                         trimmed(after))
+            let size = (try? fm.attributesOfItem(atPath: snapshots.disk.path)[.size] as? NSNumber)?.int64Value ?? 0
+            report.check("the disk is sparse (logical 2 GiB)", size == 2 << 30, "\(size)")
+            await third.shutdown()
+        } catch {
+            report.check("persist checks ran", false, String(describing: error) + "\n" )
+        }
     }
 
     static func coreChecks(_ machine: LinuxMachine, report: Report, workPath: String) async throws {
