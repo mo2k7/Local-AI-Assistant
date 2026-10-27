@@ -704,9 +704,14 @@ class MemoryArchServices:
             CompactionRequest, Economics, remaining_calls_forecast,
         )
 
+        from agent_host.contracts.types.accounting import current_prompt_identity
+
         flags = self.flags
         if self.compactor is None or flags is None or not flags.enabled("adaptive_compaction"):
             return None
+        identity = current_prompt_identity()
+        if identity is not None and identity.memory_mode == "off":
+            return None     # a temporary chat: archiving would write its content to disk
         name = (model or getattr(self._gemini, "model_name", "") or "").strip()
         if not name:
             return None
@@ -874,7 +879,22 @@ def _wire_artifacts(services: MemoryArchServices, *, store: Any, memory: Any, to
     from agent_host.observability import get_request_context
 
     flags = services.flags
-    artifacts = ArtifactStore(store)
+    files_plugin = tools.get("files")
+
+    def source_allowed(path: str) -> bool:
+        """The files tool's own rule, read live (grants change at run time): a table made
+        from a file stays readable only while that file is still allowed and not blocked."""
+        from agent_host.adapters.tools._path_security import normalize_user_path
+        from agent_host.contracts.types.result import Success
+
+        if files_plugin is None:
+            return False
+        checked = normalize_user_path(path, allowed_roots=files_plugin.allowed_roots,
+                                      must_exist=False, blocked=getattr(files_plugin,
+                                                                        "_blocked", None))
+        return isinstance(checked, Success)
+
+    artifacts = ArtifactStore(store, source_allowed=source_allowed)
     semantic = SemanticResultService(
         store, store, family_enabled=lambda _family: flags.enabled("semantic_reuse"))
     services.semantic = semantic

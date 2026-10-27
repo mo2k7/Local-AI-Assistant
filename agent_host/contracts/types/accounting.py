@@ -214,6 +214,7 @@ class PromptIdentity:
     model: str
     reasoning: str = "default"
     scope: str = "general"
+    memory_mode: str = "on"      # "off": a temporary chat; nothing of it is written to disk
 
 
 _PROMPT_IDENTITY: contextvars.ContextVar[PromptIdentity | None] = contextvars.ContextVar(

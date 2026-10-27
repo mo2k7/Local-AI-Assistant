@@ -22,6 +22,7 @@ from typing import Any, Final
 
 Row = dict[str, Any]
 MAX_ROWS: Final = 200_000
+MAX_EXPONENT: Final = 100          # |adjusted exponent| above this is text, not a number
 MAX_RENDER_ROWS: Final = 2_000
 _OPS: Final = frozenset({"=", "!=", "<", "<=", ">", ">=", "contains", "in", "not_in",
                          "is_null", "not_null", "starts_with"})
@@ -59,10 +60,19 @@ def is_null(value: Any) -> bool:
 
 
 def as_number(value: Any) -> Decimal | None:
+    number = _parse_number(value)
+    if number is None or abs(number.adjusted()) > MAX_EXPONENT:
+        return None                # a huge exponent would render as a huge string
+    return number
+
+
+def _parse_number(value: Any) -> Decimal | None:
     if isinstance(value, bool) or is_null(value):
         return None
-    if isinstance(value, (int, Decimal)):
-        return Decimal(value)
+    if isinstance(value, Decimal):
+        return value if value.is_finite() else None
+    if isinstance(value, int):
+        return Decimal(value) if abs(value) < 10 ** (MAX_EXPONENT + 1) else None
     if isinstance(value, float):
         return Decimal(repr(value))
     if isinstance(value, str):
@@ -227,6 +237,9 @@ def join(left: Table, right: Table, *, on: Sequence[str], how: str = "inner",
         key = None if any(is_null(row.get(c)) for c in on) else \
             tuple(_eq_key(row.get(c)) for c in on)
         matches = index.get(key, []) if key is not None else []
+        if len(rows) + max(1, len(matches)) > MAX_ROWS:   # refuse before building the rows
+            raise TableError(f"the join would make more than {MAX_ROWS} rows; filter one "
+                             "side first")
         for match in matches:              # every pair: multiplicity is preserved
             rows.append({**row, **{renamed[c]: match.get(c) for c in extra}})
         if not matches and how == "left":

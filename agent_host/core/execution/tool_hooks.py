@@ -12,6 +12,7 @@ import logging
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from agent_host.contracts.types.accounting import current_prompt_identity
 from agent_host.core.execution.artifacts import ArtifactStore, capture_read
 from agent_host.core.execution.effects import Admission, EffectJournal
 
@@ -41,10 +42,13 @@ class ToolHooks:
         if (tool != "files" or arguments.get("action") != "read" or self._artifacts is None
                 or not result.get("ok") or not self._capture_enabled()):
             return result
+        identity = current_prompt_identity()
+        if identity is not None and identity.memory_mode == "off":
+            return result            # a temporary chat leaves nothing on disk
         try:
             captured = capture_read(result, store=self._artifacts,
                                     scope=self._scope_for(self._request_id()),
-                                    path_label=str(arguments.get("path", "table"))[-120:])
+                                    path_label=str(arguments.get("path", "table"))[:1024])
         except Exception as exc:     # capture is an optimization: never break a read
             logger.warning("table capture skipped: %s", type(exc).__name__)
             return result

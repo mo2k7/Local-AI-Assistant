@@ -37,8 +37,9 @@ FLAGS: Final[tuple[FlagSpec, ...]] = (
              "Gemini bills repeated leading text at its cached rate."),
     FlagSpec("adaptive_compaction", True, "Archive finished results in long tasks",
              "Old, finished tool results are stored exactly and can be read back."),
-    FlagSpec("semantic_reuse", True, "Reuse earlier decisions on unchanged data",
-             "Only when the data, instructions and model are exactly the same."),
+    FlagSpec("semantic_reuse", False, "Reuse earlier decisions on unchanged data",
+             "Off until it has been measured on real tasks. When on, only when the data, "
+             "instructions and model are exactly the same."),
     FlagSpec("procedures", True, "Saved procedures for recurring tasks",
              "Exact steps reused; judgment calls made fresh each time."),
     FlagSpec("incremental_recompute", True, "Redo only what changed",

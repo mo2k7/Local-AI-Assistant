@@ -58,7 +58,7 @@ class ArtifactMeta:
 
 def _encode_value(value: Any) -> Any:
     if isinstance(value, Decimal):
-        return {"$decimal": format(value, "f")}
+        return {"$decimal": str(value)}       # exact, and never expanded to a huge string
     return value
 
 
@@ -69,8 +69,14 @@ def _decode_value(value: Any) -> Any:
 
 
 class ArtifactStore:
-    def __init__(self, archive: EvidenceArchivePort) -> None:
+    """``source_allowed(path)`` is the files tool's current folder rule. A table made from a
+    file (or derived from one) is readable only while every source path is still allowed:
+    revoked access affects reuse and delivery (spec §3.3)."""
+
+    def __init__(self, archive: EvidenceArchivePort, *,
+                 source_allowed: Callable[[str], bool] | None = None) -> None:
         self._archive = archive
+        self._source_allowed = source_allowed
 
     def save(self, table: Table, *, scope: str, title: str, made_by: str,
              parent: ArtifactMeta | None = None, sources: Sequence[str] = ()) -> ArtifactMeta:
@@ -93,6 +99,12 @@ class ArtifactStore:
             raise ArtifactError("no such artifact here (it may belong to another project or "
                                 "have been removed)")
         body = json.loads(data)
+        if self._source_allowed is not None:
+            for source in body.get("sources", []):
+                if isinstance(source, str) and source.startswith(("/", "~")) and \
+                        not self._source_allowed(source):
+                    raise ArtifactError("this table came from a folder the agent no longer "
+                                        "has access to")
         columns = tuple(body["columns"])
         rows = tuple({c: _decode_value(v) for c, v in zip(columns, raw)} for raw in body["rows"])
         table = Table(columns, rows, bool(body["complete"]), tuple(body.get("notes", [])))
@@ -176,8 +188,8 @@ def capture_read(result: Mapping[str, Any], *, store: ArtifactStore, scope: str,
     table = Table(table.columns, table.rows, complete=not truncated, notes=table.notes + (
         ("the file continues past what was read: read the rest with files read 'next' and "
          "add it with artifact append",) if truncated else ()))
-    meta = store.save(table, scope=scope, title=path_label, made_by="files.read",
-                      sources=(path_label,))
+    meta = store.save(table, scope=scope, title=path_label[-120:], made_by="files.read",
+                      sources=(path_label[:1024],))
     described = {key: value for key, value in output.items() if key != "text"}
     described["text"] = ""
     described["as_table"] = preview(meta, table)
@@ -216,9 +228,11 @@ def run_action(store: ArtifactStore, action: str, args: Mapping[str, Any],
         return store.load(artifact_id, scope=scope)
 
     def saved(table: Table, made_by: str, parent: ArtifactMeta,
-              title: str | None = None) -> dict[str, Any]:
+              title: str | None = None, others: Sequence[ArtifactMeta] = ()) -> dict[str, Any]:
+        sources = tuple(dict.fromkeys((*parent.sources,
+                                       *(s for other in others for s in other.sources))))
         meta = store.save(table, scope=scope, title=title or f"{parent.title} ({made_by})",
-                          made_by=made_by, parent=parent)
+                          made_by=made_by, parent=parent, sources=sources)
         return {"ok": True, **preview(meta, table)}
 
     try:
@@ -275,9 +289,10 @@ def run_action(store: ArtifactStore, action: str, args: Mapping[str, Any],
             return saved(out, "project", meta)
         if action == "join":
             left_meta, left = load("id")
-            _, right = load("other_id")
+            right_meta, right = load("other_id")
             return saved(ops.join(left, right, on=list(args.get("on", [])),
-                                  how=str(args.get("how", "inner"))), "join", left_meta)
+                                  how=str(args.get("how", "inner"))), "join", left_meta,
+                         others=(right_meta,))
         if action == "aggregate":
             meta, table = load()
             out = ops.aggregate(table, metrics=list(args.get("metrics", [])),

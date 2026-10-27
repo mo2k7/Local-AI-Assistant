@@ -15,7 +15,7 @@ from typing import Any
 
 from agent_host.contracts.types.memory_arch import ModelConfig, canonical_digest
 from agent_host.core.execution import table_ops as ops
-from agent_host.core.execution.artifacts import ArtifactStore, preview
+from agent_host.core.execution.artifacts import ArtifactError, ArtifactStore, preview
 from agent_host.core.execution.plan import Fence, Plan, PlanError, PlanRunner
 from agent_host.core.execution.semantic_results import (
     SemanticResultService, label_payload, payload_label,
@@ -47,8 +47,11 @@ class PlanService:
         model = self.model()
         steps = {s.id: s for s in plan.steps}
 
+        sources: list[str] = []
+
         def load(params: Mapping[str, Any]) -> tuple[Table, str]:
             meta, table = self.store.load(str(params.get("artifact", "")), scope=scope)
+            sources.extend(s for s in meta.sources if s not in sources)
             return table, meta.content_hash
 
         def known(step: Any, value: str) -> str | None:
@@ -65,7 +68,7 @@ class PlanService:
             result = runner.run(plan, fence=fence, current_fence=current_fence,
                                 optimize_plan=self.optimize, decided=decided,
                                 known_labels=known)
-        except PlanError as exc:
+        except (PlanError, ArtifactError) as exc:
             return {"ok": False, "error": str(exc)}
         if self.semantic is not None:
             for step_id, answers in decided.items():
@@ -94,7 +97,7 @@ class PlanService:
             value = out.value
             if isinstance(value, Table):
                 meta = self.store.save(value, scope=scope, title=f"plan step {step_id}",
-                                       made_by=f"plan:{step_id}")
+                                       made_by=f"plan:{step_id}", sources=tuple(sources))
                 outputs[step_id] = preview(meta, value, rows=10)
             elif isinstance(value, (str, dict)):
                 outputs[step_id] = value

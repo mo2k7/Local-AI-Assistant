@@ -936,7 +936,8 @@ class PromptOrchestrator:
         )
         identity_token = bind_prompt_identity(PromptIdentity(
             session_id=session_id, model=str(model or self._config.model_name or ""),
-            reasoning="deep" if deep_think else "default"))
+            reasoning="deep" if deep_think else "default",
+            memory_mode=str(getattr(memory_mode, "value", memory_mode) or "on")))
         approval_budget_context = approval_wait_budget()
         approval_budget_context.__enter__()
 
