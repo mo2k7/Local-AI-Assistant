@@ -347,11 +347,28 @@ class WorkspaceRegistry:
             reports += self.land(workspace_id, [{"root": root, "clone": clone}], changes,
                                  task_id, expected_content=None if expected is None
                                  else dict(expected.get(root) or {}))
-        if not any(r.reason == CHANGED_AFTER_REVIEW for _, report in reports
-                   for r in report.refused):
-            with self._lock:   # a version changed after review stays held for another look
-                self._held.pop(workspace_id, None)
+        if any(r.reason == CHANGED_AFTER_REVIEW for _, report in reports
+               for r in report.refused):
+            # All or nothing across the whole release: the folders that already landed are put
+            # back too, and the version stays held for another look.
+            return self._put_back_release(reports)
+        with self._lock:
+            self._held.pop(workspace_id, None)
         return reports
+
+    def _put_back_release(self, reports: list[tuple[str, LandingReport]]
+                          ) -> list[tuple[str, LandingReport]]:
+        undone: list[tuple[str, LandingReport]] = []
+        for root, report in reports:
+            if not report.landed:
+                undone.append((root, report))
+                continue
+            tokens = list(dict.fromkeys(i.undo_token for i in report.landed if i.undo_token))
+            stuck = self.lander.put_back(tokens)
+            undone.append((root, LandingReport(refused=tuple(
+                Refused(i.relative, CHANGED_AFTER_REVIEW, False) for i in report.landed)
+                + report.refused + stuck)))
+        return undone
 
 
 #: At most this many items of each kind in one `shell.landed` event.

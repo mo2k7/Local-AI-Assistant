@@ -389,13 +389,21 @@ class Lander:
             os.close(clone_fd)
         if changed_after_review:
             # All or nothing: put back what this landing applied, latest first, as on a stop.
-            for opened_record in reversed(opened):
-                if opened_record.steps:
-                    with contextlib.suppress(ValueError, OSError):
-                        self.undo.reverse(opened_record.token)
+            stuck = self.put_back([r.token for r in opened if r.steps])
             return LandingReport(refused=tuple(
-                Refused(c.relative, CHANGED_AFTER_REVIEW, False) for c in changes))
+                Refused(c.relative, CHANGED_AFTER_REVIEW, False) for c in changes) + stuck)
         return LandingReport(tuple(landed), tuple(refused), tuple(conflicts))
+
+    def put_back(self, tokens: Sequence[str]) -> tuple[Refused, ...]:
+        """Reverses these landing records, latest first. Anything that can't be put back is
+        reported (never silently left), so the owner can undo it by hand."""
+        stuck: list[Refused] = []
+        for token in reversed(tokens):
+            try:
+                self.undo.reverse(token)
+            except (ValueError, OSError) as exc:
+                stuck.append(Refused(f"({token})", f"couldn't be put back: {exc}", False))
+        return tuple(stuck)
 
     def _land_one(self, change: Change, parts: tuple[str, ...], real_fd: int, clone_fd: int,
                   real: str, baseline: Mapping[str, Fingerprint], task_id: str,
