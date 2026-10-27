@@ -28,9 +28,9 @@ class _Clock:
 
 
 class _Client:
-    address = "test-client"
-
-    def __init__(self) -> None:
+    def __init__(self, address: str = "test-client", *, owner: bool = True) -> None:
+        self.address = address
+        self.is_local_owner = owner
         self.sent: list[dict[str, Any]] = []
 
     async def send(self, payload: bytes) -> None:
@@ -61,11 +61,13 @@ class Env:
                                 broadcast=broadcast)
         self.client = _Client()
 
-    async def call(self, method: str, **params: Any) -> dict[str, Any]:
+    async def call(self, method: str, client: _Client | None = None,
+                   **params: Any) -> dict[str, Any]:
+        client = client or self.client
         handler = getattr(self.uc, "handle_" + method.split(".", 1)[1])
-        await handler(SimpleNamespace(id=f"r{len(self.client.sent)}", method=method,
-                                      params=params), self.client)
-        reply = self.client.sent[-1]
+        await handler(SimpleNamespace(id=f"r{len(client.sent)}", method=method,
+                                      params=params), client)
+        reply = client.sent[-1]
         if reply["type"] == "result":
             return {"ok": True, **json.loads(reply["result"]["content"])}
         return {"ok": False, "reason": reply["error"]["data"]["reason"],
@@ -167,3 +169,25 @@ async def test_decide_after_an_edit_is_a_version_conflict(env: Env) -> None:
     reply = await env.call("skill.decide", key=skill["key"],
                            content_hash=review["content_hash"], decision="approve")
     assert reply["reason"] == "version_conflict"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", [
+    "skill.list", "skill.get", "skill.set_enabled", "skill.decide", "skill.import_preview",
+    "skill.import_confirm", "skill.export", "skill.remove",
+])
+async def test_skill_ipc_requires_the_local_owner(env: Env, method: str) -> None:
+    paired = _Client("paired-phone", owner=False)
+    reply = await env.call(method, client=paired, key="global:x", enabled=True)
+    assert reply["ok"] is False and reply["reason"] == "owner_auth_required"
+
+
+@pytest.mark.asyncio
+async def test_a_staging_id_confirms_only_from_its_own_connection(env: Env) -> None:
+    preview = await env.call("skill.import_preview",
+                             source={"kind": "zip", "data_base64": _zip()})
+    other = _Client("other-window")
+    reply = await env.call("skill.import_confirm", client=other,
+                           staging_id=preview["staging_id"])
+    assert reply["reason"] == "not_owner"
+    assert (await env.call("skill.import_confirm", staging_id=preview["staging_id"]))["ok"]

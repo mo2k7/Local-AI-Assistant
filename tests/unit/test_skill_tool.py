@@ -202,6 +202,7 @@ async def test_invalid_skill_mode_rejected(harness) -> None:
 @pytest.mark.anyio
 async def test_skill_ipc_is_registered_on_the_real_server(harness) -> None:
     run_task, server, client, _ = await _start(harness)
+    client.is_local_owner = True  # the Mac app's own loopback connection
     try:
         assert {"skill.list", "skill.get", "skill.decide", "skill.import_preview"} <= set(
             server.handlers)

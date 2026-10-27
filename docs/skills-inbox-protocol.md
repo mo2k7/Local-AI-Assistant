@@ -187,8 +187,14 @@ The app reloads `skill.list` when it sees one.
 
 Errors carry `data.reason` (`agent_host/contracts/types/ipc_errors.py`):
 
+Every `skill.*` method answers only the Mac app's own local connection (like `pairing.*`); a
+paired device gets `owner_auth_required`. A staging id confirms only from the connection that
+previewed it.
+
 | Reason | When |
 |---|---|
+| `owner_auth_required` | The request didn't come from the Mac app's local connection. |
+| `not_owner` | The import was previewed in another connection. |
 | `invalid_params` | A param is missing or malformed, or an import was refused (the message says why). |
 | `not_found` | No skill has that key (or, for the model, no enabled skill has that name). |
 | `version_conflict` | The skill changed since it was reviewed. |

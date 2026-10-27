@@ -35,6 +35,10 @@ class _BadParams(ValueError):
     pass
 
 
+class _NotOwner(PermissionError):
+    pass
+
+
 def _key(params: Mapping[str, Any]) -> str:
     key = params.get("key")
     if not isinstance(key, str) or not _KEY.fullmatch(key):
@@ -58,6 +62,8 @@ class SkillUseCases:
         self._run_blocking = run_blocking
         self._timeout = timeout_seconds
         self._broadcast = broadcast
+        # staging id → the connection that previewed it (only it may confirm)
+        self._staging_owner: dict[str, str] = {}
 
     async def _blocking(self, request: IncomingRequest, func: Callable[..., Any],
                         *args: Any) -> Any:
@@ -69,8 +75,15 @@ class SkillUseCases:
                      work: Callable[[], Awaitable[dict[str, Any]]],
                      changed: Callable[[dict[str, Any]], list[str]] | None = None) -> None:
         reason: ErrorReason
+        if not getattr(client, "is_local_owner", False):
+            # Like pairing.*: a paired device can't change what the agent is told.
+            await client.send(reason_error(request.id, "owner_auth_required",
+                                           "Skills are managed in the Mac app.").to_bytes())
+            return
         try:
             payload = await work()
+        except _NotOwner as exc:
+            reason, message = "not_owner", str(exc)
         except _BadParams as exc:
             reason, message = "invalid_params", str(exc)
         except SkillNotFoundError as exc:
@@ -144,7 +157,8 @@ class SkillUseCases:
             if not isinstance(source, Mapping):
                 raise _BadParams("source must be an object")
             if source.get("kind") == "github" and isinstance(source.get("url"), str):
-                return await self._service.import_preview(github_url=source["url"])
+                return self._own(await self._service.import_preview(github_url=source["url"]),
+                                 client)
             raw = source.get("data_base64")
             if source.get("kind") != "zip" or not isinstance(raw, str):
                 raise _BadParams('source must be {"kind": "github", "url"} or '
@@ -155,8 +169,14 @@ class SkillUseCases:
                 data = base64.b64decode(raw, validate=True)
             except (binascii.Error, ValueError):
                 raise _BadParams("data_base64 isn't valid base64") from None
-            return await self._service.import_preview(zip_data=data)
+            return self._own(await self._service.import_preview(zip_data=data), client)
         await self._reply(request, client, work)
+
+    def _own(self, preview: dict[str, Any], client: ClientConnection) -> dict[str, Any]:
+        self._staging_owner[preview["staging_id"]] = str(getattr(client, "address", ""))
+        while len(self._staging_owner) > 16:
+            self._staging_owner.pop(next(iter(self._staging_owner)))
+        return preview
 
     async def handle_import_confirm(self, request: IncomingRequest,
                                     client: ClientConnection) -> None:
@@ -165,8 +185,12 @@ class SkillUseCases:
             replace = request.params.get("replace", False)
             if not isinstance(staging_id, str) or not isinstance(replace, bool):
                 raise _BadParams("staging_id is required; replace must be true or false")
+            owner = self._staging_owner.get(staging_id)
+            if owner is not None and owner != str(getattr(client, "address", "")):
+                raise _NotOwner("That import was started in another window.")
             entry = await self._blocking(request, self._service.import_confirm, staging_id,
                                          replace)
+            self._staging_owner.pop(staging_id, None)
             return {"skill": entry.to_wire()}
         await self._reply(request, client, work, self._skill_key)
 
