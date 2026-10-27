@@ -379,6 +379,15 @@ def register_skills_and_background(*, server: Any, skill_service: Any, run_manag
     from agent_host.core.use_cases.manage_skills import SKILL_METHODS, SkillUseCases
 
     orchestrator.set_skill_prompt_source(skill_service)
+    # Projects (Session 4): project.* (owner-only) and each project's instructions in the prompt.
+    from agent_host.adapters.storage.project_store import FileProjectStore
+    from agent_host.core.use_cases.manage_projects import PROJECT_METHODS, ProjectUseCases
+    project_store = FileProjectStore(config.memory_root / "projects.json")
+    orchestrator.set_project_store(project_store)
+    projects = ProjectUseCases(store=project_store, run_blocking=runtime.run_blocking_with_timeout,
+                               timeout_seconds=timeout_seconds, broadcast=ipc_bridge.broadcast_lifecycle)
+    for method in PROJECT_METHODS:
+        server.register_handler(method, getattr(projects, "handle_" + method.split(".", 1)[1]))
     skills = SkillUseCases(service=skill_service, run_blocking=runtime.run_blocking_with_timeout,
                            timeout_seconds=timeout_seconds,
                            broadcast=ipc_bridge.broadcast_lifecycle)
@@ -391,7 +400,7 @@ def register_skills_and_background(*, server: Any, skill_service: Any, run_manag
     for method, handler in inbox.handlers().items():
         server.register_handler(method, handler)
     if callable(advertise := getattr(server, "advertise_feature", None)):
-        for feature in ("system.skill_events", "system.inbox_events"):
+        for feature in ("system.skill_events", "system.inbox_events", "system.project_events"):
             advertise(feature)
     return background
 
@@ -595,6 +604,20 @@ def build_agent_runs(*, config: Config, infra: Any, orchestrator: Any, memory_ma
     # One notes page per workspace, inside the memory root (always blocked to `files`).
     tool_executor.register(BlackboardPlugin(
         store=FileBlackboardStore(config.memory_root / "blackboard"), run_for=blackboard_run))
+    # Projects (Session 4): past chats in the caller's own scope only (its run's workspace,
+    # else its chat's signed project, else general).
+    from agent_host.adapters.tools.past_chats.plugin import PastChatsPlugin
+    def past_chats_run(request_id: str) -> tuple[str, str | None] | None:
+        if (run_id := run_id_of(request_id)) is None:
+            return None
+        try:
+            spec = run_manager.get(run_id).spec
+        except LookupError:
+            return None
+        return spec.workspace_id, spec.lead_session
+
+    tool_executor.register(PastChatsPlugin(memory=memory_manager, run_for=past_chats_run,
+                                           session_for=ipc_bridge.session_for_request))
 
     async def session_exists(session_id: str) -> bool:
         return await asyncio.to_thread(memory_manager.get_session, session_id) is not None

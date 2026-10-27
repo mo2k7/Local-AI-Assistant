@@ -31,7 +31,7 @@ import Testing
     #expect(agent.feedbackHolds)
     agent.sendControl("pause")
     agent.sendFeedback(phase: "submit", id: "first", text: "use another page")
-    for _ in 0..<100 where agent.feedbackHolds { try await Task.sleep(for: .milliseconds(5)) }
+    _ = await eventually(60) { !(agent.feedbackHolds) }
     #expect(!agent.feedbackHolds)
     #expect(agent.ownerHolds)
     #expect(ipc.feedback.map(\.phase) == ["begin", "submit"])
@@ -51,12 +51,12 @@ import Testing
     let sink = RecordingUISink()
     agent.uiSink = sink
     agent.sendFeedback(phase: "begin", id: "draft")
-    for _ in 0..<100 where sink.events.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+    _ = await eventually(60) { !(sink.events.isEmpty) }
     #expect(agent.feedbackHolds)
     #expect(sink.events.last?.payload["status"] as? String == "error")
     ipc.feedbackFails = false
     agent.sendFeedback(phase: "submit", id: "draft", text: "retry this correction")
-    for _ in 0..<100 where agent.feedbackHolds { try await Task.sleep(for: .milliseconds(5)) }
+    _ = await eventually(60) { !(agent.feedbackHolds) }
     #expect(!agent.feedbackHolds)
     #expect(ipc.feedback.map(\.phase) == ["begin", "begin", "submit"])
 }
@@ -72,7 +72,7 @@ import Testing
     #expect(w.overlay.containsInteractivePoint(w.cursor))
     w.clock += 1
     w.glue.pollHandoff()
-    for _ in 0..<100 where w.agent.feedbackHolds { try await Task.sleep(for: .milliseconds(5)) }
+    _ = await eventually(60) { !(w.agent.feedbackHolds) }
     #expect(!model.handoffPending)
     #expect(!w.agent.feedbackHolds)
     #expect(w.ipc.feedback.map(\.phase) == ["begin", "submit"])
@@ -92,7 +92,7 @@ import Testing
     w.glue.injectionEnded(injection)
     w.clock += 1
     w.glue.pollHandoff()
-    for _ in 0..<100 where w.agent.feedbackHolds { try await Task.sleep(for: .milliseconds(5)) }
+    _ = await eventually(60) { !(w.agent.feedbackHolds) }
     #expect(!w.agent.feedbackHolds)
 }
 
@@ -121,7 +121,7 @@ import Testing
     let sink = RecordingUISink()
     agent.uiSink = sink
     agent.sendFeedback(phase: "begin", id: "ambiguous")
-    for _ in 0..<100 where sink.events.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+    _ = await eventually(60) { !(sink.events.isEmpty) }
     #expect(sink.events.last?.payload["status"] as? String == (code == -32600 ? "rejected" : "error"))
     #expect(agent.feedbackHolds)
 }
@@ -134,7 +134,7 @@ import Testing
     let sink = RecordingUISink()
     agent.uiSink = sink
     agent.sendFeedback(phase: "begin", id: "late-ack")
-    for _ in 0..<100 where ipc.feedbackReply == nil { try await Task.sleep(for: .milliseconds(5)) }
+    _ = await eventually(60) { !(ipc.feedbackReply == nil) }
     let reply = try #require(ipc.feedbackReply)
     agent.killSwitch()
     reply.resume()

@@ -146,7 +146,7 @@ final class GlueWorld {
 @MainActor private func lastActOK(_ ipc: FakeLiveIPC) -> Bool { (ipc.actResults.last?["ok"] as? Bool) ?? false }
 
 @MainActor private func waitFor(_ condition: @MainActor () -> Bool) async {
-    for _ in 0..<100 where !condition() { try? await Task.sleep(nanoseconds: 5_000_000) }
+    _ = await eventually(60) { condition() }
 }
 
 // MARK: 1 — the overlay sink lifts the no-view refusal

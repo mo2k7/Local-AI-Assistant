@@ -249,6 +249,9 @@ struct ToolStepPresentation: Equatable, Sendable {
                         call.stringArgument("tool"))
         case "apply_ops":
             return make(.move, "Applied changes", "Applying changes", "Moving files", nil)
+        case "search_past_chats":  // Projects (Session 4): past chats in this chat's own scope
+            return make(.search, "Searched past chats", "Searching past chats", "Searching past chats",
+                        call.stringArgument("query"))
         case "delegate":  // Session 3's Lead + workers: a child agent on the Run Board
             return make(.spark, "Started agent", "Starting agent", "Starting an agent", call.stringArgument("task"))
         case "collect":

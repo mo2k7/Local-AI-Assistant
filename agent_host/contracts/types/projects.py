@@ -66,3 +66,39 @@ def scope_for_workspace(workspace_id: str | None) -> MemoryScope:
     if workspace_id is None or workspace_id in RESERVED_WORKSPACE_IDS:
         return GENERAL_SCOPE
     return MemoryScope(workspace_id)
+
+
+MAX_PROJECT_NAME_CHARS: Final = 120
+MAX_INSTRUCTIONS_CHARS: Final = 20_000
+MAX_INSTRUCTION_VERSIONS: Final = 50
+
+
+@dataclass(frozen=True)
+class ProjectInstructions:
+    """One saved version of a project's instructions (owner-written; never permissions)."""
+
+    text: str
+    version: int
+    saved_ms: int
+
+
+@dataclass(frozen=True)
+class Project:
+    """A project: a workspace with its own chats, runs, instructions and private memory.
+
+    Its folders and access mode live where they're enforced (granted folders and Session 5's
+    access store, keyed by the same id); this record never widens either.
+    """
+
+    project_id: ProjectId
+    name: str
+    created_ms: int
+    updated_ms: int
+    instructions: ProjectInstructions | None = None
+    trashed_ms: int | None = None
+
+    def __post_init__(self) -> None:
+        if not is_project_id(self.project_id):
+            raise ValueError(f"not a project id: {self.project_id!r}")
+        if not self.name.strip() or len(self.name) > MAX_PROJECT_NAME_CHARS:
+            raise ValueError(f"a project name is 1-{MAX_PROJECT_NAME_CHARS} characters")

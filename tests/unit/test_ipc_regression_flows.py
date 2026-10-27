@@ -405,13 +405,19 @@ async def test_cancel_without_request_id_cancels_all_client_prompts(
 ) -> None:
     """Cancel without target id should cancel every active prompt for that client."""
 
+    # The model call is in flight until the test has checked the cancel: a fixed 1.2 s call let
+    # a loaded machine finish both prompts before the cancel arrived.
+    model_calls: list[int] = []
+    let_model_finish = threading.Event()
+
     class _SlowGeminiClient:
         def __init__(self, **_kwargs: object) -> None:
             pass
 
         def send_prompt_with_tools(self, **_kwargs: object) -> dict[str, str]:
             assert not park_before_start, "A cancelled unstarted prompt must never call the model"
-            time.sleep(1.2)
+            model_calls.append(1)
+            let_model_finish.wait(60)
             return {"text": "slow response"}
 
     parked_tasks = []
@@ -463,7 +469,11 @@ async def test_cancel_without_request_id_cancels_all_client_prompts(
                 await asyncio.sleep(0.01)
             assert len(parked_tasks) == 2, "Both requests must be registered before cancellation"
         else:
-            await asyncio.sleep(0.05)
+            # Both prompts are really active (inside their model call), not just sent.
+            started = asyncio.get_running_loop().time() + 20
+            while len(model_calls) < 2 and asyncio.get_running_loop().time() < started:
+                await asyncio.sleep(0.01)
+            assert len(model_calls) == 2, "Both prompts must be running before cancellation"
         await _send_request(
             writer,
             {
@@ -480,7 +490,7 @@ async def test_cancel_without_request_id_cancels_all_client_prompts(
         cancellation_counts = {request_id: 0 for request_id in prompt_ids}
         completion_counts = {request_id: 0 for request_id in prompt_ids}
 
-        deadline = asyncio.get_running_loop().time() + 8.0
+        deadline = asyncio.get_running_loop().time() + 30.0
         while asyncio.get_running_loop().time() < deadline:
             remaining = deadline - asyncio.get_running_loop().time()
             line = await asyncio.wait_for(reader.readline(), timeout=max(0.05, remaining))
@@ -522,6 +532,7 @@ async def test_cancel_without_request_id_cancels_all_client_prompts(
         )
         assert cancellation_counts == dict.fromkeys(prompt_ids, 1)
         assert completion_counts == dict.fromkeys(prompt_ids, 1)
+        let_model_finish.set()
 
 
 @pytest.mark.anyio

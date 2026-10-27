@@ -162,17 +162,26 @@ private func actEvent(_ op: String, _ action: [String: Any]) -> IPCSystemEvent {
     let scene = FakeScene()
     var ex = scene.executor()
     let ended = ThreadLog()
-    ex.sleep = { ms in defer { ended.mark("ended") }; try await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000) }
+    ex.sleep = { ms in       // records how the act's own wait ended: cancelled, or ran its full time
+        let theWait = ms == LiveActionExecutor.maxWaitMs
+        if theWait { ended.mark("started") }
+        // The act's wait blocks for an hour here, so only a cancel ends it: a stalled main actor
+        // (load 172) can delay the kill past a real 10 s wait, but can't fake a cancel.
+        let duration: UInt64 = theWait ? 3_600_000_000_000 : UInt64(ms) * 1_000_000
+        do { try await Task.sleep(nanoseconds: duration); if theWait { ended.mark("finished") } }
+        catch { if theWait { ended.mark("cancelled") }; throw error }
+    }
     let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(), executor: ex, registry: scene.registry,
                                  latch: ShellApprovalLatch(), startHalted: false)
     agent.uiSink = RecordingUISink()
-    agent.handle(actEvent("a1", ["type": "wait", "ms": 10_000]))
+    agent.handle(actEvent("a1", ["type": "wait", "ms": LiveActionExecutor.maxWaitMs]))
     agent.handle(event("perceive", ["op_id": "a1", "max_elements": 400]))   // same id: must not replace the act
-    try await Task.sleep(nanoseconds: 30_000_000)
+    // The act is really inside its wait before the kill (a fixed 30 ms raced it on a busy machine).
+    #expect(await eventually(60) { ended.onMain("started") != nil })
     agent.killSwitch()
-    var done = false
-    for _ in 0..<100 where !done { try await Task.sleep(nanoseconds: 5_000_000); done = ended.onMain("ended") != nil }
-    #expect(done, "the act kept running after the kill switch")
+    #expect(await eventually(60) { ended.onMain("cancelled") != nil },
+            "the act kept running after the kill switch")
+    #expect(ended.onMain("finished") == nil)            // cancelled, not run out
 }
 
 @MainActor
@@ -219,7 +228,7 @@ private func gatedAgentOpen(_ ipc: FakeLiveIPC, scene: FakeScene) -> ComputerUse
     defer { NotificationCenter.default.removeObserver(observer) }
     agent.uiSink = RecordingUISink()
     agent.handle(taskRequest("t1"))
-    for _ in 0..<50 where ipc.confirms.isEmpty { try await Task.sleep(nanoseconds: 5_000_000) }
+    _ = await eventually(60) { !(ipc.confirms.isEmpty) }
     #expect(received == ["accessibility", "screen_recording"])
     let approved = ipc.confirms.first?.approved ?? true
     #expect(!approved)

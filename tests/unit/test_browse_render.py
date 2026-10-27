@@ -157,6 +157,59 @@ async def test_render_timeout(budget):
         assert asyncio.get_running_loop().time() - start < 2
 
 
+@pytest.mark.asyncio
+async def test_a_stuck_browser_driver_start_cannot_hang_the_render(monkeypatch):
+    """A Playwright driver whose start ignores its cancellation (a wedged driver on a loaded
+    machine) made cleanup's unbounded wait hang forever, once freezing a whole test run. The
+    render now gives it a bounded time, then fails with its error instead of hanging."""
+    release = asyncio.Event()
+
+    class StuckManager:
+        async def start(self):
+            while True:
+                try:
+                    await release.wait()
+                    raise RuntimeError("driver released")
+                except asyncio.CancelledError:
+                    if release.is_set():
+                        raise
+                    continue  # wedged: it ignores the cancellation
+
+        async def __aexit__(self, *_exc):
+            await release.wait()
+
+    monkeypatch.setattr("playwright.async_api.async_playwright", StuckManager)
+    async with origin() as (resolve, dial, _, _):
+        start = asyncio.get_running_loop().time()
+        try:
+            with pytest.raises(RenderError, match="time|Timeout"):
+                # The outer guard only keeps a regression from hanging this run.
+                await asyncio.wait_for(render_page("http://public.test/", resolve=resolve,
+                                                   connect=dial, timeout=0.2), 15)
+            assert asyncio.get_running_loop().time() - start < 10
+        finally:
+            release.set()
+            await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_the_last_resort_driver_kill_still_finds_playwrights_process():
+    """Playwright has no public kill: the last resort reaches its driver process through the
+    connection's transport. This pins that path on the installed Playwright, so an upgrade that
+    moves it fails here instead of leaving a wedged driver (and a hung event loop) behind."""
+    from playwright.async_api import async_playwright
+
+    from agent_host.adapters.tools.browse_web.render import _driver_process
+
+    manager = async_playwright()
+    await manager.start()
+    try:
+        process = _driver_process(manager)
+        assert process is not None and process.returncode is None
+    finally:
+        await manager.__aexit__(None, None, None)
+
+
 def test_plain_html_skips_renderer():
     raw = "<article><p>" + "Readable static content. " * 25 + "</p></article>"
     assert not should_render(raw, "Readable static content. " * 25)
