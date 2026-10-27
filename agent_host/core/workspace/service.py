@@ -60,6 +60,10 @@ class LayoutService:
             raise RunNotFoundError(run_id)
         return entry.tracker.current
 
+    async def layout(self, run_id: str) -> RunLayout:
+        """The run's layout, opening it now if the run's first event hasn't arrived yet."""
+        return (await self._require(run_id)).tracker.current
+
     def intent_of(self, run_id: str) -> LayoutIntent | None:
         entry = self._entries.get(run_id)
         return None if entry is None else entry.tracker.current.intent
