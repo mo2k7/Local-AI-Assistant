@@ -283,7 +283,9 @@ escaped text (at most 2,000 characters; a longer one says so).
 **After a restart.** Reports and comparisons don't need the run in memory. When a run ends, its
 ids and numbers go to the run index (`mission/runs.json`: run and session ids, state, times,
 tokens, cost, files changed, approval counts, model, workspace, lead and task ids; at most
-2,000 runs, newest kept; **no text**). For a run the run manager no longer holds, `run.report`
+2,000 runs, newest kept; **no text**). At start, every ended run the run manager holds that the
+index lacks is added too: a run that was working when the app closed comes back stopped without
+ending again, and isn't restored on the launch after. For a run the run manager no longer holds, `run.report`
 and `run.compare` rebuild it from the index, and its task, answer and steps (the tools it ran, in
 order) from its own prompts in the encrypted conversation store (the session's last 200
 messages and 200 progress events, its own request ids only; the answer at most 64,000

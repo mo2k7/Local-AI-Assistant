@@ -563,6 +563,8 @@ class MissionServices:
             await asyncio.to_thread(self.helper_caps.load)
         if self.archive is not None:
             await asyncio.to_thread(self.archive.load)
+            if self.history is not None:
+                await self.history.catch_up()   # runs Session 7 restored as stopped
         if self._layout_store is not None:
             await asyncio.to_thread(self._layout_store.load)
         if self._runs is not None:
