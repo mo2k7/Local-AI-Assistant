@@ -16,7 +16,7 @@ These rules override the merge steps in your session prompt wherever they differ
 
 - **End to end:** every feature must be usable in the app. An engine nobody can reach is not done; neither is a feature hidden behind a menu-bar-only item. If the screen belongs to another lane, coordinate so it ships.
 - **No stubs** where the real feature belongs. For example, a chat box that locks with "…aren't available yet" must be wired, backend and UI.
-- **Highest quality:** verify for real (tests, an app build, and the flow the owner will actually use), and report honestly.
+- **Highest quality, verified offline only:** suites with fake LLMs, `swift build` / `swift test`, and `start_latest_app.sh frontend --assemble-only`. Cover the owner's real flow with offline tests. **Never launch the app or run live tests** (the Gemini key is off); the owner tests live once everything has landed. Report honestly.
 - **Fast and parallel:** parallel tool calls, and background builds and suites while you keep coding. No subagents.
 
 ## 1. Stay in your lane
