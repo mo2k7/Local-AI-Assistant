@@ -503,6 +503,8 @@ class IPCBridge:
             "last_activity": getattr(session, "last_activity"),
             "status": getattr(session, "status"),
             "store_version": getattr(session, "store_version", 0),
+            # Projects (Session 4): the project this chat belongs to (None = a normal chat).
+            "project_id": getattr(session, "project_id", None),
         }
 
     # ------------------------------------------------------------------
