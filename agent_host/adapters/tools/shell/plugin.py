@@ -724,7 +724,14 @@ class ShellPlugin:
             self._audit_decision(ctx, command, assessment, "sticky_deny", plan,
                                  run_id=run_id, background=background, timeout_s=timeout_s)
             return _failure(STICKY_DENY_TEXT)
-        if mode == AccessMode.EDIT and not plan.card_free and (edit_eligible or net_eligible):
+        vm_eligible = edit_eligible or net_eligible
+        guarded = mode is not None and not plan.card_free and (
+            classify_command_harm(plan.executed) is not None
+            or (mode == AccessMode.EDIT and vm_eligible and _unverifiable(plan.executed)))
+        if guarded:
+            # The harm guards hold in every chosen mode: Touch ID, never card-free.
+            decision, carded = await self._approve_full(plan, ctx, command, timeout_s=timeout_s)
+        elif mode == AccessMode.EDIT and not plan.card_free and vm_eligible:
             # Edit Approved Files: inside the folder, no card; the VM edit lands with undo.
             decision, carded = "access_edit", False
         elif mode == AccessMode.FULL and not plan.card_free:
@@ -839,13 +846,15 @@ class ShellPlugin:
             self._audit_done(command, RunOutcome(run_id),
                              outcome_name="cancelled" if connected else "disconnected")
             raise
+        finally:
+            if vm_egress is not None:  # every path (done, error, cancel) closes the run's proxy
+                with contextlib.suppress(Exception):
+                    await vm_egress.close()
         if proxy is not None and proxy.blocked:
             from dataclasses import replace
             outcome = replace(outcome, hint="The host-scoped proxy refused a destination or exceeded its "
                               "connection/request/byte budget. Only the approved hosts and public IPs "
                               "are reachable; there is no whole-network retry.")
-        if vm_egress is not None:
-            await vm_egress.close()
         self._audit_done(command, outcome)
         landing_note: str | None = None
         if vm_mode == "edit" and outcome.vm_changes is not None:
