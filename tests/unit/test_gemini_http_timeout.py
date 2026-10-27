@@ -87,7 +87,10 @@ def test_invalid_explicit_timeout_fails_before_client_creation(
 def test_unset_timeout_keeps_sdk_default(captured, vertex):
     client = create(vertex)
     assert client.http_timeout_seconds is None
-    assert "http_options" not in captured[0]
+    # Session 6: the options always carry the keep-alive pool; the timeout stays the SDK's.
+    assert captured[0]["http_options"].timeout is None
+    limits = captured[0]["http_options"].client_args["limits"]
+    assert limits.keepalive_expiry == module.GeminiClient.KEEPALIVE_SECONDS
 
 
 def test_specific_http_timeout_takes_precedence(captured, monkeypatch):

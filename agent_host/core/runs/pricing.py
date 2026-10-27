@@ -16,15 +16,19 @@ _UNKNOWN_MODEL: Final = "unknown"
 
 
 def estimate_cost_usd(model: str, tokens_in: int, tokens_out: int,
-                      tokens_thinking: int) -> float:
-    """USD for these counts (a delta of a run's usage, folded in before each model call)."""
+                      tokens_thinking: int, tokens_cached: int = 0) -> float:
+    """USD for these counts (a delta of a run's usage, folded in before each model call).
+    ``tokens_cached`` is the part of ``tokens_in`` served from the provider's cache (Session 6:
+    the same cached rates as the usage meter and the daily cap)."""
     counts = [max(0, value) for value in (tokens_in, tokens_out, tokens_thinking)]
     if not any(counts):
         return 0.0
     name = (model or "").strip()[:MAX_MODEL_ID_CHARS] or _UNKNOWN_MODEL
+    cached = min(max(0, tokens_cached), counts[0])
     return float(call_cost(ModelCallUsage(name, prompt_tokens=counts[0],
                                           candidates_tokens=counts[1],
-                                          thoughts_tokens=counts[2])).usd)
+                                          thoughts_tokens=counts[2],
+                                          cached_tokens=cached or None)).usd)
 
 
 def run_tokens(usage: Usage) -> int:

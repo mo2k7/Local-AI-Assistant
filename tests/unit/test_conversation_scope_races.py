@@ -171,3 +171,37 @@ def test_candidate_retrieval_reads_each_external_source_mode_once(recall_case, m
     # Projects (Session 4): the caller's memory scope comes from its signed row, read exactly
     # once per candidate phase (an unsigned read could be widened by a database edit).
     assert lookups.get(target.session_id, 0) == 1
+
+
+def test_a_conversation_deleted_between_reading_its_records_and_its_key_drops_them(
+        recall_case, monkeypatch):
+    """Regression (Session 6): a delete on another worker thread landing between
+    ``load_records_by_ids`` reading a session's rows and fetching its key raised
+    ``Unknown session`` out of the prompt's memory recall. Its records are gone instead."""
+    manager, _service, source, target, record = recall_case
+    store = manager.store
+    original = store._session_box
+    deleted = []
+
+    def delete_first(session_id: str):
+        if session_id == source.session_id and not deleted:
+            deleted.append(session_id)
+            manager.delete_session(session_id)
+        return original(session_id)
+
+    monkeypatch.setattr(store, "_session_box", delete_first)
+    assert store.load_records_by_ids([record.memory_id]) == []
+    assert deleted == [source.session_id]
+
+
+def test_a_key_failure_of_a_live_conversation_still_raises(recall_case, monkeypatch):
+    from agent_host.memory.store import MemoryStoreError
+
+    manager, _service, _source, _target, record = recall_case
+
+    def broken(_session_id: str):
+        raise MemoryStoreError("Cannot decrypt session key — master key may have changed")
+
+    monkeypatch.setattr(manager.store, "_session_box", broken)
+    with pytest.raises(MemoryStoreError):
+        manager.store.load_records_by_ids([record.memory_id])

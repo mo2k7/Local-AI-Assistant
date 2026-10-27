@@ -68,6 +68,8 @@ extension WorkspaceEnvironment {
             pendingDeletes: UserDefaultsPendingDeletes(),
             folderApproval: folderApproval)
         MissionEvents.sink = { [weak env] note in env?.receiveMission(note) }
+        // Session 6: the Usage page reads the usage ledger (usage.summary).
+        env.usage = UsagePageModel(client: UsageClient(transport: appState.ipcClientForSkillsInbox))
         WorkspaceAccessEvents.sink = { [weak env] payload in env?.receiveAccess(payload) }
         ProjectEvents.sink = { [weak env] in Task { await env?.projects?.load() } }
         env.bindChatProjects(ChatProjects.shared)

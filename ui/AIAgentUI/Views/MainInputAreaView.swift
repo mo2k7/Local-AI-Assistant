@@ -18,6 +18,8 @@ import UIKit
 struct MainInputAreaView: View {
     @ObservedObject var appState: AppState
     @ObservedObject var chatState: ChatState = .shared
+    /// Session 6: the draft has its own observable (typing redraws the composer only).
+    @ObservedObject private var draft: ComposerDraft = .shared
     @ObservedObject var recorder: TimelineRunRecorder
     /// Session 2: the chat's skill-mode pill.
     @ObservedObject private var skillModes: SkillModeStore = .shared
@@ -28,7 +30,7 @@ struct MainInputAreaView: View {
 
     var body: some View {
         ComposerView(
-            text: $chatState.currentInput,
+            text: $draft.text,
             state: agentState,
             mode: appState.executionMode,
             deepThink: appState.deepThinkEnabled,
@@ -43,9 +45,8 @@ struct MainInputAreaView: View {
             externalFocusRequest: chatState.composerFocusRequest,
             pausedLabel: chatState.status.isBusy ? ChatPause.shared.label(for: appState.currentPromptRequestID) : nil
         )
-        .onChange(of: chatState.status.isBusy) { _, busy in
-            if !busy { ChatPause.shared.promptEnded(nil) }  // a prompt that ended isn't paused
-        }
+        // A pause ends with its own prompt (AppState.installChatPause), not when the chat on
+        // screen goes idle: switching to another chat leaves a paused one paused.
         #if os(iOS)
         .padding(.bottom, ThemeConstants.spacingXS) // Extra clearance above the home indicator
         #endif
@@ -92,7 +93,8 @@ struct MainInputAreaView: View {
             lastMessage: last?.content,
             lastMessageAge: last.map { ComposerCopy.age(of: $0.timestamp) },
             clipboardPreview: nil,
-            hasReplyToSave: lastReply != nil)
+            hasReplyToSave: lastReply != nil,
+            canCompact: appState.supportsBackendFeature("context.compact"))
     }
 
     private var hostBanner: ComposerBanner? {
@@ -157,8 +159,42 @@ struct MainInputAreaView: View {
                 }
                 #endif
             },
-            continueTask: continueAction
+            continueTask: continueAction,
+            togglePause: togglePauseAction,
+            compactNow: compactNowAction
         )
+    }
+
+    /// Session 1, ⌘⌥P: pause the chat prompt after this step, or let it go on.
+    private var togglePauseAction: (@MainActor () -> Void)? {
+        guard appState.supportsBackendFeature("prompt.pause") else { return nil }
+        return {
+            guard let requestID = appState.currentPromptRequestID else { return }
+            let pausing = ChatPause.shared.phase(for: requestID) == nil
+            Task { @MainActor in
+                do {
+                    try await ChatPause.shared.toggle(requestID: requestID, client: appState.promptPausing)
+                } catch {
+                    appState.lastError = pausing ? PaletteLiveCopy.pauseNotSent : PaletteLiveCopy.continueNotSent
+                }
+            }
+        }
+    }
+
+    /// Session 7: Compact Now. A running prompt stores its finished results at its next step;
+    /// an idle chat starts a fresh context from its next message.
+    private var compactNowAction: (@MainActor (_ done: @escaping @MainActor (Bool, String) -> Void)
+                                   -> Void)? {
+        #if os(macOS)
+        guard appState.supportsBackendFeature("context.compact") else { return nil }
+        return { done in
+            ContextCompactNow.run(client: appState.ipcClientForSkillsInbox,
+                                  runningRequestID: appState.currentPromptRequestID,
+                                  sessionID: appState.activeSessionId, done: done)
+        }
+        #else
+        return nil
+        #endif
     }
 
     /// Session 1: the paused chat prompt goes on (`prompt.continue`), when the backend can.

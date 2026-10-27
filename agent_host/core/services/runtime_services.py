@@ -18,8 +18,15 @@ from agent_host.core.reliability import (
 )
 
 from agent_host.core.services.blocking_workers import BlockingWorkers
+from agent_host.core.tool_scheduler import GovernorConfig
 
 logger = logging.getLogger(__name__)
+
+# A model call is a network-bound stream, one per working chat or run. The lane holds as many
+# as the concurrency governor can ever admit (its ceiling plus the owner's reserve), so a
+# third chat never queues behind two others while its own model timeout runs down.
+_GOVERNOR = GovernorConfig()
+MODEL_LANE_CAPACITY = int(_GOVERNOR.ceiling + _GOVERNOR.owner_reserve)
 
 
 class RequestTimeoutError(TimeoutError):
@@ -124,7 +131,8 @@ class RuntimeServices:
         self._lifecycle_ready: dict[str, asyncio.Task[None]] = {}
         self._lifecycle_tails: dict[str, asyncio.Task[None]] = {}
         self._worker_lanes = {
-            "model": BlockingWorkers(capacity=2, max_waiters=8, name="agent-model"),
+            "model": BlockingWorkers(capacity=MODEL_LANE_CAPACITY, max_waiters=MODEL_LANE_CAPACITY,
+                                     name="agent-model"),
             "tool": BlockingWorkers(capacity=3, max_waiters=8, name="agent-tool"),
             "db": BlockingWorkers(capacity=3, max_waiters=16, name="agent-db"),
         }

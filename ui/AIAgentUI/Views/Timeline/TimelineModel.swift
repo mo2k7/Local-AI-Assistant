@@ -326,6 +326,8 @@ struct TimelineRunRecord: Equatable, Sendable {
     var corrections: [TimelineCorrection] = []
     /// When it paused after a step and went on again (`prompt.pause`), oldest first.
     var pauseNotes: [TimelinePauseNote] = []
+    /// When it stored finished results to keep its context light (`context.compacted`).
+    var contextNotes: [TimelineContextNote] = []
 
     var hasCompletedTool: Bool { tools.contains { $0.call.status.isComplete } }
 }
@@ -335,6 +337,14 @@ struct TimelinePauseNote: Equatable, Sendable {
     let text: String
     let at: Date
     let paused: Bool
+}
+
+/// The run stored finished tool results to keep its context light; it can read them back.
+struct TimelineContextNote: Equatable, Sendable {
+    let text: String
+    let at: Date
+    /// False when the owner asked and nothing was stored (the note says why).
+    var stored = true
 }
 
 /// What the recorder looks at, once per change of the live state.
@@ -375,6 +385,14 @@ struct TimelineRunLedger: Equatable, Sendable {
         let target = liveRowID ?? records.max { $0.value.startedAt < $1.value.startedAt }?.key
         guard let target, var record = records[target] else { return }
         record.pauseNotes = Array((record.pauseNotes + [note]).suffix(20))
+        records[target] = record
+    }
+
+    /// A compaction of the live run (else of the newest run this session saw).
+    mutating func noteContext(_ note: TimelineContextNote) {
+        let target = liveRowID ?? records.max { $0.value.startedAt < $1.value.startedAt }?.key
+        guard let target, var record = records[target] else { return }
+        record.contextNotes = Array((record.contextNotes + [note]).suffix(20))
         records[target] = record
     }
 
@@ -462,14 +480,51 @@ struct TimelineRunLedger: Equatable, Sendable {
         if live.streamingRowID != rowID { end(rowID, live: live, now: now) }
     }
 
-    private mutating func end(_ rowID: UUID, live: TimelineLiveSnapshot, now: Date) {
-        guard var record = records[rowID], record.endedAt == nil else { return }
-        record.usage = live.usage
+    /// Parallel chats (Session 6): the live run's chat went off screen while it answers. Its
+    /// run stays open (not ended) until its prompt ends; `resume` makes it live again.
+    mutating func park(_ rowID: UUID) {
+        if liveRowID == rowID { liveRowID = nil }
+    }
+
+    /// The chat of a parked run is on screen again: its run is the live one, unless it ended.
+    mutating func resume(_ rowID: UUID) {
+        guard let record = records[rowID], record.endedAt == nil else { return }
+        liveRowID = rowID
+    }
+
+    /// A parked run's prompt ended off screen: it ends now, with that prompt's outcome.
+    mutating func endParked(_ rowID: UUID, outcome: TimelineRunOutcome, usage: ResultUsage?, now: Date) {
+        guard liveRowID != rowID, var record = records[rowID], record.endedAt == nil else { return }
+        Self.close(&record, usage: usage, now: now)
+        record.outcome = record.stopRequested ? .stoppedByYou : outcome
+        records[rowID] = record
+    }
+
+    /// A pause or continue of one run (a chat answering off screen keeps its own notes).
+    mutating func noteContext(_ note: TimelineContextNote, rowID: UUID) {
+        guard var record = records[rowID] else { return }
+        record.contextNotes = Array((record.contextNotes + [note]).suffix(20))
+        records[rowID] = record
+    }
+
+    mutating func notePause(_ note: TimelinePauseNote, rowID: UUID) {
+        guard var record = records[rowID] else { return }
+        record.pauseNotes = Array((record.pauseNotes + [note]).suffix(20))
+        records[rowID] = record
+    }
+
+    private static func close(_ record: inout TimelineRunRecord, usage: ResultUsage?, now: Date) {
+        record.usage = usage
         record.endedAt = now
         record.thoughtSummaryIsRunning = false
         if record.thinkingStartedAt != nil, record.thinkingEndedAt == nil { record.thinkingEndedAt = now }
         record.approvalID = nil
         record.approvalSeenAt = nil
+    }
+
+    private mutating func end(_ rowID: UUID, live: TimelineLiveSnapshot, now: Date) {
+        guard var record = records[rowID], record.endedAt == nil else { return }
+        Self.close(&record, usage: live.usage, now: now)
         if record.stopRequested {
             record.outcome = .stoppedByYou
         } else if case .error(let message) = live.status {
@@ -504,6 +559,46 @@ final class TimelineRunRecorder: ObservableObject {
 
     func notePause(_ note: TimelinePauseNote) {
         ledger.notePause(note)
+    }
+
+    func noteContext(_ note: TimelineContextNote) {
+        ledger.noteContext(note)
+    }
+
+    /// A context note for one run: a chat answering off screen (Session 6, parallel chats).
+    func noteContext(_ note: TimelineContextNote, rowID: UUID) {
+        ledger.noteContext(note, rowID: rowID)
+    }
+
+    /// A pause note for one run: a chat answering off screen (Session 6, parallel chats).
+    func notePause(_ note: TimelinePauseNote, rowID: UUID) {
+        ledger.notePause(note, rowID: rowID)
+    }
+
+    /// Parallel chats (Session 6): the chat on screen goes off screen while it answers. Its run
+    /// stays open, not ended, so its timeline is whole when the owner comes back.
+    func park(_ rowID: UUID?) {
+        guard let rowID else { return }
+        flushThoughtSummaries()
+        var next = ledger
+        next.park(rowID)
+        if next != ledger { ledger = next }
+    }
+
+    /// The chat of a parked run is on screen again.
+    func resume(_ rowID: UUID?) {
+        guard let rowID else { return }
+        var next = ledger
+        next.resume(rowID)
+        if next != ledger { ledger = next }
+    }
+
+    /// A parked run's prompt ended off screen.
+    func endParked(_ rowID: UUID?, outcome: TimelineRunOutcome, usage: ResultUsage?) {
+        guard let rowID else { return }
+        var next = ledger
+        next.endParked(rowID, outcome: outcome, usage: usage, now: clock())
+        if next != ledger { ledger = next }
     }
 
     func updateCorrection(_ id: String, _ change: (inout TimelineCorrection) -> Void) {
@@ -719,6 +814,12 @@ enum TimelineBuilder {
             timed.append((note.at, TimelineItem(
                 id: runID + "-pause-\(index)",
                 kind: .event(text: note.text, icon: note.paused ? .pause : .play, tone: .idle))))
+        }
+
+        for (index, note) in (record?.contextNotes ?? []).enumerated() {
+            timed.append((note.at, TimelineItem(
+                id: runID + "-context-\(index)",
+                kind: .event(text: note.text, icon: note.stored ? .summary : .info, tone: .idle))))
         }
 
         for correction in record?.corrections ?? [] {

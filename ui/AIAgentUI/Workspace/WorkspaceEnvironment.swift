@@ -69,6 +69,8 @@ final class WorkspaceEnvironment {
     var isNewRunSheetPresented = false
     var toast: String?
     var legacySessions: [SessionListItem] = []
+    /// Session 6: the Usage page (its client is set by the live composition).
+    var usage = UsagePageModel(client: nil)
     /// The live `tool.confirm` path for approval cards (nil in previews).
     @ObservationIgnored var approvalResponder: (any ApprovalResponding)?
 
@@ -653,6 +655,18 @@ final class WorkspaceEnvironment {
         }
         index.rebuild()
         reconcile()
+    }
+
+    /// Session 1's one pause control: Pause after this step, Don't Pause while it's about to,
+    /// Continue once it waits.
+    func togglePause(_ id: RunID) async {
+        await perform { try await self.store.togglePause(id) }
+    }
+
+    /// ⌘⌥P: the agent the composer steers.
+    func togglePauseOfTarget() async {
+        guard let id = steering.target?.id else { return }
+        await togglePause(id)
     }
 
     /// A legacy `request_permission` note: `tool.confirm` by approval id (Session 1).

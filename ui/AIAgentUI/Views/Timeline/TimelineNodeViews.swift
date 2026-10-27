@@ -838,12 +838,13 @@ struct TimelineToolContent: View {
 
             // Session 3's Lead + workers: each child agent's live state, linked to the Run Board.
             if let child = TimelineDelegation.childRunID(node.call) {
-                DelegatedAgentRow(runID: child)
+                DelegatedAgentRow(runID: child, budgetUSD: TimelineDelegation.budgetUSD(node.call))
             }
             let collected = TimelineDelegation.collectedRunIDs(node.call)
             if !collected.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(collected, id: \.self) { DelegatedAgentRow(runID: $0) }
+                    let cutShort = TimelineDelegation.cutShortRunIDs(node.call)
+                    ForEach(collected, id: \.self) { DelegatedAgentRow(runID: $0, cutShort: cutShort.contains($0)) }
                 }
             }
 
@@ -988,6 +989,10 @@ struct TimelineTextContent: View {
     var body: some View {
         if let row {
             ResponseBubble(row: row, animate: row.isStreaming, presentation: Self.presentation)
+            // Session 6: the live usage meter under the reply while it streams.
+            if row.isStreaming, let requestID = UsageMeterStore.shared.foregroundRequestID {
+                UsageMeterLine(entry: UsageMeterStore.shared.request(requestID))
+            }
         }
     }
 

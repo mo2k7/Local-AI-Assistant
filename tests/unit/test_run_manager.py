@@ -14,7 +14,7 @@ from agent_host.contracts.types.runs import (
     RunBudget, RunEventKind, RunId, RunSpec, RunState, SteerHow,
 )
 from agent_host.contracts.types.usage import ModelCallUsage, bind_usage_sink, reset_usage_sink
-from agent_host.core.runs.executor import RunOutcome
+from agent_host.core.runs.executor import RESTARTED_REASON, RunOutcome
 from agent_host.core.runs.run_manager import RunHandle, RunManager
 from agent_host.core.services.usage_meter import UsageMeter
 from agent_host.core.tool_scheduler import ConcurrencyGovernor, GovernorConfig
@@ -49,8 +49,8 @@ class _Executor:
         self.tasks[run.run_id] = task
         try:
             return await task
-        except asyncio.CancelledError:
-            return RunOutcome(RunState.STOPPED, reason="Stopped by you")
+        except asyncio.CancelledError:  # like RunClient: a stop someone asked for keeps its reason
+            return RunOutcome(RunState.STOPPED, reason="" if run.stopping else RESTARTED_REASON)
 
     async def stop(self, run: RunHandle) -> None:
         if task := self.tasks.get(run.run_id):
@@ -258,6 +258,18 @@ async def test_answer_rejects_unknown_questions_and_choices():
     await _settle(manager, run_id, RunState.DONE)
     with pytest.raises(RunEndedError):
         await manager.answer(run_id, "q-1", "Continue")
+
+
+@pytest.mark.asyncio
+async def test_an_ended_run_still_takes_the_background_flag():
+    """Background pressed as the run's last step lands: the Inbox files its ending (Session 2;
+    tests/unit/fake_run_manager.py mirrors this)."""
+    manager = _manager(_Executor())
+    run_id = await manager.start(RunSpec(task="Quick"))
+    await _settle(manager, run_id, RunState.DONE)
+    snapshot = await manager.set_background(run_id, True)
+    assert snapshot.background is True and snapshot.state is RunState.DONE
+    assert manager.get(run_id).background is True
 
 
 @pytest.mark.asyncio

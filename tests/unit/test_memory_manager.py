@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import re
 import time
 
 import pytest
@@ -140,9 +141,10 @@ def test_prepare_prompt_context_includes_relevant_historical_turns(tmp_path, mon
         model_name="gemini-3-flash-preview",
     )
 
-    # Add enough filler turns to push the target interaction out of the
-    # recent window (list_recent_messages limit=20 means 20 messages = 10 turns).
-    for i in range(10):
+    # Add enough filler turns to push the target interaction out of the recent
+    # window. Session 7: the window is fixed per epoch of 20 messages (it holds
+    # 20-39), so 20 filler turns (42 messages) start the window at message 20.
+    for i in range(20):
         manager.record_interaction(
             session_id=session.session_id,
             memory_mode=MemoryMode.ON,
@@ -159,6 +161,17 @@ def test_prepare_prompt_context_includes_relevant_historical_turns(tmp_path, mon
 
     assert "[SESSION_ARCHIVE_CONTEXT]" in prepared.augmented_prompt
     assert "AtlasBeacon" in prepared.augmented_prompt
+    # Session 7: archiving still happens, only later (the window holds 20-39 messages), and no
+    # turn is lost: every filler turn is either in the recent window or was never needed.
+    archive = prepared.augmented_prompt.split("[SESSION_ARCHIVE_CONTEXT]", 1)[1].split(
+        "[/SESSION_ARCHIVE_CONTEXT]", 1)[0]
+    recent = prepared.augmented_prompt.split("[RECENT_SESSION_CONTEXT]", 1)[1].split(
+        "[/RECENT_SESSION_CONTEXT]", 1)[0]
+    assert "AtlasBeacon" in archive and "AtlasBeacon" not in recent
+    in_window = [i for i in range(20) if re.search(rf"Filler topic number {i}\b", recent)]
+    assert in_window == list(range(9, 20))   # messages 20-41 (filler i is turns 2+2i, 3+2i)
+    stored = manager.list_session_messages(session.session_id, limit=500)
+    assert len(stored) == 42                    # nothing dropped from the conversation itself
 
 
 def test_list_session_messages_sanitizes_json_assistant_content(tmp_path, monkeypatch) -> None:

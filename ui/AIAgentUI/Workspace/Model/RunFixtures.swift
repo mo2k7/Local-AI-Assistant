@@ -21,6 +21,8 @@ final class PreviewRunsClient: RunsClient {
     private(set) var rewound: [String] = []
     private(set) var answers: [String] = []
     private(set) var resumed: [RunID] = []
+    private(set) var paused: [RunID] = []
+    private(set) var continued: [RunID] = []
     /// What `listRuns` returns.
     var listed: [RunSnapshot] = []
     /// What `subscribeRun` returns for a run (a working stand-in otherwise).
@@ -73,6 +75,7 @@ final class PreviewRunsClient: RunsClient {
     func pauseRun(_ id: RunID) async throws -> RunSnapshot {
         var snapshot = try await resumeRun(id)  // Session 1: pause after this step
         resumed.removeLast()
+        paused.append(id)
         snapshot.state = .paused
         return snapshot
     }
@@ -80,6 +83,7 @@ final class PreviewRunsClient: RunsClient {
     func continueRun(_ id: RunID) async throws -> RunSnapshot {
         var snapshot = try await resumeRun(id)
         resumed.removeLast()
+        continued.append(id)
         snapshot.state = .working
         return snapshot
     }

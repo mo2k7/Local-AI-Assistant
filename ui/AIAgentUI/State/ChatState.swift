@@ -12,14 +12,25 @@ import Combine
 final class ChatState: ObservableObject {
     static let shared = ChatState()
 
-    /// Current text in the input field
-    @Published var currentInput: String = ""
+    /// Current text in the input field. Session 6: it lives in `ComposerDraft`, so a keystroke
+    /// redraws the composer only, never every view that observes the chat (≈12 ms a keystroke).
+    var currentInput: String {
+        get { ComposerDraft.shared.text }
+        set { if ComposerDraft.shared.text != newValue { ComposerDraft.shared.text = newValue } }
+    }
 
     /// Live row models for the current conversation window.
     @Published var messageRows: [MessageRowModel] = []
     
-    /// Accumulated streaming text for the current response
-    @Published var streamingText: String = ""
+    /// Accumulated streaming text for the current response. Session 6: not `@Published`: a
+    /// token used to redraw every view observing the chat; the reply's row redraws itself.
+    /// The few that follow it subscribe to `streamingTextPublisher`.
+    var streamingText: String {
+        get { streamingTextSubject.value }
+        set { if streamingTextSubject.value != newValue { streamingTextSubject.send(newValue) } }
+    }
+    private let streamingTextSubject = CurrentValueSubject<String, Never>("")
+    var streamingTextPublisher: AnyPublisher<String, Never> { streamingTextSubject.eraseToAnyPublisher() }
 
     /// Current agent operational status
     @Published var status: AgentStatus = .idle
@@ -65,6 +76,21 @@ final class ChatState: ObservableObject {
     /// Whether an older history page is currently being fetched.
     @Published var isLoadingOlderMessages: Bool = false
 
+    private init() {}
+}
+
+/// The main composer's draft (Session 6): its own observable, so typing redraws the composer
+/// and nothing else.
+@MainActor
+final class ComposerDraft: ObservableObject {
+    static let shared = ComposerDraft()
+    @Published var text: String = "" {
+        didSet {
+            guard text != oldValue else { return }
+            if !text.isEmpty { ModelWarmup.shared.ownerIsTyping() }
+            SpeculativePrep.shared.draftChanged(text)
+        }
+    }
     private init() {}
 }
 

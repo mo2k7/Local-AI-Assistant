@@ -107,21 +107,48 @@ enum RunListModel {
 
 // MARK: - Pause after this step
 
-enum RunPauseControl: Equatable, Sendable { case pause, continueRun }
+/// Pause a live run; Don't Pause while it's about to (`run.continue` takes the pause back);
+/// Continue once it waits.
+enum RunPauseControl: Equatable, Sendable { case pause, cancelPause, continueRun }
 
 extension RunCardActions {
     static let pauseTitle = "Pause"
+    static let cancelPauseTitle = "Don't Pause"
     static let continueTitle = "Continue"
     static let pauseHelp = "Pause after this step: it finishes the step it is on, then waits"
+    static let cancelPauseHelp = "It goes on after this step instead of waiting"
     static let continueHelp = "Go on from the next step"
+    /// One shortcut for the one control, on the board and in the chat composer.
+    static let pauseShortcut = "\u{2318}\u{2325}P"
     /// The backend's reason while a pause waits for the step boundary (§2.12).
     static let pausingReason = "Pauses after this step"
 
-    /// Pause for a live run; Continue once it waits, or while it's about to (that cancels it).
     static func pauseControl(state: RunState, reason: String) -> RunPauseControl? {
         guard !state.isTerminal else { return nil }
-        return state == .paused || reason == pausingReason ? .continueRun : .pause
+        if state == .paused { return .continueRun }
+        return reason == pausingReason ? .cancelPause : .pause
     }
+
+    static func title(_ control: RunPauseControl) -> String {
+        switch control {
+        case .pause: return pauseTitle
+        case .cancelPause: return cancelPauseTitle
+        case .continueRun: return continueTitle
+        }
+    }
+
+    static func help(_ control: RunPauseControl) -> String {
+        let help: String
+        switch control {
+        case .pause: help = pauseHelp
+        case .cancelPause: help = cancelPauseHelp
+        case .continueRun: help = continueHelp
+        }
+        return "\(help) (\(pauseShortcut))"
+    }
+
+    /// Don't Pause and Continue both mean it goes on.
+    static func icon(_ control: RunPauseControl) -> IconKey { control == .pause ? .pause : .play }
 }
 
 // MARK: - Background (Session 2)

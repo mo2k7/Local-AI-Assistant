@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Final, Protocol
 
 from agent_host.contracts.types.runs import RunState
 
 if TYPE_CHECKING:
     from agent_host.core.runs.run_manager import RunHandle
+
+
+# A stop the owner didn't ask for (the backend shut down or restarted under a working agent):
+# never "Stopped by you". The run can be resumed.
+RESTARTED_REASON: Final = "Stopped when the agent restarted"
 
 
 @dataclass(frozen=True)

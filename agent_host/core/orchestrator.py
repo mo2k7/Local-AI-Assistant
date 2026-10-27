@@ -34,6 +34,9 @@ from agent_host.core.parallel_tools import (
     unanswered_payloads,
 )
 from agent_host.core.tool_scheduler import ToolScheduler
+from agent_host.core.context.assembler import (
+    ContextTooLarge, context_too_large_message, with_system_items,
+)
 from agent_host.core.runs.control import INTERRUPTED_TEXT, RunStepHooks, StepInterrupted
 from agent_host.contracts.types.tool_context import (
     NoteToolContext,
@@ -288,6 +291,9 @@ class PromptOrchestrator:
         # None means the interception branch reports the tool as unavailable
         # instead of leaking the delegation marker to the model.
         self._computer_use_launcher: Any = None
+        # Session 7: the memory architecture's per-prompt services (the selected model's
+        # context limit and the L1 manifest sink). None keeps today's behavior.
+        self._memory_arch: Any = None
         # Pending computer_use TASK approvals: prompt request_id → owning
         # client address. The future itself lives in the shared
         # ``_pending_tool_confirmations`` (answered by ``tool.confirm``); this
@@ -750,6 +756,11 @@ class PromptOrchestrator:
         """Wire the computer-use session entry point (set from main.py)."""
         self._computer_use_launcher = launcher
 
+    def set_memory_arch(self, services: Any | None) -> None:
+        """Session 7: ``input_limit(model) -> int | None`` and
+        ``record_manifest(request_id, session_id, manifest)`` (composition root)."""
+        self._memory_arch = services
+
     def set_delegation(self, delegation: Any | None) -> None:
         """Session 3, lead + workers: the ``delegate``/``collect`` tools (composition root)."""
         self._delegation = delegation
@@ -762,7 +773,7 @@ class PromptOrchestrator:
         """Run ``delegate``/``collect``. The chat shows each as a step: "Started agent:
         <task>" (its card carries the child's ``run_id`` for the Run Board link) or
         "Collected N agents". Returns the model's function response and the card summary."""
-        from agent_host.core.orchestration.delegation import DelegationCaller
+        from agent_host.core.orchestration.delegation import DelegationCaller, collect_card
 
         arguments = dict(tool_call.arguments or {})
         if show_tool_call_card:
@@ -793,12 +804,10 @@ class PromptOrchestrator:
             summary = str(result.get("error", "failed"))[:200]
         elif tool_call.name == "delegate":
             summary = f"Started agent: {result.get('task', '')}"[:200]
-            card_arguments = {**arguments, "run_id": result.get("run_id")}
+            card_arguments = {**arguments, "run_id": result.get("run_id"),
+                              "cap_usd": result.get("cap_usd")}
         else:
-            results = result.get("results") or []
-            summary = (f"Collected {len(results)} agent{'s' if len(results) != 1 else ''}"
-                       + (f", {result.get('pending')} still working or waiting"
-                          if result.get("pending") else ""))
+            summary, card_arguments = collect_card(arguments, result)
         if show_tool_call_card:
             await self._ipc_bridge.send_request_message(
                 client=client, request_id=request_id,
@@ -916,9 +925,21 @@ class PromptOrchestrator:
             browse_profile=browse_profile,
         )
         from agent_host.core.services.usage_meter import UsageMeter
-        from agent_host.contracts.types.usage import bind_usage_sink, reset_usage_sink
+        from agent_host.contracts.types.usage import (
+            bind_usage_attribution, bind_usage_sink, reset_usage_attribution, reset_usage_sink,
+        )
         usage_meter = UsageMeter(key=request_id, mode=execution_mode.value, deep_think=deep_think)
         usage_token = bind_usage_sink(usage_meter)
+        # Session 6: the usage ledger counts this prompt's model calls toward its chat.
+        attribution_token = bind_usage_attribution(session_id, str(request_id))
+        # Session 7: the chat and the exact selected configuration, for tools in this prompt.
+        from agent_host.contracts.types.accounting import (
+            PromptIdentity, bind_prompt_identity, reset_prompt_identity,
+        )
+        identity_token = bind_prompt_identity(PromptIdentity(
+            session_id=session_id, model=str(model or self._config.model_name or ""),
+            reasoning="deep" if deep_think else "default",
+            memory_mode=str(getattr(memory_mode, "value", memory_mode) or "on")))
         approval_budget_context = approval_wait_budget()
         approval_budget_context.__enter__()
 
@@ -929,6 +950,14 @@ class PromptOrchestrator:
         provider_cancel = threading.Event()
         chat_steering = getattr(self, "_chat_steering", None)
         opened_chat_steering = False
+
+        def _end_chat_steering() -> None:
+            # Before the owner hears the prompt ended (complete or an error): from then on a
+            # pause, continue or correction is refused (not_in_flight), never accepted for a
+            # prompt with no step left. Idempotent; the finally covers every silent exit.
+            if opened_chat_steering and chat_steering is not None:
+                chat_steering.close(request_id)
+
         ephemeral_delivery = False
         request_retention: object | None = None
 
@@ -1021,19 +1050,38 @@ class PromptOrchestrator:
             if pre_gen_msg:
                 await _send_mode_status(pre_gen_msg)
 
-            prepared = await self._run_blocking(
-                label="db.prepare_prompt_context",
-                timeout_seconds=self._db_timeout_seconds,
-                func=self._memory_manager.prepare_prompt_context,
-                args=(),
-                kwargs={
-                    "session_id": session_id,
-                    "prompt": prompt,
-                    "memory_mode": memory_mode,
-                },
-                request_id=request_id,
-                method=request.method,
-            )
+            memory_arch = self._memory_arch
+            context_kwargs: dict[str, Any] = {"current_request_id": str(request_id)}
+            if memory_arch is not None:
+                context_kwargs["input_limit_tokens"] = memory_arch.input_limit(model)
+            try:
+                prepared = await self._run_blocking(
+                    label="db.prepare_prompt_context",
+                    timeout_seconds=self._db_timeout_seconds,
+                    func=self._memory_manager.prepare_prompt_context,
+                    args=(),
+                    kwargs={
+                        "session_id": session_id,
+                        "prompt": prompt,
+                        "memory_mode": memory_mode,
+                        **context_kwargs,
+                    },
+                    request_id=request_id,
+                    method=request.method,
+                )
+            except ContextTooLarge as too_large:
+                # Spec 3.1: never truncate the owner's request to make it fit. Say so, and
+                # close the request so it isn't replayed as unfinished work.
+                text = context_too_large_message(too_large, model or self._config.model_name)
+                await _save_progress("complete", "Not sent: too large for the model.")
+                await _sync_delivery_retention()
+                await self._ipc_bridge.send_request_message(
+                    client=client, request_id=request_id, payload=_final_result(text),
+                    require_in_flight=True)
+                await self._ipc_bridge.send_request_message(
+                    client=client, request_id=request_id,
+                    payload=StatusUpdate.complete(request_id).to_bytes(), require_in_flight=True)
+                return
             prompt_for_model = prepared.augmented_prompt
             resolved_user_prompt = prompt
             clarification_context_block = ""
@@ -1305,6 +1353,7 @@ class PromptOrchestrator:
                         "session_id": session_id,
                         "prompt": resolved_user_prompt,
                         "memory_mode": memory_mode,
+                        **context_kwargs,
                     },
                     request_id=request_id,
                     method=request.method,
@@ -1377,6 +1426,12 @@ class PromptOrchestrator:
                 system_instruction = f"{mode_handler.get_system_prompt_addition()}\n\n{system_instruction}"
 
             active_tools = mode_handler.filter_active_tools(self._tools)
+            # Session 7: the manifest, once, with the final system instruction (the real start
+            # of the cacheable prefix) and the project's instructions as mandatory items.
+            if memory_arch is not None and getattr(prepared, "manifest", None) is not None:
+                memory_arch.record_manifest(str(request_id), session_id, with_system_items(
+                    prepared.manifest, system_instruction=system_instruction,
+                    tools=active_tools, project_instructions=_project_block))
 
             def _decorate_mode_result(text: str) -> str:
                 if execution_mode != ExecutionMode.PLAN:
@@ -1539,6 +1594,37 @@ class PromptOrchestrator:
                         pending.cancel()
                         raise
 
+                # Session 7 (M5): before a continuation, finished tool results may be stored
+                # exactly and stubbed when that pays or is needed to fit the model. The swap is
+                # in place (the run's checkpoints hold this list) and only if nothing changed.
+                if (memory_arch is not None and (chain_depth > 1 or history_modified)
+                        and callable(getattr(memory_arch, "compact", None))):
+                    revision_of = getattr(run_hooks, "intent_revision", None)
+                    compacted = await memory_arch.compact(
+                        str(request_id), conversation_history, model,
+                        revision=(lambda: int(getattr(run_hooks, "intent_revision", 0) or 0))
+                        if revision_of is not None else (lambda: 0),
+                        max_steps=self._max_tool_chain_depth)
+                    if compacted is not None:
+                        new_history, compaction = compacted
+                        conversation_history[:] = new_history
+                        history_modified = True
+                        # The timeline marker (counts and ids only); the run's own note too.
+                        await self._ipc_bridge.send_request_message(
+                            client=client, request_id=request_id,
+                            payload=SystemMessage.lifecycle_event(
+                                request_id, domain="context", action="compacted",
+                                payload=memory_arch.note_compaction(str(request_id),
+                                                                    compaction)).to_bytes(),
+                            require_in_flight=True)
+                    elif (skip := memory_arch.forced_skip(str(request_id))) is not None:
+                        # The owner asked and nothing was stored: say why (a reason code).
+                        await self._ipc_bridge.send_request_message(
+                            client=client, request_id=request_id,
+                            payload=SystemMessage.lifecycle_event(
+                                request_id, domain="context", action="compact_skipped",
+                                payload=memory_arch.note_skip(str(request_id), skip)).to_bytes(),
+                            require_in_flight=True)
                 try:
                     # The first call sends the prompt unless the owner's notes (or a rewind)
                     # already changed the conversation; then the whole conversation goes.
@@ -3327,6 +3413,7 @@ class PromptOrchestrator:
                     )
 
             # Send complete status
+            _end_chat_steering()
             await self._ipc_bridge.send_request_message(
                 client=client,
                 request_id=request_id,
@@ -3335,6 +3422,7 @@ class PromptOrchestrator:
             )
 
         except asyncio.CancelledError:
+            _end_chat_steering()
             logger.info(f"Prompt request cancelled: {request_id}")
             await self._ipc_bridge.send_request_error(
                 client=client,
@@ -3344,6 +3432,7 @@ class PromptOrchestrator:
             )
             raise
         except self._RequestTimeoutError as e:
+            _end_chat_steering()
             timeout_data = dict(getattr(e, "error_data", {}) or {})
             timeout_message = str(timeout_data.get("user_message", "")).strip() or _format_exception_message(
                 e,
@@ -3358,6 +3447,7 @@ class PromptOrchestrator:
                 require_in_flight=True,
             )
         except SpendLimitReachedError as e:
+            _end_chat_steering()
             # Session 3: the daily spend cap stopped a model call before it started.
             await self._ipc_bridge.send_request_error(
                 client=client,
@@ -3368,6 +3458,7 @@ class PromptOrchestrator:
                 require_in_flight=True,
             )
         except GeminiRateLimitError as e:
+            _end_chat_steering()
             await self._ipc_bridge.send_request_error(
                 client=client,
                 request_id=request_id,
@@ -3376,6 +3467,7 @@ class PromptOrchestrator:
                 require_in_flight=True,
             )
         except GeminiAPIError as e:
+            _end_chat_steering()
             await self._ipc_bridge.send_request_error(
                 client=client,
                 request_id=request_id,
@@ -3384,6 +3476,7 @@ class PromptOrchestrator:
                 require_in_flight=True,
             )
         except MalformedResponseError as e:
+            _end_chat_steering()
             await self._ipc_bridge.send_request_error(
                 client=client,
                 request_id=request_id,
@@ -3392,6 +3485,7 @@ class PromptOrchestrator:
                 require_in_flight=True,
             )
         except Exception as e:
+            _end_chat_steering()
             logger.exception(f"Error handling prompt: {e}")
             message = _format_exception_message(e)
             await self._ipc_bridge.send_request_error(
@@ -3417,5 +3511,7 @@ class PromptOrchestrator:
                 logger.warning("Memory request cleanup failed: request_id=%s", request_id)
             usage_meter.freeze()
             approval_budget_context.__exit__(None, None, None)
+            reset_usage_attribution(attribution_token)
             reset_usage_sink(usage_token)
+            reset_prompt_identity(identity_token)
             reset_request_context(context_tokens)

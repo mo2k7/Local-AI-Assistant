@@ -163,12 +163,36 @@ _ensure_venv_outside_icloud() {
   ln -s ".venv.nosync" "${venv}"
 }
 
+# CLAUDE.md: Python 3.13 is required. Poetry would build a missing env with Homebrew's default
+# python3 (3.14 by now), so a missing or wrong-version env is (re)built on python3.13 first.
+_ensure_python_313_venv() {
+  local venv="${PROJECT_ROOT}/.venv" target link base version
+  base="$(command -v python3.13 || true)"
+  [[ -n "${base}" ]] || _die python "Python 3.13 is required but python3.13 isn't on PATH. Install it: brew install python@3.13"
+  target="${venv}"
+  if [[ -L "${venv}" ]]; then
+    link="$(readlink "${venv}")"
+    if [[ "${link}" == /* ]]; then target="${link}"; else target="${PROJECT_ROOT}/${link}"; fi
+  fi
+  # Only this checkout's own env folders are ever replaced.
+  [[ -n "${PROJECT_ROOT}" && ( "${target}" == "${PROJECT_ROOT}/.venv" || "${target}" == "${PROJECT_ROOT}/.venv.nosync" ) ]] \
+    || _die python "Unexpected Python env location ${target}; recreate it: rm -rf .venv .venv.nosync"
+  if [[ -x "${target}/bin/python" ]]; then
+    version="$("${target}/bin/python" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true)"
+    [[ "${version}" == "3.13" ]] && return 0
+    _log python "The Python env runs ${version:-an unknown Python}, not 3.13: rebuilding it on python3.13…"
+  fi
+  rm -rf "${target}"
+  "${base}" -m venv "${target}" || _die python "Couldn't create the Python 3.13 env at ${target}"
+}
+
 # Ready the Python env: reuse it when it imports cleanly, else `poetry install --sync`.
 # With $1 = background, the sync runs in the background and PYTHON_SYNC_PID is set.
 _prepare_python_env() {
   local mode="${1:-foreground}" stamp="${PROJECT_ROOT}/.ai-agent-cache/poetry-deps.stamp" status=0
   mkdir -p "${PROJECT_ROOT}/.ai-agent-cache"
   _ensure_venv_outside_icloud
+  _ensure_python_313_venv
   RUNTIME_PYTHON="$(_resolve_runtime_python || true)"
   PYTHON_SYNC_PID=""
   _poetry_env_check || status=$?

@@ -12,12 +12,14 @@ import asyncio
 import hashlib
 import logging
 import uuid
+import json
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
 from agent_host.contracts.ports.clock import Clock
+from agent_host.contracts.ports.run_durability import CheckpointMark, RunDurableState
 from agent_host.contracts.ports.runs import (
     RunEndedError,
     RunNotFoundError,
@@ -25,12 +27,14 @@ from agent_host.contracts.ports.runs import (
     UnknownCheckpointError,
     UnknownQuestionError,
 )
+from agent_host.contracts.ports.file_undo import PlanUndoResult
 from agent_host.contracts.types.runs import (
     MAX_CHECKPOINTS_IN_SNAPSHOT,
     MAX_ERROR_CHARS,
     MAX_REASON_CHARS,
     MAX_STEP_CHARS,
     BudgetLimit,
+    CheckpointRef,
     PinnedRule,
     QuestionChoice,
     RunBudget,
@@ -44,18 +48,23 @@ from agent_host.contracts.types.runs import (
     run_id_of,
     run_prompt_id,
 )
+from agent_host.contracts.types.projects import scope_for_workspace
 from agent_host.contracts.types.usage import Usage, current_usage_snapshot
 from agent_host.core.reliability import exempt_from_prompt_timeout
-from agent_host.core.runs.control import RunControl
-from agent_host.core.runs.executor import RunExecutor, RunOutcome
+from agent_host.core.knowledge.task_state import interruption_note
+from agent_host.core.runs.control import RESUME_TEXT, RunControl
+from agent_host.core.runs.executor import RESTARTED_REASON, RunExecutor, RunOutcome
 from agent_host.core.runs.pricing import estimate_cost_usd
-from agent_host.core.runs.rewind import changes_not_undoable, undo_tokens_after
+from agent_host.core.runs.rewind import changes_not_undoable, proposed_plans_after, undo_tokens_after
 from agent_host.core.tool_scheduler import ConcurrencyGovernor
 
 logger = logging.getLogger(__name__)
 
 Audit = Callable[[str, dict[str, Any]], Awaitable[None]]
 UndoFile = Callable[[str], Awaitable[bool]]
+#: (since_ms, direct-change tokens, proposed plans, the run's prompt ids) -> each change's
+#: outcome, newest first (``RewindUndoPort``).
+UndoSince = Callable[[int, list[str], list[str], frozenset[str]], Awaitable[Sequence[PlanUndoResult]]]
 
 PUBLISH_INTERVAL_MS: Final = 500
 MAX_REQUEUE_DELAY_S: Final = 10.0
@@ -63,12 +72,34 @@ MAX_SUBSCRIBER_BACKLOG: Final = 20_000
 BUDGET_REASON: Final = "Budget reached"
 DAILY_LIMIT_REASON: Final = "Daily limit reached"
 APPROVAL_REASON: Final = "Waiting for your approval"
+RESTORED_REASON: Final = "The app closed while this agent was working"
 PAUSING_REASON: Final = "Pauses after this step"
 _BUDGET_UNITS: Final = {BudgetLimit.TOKENS: "tokens", BudgetLimit.TIME: "seconds"}
 
 
 def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+#: Why an approved plan's change stayed, in the owner's words (FileUndoPort reasons).
+_PLAN_KEPT_WHY: Final = {
+    "changed": "it changed since", "occupied": "something else is in its place now",
+    "expired": "it was more than 24 hours ago", "outside_roots": "its folder isn't one the agent may change now",
+    "blocked": "that place is protected", "too_large": "it was too large to check", "cap": "too many changes to track",
+    "interrupted": "the agent restarted since this change", "restarted": "the agent restarted since this change",
+    "not_this_run": "another task made it", "permission": "macOS didn't allow it", "disk_full": "the disk is full",
+    "io": "the disk couldn't do it", "cross_volume": "it's on another disk now",
+}
+_PLAN_KEPT_SHOWN: Final = 5
+
+
+def _plan_problems(kept: list[PlanUndoResult]) -> list[str]:
+    """One line per approved-plan change a rewind couldn't undo (first few, then a count)."""
+    lines = [f"Can't undo {result.name}: {_PLAN_KEPT_WHY.get(result.reason or '', 'it could not be checked')}"
+             for result in kept[:_PLAN_KEPT_SHOWN]]
+    if len(kept) > _PLAN_KEPT_SHOWN:
+        lines.append(f"and {len(kept) - _PLAN_KEPT_SHOWN} more approved changes")
+    return lines
 
 
 def _budget_text(limit: BudgetLimit, used: float, cap: float) -> str:
@@ -120,7 +151,7 @@ class _Run:
     rewinding: asyncio.Lock = field(default_factory=asyncio.Lock)
     pause_requested: bool = False      # Pause after this step: parks at the next boundary
     pause_release: asyncio.Event | None = None  # set while parked; Continue sets it
-    meter_seen: tuple[int, int, int] = (0, 0, 0)
+    meter_seen: tuple[int, int, int, int] = (0, 0, 0, 0)  # in, out, thinking, cached
     last_publish: int | None = None
     publish_pending: bool = False
 
@@ -194,24 +225,24 @@ class RunHandle:
         """A new prompt starts for this run: a fresh request id, and its usage meter starts
         from zero."""
         self._run.attempts += 1
-        self._run.meter_seen = (0, 0, 0)
+        self._run.meter_seen = (0, 0, 0, 0)
 
     def record_usage(self, usage: Usage) -> None:
         """Fold in the current prompt's cumulative usage (counts only what is new)."""
         self.record_usage_counts(usage.models[-1] if usage.models else "",
                                  usage.tokens_in or 0, usage.tokens_out or 0,
-                                 usage.tokens_thinking or 0)
+                                 usage.tokens_thinking or 0, usage.tokens_cached or 0)
 
     def record_usage_counts(self, model: str, tokens_in: int, tokens_out: int,
-                            tokens_thinking: int) -> None:
-        current = (tokens_in, tokens_out, tokens_thinking)
+                            tokens_thinking: int, tokens_cached: int = 0) -> None:
+        current = (tokens_in, tokens_out, tokens_thinking, tokens_cached)
         delta = tuple(max(0, now - seen) for now, seen in zip(current, self._run.meter_seen))
         self._run.meter_seen = tuple(max(now, seen) for now, seen in  # type: ignore[assignment]
                                      zip(current, self._run.meter_seen))
         if not any(delta):
             return
         model = model or self._run.spec.model or "default"
-        self._run.tokens += sum(delta)
+        self._run.tokens += sum(delta[:3])  # cached tokens are already part of the input
         self._run.cost_usd += estimate_cost_usd(model, *delta)
         self._manager._publish(self._run)
 
@@ -246,7 +277,9 @@ class RunManager:
                  max_live: int = 50, requeue_delay_ms: int = 1000,
                  spend_gate: Any | None = None,
                  computer_steer: Callable[[str], bool] | None = None,
-                 undo_file: UndoFile | None = None) -> None:
+                 undo_file: UndoFile | None = None,
+                 undo_since: UndoSince | None = None,
+                 external_load: Callable[[], float] | None = None) -> None:
         self._executor, self._governor, self._clock, self._audit = (
             executor, governor, clock, audit)
         # Session 3's daily spend cap: any object whose .check() has .allowed.
@@ -255,10 +288,18 @@ class RunManager:
         self._computer_steer = computer_steer
         # Undoes one files change by its undo_token (files{action:"undo"}); True if undone.
         self._undo_file = undo_file
+        # The run's changes since a checkpoint, direct ones and approved plans, undone newest
+        # first by the files engine (each re-checked; an owner action).
+        self._undo_since = undo_since
+        # Session 6: slots the owner's working chats hold on this governor (runs queue behind).
+        self._external_load = external_load
         self._max_events, self._max_ended, self._max_live = max_events, max_ended, max_live
         self._requeue_delay_s = requeue_delay_ms / 1000
         self._runs: dict[RunId, _Run] = {}
         self._watchers: set[asyncio.Queue[RunEvent | None]] = set()
+        # Session 7: L2 durable task state (contracts/ports/run_durability.py). None keeps
+        # runs in memory only, exactly as before.
+        self._durable: Any | None = None
 
     # -- RunManagerPort --------------------------------------------------------------
 
@@ -292,6 +333,10 @@ class RunManager:
 
     def get(self, run_id: RunId) -> RunSnapshot:
         return self._snapshot(self._get(run_id))
+
+    def session_of(self, run_id: RunId) -> str | None:
+        run = self._runs.get(run_id)
+        return None if run is None else run.session_id
 
     async def subscribe(self, run_id: RunId, *, from_seq: int = 0) -> AsyncIterator[RunEvent]:
         run = self._get(run_id)
@@ -364,7 +409,8 @@ class RunManager:
         run = self._get(run_id)
         history_len = run.control.checkpoint_history_len(checkpoint)
         history = run.control.history
-        if history_len is None or history is None:
+        ref = next((ref for ref in run.control.checkpoints if ref.checkpoint == checkpoint), None)
+        if history_len is None or history is None or ref is None:
             raise UnknownCheckpointError(checkpoint)
         async with run.rewinding:  # the run's next model call waits for the undo
             ended = run.state.is_terminal
@@ -374,21 +420,33 @@ class RunManager:
                 run.control.interrupt_step()
             tokens = undo_tokens_after(history, history_len)
             skipped = changes_not_undoable(history, history_len)
-            undone = 0
-            for token in tokens:
-                if await self._undo(token):
-                    undone += 1
+            undone, failed = 0, 0
+            kept: list[PlanUndoResult] = []
+            if self._undo_since is not None:
+                prompt_ids = frozenset(run_prompt_id(run.id, n) for n in range(1, max(1, run.attempts) + 1))
+                for result in await self._rewind_undo(
+                        ref.created_ms, tokens, proposed_plans_after(history, history_len), prompt_ids):
+                    if result.outcome == "undone":
+                        undone += 1
+                    else:
+                        kept.append(result)
+            else:
+                for token in tokens:
+                    if await self._undo(token):
+                        undone += 1
+                    else:
+                        failed += 1
             await self._audit_event("run.rewind", {"run_id": run.id, "checkpoint": checkpoint,
-                                                   "undone": undone, "kept": skipped})
-            failed = len(tokens) - undone
-            if failed or skipped:
-                problems = []
-                if failed:
-                    problems.append(f"{failed} file change{'s' if failed > 1 else ''} couldn't "
-                                    "be undone (changed since)")
-                if skipped:
-                    problems.append(f"{skipped} command{'s' if skipped > 1 else ''} or approved "
-                                    "plan can't be undone by a rewind")
+                                                   "undone": undone, "kept": skipped + failed + len(kept)})
+            problems = []
+            if failed:
+                problems.append(f"{failed} file change{'s' if failed > 1 else ''} couldn't "
+                                "be undone (changed since)")
+            problems.extend(_plan_problems(kept))
+            if skipped:
+                problems.append(f"{skipped} command{'s' if skipped > 1 else ''} can't be undone "
+                                "by a rewind")
+            if problems:
                 self._emit(run, RunEventKind.ERROR, {"message": "; ".join(problems) + "."})
             label = next((ref.label for ref in run.control.checkpoints
                           if ref.checkpoint == checkpoint), checkpoint)
@@ -398,6 +456,15 @@ class RunManager:
             else:
                 self._publish(run, force=True)
         return self._snapshot(run), undone
+
+    async def _rewind_undo(self, since_ms: int, tokens: Sequence[str], plans: Sequence[str],
+                           prompt_ids: frozenset[str]) -> Sequence[PlanUndoResult]:
+        assert self._undo_since is not None
+        try:
+            return await self._undo_since(since_ms, list(tokens), list(plans), prompt_ids)
+        except Exception as exc:  # never fail the rewind: what it touched is reported kept
+            logger.warning("rewind: the undo failed (%s)", type(exc).__name__)
+            return [PlanUndoResult("its changes", "failed", "io")]
 
     async def _undo(self, token: str) -> bool:
         if self._undo_file is None:
@@ -427,6 +494,7 @@ class RunManager:
         run = self._live(run_id)
         if not run.pause_requested and run.pause_release is None:
             run.pause_requested = True
+            run.control.bump_intent()
             await self._audit_event("run.pause", {"run_id": run.id})
             self._emit(run, RunEventKind.STATUS, {"text": PAUSING_REASON})
             if run.state is RunState.WORKING:
@@ -440,6 +508,7 @@ class RunManager:
             raise ValueError("Only a paused run can continue")
         await self._audit_event("run.continue", {"run_id": run.id})
         self._emit(run, RunEventKind.STATUS, {"text": "Continued"})
+        run.control.bump_intent()
         run.pause_requested = False
         if run.pause_release is not None:
             run.pause_release.set()
@@ -447,6 +516,94 @@ class RunManager:
         elif run.state is RunState.WORKING:
             self._set_state(run, RunState.WORKING, "")
         return self._snapshot(run)
+
+    # -- Session 7: durable runs (additive) ------------------------------------------------
+
+    def note_status(self, run_id: RunId, text: str) -> None:
+        """A plain status line in the run's timeline (Session 7: "Stored 3 finished results
+        …"). Never a steer, never the owner's words."""
+        run = self._runs.get(run_id)
+        if run is not None and not run.state.is_terminal:
+            self._emit(run, RunEventKind.STATUS, {"text": text[:MAX_STEP_CHARS]})
+
+    def current_prompt_id(self, run_id: RunId) -> str | None:
+        """The request id of a working run's current prompt (Session 7: Compact Now is tied to
+        that prompt, so a later resume never inherits it), else None."""
+        run = self._runs.get(run_id)
+        if run is None or run.state.is_terminal:
+            return None
+        return run_prompt_id(run.id, run.attempts)
+
+    def set_durability(self, durable: Any | None) -> None:
+        """``RunDurabilityPort``: every checkpoint and every run end is handed to it (it only
+        enqueues; it persists off the loop)."""
+        self._durable = durable
+
+    def _durable_checkpoint(self, run: _Run) -> None:
+        durable = self._durable
+        if durable is None:
+            return
+        try:
+            refs = run.control.checkpoints
+            marks = tuple(CheckpointMark(ref.checkpoint, ref.step, ref.label, ref.created_ms,
+                                         run.control.checkpoint_history_len(ref.checkpoint) or 0)
+                          for ref in refs)
+            durable.on_checkpoint(RunDurableState(
+                run_id=run.id, spec_json=json.dumps(run.spec.to_wire(), sort_keys=True),
+                model=run.spec.model or "", scope=scope_for_workspace(run.spec.workspace_id).wire,
+                step=run.control.current_step, attempts=run.attempts,
+                session_id=run.session_id, intent_revision=run.control.intent_revision,
+                last_seq=run.seq, checkpoints=marks,
+                # A copy of the list (it keeps growing). Its Content objects are shared: the
+                # orchestrator never mutates one in place (notes replace the last turn).
+                history=tuple(run.control.history or ()),
+                background=run.background, lead_session=run.spec.lead_session or ""))
+        except Exception:
+            logger.warning("durable checkpoint skipped", exc_info=True)
+
+    def restore(self, records: Sequence[Any], *,
+                reason: str = RESTORED_REASON) -> Sequence[RunId]:
+        """Runs that were working when the app closed come back STOPPED (never paused), with
+        their exact conversation, checkpoints, prompt attempts and chat, so Resume and rewind
+        work. Nothing about access comes back: approvals and grants are asked for again."""
+        restored: list[RunId] = []
+        for record in records:
+            run_id = RunId(record.run_id)
+            if run_id in self._runs or record.history is None:
+                continue
+            try:
+                wire = json.loads(record.spec_json)
+                # lead_session is host-set (Session 3): from_wire refuses it from the app.
+                lead = wire.pop("lead_session", None) or record.lead_session or None
+                spec = RunSpec.from_wire(wire)
+                if lead:
+                    spec = replace(spec, lead_session=str(lead))
+            except (ValueError, TypeError):
+                logger.warning("a saved run could not be read back")
+                continue
+            now = self._clock.wall_ms()
+            run = _Run(run_id, spec, spec.budget, None, now)
+            run.events = deque(maxlen=self._max_events)
+            run.control = self._restored_control(run)
+            run.control.restore(
+                record.history,
+                [(CheckpointRef(m.checkpoint, m.step, m.label or f"Step {m.step}",
+                                m.created_ms), m.history_len) for m in record.checkpoints],
+                intent_revision=record.intent_revision,
+                resume_text=f"{RESUME_TEXT} {interruption_note(tuple(record.pending_calls))}")
+            run.attempts, run.session_id = record.attempts, record.session_id
+            run.background = bool(record.background)
+            run.state, run.ended_ms, run.reason = RunState.STOPPED, now, reason
+            run.step = "Stopped"
+            self._runs[run_id] = run
+            self._emit(run, RunEventKind.STATUS, {"text": reason})
+            restored.append(run_id)
+        return restored
+
+    def _restored_control(self, run: _Run) -> RunControl:
+        # A function of its own so each lambda closes over this run (not the loop variable).
+        return RunControl(run.id, emit=lambda kind, payload: self._emit(run, kind, payload),
+                          clock=self._clock, gate=lambda step: self._gate(run, step))
 
     def _reopen(self, run: _Run, reason: str = "Rewound") -> None:
         """An ended run goes on (a rewind or resume): back in the queue with the same id."""
@@ -519,8 +676,18 @@ class RunManager:
             raise RunEndedError(run_id)
         return run
 
+    @property
+    def governor(self) -> ConcurrencyGovernor:
+        return self._governor
+
+    def capacity_changed(self) -> None:
+        """A slot outside the runs freed up (an owner chat finished): admit queued runs."""
+        self._pump()
+
     def _pump(self) -> None:
-        in_use = sum(run.occupies_slot for run in self._runs.values())
+        in_use = float(sum(run.occupies_slot for run in self._runs.values()))
+        if self._external_load is not None:
+            in_use += self._external_load()
         for run in list(self._runs.values()):
             if run.state is not RunState.QUEUED or run.driver is not None or run.held:
                 continue
@@ -537,8 +704,8 @@ class RunManager:
         handle = RunHandle(self, run)
         try:
             outcome = await self._executor.execute(handle)
-        except asyncio.CancelledError:
-            outcome = RunOutcome(RunState.STOPPED, reason="Stopped by you")
+        except asyncio.CancelledError:  # an owner's stop sets stop_reason, which _finish prefers
+            outcome = RunOutcome(RunState.STOPPED, reason=RESTARTED_REASON)
         except Exception as exc:  # an executor bug must not take the manager down
             logger.warning("run %s: executor failed (%s)", run.id, type(exc).__name__)
             outcome = RunOutcome(RunState.FAILED, error=str(exc) or type(exc).__name__)
@@ -598,6 +765,11 @@ class RunManager:
             finished["error"] = run.error
         self._emit(run, RunEventKind.FINISHED, finished)
         run.finished_seq = run.seq
+        if self._durable is not None:
+            try:
+                self._durable.on_finish(run.id)
+            except Exception:
+                logger.warning("durable run end not recorded", exc_info=True)
         self._evict()
 
     def _evict(self) -> None:
@@ -746,6 +918,8 @@ class RunManager:
             queue.put_nowait(event)
         if kind in (RunEventKind.PIN, RunEventKind.CHECKPOINT):
             self._publish(run, force=True)
+        if kind is RunEventKind.CHECKPOINT and self._durable is not None:
+            self._durable_checkpoint(run)
 
     def _set_state(self, run: _Run, state: RunState, reason: str = "") -> None:
         run.state, run.reason = state, reason[:MAX_REASON_CHARS]

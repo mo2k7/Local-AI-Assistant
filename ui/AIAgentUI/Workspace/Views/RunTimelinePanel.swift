@@ -14,6 +14,8 @@ struct RunTimelinePanel: View {
     let items: [RunTimelineItem]
     let runIsLive: Bool
     let actions: RunInspectorActions
+    /// Session 6: the run's usage meter, shown under its latest answer (live while it streams).
+    var usage: UsageMeterEntry? = nil
 
     @Environment(\.staticSnapshotRendering) private var staticRendering
     @ReducedMotion private var reduceMotion
@@ -33,9 +35,11 @@ struct RunTimelinePanel: View {
     }
 
     private func rows(_ list: [RunTimelineItem]) -> some View {
-        LazyVStack(alignment: .leading, spacing: 2) {
+        let lastAnswer = usage == nil ? nil : list.last { if case .answer = $0 { true } else { false } }?.id
+        return LazyVStack(alignment: .leading, spacing: 2) {
             ForEach(list) { item in
-                RunTimelineRow(item: item, runIsLive: runIsLive, actions: actions)
+                RunTimelineRow(item: item, runIsLive: runIsLive, actions: actions,
+                               usage: item.id == lastAnswer ? usage : nil)
                     .equatable()
                     .id(item.id)
                     .transition(reduceMotion ? .opacity : .offset(y: Motion.riseOffset).combined(with: .opacity))
@@ -49,15 +53,19 @@ struct RunTimelineRow: View, Equatable {
     let item: RunTimelineItem
     let runIsLive: Bool
     let actions: RunInspectorActions
+    /// Session 6: the meter under the latest answer; it observes its own entry, so rows still
+    /// re-render only when their item changes.
+    var usage: UsageMeterEntry? = nil
 
     /// Rows re-render only when their item changes (the actions are the same run's).
     nonisolated static func == (lhs: RunTimelineRow, rhs: RunTimelineRow) -> Bool {
-        lhs.item == rhs.item && lhs.runIsLive == rhs.runIsLive
+        lhs.item == rhs.item && lhs.runIsLive == rhs.runIsLive && lhs.usage === rhs.usage
     }
 
-    /// `run.rewind` refuses ended runs, so only a live run's checkpoints offer Rewind.
+    /// Every checkpoint offers Rewind: a live run goes back and on from there, an ended one
+    /// starts again from it (runs protocol §2.7, Session 1).
     static func canRewind(_ item: RunTimelineItem, runIsLive: Bool) -> Bool {
-        if case .checkpoint = item { return runIsLive }
+        if case .checkpoint = item { return true }
         return false
     }
 
@@ -119,7 +127,10 @@ struct RunTimelineRow: View, Equatable {
                 }
             }
         case .answer(_, let text, let streaming):
-            RunAnswerText(text: text, isStreaming: streaming)
+            VStack(alignment: .leading, spacing: 4) {
+                RunAnswerText(text: text, isStreaming: streaming)
+                if let usage { UsageMeterLine(entry: usage) }
+            }
         case .question(let id, let text, let choices):
             VStack(alignment: .leading, spacing: 6) {
                 Label { Text(verbatim: text).font(Theme.Fonts.body) } icon: {

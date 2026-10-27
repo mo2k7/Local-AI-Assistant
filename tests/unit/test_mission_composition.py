@@ -13,10 +13,11 @@ from agent_host.contracts.types.usage import (
 )
 from tests.unit.mission_fakes import Clock, FakeRuns, eventually, snapshot
 
-SPEND = {"spend.status", "spend.set_limit"}
+SPEND = {"spend.status", "spend.set_limit", "spend.helper_caps", "spend.set_helper_caps"}
 ALL = SPEND | {"mission.snapshot", "layout.get", "layout.pin", "layout.unpin", "layout.undo",
                "layout.set", "run.compare", "run.report", "bestof.start", "bestof.get",
-               "bestof.list", "bestof.choose", "bestof.cancel", "bestof.compare"}
+               "bestof.list", "bestof.choose", "bestof.cancel", "bestof.compare",
+               "bestof.report"}
 
 
 class Server:
@@ -137,3 +138,50 @@ async def test_layout_falls_back_to_the_bridge_without_enqueue_broadcast(tmp_pat
     await services.layouts.on_event(runs.event(rid, RunEventKind.STATUS, text="go"))
     layout, = bridge.system
     assert layout["id"] == rid and layout["system"]["action"] == "layout"
+
+
+@pytest.mark.asyncio
+async def test_helper_caps_load_at_start_reach_delegation_and_stop_closes_watchers(tmp_path):
+    from agent_host.contracts.types.domain import ExecutionMode
+    from agent_host.core.orchestration.delegation import DelegationCaller
+
+    (tmp_path / "mission").mkdir()
+    (tmp_path / "mission" / "helper_caps.json").write_text(json.dumps(
+        {"version": 1, "per_helper_usd": 0.3, "per_request_usd": 1.0}))
+    runs = FakeRuns()
+    services, server, _ = build(tmp_path, runs)
+    await services.start()
+    try:
+        caller = DelegationCaller(request_id="req-1", session_id="session-1", client="app",
+                                  mode=ExecutionMode.DIRECT, workspace_id="general")
+        result = await services.delegation.handle("delegate", {"task": "Research"}, caller)
+        assert result["cap_usd"] == 0.3 and runs.started[-1].budget.max_cost_usd == 0.3
+        assert len(services.delegation._watchers) == 1
+    finally:
+        await services.stop()
+    assert services.delegation._watchers == set()
+
+
+@pytest.mark.asyncio
+async def test_helper_caps_without_a_run_manager_are_still_editable(tmp_path):
+    services, server, _ = build(tmp_path)
+    await services.start()
+    try:
+        sent = []
+
+        class Client:
+            address = "local-owner"
+
+            async def send(self, data):
+                sent.append(json.loads(data))
+
+        from types import SimpleNamespace
+        await server.handlers["spend.set_helper_caps"](SimpleNamespace(
+            id="r", method="spend.set_helper_caps",
+            params={"per_helper_usd": 0.2, "per_request_usd": 1.5}), Client())
+        assert json.loads(sent[-1]["result"]["content"]) == {"per_helper_usd": 0.2,
+                                                               "per_request_usd": 1.5}
+    finally:
+        await services.stop()
+    stored = json.loads((tmp_path / "mission" / "helper_caps.json").read_text())
+    assert stored == {"version": 1, "per_helper_usd": 0.2, "per_request_usd": 1.5}

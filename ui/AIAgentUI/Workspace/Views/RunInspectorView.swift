@@ -20,6 +20,8 @@ struct RunInspectorActions {
     var onStop: @MainActor () -> Void = {}
     /// Session 1: a stopped or failed run goes on from where it ended.
     var onResume: @MainActor () -> Void = {}
+    /// Session 1: Pause after this step, Don't Pause while it's about to, Continue (⌘⌥P).
+    var onTogglePause: @MainActor () -> Void = {}
     /// Session 3: other finished runs to compare with, and the run report.
     var compareCandidates: [(id: String, title: String)] = []
     var onCompare: @MainActor (_ otherRunID: String) -> Void = { _ in }
@@ -95,6 +97,13 @@ struct RunInspectorView: View {
                     .foregroundStyle(Theme.fg1)
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if let control = RunCardActions.pauseControl(state: snapshot.state, reason: snapshot.reason) {
+                    Button(action: actions.onTogglePause) {
+                        Label(RunCardActions.title(control), systemImage: RunCardActions.icon(control).systemName)
+                    }
+                    .buttonStyle(WorkspaceButtonStyle(fill: false))
+                    .help(RunCardActions.help(control))
+                }
                 if RunPresentation.isLive(snapshot.state) {
                     StopConfirmButton(task: snapshot.spec.task, fill: false, onStop: actions.onStop)
                 }
@@ -134,6 +143,10 @@ struct RunInspectorView: View {
             }
             ChipFlow(spacing: 6) {
                 WorkspaceChip(RunCardFacts.stateTitle(snapshot.state), color: RunStateStyle.color(snapshot.state))
+                // Session 6: the chat's total, worded exactly as its card (one price table).
+                let facts = RunCardFacts.make(snapshot, nowMs: snapshot.startedMs)
+                WorkspaceChip("\(facts.tokens) · \(facts.cost)", color: Theme.fg2,
+                              symbol: "gauge.with.dots.needle.33percent")
                 if RunPresentation.isLive(snapshot.state) {
                     WorkspaceChip(RunPresentation.stepLabel(snapshot), color: Theme.fg2)
                 }
@@ -231,7 +244,7 @@ private struct RunTimelineEvents: View {
 
     var body: some View {
         RunTimelinePanel(items: RunPresentation.timeline(events: entry.events, isLive: runIsLive),
-                         runIsLive: runIsLive, actions: actions)
+                         runIsLive: runIsLive, actions: actions, usage: UsageMeterStore.shared.run(entry.id))
     }
 }
 
