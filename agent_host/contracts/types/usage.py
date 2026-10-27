@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import contextvars
 import logging
+import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final, Literal, Protocol
 
@@ -123,9 +125,33 @@ def reset_usage_sink(token: contextvars.Token[UsageSink | None]) -> None:
 def report_model_usage(call: ModelCallUsage) -> None:
     """Never raises: usage accounting must not break a model call."""
     sink = _USAGE_SINK.get()
-    if sink is None:
-        return
-    try:
-        sink.record(call)
-    except Exception as exc:  # a broken sink loses usage, never an answer
-        logger.warning("usage sink failed: %s", type(exc).__name__)
+    if sink is not None:
+        try:
+            sink.record(call)
+        except Exception as exc:  # a broken sink loses usage, never an answer
+            logger.warning("usage sink failed: %s", type(exc).__name__)
+    for observer in _OBSERVERS:
+        try:
+            observer(call)
+        except Exception as exc:
+            logger.warning("usage observer failed: %s", type(exc).__name__)
+
+
+# Process-wide observers (Session 3's daily spend ledger) see every model call, whether or
+# not a prompt bound a sink. Copy-on-write tuple: reads are lock-free from any thread.
+UsageObserver = Callable[[ModelCallUsage], None]
+_OBSERVERS: tuple[UsageObserver, ...] = ()
+_OBSERVERS_LOCK = threading.Lock()
+
+
+def add_usage_observer(observer: UsageObserver) -> None:
+    global _OBSERVERS
+    with _OBSERVERS_LOCK:
+        if observer not in _OBSERVERS:
+            _OBSERVERS = (*_OBSERVERS, observer)
+
+
+def remove_usage_observer(observer: UsageObserver) -> None:
+    global _OBSERVERS
+    with _OBSERVERS_LOCK:
+        _OBSERVERS = tuple(item for item in _OBSERVERS if item != observer)
