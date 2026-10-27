@@ -165,7 +165,10 @@ private func actEvent(_ op: String, _ action: [String: Any]) -> IPCSystemEvent {
     ex.sleep = { ms in       // records how the act's own wait ended: cancelled, or ran its full time
         let theWait = ms == LiveActionExecutor.maxWaitMs
         if theWait { ended.mark("started") }
-        do { try await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000); if theWait { ended.mark("finished") } }
+        // The act's wait blocks for an hour here, so only a cancel ends it: a stalled main actor
+        // (load 172) can delay the kill past a real 10 s wait, but can't fake a cancel.
+        let duration: UInt64 = theWait ? 3_600_000_000_000 : UInt64(ms) * 1_000_000
+        do { try await Task.sleep(nanoseconds: duration); if theWait { ended.mark("finished") } }
         catch { if theWait { ended.mark("cancelled") }; throw error }
     }
     let agent = ComputerUseAgent(ipc: ipc, provider: fakeAgentProvider(), executor: ex, registry: scene.registry,

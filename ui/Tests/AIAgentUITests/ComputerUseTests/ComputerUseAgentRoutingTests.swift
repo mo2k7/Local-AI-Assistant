@@ -109,8 +109,11 @@ private func makeAgent(ipc: FakeLiveIPC, scene: FakeScene? = nil, log: ThreadLog
 
 @MainActor
 func settle(_ agent: ComputerUseAgent) async {
-    // A condition with a generous deadline: a loaded machine slows it, never fails it.
-    _ = await eventually(60) { agent.inFlightCount == 0 }
+    // A condition with a generous deadline: a loaded machine slows it, never fails it. If work
+    // is still in flight at the deadline, say so here rather than as an empty result later.
+    if !(await eventually(120) { agent.inFlightCount == 0 }) {
+        Issue.record("settle: \(agent.inFlightCount) operation(s) still in flight after 120 s")
+    }
 }
 
 // MARK: - Routing
@@ -248,7 +251,10 @@ func settle(_ agent: ComputerUseAgent) async {
         // Only the act's own wait is recorded, not the executor's short internal pauses.
         let theWait = ms == LiveActionExecutor.maxWaitMs
         if theWait { waitEnded.mark("started") }
-        do { try await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000); if theWait { waitEnded.mark("finished") } }
+        // The act's wait blocks for an hour here, so only a cancel ends it: a stalled main actor
+        // (load 172) can delay the kill past a real 10 s wait, but can't fake a cancel.
+        let duration: UInt64 = theWait ? 3_600_000_000_000 : UInt64(ms) * 1_000_000
+        do { try await Task.sleep(nanoseconds: duration); if theWait { waitEnded.mark("finished") } }
         catch { if theWait { waitEnded.mark("cancelled") }; throw error }
     }
     let latch = ShellApprovalLatch()
