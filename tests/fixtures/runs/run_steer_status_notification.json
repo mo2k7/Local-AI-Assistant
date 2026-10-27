@@ -1,0 +1,17 @@
+{
+  "jsonrpc": "2.0",
+  "id": "run-0123456789abcdef0123456789abcdef",
+  "type": "system",
+  "system": {
+    "event": "lifecycle",
+    "domain": "run",
+    "action": "steer_status",
+    "payload": {
+      "id": "run-0123456789abcdef0123456789abcdef",
+      "seq": 14,
+      "steer_id": "steer-5e6f7a8b",
+      "status": "applied",
+      "step": 4
+    }
+  }
+}

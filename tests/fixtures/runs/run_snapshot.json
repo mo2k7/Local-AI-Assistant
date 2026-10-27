@@ -1,0 +1,33 @@
+{
+  "id": "run-0123456789abcdef0123456789abcdef",
+  "spec": {
+    "task": "Compare M4 laptop prices and write a table",
+    "workspace_id": "default",
+    "mode": "direct",
+    "skills": [],
+    "budget": {"max_tokens": 200000, "max_seconds": 900, "max_cost_usd": 0.5},
+    "parent": null,
+    "model": null,
+    "deep_think": false,
+    "retry_of": null
+  },
+  "state": "working",
+  "step": "Calling browse_web",
+  "step_index": 3,
+  "started_ms": 1793059200000,
+  "ended_ms": null,
+  "tokens": 18342,
+  "cost_usd": 0.004127,
+  "files_touched": 0,
+  "approvals_waiting": 0,
+  "last_seq": 17,
+  "reason": "",
+  "error": null,
+  "background": false,
+  "task_id": "task-7f1c",
+  "pinned_rules": [{"rule_id": "rule-1a2b3c4d", "text": "Only Apple's own store prices"}],
+  "checkpoints": [
+    {"checkpoint": "ckpt-0001", "step": 1, "label": "After browse_web", "created_ms": 1793059204000},
+    {"checkpoint": "ckpt-0002", "step": 2, "label": "After browse_web", "created_ms": 1793059209000}
+  ]
+}
