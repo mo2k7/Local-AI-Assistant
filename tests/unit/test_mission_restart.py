@@ -22,8 +22,13 @@ TASKS = {"Make the alpha folder": ("alpha", "Alpha is ready."),
 
 
 def _task(model_call: ModelCall) -> str:
-    marker = "event=request: "
+    """The prompt's own request. Session 7 keeps it whole in [CURRENT_USER_REQUEST] (and no
+    longer repeats it as an unfinished request); the older anchor is still understood."""
     task = model_call.task_text
+    start, end = "[CURRENT_USER_REQUEST]\n", "\n[/CURRENT_USER_REQUEST]"
+    if start in task:
+        return task[task.index(start) + len(start):].split(end, 1)[0]
+    marker = "event=request: "
     return task[task.index(marker) + len(marker):].split("\n", 1)[0] if marker in task else task
 
 

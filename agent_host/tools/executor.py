@@ -131,6 +131,13 @@ class ToolExecutor:
     # Execution
     # ------------------------------------------------------------------
 
+    def set_hooks(self, hooks: Any | None) -> None:
+        """Session 7: ``admit(tool, args)`` before a call (an effect intent, or a refusal when
+        an interrupted identical effect must be checked first), ``settle(admission, ok,
+        result)`` after it, and ``transform(tool, args, result)`` (large tables become
+        artifacts). Hooks never decide authorization; the tools still do, every time."""
+        self._hooks = hooks
+
     def execute(self, tool_name: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
         validated_arguments = self.validate(tool_name, arguments)
         request_id = str(validated_arguments.pop("_request_id", "") or "")
@@ -142,7 +149,21 @@ class ToolExecutor:
             if cached is not None:
                 cached["idempotent_replay"] = True
                 return cached
-        result = self.execute_validated(tool_name, validated_arguments)
+        hooks = getattr(self, "_hooks", None)
+        admission = hooks.admit(tool_name, validated_arguments) if hooks is not None else None
+        refusal = getattr(admission, "refusal", "")
+        if refusal:
+            return {"tool": tool_name, "ok": False, "output": {"error": refusal},
+                    "error_code": "reconcile_first", "retryable": True, "side_effects": []}
+        try:
+            result = self.execute_validated(tool_name, validated_arguments)
+        except BaseException:
+            if hooks is not None:
+                hooks.settle(admission, ok=False, result=None)
+            raise
+        if hooks is not None:
+            hooks.settle(admission, ok=bool(result.get("ok")), result=result.get("output"))
+            result = hooks.transform(tool_name, validated_arguments, result)
         if idempotency_key:
             self._idempotency_store.put(idempotency_key, result)
         return result
