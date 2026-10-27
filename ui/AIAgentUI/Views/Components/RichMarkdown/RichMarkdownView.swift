@@ -157,15 +157,25 @@ struct RichMarkdownView: View {
         self.style = style
     }
 
+    /// Finished blocks are selectable; the block still being written isn't while it streams
+    /// (SwiftUI drops a selection whenever its text changes, and a selectable Text costs a
+    /// full re-layout). Finished blocks are Equatable views: they never re-lay out per token.
+    nonisolated static func isSelectable(blockIndex: Int, blockCount: Int, isStreaming: Bool) -> Bool {
+        !(isStreaming && blockIndex == blockCount - 1)
+    }
+
     var body: some View {
         let blocks = RichMarkdownParser.parse(text, streaming: isStreaming)
         VStack(alignment: .leading, spacing: style.blockSpacing) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                RichBlockView(block: block, style: style).equatable()
+            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                if Self.isSelectable(blockIndex: index, blockCount: blocks.count, isStreaming: isStreaming) {
+                    RichBlockView(block: block, style: style).equatable().textSelection(.enabled)
+                } else {
+                    RichBlockView(block: block, style: style).equatable()
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .textSelection(.enabled)
     }
 }
 

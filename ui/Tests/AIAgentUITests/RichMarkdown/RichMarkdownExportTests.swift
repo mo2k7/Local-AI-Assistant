@@ -34,3 +34,14 @@ import Testing
         #expect(RichMarkdownExport.markdown("**a** $x$") == "**a** $x$")
     }
 }
+
+@Suite struct RichMarkdownSelectionTests {
+    /// SwiftUI drops a selection whenever its text changes, and a selectable Text re-lays out
+    /// at a cost: only the block still being written is unselectable while it streams.
+    @Test func onlyTheBlockBeingWrittenIsUnselectableWhileStreaming() {
+        #expect(RichMarkdownView.isSelectable(blockIndex: 0, blockCount: 3, isStreaming: true))
+        #expect(RichMarkdownView.isSelectable(blockIndex: 1, blockCount: 3, isStreaming: true))
+        #expect(RichMarkdownView.isSelectable(blockIndex: 2, blockCount: 3, isStreaming: true) == false)
+        #expect(RichMarkdownView.isSelectable(blockIndex: 2, blockCount: 3, isStreaming: false))
+    }
+}
