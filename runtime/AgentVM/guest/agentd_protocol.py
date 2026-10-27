@@ -129,6 +129,28 @@ def server_proof(secret: bytes, server_nonce: bytes, client_nonce: bytes, lane: 
                     hashlib.sha256).hexdigest()
 
 
+BRIDGE_VSOCK_PORT = 9100
+#: Mac ports a run opened with `mac port N`: agentd tunnels each guest connection here.
+SERVICE_VSOCK_PORT = 9200   # agentd forwards each run's `mac` calls to the host here
+BRIDGE_DOMAIN = b"agentd-bridge|"
+
+
+def argv_digest(argv: list[str] | tuple[str, ...]) -> str:
+    """Same as core.mac_bridge.argv_digest: length-prefixed UTF-8 words, SHA-256."""
+    h = hashlib.sha256()
+    for token in argv:
+        data = token.encode("utf-8", "surrogatepass")
+        h.update(len(data).to_bytes(4, "big"))
+        h.update(data)
+    return h.hexdigest()
+
+
+def bridge_stamp(secret: bytes, run_id: str, digest: str, ticket_id: str) -> str:
+    """agentd's signature over the run a `mac` call came from (the host checks it)."""
+    message = BRIDGE_DOMAIN + "|".join([run_id, digest, ticket_id]).encode("utf-8")
+    return hmac.new(secret, message, hashlib.sha256).hexdigest()
+
+
 def parse_nonce(value: Any) -> bytes | None:
     if not isinstance(value, str) or len(value) != NONCE_BYTES * 2 or not _HEX.fullmatch(value):
         return None

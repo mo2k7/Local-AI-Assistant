@@ -355,7 +355,8 @@ async def test_protocol_doc_lists_exactly_the_shell_run_fields():
     task2, id2 = await start_run(client, app, session, allow_network=True, egress=proxy)
     client.handle_done(ADDR, done(id2))
     await task2
-    task3, id3 = await start_run(client, app, session, vm=True, vm_install=True)
+    task3, id3 = await start_run(client, app, session, vm=True, vm_install=True,
+                                 mac_tickets=[{"ticket_id": "t"}])
     client.handle_done(ADDR, done(id3))
     await task3
     task4, id4 = await start_run(client, app, session, vm="edit",

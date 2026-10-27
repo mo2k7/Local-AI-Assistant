@@ -88,7 +88,7 @@ public final class EgressRelay: NSObject, VZVirtioSocketListenerDelegate, @unche
         return lane
     }
 
-    private static func readExactly(_ fd: Int32, _ count: Int) -> [UInt8]? {
+    static func readExactly(_ fd: Int32, _ count: Int) -> [UInt8]? {
         var buffer = [UInt8](repeating: 0, count: count)
         var offset = 0
         while offset < count {
@@ -100,7 +100,7 @@ public final class EgressRelay: NSObject, VZVirtioSocketListenerDelegate, @unche
         return buffer
     }
 
-    private static func copy(from source: Int32, to destination: Int32) {
+    static func copy(from source: Int32, to destination: Int32) {
         var buffer = [UInt8](repeating: 0, count: 65_536)
         while true {
             let n = buffer.withUnsafeMutableBytes { read(source, $0.baseAddress, $0.count) }

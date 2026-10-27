@@ -33,7 +33,7 @@ if args.count >= 2, args[1] == "selftest" {
 }
 guard args.count >= 3 else {
     FileHandle.standardError.write(Data("""
-        usage: agentvm selftest [flags]
+        usage: agentvm selftest [--bridge] [--network] [--persist] [--verbose]
                agentvm build-image <Image> <initramfs> <minirootfs> <modloop> <guest-dir> <out-dir>
                agentvm <Image> <initramfs> [lanes]
 

@@ -39,6 +39,8 @@ protocol ShellIPCSending: AnyObject {
     func sendShellDone(_ params: [String: Any]) async throws
     func sendShellStop(runId: String) async throws
     func sendShellJobs(sessionId: String, jobs: [BackgroundJobs.Job]) async throws
+    /// Phase F: `bridge.redeem` (the backend's decision for one `mac` call, as JSON).
+    func sendBridgeRedeem(_ params: [String: Any]) async throws -> String
 }
 
 /// The app side of the `shell` tool (Task S4b; docs/shell-protocol.md).
@@ -139,6 +141,7 @@ final class ShellIPCHandler {
     init(ipc: ShellIPCSending, state: ShellState = .shared,
          makeSession: @escaping SessionFactory = ShellIPCHandler.productionSession,
          jobsPollInterval: TimeInterval = 1) {
+        ShellBridgeLink.ipc = ipc
         self.ipc = ipc
         self.state = state
         self.makeSession = makeSession
@@ -146,6 +149,7 @@ final class ShellIPCHandler {
         Self.registry = Self.registry.filter { $0.value.value != nil }
         Self.registry[ObjectIdentifier(state)] = WeakHandler(self)
         state.stop = { [weak self] runId in self?.ownerStop(runId: runId) }
+        ShellBridgeLink.rootsForRun = { [weak self] runId in self?.allowedRoots(forRun: runId) }
     }
 
     // MARK: Registry (AppState.routeShellEvent finds the handler for a ShellState)
@@ -242,6 +246,13 @@ final class ShellIPCHandler {
     }
 
     /// The chat a live run or background job belongs to.
+    /// The granted folders of the chat whose run or job `runId` is (the `mac` bridge
+    /// re-checks a path against them at use).
+    func allowedRoots(forRun runId: String) -> [String]? {
+        guard let sessionId = owner(of: runId) else { return nil }
+        return sessions[sessionId]?.config.allowedRoots
+    }
+
     private func owner(of runId: String) -> String? {
         if let run = runs[runId] { return run.sessionId }
         return sessions.first { $0.value.engine.backgroundJobs.job(runId: runId) != nil }?.key
@@ -704,6 +715,13 @@ struct ShellRunPayload {
             run.vm = true
             run.vmEdit = edit
         default: return refuse("invalid vm")
+        }
+        if let rawTickets = payload["mac_tickets"] {
+            guard run.vm, let list = rawTickets as? [[String: Any]], list.count <= 64,
+                  let tickets = try? list.map({ try JSONSerialization.data(withJSONObject: $0) }) else {
+                return refuse("invalid mac_tickets")
+            }
+            run.macTickets = tickets
         }
         switch payload["vm_install"] {
         case nil: break

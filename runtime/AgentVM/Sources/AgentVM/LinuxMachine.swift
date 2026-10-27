@@ -262,6 +262,12 @@ public final class LinuxMachine: @unchecked Sendable {
     private var workspaceShare: Share?
     /// Routes each lane's proxy tunnels (vsock 9000) to its run's egress proxy.
     public let egress = EgressRelay()
+    /// The Mac side of the `mac` bridge (vsock 9100): set `bridge.setHandler`.
+    public let bridge = BridgeRelay()
+    private var bridgeListener: VZVirtioSocketListener?
+    /// The Mac ports runs opened with `mac port N` (vsock 9200), each closed with its run.
+    public let services = ServiceRelay()
+    private var serviceListener: VZVirtioSocketListener?
     private var socketListener: VZVirtioSocketListener?
     private var vm: VZVirtualMachine?
     private var consoleLanes: [LaneChannel] = []
@@ -400,6 +406,7 @@ public final class LinuxMachine: @unchecked Sendable {
         try await console.waitFor("AGENT-INIT-READY", timeout: timeout)
         readySeconds = Date().timeIntervalSince(started)
         let secret = AgentdProtocol.randomBytes(AgentdProtocol.secretBytes)
+        bridge.setSecret(secret)
         var guestConfig: [String: Any] = [
             "lanes": max(1, configuration.laneCount), "lane_uid": max(1, configuration.laneUID),
             "time": Date().timeIntervalSince1970,
@@ -437,6 +444,14 @@ public final class LinuxMachine: @unchecked Sendable {
                 listener.delegate = egress
                 device.setSocketListener(listener, forPort: EgressRelay.port)
                 socketListener = listener
+                let bridgeSide = VZVirtioSocketListener()
+                bridgeSide.delegate = bridge
+                device.setSocketListener(bridgeSide, forPort: BridgeRelay.port)
+                bridgeListener = bridgeSide
+                let serviceSide = VZVirtioSocketListener()
+                serviceSide.delegate = services
+                device.setSocketListener(serviceSide, forPort: ServiceRelay.port)
+                serviceListener = serviceSide
                 cont.resume()
             }
         }
@@ -529,7 +544,10 @@ public final class LinuxMachine: @unchecked Sendable {
         guard lanes.indices.contains(lane) else { throw AgentVMError.laneOutOfRange(lane) }
         // The lane's tunnels reach this run's proxy, and only for the length of the run.
         egress.setTarget(lane: lane, port: proxy?.hostPort)
-        defer { egress.setTarget(lane: lane, port: nil) }
+        defer {
+            egress.setTarget(lane: lane, port: nil)
+            services.close(runId: runId)  // the Mac ports it opened end with it
+        }
         return try await lanes[lane].run(command, cwd: cwd, env: env, user: user, timeout: timeout,
                                          tickets: tickets, binds: binds, proxy: proxy, runId: runId,
                                          onOutput: onOutput)
@@ -588,6 +606,7 @@ public final class LinuxMachine: @unchecked Sendable {
 
     /// Stops the VM at once (the kill switch path).
     public func stop() async {
+        services.closeAll()
         for lane in lanes { lane.close() }
         bootConsole?.stopReading()
         guard let machine = vm else { return }

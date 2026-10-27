@@ -94,3 +94,97 @@ func hexAndConstantTimeHelpers() {
     #expect(!AgentdProtocol.constantTimeEquals("abcd", "abce") && !AgentdProtocol.constantTimeEquals("ab", "abc"))
     #expect(AgentdProtocol.randomBytes(32).count == 32 && AgentdProtocol.randomBytes(16) != AgentdProtocol.randomBytes(16))
 }
+
+@Test
+func bridgeStampsMatchPython() throws {
+    let vectors = try #require(try fixtures()["bridge"] as? [[String: Any]])
+    #expect(vectors.count == 2)
+    for vector in vectors {
+        let secret = try #require(AgentdProtocol.data(hex: vector["secret"] as! String))
+        let argv = vector["argv"] as! [String]
+        #expect(AgentdProtocol.argvDigest(argv) == vector["digest"] as? String)
+        #expect(AgentdProtocol.bridgeStamp(secret: secret, runId: vector["run_id"] as! String,
+                                           digest: vector["digest"] as! String,
+                                           ticketId: vector["ticket_id"] as! String) == vector["stamp"] as? String)
+    }
+}
+
+@Test
+func bridgeRequestsNeedAgentdsStamp() throws {
+    let secret = AgentdProtocol.randomBytes(32)
+    let ticket: [String: Any] = ["ticket_id": "t1", "argv_digest": AgentdProtocol.argvDigest(["notify", "hi"])]
+    func frame(stamp: String, runId: String = "run-1", argv: [String] = ["notify", "hi"]) -> [String: Any] {
+        ["type": "mac", "run_id": runId, "argv": argv, "ticket": ticket, "stdin": "", "mac": stamp]
+    }
+    let good = AgentdProtocol.bridgeStamp(secret: secret, runId: "run-1",
+                                          digest: AgentdProtocol.argvDigest(["notify", "hi"]), ticketId: "t1")
+    #expect(BridgeRelay.verify(frame(stamp: good), secret: secret)?.runId == "run-1")
+    #expect(BridgeRelay.verify(frame(stamp: good, runId: "run-2"), secret: secret) == nil)  // another run
+    #expect(BridgeRelay.verify(frame(stamp: good, argv: ["notify", "other"]), secret: secret) == nil)
+    #expect(BridgeRelay.verify(frame(stamp: String(repeating: "0", count: 64)), secret: secret) == nil)
+    #expect(BridgeRelay.verify(frame(stamp: good), secret: Data()) == nil)  // no secret yet
+}
+
+@Test
+func bridgeRepliesPutTheForwardFirst() throws {
+    let reply = BridgeReply(stderr: Data("note\n".utf8), code: 0, forwardPort: 5432)
+    let frames = BridgeRelay.frames(for: reply)
+    #expect(frames.map { $0["type"] as? String } == ["forward", "out", "exit"])
+    #expect((frames[0]["port"] as? Int) == 5432)
+    #expect(BridgeRelay.frames(for: .refused("no")).map { $0["type"] as? String } == ["out", "exit"])
+}
+
+@Test
+func serviceTunnelsReachOnlyWhatTheirRunOpened() throws {
+    // A real loopback service and a socketpair standing in for the vsock stream.
+    let server = socket(AF_INET, SOCK_STREAM, 0)
+    defer { close(server) }
+    var address = sockaddr_in()
+    address.sin_family = sa_family_t(AF_INET)
+    address.sin_addr.s_addr = inet_addr("127.0.0.1")
+    var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+    _ = withUnsafePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(server, $0, length) }
+    }
+    listen(server, 4)
+    _ = withUnsafeMutablePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(server, $0, &length) }
+    }
+    let port = Int(UInt16(bigEndian: address.sin_port))
+    let echo = Thread {
+        let client = accept(server, nil, nil)
+        var buffer = [UInt8](repeating: 0, count: 16)
+        let n = read(client, &buffer, 16)
+        if n > 0 { _ = write(client, Array("pong:".utf8) + buffer[0..<n], 5 + n) }
+        close(client)
+    }
+    echo.start()
+
+    func tunnel(_ relay: ServiceRelay, runId: String, port: Int) throws -> String {
+        var pair: [Int32] = [0, 0]
+        #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+        let frame = try AgentdProtocol.encode(["type": "svc", "run_id": runId, "port": port])
+        _ = frame.withUnsafeBytes { write(pair[0], $0.baseAddress, $0.count) }
+        _ = write(pair[0], "ping", 4)
+        let worker = Thread { relay.serve(guest: pair[1]); close(pair[1]) }
+        worker.start()
+        var out = [UInt8]()
+        var buffer = [UInt8](repeating: 0, count: 64)
+        while true {
+            let n = read(pair[0], &buffer, 64)
+            guard n > 0 else { break }
+            out += buffer[0..<n]
+        }
+        close(pair[0])
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    let relay = ServiceRelay()
+    #expect(try tunnel(relay, runId: "r1", port: port) == "")  // nothing opened yet
+    relay.allow(runId: "r1", port: port)
+    #expect(try tunnel(relay, runId: "r2", port: port) == "")  // another run
+    #expect(try tunnel(relay, runId: "r1", port: port) == "pong:ping")
+    relay.close(runId: "r1")
+    #expect(!relay.isAllowed(runId: "r1", port: port))
+    #expect(try tunnel(relay, runId: "r1", port: port) == "")
+}

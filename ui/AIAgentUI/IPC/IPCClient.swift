@@ -425,6 +425,7 @@ final class IPCClient: ObservableObject {
     private var pendingRPCTimeoutTasks: [String: Task<Void, Never>] = [:]
     private let defaultRPCTimeoutNanoseconds: UInt64 = 3_000_000_000
     private let sessionDeleteRPCTimeoutNanoseconds: UInt64 = 45_000_000_000
+    private let bridgeRedeemRPCTimeoutNanoseconds: UInt64 = 150_000_000_000
     private var requestStartTimes: [String: Date] = [:]
     private var lastDeliveredStatusSignature: String?
     private let pingTimeoutNanoseconds: UInt64 = {
@@ -1016,6 +1017,12 @@ final class IPCClient: ObservableObject {
         _ = try await sendRPC(method: "shell.done", params: Self.anyCodable(params))
     }
 
+    /// `bridge.redeem {run_id, argv, ticket}` (Phase F): the backend's decision for one `mac`
+    /// call from the agent's VM, as the JSON text of the result.
+    func sendBridgeRedeem(_ params: [String: Any]) async throws -> String {
+        try await sendRPC(method: "bridge.redeem", params: Self.anyCodable(params))
+    }
+
     /// `shell.stop {run_id}`: the owner pressed Stop in the drawer.
     func sendShellStop(runId: String) async throws {
         _ = try await sendRPC(method: "shell.stop", params: Self.anyCodable(ShellWire.stopParams(runId: runId)))
@@ -1593,6 +1600,9 @@ final class IPCClient: ObservableObject {
         switch method {
         case "session.delete", "session.delete_many":
             return sessionDeleteRPCTimeoutNanoseconds
+        case "bridge.redeem":
+            // The backend may ask the owner on a card first (auto-denied at 2:00).
+            return bridgeRedeemRPCTimeoutNanoseconds
         default:
             return defaultRPCTimeoutNanoseconds
         }

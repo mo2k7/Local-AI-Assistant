@@ -61,6 +61,7 @@ cancelled or finished.
 | `vm_workspace` | object, with `vm: "edit"` only | `{id, refresh: [{root, paths}], roots?, required?}`. `roots`: the only folders the run may write (the workspace's folder, Phase E); the other granted folders stay read-only; absent means every granted folder. `required`: a card-free Edit Approved Files run, refused (never run on the host engine, which has no undo) when the VM is unavailable. `id`: the workspace (one per task, `[A-Za-z0-9._-]{1,128}`); the app keeps one set of clones per id under `~/Library/Caches/com.aiagent.AIAgentApp/workspaces/<id>/<n>`. `refresh`: files the owner changed in each real folder since the backend's baseline (taken before the first clone), to re-clone into the workspace before the run (fd-relative, never through a link; at most 10,000). A malformed value refuses the run. |
 | `vm_proxy` | object, with `vm` only | Phase C: `{port, user, password}`, this run's guarded egress proxy on the host (`vm_egress.py`: token auth, DNS over HTTPS, every address vetted; read-only mirrors free, registries that accept uploads and every other host ask once per task outside Full Access, private/loopback/metadata never). The VM has no network device: agentd gives the run `HTTP(S)_PROXY` for its lane's loopback port (`127.0.0.1:3128+lane`) and tunnels each connection over vsock port 9000 to the app, which relays it to this port while the run lasts. Absent: no network in the VM. |
 | `vm_install` | true, with `vm: true` only | Phase D: one plain install into the agent's own environment (`apk add`, a system `pip install`, `npm i -g`; `plugin.is_install_command`). The app syncs the guest, clones the persistent environment disk into a snapshot, marks the install as in progress, runs it as the VM's privileged lane (root without SYS_ADMIN and the other dropped capabilities, the agent's secret and consoles out of reach) and clears the mark. What it installs stays on the disk between tasks; if the VM or the app dies mid-install, the next start rolls the disk back to the snapshot. |
+| `mac_tickets` | [object], with `vm` only | Phase F: one-time tickets (`core.mac_bridge.TicketBook`) for each literal `mac ...` call in the command, bound to this run and the exact words; the app passes them to agentd, which exports them as `AGENT_MAC_TICKETS`. A `mac` call the backend can't read literally (inside `$(...)`, a heredoc, ...) refuses the command before it runs. In the guest, `mac` sends its words and the matching ticket to the run's own `/run/mac.sock`; agentd stamps the run (signed with the boot secret) and forwards it over vsock port 9100; the app checks the stamp and asks the backend `bridge.redeem {run_id, argv, ticket}` (ticket, run, words, mode, cards, audit), then executes only what that returns. Owner Stop revokes every ticket. |
 | `command` | string | What to run, exactly: the normalised command, or the classifier's hardened git form. For a privileged run it is `shlex.join(privileged_argv)` and is for display only. |
 | `timeout_s` | int 1–1800 | Stop the foreground command after this many seconds. For a background run it limits only the start, not the job. |
 | `background` | bool | Run as a background job (`command &`) and report `shell.done` as soon as it has started. |
@@ -634,6 +635,32 @@ later calls. Its log remains readable while its bounded metadata is retained.
   recursive/glob scans, dynamic source lists and unverifiable commands (including expansions
   and arbitrary code) likewise cannot use Always. Ordinary reads
   retain automatic approval. This cards reads; it does not change the OS sandbox's read access.
+
+### 3.6 The `mac` bridge: `bridge.redeem` (agent environment, Phase F)
+
+`bridge.redeem {run_id, argv, ticket}` → the JSON text of `{"ok": false, "reason"}` or
+`{"ok": true, "route", "open"}`. The app sends it for each `mac` call that arrives from the
+VM (vsock 9100) after checking agentd's stamp (HMAC over `run_id|argv digest|ticket id`
+with the boot secret). The backend redeems the one-time ticket (this run, these exact
+words, unexpired, unused), refuses calls for a run that has ended, decides the route by the
+owner's mode for the run's workspace (`core.mac_bridge.route`; Edit's rules when no mode
+was chosen), asks on the run's own card (Touch ID when the harm guard or policy says so),
+and audits `shell.bridge` (the words' digest, never the words) before answering.
+
+- `route`: `host` (the Mac, as the owner), `host_root` (administrator) or `hidden_mac`.
+- `open` (for `mac open` below Full): `{kind, target}` with `kind` `web_page` (an http(s)
+  URL to the browser), `view_copy` (the app re-opens the file with no link anywhere in its
+  path, re-checks it's a regular, non-executable, viewable file in a granted folder and shows
+  a read-only copy from `~/Library/Caches/com.aiagent.AIAgentApp/view-copies/`) or `reveal`
+  (a plain folder, never a bundle, selected in Finder).
+- The app carries out `open`, `clipboard` (write from stdin, or `read`), `notify` and
+  `port N`. `port N` (never the backend's own IPC port) lets the run's guest 127.0.0.1:N
+  reach the Mac's 127.0.0.1:N (agentd listens; tunnels arrive on vsock 9200) until the run
+  ends; while it lasts any program in the environment can use it, and the card says so.
+  Host commands (the Full Access helper), administrator commands and the hidden Mac exit 127
+  saying what isn't installed yet; `screen` points to computer use.
+- The app waits up to 150 s for the answer (a card auto-denies at 2:00). If the backend
+  can't be reached or answers malformed, the call exits 127 and nothing acts.
 
 ## 4. Timeouts, cancellation, disconnects (backend behaviour)
 

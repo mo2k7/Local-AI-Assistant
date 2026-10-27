@@ -60,8 +60,10 @@ class FakeSpawner:
         self.started: list[tuple[proto.RunRequest, int, dict[str, str]]] = []
         self.procs: list[FakeProcess] = []
 
-    async def start(self, run: proto.RunRequest, lane: int, env: dict[str, str]) -> FakeProcess:
+    async def start(self, run: proto.RunRequest, lane: int, env: dict[str, str], *,
+                    mac_socket: str | None = None) -> FakeProcess:
         self.started.append((run, lane, env))
+        self.mac_socket = mac_socket
         proc = self.make()
         self.procs.append(proc)
         return proc
@@ -112,6 +114,12 @@ def _run_msg(run_id: str = "r1", **over: Any) -> dict[str, Any]:
            "user": "lane", "timeout_s": 5, "tickets": [], "cgroup": {}}
     msg.update(over)
     return msg
+
+
+def _short_dir() -> str:
+    import tempfile
+
+    return tempfile.mkdtemp(prefix="agd", dir="/tmp")  # unix socket paths max 104 bytes
 
 
 def _go(coro: Callable[[], Awaitable[None]]) -> None:
@@ -241,7 +249,7 @@ def test_signal_maps_to_process_group() -> None:
 def test_tickets_exported_to_env() -> None:
     async def body() -> None:
         spawner = FakeSpawner(lambda: FakeProcess([]))
-        client, task = await _connect(agentd.AgentServer(SECRET, spawner))
+        client, task = await _connect(agentd.AgentServer(SECRET, spawner, bridge_dir=_short_dir()))
         await client.handshake()
         tickets = [{"argv_digest": "aa", "mac": "bb"}]
         await client.send(_run_msg(tickets=tickets,
@@ -513,3 +521,258 @@ def test_guest_config_env_disk_flag() -> None:
     assert agentd.parse_config(_cfg()).env_disk is False
     with pytest.raises(ValueError):
         agentd.parse_config(_cfg(env_disk="yes"))
+
+
+
+def test_a_ticketed_run_gets_its_own_bridge_socket_and_it_goes_away() -> None:
+    async def body() -> None:
+        spawner = FakeSpawner(lambda: FakeProcess([]))
+        directory = _short_dir()
+        client, task = await _connect(agentd.AgentServer(SECRET, spawner, bridge_dir=directory))
+        await client.handshake()
+        await client.send(_run_msg(run_id="rb", tickets=[{"ticket_id": "t"}]))
+        assert (await client.recv())["type"] == "exit"
+        assert spawner.mac_socket == f"{directory}/rb.sock"
+        assert not os.path.exists(spawner.mac_socket)  # removed with the run
+        await client.send(_run_msg(run_id="plain"))
+        assert (await client.recv())["type"] == "exit" and spawner.mac_socket is None
+        client.writer.close()
+        await task
+
+    _go(body)
+
+
+def test_bridge_call_stamps_the_run_and_pipes_the_answer() -> None:
+    async def body() -> None:
+        seen: dict[str, Any] = {}
+
+        async def host(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            frames = proto.FrameReader()
+            while not seen:
+                got = frames.feed(await reader.read(65536))
+                if got:
+                    seen.update(got[0])
+            writer.write(proto.encode({"type": "out", "stream": "o", "data": "aGk="}))
+            writer.write(proto.encode({"type": "exit", "code": 0}))
+            await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_server(host, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+
+        async def open_host():
+            return await asyncio.open_connection("127.0.0.1", port)
+
+        directory = _short_dir()
+        path = f"{directory}/b.sock"
+        bridge = await asyncio.start_unix_server(
+            lambda r, w: agentd.bridge_call("run-9", SECRET, r, w, open_host), path=path)
+        reader, writer = await asyncio.open_unix_connection(path)
+        ticket = {"ticket_id": "tid", "argv_digest": proto.argv_digest(["notify", "hi"])}
+        writer.write(proto.encode({"type": "x", "argv": ["notify", "hi"], "ticket": ticket,
+                                   "stdin": ""}))
+        await writer.drain()
+        frames = proto.FrameReader()
+        replies: list[dict[str, Any]] = []
+        while len(replies) < 2:
+            data = await asyncio.wait_for(reader.read(65536), 3)
+            if not data:
+                break
+            replies.extend(frames.feed(data))
+        assert [r["type"] for r in replies] == ["out", "exit"]
+        assert seen["run_id"] == "run-9" and seen["argv"] == ["notify", "hi"]
+        assert seen["mac"] == proto.bridge_stamp(SECRET, "run-9",
+                                                 proto.argv_digest(["notify", "hi"]), "tid")
+        writer.close()
+        bridge.close()
+        server.close()
+
+    _go(body)
+
+
+async def _mac_call(open_host, argv: list[str], forward=None) -> list[dict[str, Any]]:
+    directory = _short_dir()
+    path = f"{directory}/b.sock"
+    bridge = await asyncio.start_unix_server(
+        lambda r, w: agentd.bridge_call("run-p", SECRET, r, w, open_host, forward=forward),
+        path=path)
+    reader, writer = await asyncio.open_unix_connection(path)
+    ticket = {"ticket_id": "tid", "argv_digest": proto.argv_digest(argv)}
+    writer.write(proto.encode({"type": "x", "argv": argv, "ticket": ticket, "stdin": ""}))
+    await writer.drain()
+    frames = proto.FrameReader()
+    replies: list[dict[str, Any]] = []
+    while not replies or replies[-1]["type"] != "exit":
+        data = await asyncio.wait_for(reader.read(65536), 3)
+        if not data:
+            break
+        replies.extend(frames.feed(data))
+    writer.close()
+    bridge.close()
+    return replies
+
+
+def _host_answering(*frames: dict[str, Any]):
+    async def host(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.read(65536)
+        for frame in frames:
+            writer.write(proto.encode(frame))
+        await writer.drain()
+        writer.close()
+
+    return host
+
+
+def test_a_forward_frame_opens_the_runs_mac_port_and_tunnels_it() -> None:
+    async def body() -> None:
+        free = socket.socket()
+        free.bind(("127.0.0.1", 0))
+        guest_port = free.getsockname()[1]
+        free.close()
+        host = await asyncio.start_server(_host_answering(
+            {"type": "forward", "port": guest_port}, {"type": "exit", "code": 0}), "127.0.0.1", 0)
+        host_port = host.sockets[0].getsockname()[1]
+        tunnels: list[dict[str, Any]] = []
+
+        async def service(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            length = int.from_bytes(await reader.readexactly(4), "big")
+            tunnels.append(json.loads(await reader.readexactly(length)))
+            writer.write(b"pong:" + await reader.readexactly(4))  # the Mac's service answers
+            await writer.drain()
+            writer.close()
+
+        svc = await asyncio.start_server(service, "127.0.0.1", 0)
+        svc_port = svc.sockets[0].getsockname()[1]
+        ports = agentd.MacPorts("run-p", lambda: asyncio.open_connection("127.0.0.1", svc_port))
+
+        async def open_host():
+            return await asyncio.open_connection("127.0.0.1", host_port)
+
+        replies = await _mac_call(open_host, ["port", str(guest_port)], ports.open)
+        assert replies == [{"type": "exit", "code": 0}]  # the forward frame is agentd's own
+        assert ports.ports == [guest_port]
+        reader, writer = await asyncio.open_connection("127.0.0.1", guest_port)
+        writer.write(b"ping")
+        await writer.drain()
+        assert await asyncio.wait_for(reader.read(100), 3) == b"pong:ping"
+        assert tunnels == [{"type": "svc", "run_id": "run-p", "port": guest_port}]
+        writer.close()
+        ports.close()
+        with pytest.raises(OSError):
+            await asyncio.open_connection("127.0.0.1", guest_port)  # closed with the run
+        host.close()
+        svc.close()
+
+    _go(body)
+
+
+def test_a_port_in_use_or_no_forwarder_ends_the_call_with_why() -> None:
+    async def body() -> None:
+        busy = socket.socket()
+        busy.bind(("127.0.0.1", 0))
+        busy.listen(1)
+        taken = busy.getsockname()[1]
+        host = await asyncio.start_server(_host_answering(
+            {"type": "forward", "port": taken}, {"type": "exit", "code": 0}), "127.0.0.1", 0)
+        host_port = host.sockets[0].getsockname()[1]
+
+        async def open_host():
+            return await asyncio.open_connection("127.0.0.1", host_port)
+
+        ports = agentd.MacPorts("run-p", open_host)
+        replies = await _mac_call(open_host, ["port", str(taken)], ports.open)
+        assert replies[-1]["code"] == 1 and "already in use" in replies[-1]["error"]
+        replies = await _mac_call(open_host, ["port", str(taken)], None)
+        assert replies[-1]["code"] == 1 and "can't open Mac ports" in replies[-1]["error"]
+        busy.close()
+        host.close()
+
+    _go(body)
+
+
+def test_mac_ports_cap_per_run() -> None:
+    async def body() -> None:
+        ports = agentd.MacPorts("run-p", lambda: None)
+        opened = []
+        for _ in range(agentd.MAX_MAC_PORTS):
+            probe = socket.socket()
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+            probe.close()
+            assert await ports.open(port) is None
+            opened.append(port)
+        assert await ports.open(opened[0]) is None  # already open: fine
+        assert "at most" in (await ports.open(1) or "")
+        ports.close()
+        assert ports.ports == []
+
+    _go(body)
+
+
+def test_the_guest_mac_clis_request_is_one_agentd_accepts() -> None:
+    from importlib.machinery import SourceFileLoader
+    from importlib.util import module_from_spec, spec_from_loader
+
+    loader = SourceFileLoader("guest_mac_cli", str(GUEST / "mac"))
+    spec = spec_from_loader("guest_mac_cli", loader)
+    assert spec is not None
+    cli = module_from_spec(spec)
+    loader.exec_module(cli)
+    argv = ["notify", "hi"]
+    ticket = {"ticket_id": "tid", "argv_digest": proto.argv_digest(argv)}
+
+    async def body() -> None:
+        seen: dict[str, Any] = {}
+
+        async def host(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            length = int.from_bytes(await reader.readexactly(4), "big")
+            seen.update(json.loads(await reader.readexactly(length)))
+            writer.write(proto.encode({"type": "exit", "code": 0}))
+            await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_server(host, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        directory = _short_dir()
+        path = f"{directory}/c.sock"
+        bridge = await asyncio.start_unix_server(
+            lambda r, w: agentd.bridge_call("run-c", SECRET, r, w,
+                                            lambda: asyncio.open_connection("127.0.0.1", port)),
+            path=path)
+        reader, writer = await asyncio.open_unix_connection(path)
+        writer.write(cli.request_frame(argv, ticket, ""))
+        await writer.drain()
+        frames = proto.FrameReader()
+        replies: list[dict[str, Any]] = []
+        while not replies:
+            replies.extend(frames.feed(await asyncio.wait_for(reader.read(65536), 3)))
+        assert replies == [{"type": "exit", "code": 0}]
+        assert seen["argv"] == argv and seen["run_id"] == "run-c"
+        writer.close()
+        bridge.close()
+        server.close()
+
+    _go(body)
+
+
+def test_bridge_digest_matches_the_backend() -> None:
+    from agent_host.core.mac_bridge import argv_digest
+
+    for argv in (["open", "a b.pdf"], ["notify", "é", ""], ["x"] * 3):
+        assert proto.argv_digest(argv) == argv_digest(argv)
+
+
+def test_guest_mac_cli_picks_its_ticket_by_digest(tmp_path) -> None:
+    import json as _json
+    import subprocess
+
+    script = GUEST / "mac"
+    env = {"PATH": "/usr/bin:/bin", "AGENT_MAC_TICKETS": _json.dumps([
+        {"ticket_id": "t1", "argv_digest": proto.argv_digest(["open", "report.pdf"])}])}
+    unticketed = subprocess.run([sys.executable, str(script), "open", "-a", "Terminal"],
+                                env=env, capture_output=True, text=True, check=False)
+    assert unticketed.returncode == 126
+    assert "this call was not in the agent's command" in unticketed.stderr
+    ticketed = subprocess.run([sys.executable, str(script), "open", "report.pdf"], env=env,
+                              capture_output=True, text=True, check=False)
+    assert ticketed.returncode == 127 and "bridge" in ticketed.stderr  # no socket outside a run

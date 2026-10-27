@@ -44,6 +44,9 @@ struct ShellRunRequest: Sendable {
     /// Wire `vm_install` (Phase D): an install into the agent's own environment (apk, pip,
     /// npm -g): run as the VM's privileged lane, with a disk snapshot first.
     var vmInstall: Bool = false
+    /// Wire `mac_tickets` (Phase F): the agent's literal `mac` calls in this command, each a
+    /// one-time ticket (JSON object) agentd exports to the run.
+    var macTickets: [Data] = []
 }
 
 struct VMProxySpec: Sendable, Equatable {
@@ -405,11 +408,13 @@ actor ShellSession {
                 output = await AgentVMRunner.shared.runEdit(runId: r.runId, command: r.command, cwd: cwd,
                                                             allowedRoots: allowedRoots, timeout: timeout,
                                                             workspace: edit, proxy: r.vmProxy,
+                                                            tickets: r.macTickets,
                                                             onOutput: { sink.ingest($0) })
             } else {
                 output = await AgentVMRunner.shared.run(runId: r.runId, command: r.command, cwd: cwd,
                                                         allowedRoots: allowedRoots, timeout: timeout,
                                                         proxy: r.vmProxy, install: r.vmInstall,
+                                                        tickets: r.macTickets,
                                                         onOutput: { sink.ingest($0) })
             }
             if let output {

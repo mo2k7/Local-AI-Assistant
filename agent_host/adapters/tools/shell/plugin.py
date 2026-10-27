@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import importlib
 import logging
 import os
@@ -75,6 +76,7 @@ from agent_host.adapters.tools.shell.output import DEFAULT_OUTPUT_LIMIT, cap_out
 from agent_host.adapters.tools.shell.program_paths import programs_from_writable_dirs
 from agent_host.adapters.tools.shell.redact import redact
 from agent_host.adapters.tools.shell.result_parsers import parse_tool_output
+from agent_host.adapters.tools.shell.bridge import BridgeService
 from agent_host.adapters.tools.shell.egress_proxy import EgressProxy, ProxyHandle
 from agent_host.adapters.tools.shell.vm_egress import (
     TaskHostMemory, VmEgressPolicy, VmEgressProxy,
@@ -104,6 +106,7 @@ from agent_host.contracts.types.task_context import current_task
 from agent_host.contracts.ports.access import AccessModes, current_workspace, inside_any
 from agent_host.contracts.types.agent_environment import AccessMode, HarmGuard
 from agent_host.core.access_policy import classify_command_harm
+from agent_host.core.mac_bridge import DynamicMacCall, TicketBook
 
 logger = logging.getLogger(__name__)
 
@@ -274,6 +277,12 @@ class ShellPlugin:
         self._access: AccessModes | None = None
         # Phase C: hosts the owner allowed or refused for the VM, per task.
         self._hosts = TaskHostMemory()
+        # Phase F: one-time tickets for the agent's literal `mac` calls, and the host side.
+        self._tickets = TicketBook()
+        self.bridge = BridgeService(
+            tickets=self._tickets, roots=lambda: list(self._roots), access=lambda: self._access,
+            is_read_only=self._bridge_read_only,
+            audit=lambda event, data: self._audit(event, data) if self._audit else None)
 
     # ------------------------------------------------------------------ plugin protocol
 
@@ -821,6 +830,16 @@ class ShellPlugin:
                     self._audit_done(command, outcome)
                     return _failure(outcome.error or "The network proxy could not start.")
         vm_install_run = install and vm_mode is True
+        mac_tickets: list[dict[str, Any]] = []
+        if vm_mode is not False and _MAC_WORD.search(plan.executed):
+            try:  # tickets for the agent's own literal `mac` calls, bound to this run
+                mac_tickets = [dataclasses.asdict(t) for t in self._tickets.mint_for_command(
+                    plan.executed, run_id=run_id, lane_id=run_id)]
+            except DynamicMacCall as exc:
+                if vm_egress is not None:
+                    await vm_egress.close()
+                return _failure(str(exc), refused=str(exc))
+            self.bridge.register_run(run_id, ctx, workspace)
         try:
             with (ctx.timeout_exempt() if carded else contextlib.nullcontext()):
                 outcome = await self._client.run(
@@ -848,6 +867,7 @@ class ShellPlugin:
                     vm_workspace=vm_workspace,
                     vm_proxy=_proxy_spec(vm_egress),
                     vm_install=vm_install_run,
+                    mac_tickets=mac_tickets,
                 )
         except asyncio.CancelledError:
             # M1 / Ruling 76f: the prompt went away mid-run (owner Stop, prompt timeout,
@@ -862,6 +882,7 @@ class ShellPlugin:
             if vm_egress is not None:  # every path (done, error, cancel) closes the run's proxy
                 with contextlib.suppress(Exception):
                     await vm_egress.close()
+            self.bridge.unregister_run(run_id)  # its tickets can't be used after it ends
         if proxy is not None and proxy.blocked:
             from dataclasses import replace
             outcome = replace(outcome, hint="The host-scoped proxy refused a destination or exceeded its "
@@ -938,6 +959,21 @@ class ShellPlugin:
         if decision in ("timeout", "undelivered"):
             return decision, True
         return ("once" if decision in ("once", "always") else "deny"), True
+
+    def revoke_bridge(self) -> None:
+        """Owner Stop: every outstanding `mac` ticket stops working at once."""
+        self._tickets.revoke_all()
+
+    def _bridge_read_only(self, argv: Any) -> bool:
+        if self._home is None:
+            return False
+        try:
+            assessment = self._classify(shlex.join(list(argv)), cwd=self._home,
+                                        allowed_roots=self._roots, home=self._home,
+                                        blocked=self._blocked)
+        except Exception:  # noqa: BLE001 - unknown is not read-only
+            return False
+        return bool(assessment.read_only and assessment.confident)
 
     async def _approve_host(self, ctx: Any, host: str) -> bool:
         """Phase C: one card per unknown host per task (uploads ask)."""
@@ -1457,7 +1493,9 @@ HARM_GUARD_TITLES = {
 VM_EDIT_PROGRAMS = (VM_PORTABLE_PROGRAMS - {"git"}) | frozenset({
     "sed", "mkdir", "touch", "cp", "mv", "rm", "rmdir", "tee", "make", "patch", "tar", "gzip",
     "gunzip", "zcat", "bash", "sh", "chmod", "ln", "xargs", "sort", "split", "truncate",
+    "mac",  # Phase F: the bridge; each call is ticketed and routed by the owner's mode
 })
+_MAC_WORD = re.compile(r"(?:^|[\s;&|(/])mac(?:\s|$)")
 _VM_SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", "|&"}
 _GUEST_SYSTEM_TOPS = frozenset({"bin", "sbin", "etc", "dev", "proc", "sys", "lib", "usr", "tmp",
                                 "root", "var", "run"})

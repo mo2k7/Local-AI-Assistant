@@ -383,3 +383,29 @@ async def test_an_install_is_carded_even_in_edit_and_runs_the_checked_argv(ph) -
     run = ph["app"].runs[0]
     assert run["command"] == "pip install -q requests"  # rebuilt from the checked words
     assert run["vm_install"] is True
+
+
+@pytest.mark.asyncio
+async def test_literal_mac_calls_get_tickets_bound_to_the_run(ph) -> None:
+    await _edit(ph, "mac open notes.txt")
+    run = ph["app"].runs[0]
+    tickets = run["mac_tickets"]
+    assert len(tickets) == 1 and tickets[0]["run_id"] == run["run_id"] == tickets[0]["lane_id"]
+    from agent_host.core.mac_bridge import argv_digest
+    assert tickets[0]["argv_digest"] == argv_digest(["open", "notes.txt"])
+
+
+@pytest.mark.asyncio
+async def test_a_dynamic_mac_call_is_refused_before_it_runs(ph) -> None:
+    result = await _edit(ph, "cat <<EOF | sh\nmac open x\nEOF")
+    assert result["ok"] is False and ph["app"].runs == [] or all(
+        "mac_tickets" not in run for run in ph["app"].runs)
+
+
+def test_owner_stop_revokes_every_ticket(ph) -> None:
+    plugin = ph["plugin"]
+    ticket = plugin._tickets.mint(run_id="r", lane_id="r", argv=["notify", "x"])
+    plugin.revoke_bridge()
+    from agent_host.core.mac_bridge import TicketRejected
+    with pytest.raises(TicketRejected):
+        plugin._tickets.redeem(ticket, lane_id="r", argv=["notify", "x"])

@@ -77,7 +77,7 @@ actor AgentVMRunner {
     }
 
     func run(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
-             proxy: VMProxySpec? = nil, install: Bool = false,
+             proxy: VMProxySpec? = nil, install: Bool = false, tickets: [Data] = [],
              onOutput: @escaping @Sendable (Data) -> Void) async -> Output? {
         guard startFailure == nil,
               let roots = Self.eligibleRoots(cwd: cwd, allowedRoots: allowedRoots),
@@ -101,7 +101,7 @@ actor AgentVMRunner {
         do {
             let result = try await machine.run(command, lane: lane, cwd: cwd,
                                                user: install ? .privileged : .lane, timeout: timeout,
-                                               proxy: Self.laneProxy(proxy), runId: runId,
+                                               tickets: tickets, proxy: Self.laneProxy(proxy), runId: runId,
                                                onOutput: { _, data in
                                                    streamed.set()
                                                    onOutput(data)
@@ -126,7 +126,7 @@ actor AgentVMRunner {
     /// anything ran when the VM or a clone isn't available (another volume, a clone that
     /// can't be made): the host engine runs it instead, as before clone-and-land.
     func runEdit(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
-                 workspace edit: VMEditRequest, proxy: VMProxySpec? = nil,
+                 workspace edit: VMEditRequest, proxy: VMProxySpec? = nil, tickets: [Data] = [],
                  onOutput: @escaping @Sendable (Data) -> Void) async -> Output? {
         guard startFailure == nil,
               let roots = Self.eligibleRoots(cwd: cwd, allowedRoots: allowedRoots) else { return nil }
@@ -156,7 +156,8 @@ actor AgentVMRunner {
         let streamed = StreamFlag()
         var output: Output
         do {
-            let result = try await machine.run(command, lane: lane, cwd: cwd, timeout: timeout, binds: binds,
+            let result = try await machine.run(command, lane: lane, cwd: cwd, timeout: timeout,
+                                               tickets: tickets, binds: binds,
                                                proxy: Self.laneProxy(proxy), runId: runId,
                                                onOutput: { _, data in
                                                    streamed.set()
@@ -243,6 +244,8 @@ actor AgentVMRunner {
             config.environmentDisk = nil  // nothing persists this time; the VM still runs
         }
         let next = LinuxMachine(config)
+        let services = next.services
+        next.bridge.setHandler { request in await MacBridgeService.shared.handle(request, services: services) }
         do {
             try await next.start()
         } catch {

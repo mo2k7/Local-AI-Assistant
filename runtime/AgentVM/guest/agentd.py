@@ -35,7 +35,7 @@ import struct
 import sys
 import time
 import traceback
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, NoReturn, Protocol
 
@@ -114,8 +114,8 @@ class RunningProcess(Protocol):
 
 
 class Spawner(Protocol):
-    async def start(self, run: proto.RunRequest, lane: int,
-                    env: dict[str, str]) -> RunningProcess: ...
+    async def start(self, run: proto.RunRequest, lane: int, env: dict[str, str], *,
+                    mac_socket: str | None = None) -> RunningProcess: ...
 
 
 class AgentServer:
@@ -123,7 +123,10 @@ class AgentServer:
 
     def __init__(self, secret: bytes, spawner: Spawner, *, kill_grace_s: float = 2.0,
                  extra_env: Mapping[str, str] | None = None,
-                 sync: Callable[[], None] = os.sync) -> None:
+                 sync: Callable[[], None] = os.sync,
+                 bridge_dir: str = RUN_DIR + "/mac",
+                 open_host: Callable[[], Any] | None = None,
+                 open_service: Callable[[], Any] | None = None) -> None:
         if len(secret) != proto.SECRET_BYTES:
             raise ValueError("the secret must be 32 bytes")
         self.secret = secret
@@ -131,6 +134,9 @@ class AgentServer:
         self.kill_grace_s = kill_grace_s
         self.extra_env = dict(extra_env or {})
         self.sync = sync
+        self.bridge_dir = bridge_dir
+        self.open_host = open_host or _open_bridge_host
+        self.open_service = open_service or _open_service_host
         self.lanes: dict[int, _Connection] = {}
 
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
@@ -231,8 +237,42 @@ class _Connection:
 
     async def _execute(self, run: proto.RunRequest) -> None:
         env = run_environment(run, self.server.extra_env, self.lane)
+        forwards = MacPorts(run.run_id, self.server.open_service)
+        bridge = await self._bridge_for(run, forwards) if run.tickets else None
         try:
-            proc = await self.server.spawner.start(run, self.lane, env)
+            await self._execute_with(run, env, bridge)
+        finally:
+            forwards.close()  # a Mac port lives exactly as long as the run that opened it
+            if bridge is not None:
+                server, path = bridge
+                server.close()
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
+
+    async def _bridge_for(self, run: proto.RunRequest,
+                          forwards: MacPorts) -> tuple[Any, str] | None:
+        """The run's own `mac` socket (bound into its namespace as /run/mac.sock): each call
+        is stamped with this run, signed with the boot secret, and forwarded to the host."""
+        os.makedirs(self.server.bridge_dir, mode=0o711, exist_ok=True)
+        path = f"{self.server.bridge_dir}/{run.run_id}.sock"
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+
+        async def client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            await bridge_call(run.run_id, self.server.secret, reader, writer, self.server.open_host,
+                              forward=forwards.open)
+
+        server = await asyncio.start_unix_server(client, path=path)
+        os.chmod(path, 0o666)  # the lane user connects; only this run's namespace sees it
+        return server, path
+
+    async def _execute_with(self, run: proto.RunRequest, env: dict[str, str],
+                            bridge: tuple[Any, str] | None) -> None:
+        try:
+            if bridge is None:
+                proc = await self.server.spawner.start(run, self.lane, env)
+            else:
+                proc = await self.server.spawner.start(run, self.lane, env, mac_socket=bridge[1])
         except Exception as exc:  # noqa: BLE001 - reported to the host, never fatal to agentd
             await self._send_error("spawn", f"{type(exc).__name__}: {exc}")
             await self._send({"type": "exit", "run_id": run.run_id, "code": 127,
@@ -593,7 +633,8 @@ def resolve_binds(binds: tuple[proto.Bind, ...], mounts: tuple[Mount, ...],
 
 
 def _setup_lane_namespace(lane: int, mounts: tuple[Mount, ...],
-                          binds: Mapping[str, str] | None = None) -> None:
+                          binds: Mapping[str, str] | None = None,
+                          mac_socket: str | None = None) -> None:
     """Inside the run's fresh mount namespace (as its PID 1): build the lane's root on the
     environment overlay, then pivot into it and detach agentd's root for good."""
     import stat
@@ -629,6 +670,12 @@ def _setup_lane_namespace(lane: int, mounts: tuple[Mount, ...],
         _mount(clone or f"{SHARES_DIR}/{mount.tag}", target, None, MS_BIND | MS_REC)
         if mount.read_only and clone is None:
             _mount(None, target, None, MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV)
+    # A private /run per run; a ticketed run finds its own `mac` socket there.
+    _mount("lanerun", root + "/run", "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, "mode=0755,size=1m")
+    if mac_socket is not None:
+        with open(root + "/run/mac.sock", "w", encoding="ascii"):
+            pass
+        _mount(mac_socket, root + "/run/mac.sock", None, MS_BIND)
     libc = _libc()
     _check(libc.syscall(SYS_PIVOT_ROOT, root.encode(), (root + OLD_ROOT).encode()),
            "pivot_root")
@@ -672,12 +719,12 @@ def _child_command(run: proto.RunRequest, env: dict[str, str], uid: int, out_w: 
 
 def _child_init(run: proto.RunRequest, lane: int, env: dict[str, str], uid: int,
                 mounts: tuple[Mount, ...], binds: Mapping[str, str], out_w: int, err_w: int,
-                status_w: int) -> NoReturn:
+                status_w: int, mac_socket: str | None = None) -> NoReturn:
     """PID 1 of the run's namespaces: sets them up, starts the command, forwards INT/TERM
     to its process group and reports its status. Its exit ends the whole namespace."""
     line = b"x 126\n"
     try:
-        _setup_lane_namespace(lane, mounts, binds)
+        _setup_lane_namespace(lane, mounts, binds, mac_socket)
         child = os.fork()
         if child == 0:
             os.close(status_w)
@@ -707,7 +754,8 @@ def _child_init(run: proto.RunRequest, lane: int, env: dict[str, str], uid: int,
 
 def _child_holder(run: proto.RunRequest, lane: int, env: dict[str, str], uid: int,
                   mounts: tuple[Mount, ...], binds: Mapping[str, str], cgroup: str | None,
-                  out_w: int, err_w: int, status_w: int, pid_w: int) -> NoReturn:
+                  out_w: int, err_w: int, status_w: int, pid_w: int,
+                  mac_socket: str | None = None) -> NoReturn:
     """Forked from agentd: joins the run's cgroup, unshares the namespaces and forks their
     PID 1, whose pid it reports to agentd before waiting for it."""
     code = 127
@@ -724,7 +772,7 @@ def _child_holder(run: proto.RunRequest, lane: int, env: dict[str, str], uid: in
         init = os.fork()
         if init == 0:
             os.close(pid_w)
-            _child_init(run, lane, env, uid, mounts, binds, out_w, err_w, status_w)
+            _child_init(run, lane, env, uid, mounts, binds, out_w, err_w, status_w, mac_socket)
         os.write(pid_w, struct.pack(">i", init))
         for fd in (pid_w, out_w, err_w, status_w):
             os.close(fd)
@@ -846,8 +894,8 @@ class LinuxSpawner:
             return None
         return path
 
-    async def start(self, run: proto.RunRequest, lane: int,
-                    env: dict[str, str]) -> LinuxProcess:
+    async def start(self, run: proto.RunRequest, lane: int, env: dict[str, str], *,
+                    mac_socket: str | None = None) -> LinuxProcess:
         loop = asyncio.get_running_loop()
         binds = resolve_binds(run.binds, self.mounts, self.workspaces)  # refuses before forking
         cgroup = self._cgroup_for(lane, run)
@@ -860,7 +908,7 @@ class LinuxSpawner:
             for fd in (out_r, err_r, status_r, pid_r):
                 os.close(fd)
             _child_holder(run, lane, env, self.lane_uid, self.mounts, binds, cgroup, out_w, err_w,
-                          status_w, pid_w)
+                          status_w, pid_w, mac_socket)
         holder_status = self.reaper.register(holder)
         for fd in (out_w, err_w, status_w, pid_w):
             os.close(fd)
@@ -890,6 +938,146 @@ async def _read_pid(loop: asyncio.AbstractEventLoop, fd: int) -> int | None:
         loop.remove_reader(fd)
         os.close(fd)
     return struct.unpack(">i", data)[0] if len(data) == 4 else None
+
+
+async def _open_bridge_host() -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    sock = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+    sock.setblocking(False)
+    await asyncio.get_running_loop().sock_connect(
+        sock, (socket.VMADDR_CID_HOST, proto.BRIDGE_VSOCK_PORT))
+    return await asyncio.open_connection(sock=sock)
+
+
+MAX_BRIDGE_STDIN = 1 << 20
+
+
+async def _open_service_host() -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    sock = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+    sock.setblocking(False)
+    await asyncio.get_running_loop().sock_connect(
+        sock, (socket.VMADDR_CID_HOST, proto.SERVICE_VSOCK_PORT))
+    return await asyncio.open_connection(sock=sock)
+
+
+#: At most this many Mac ports per run.
+MAX_MAC_PORTS = 8
+
+
+class MacPorts:
+    """The Mac ports one run opened (`mac port N`, allowed by the host): a guest loopback
+    listener on N whose connections are tunnelled to the host (vsock 9200), which connects
+    them to the Mac's 127.0.0.1:N. The runs share the guest's loopback, so while the run
+    lasts any program in the environment can reach the port; the host refuses a tunnel
+    for a port or run it didn't open, and closes them when the run ends."""
+
+    def __init__(self, run_id: str, open_service: Callable[[], Any]) -> None:
+        self.run_id = run_id
+        self._open_service = open_service
+        self._servers: dict[int, asyncio.base_events.Server] = {}
+
+    @property
+    def ports(self) -> list[int]:
+        return sorted(self._servers)
+
+    async def open(self, port: int) -> str | None:
+        """Listens on the guest's 127.0.0.1:`port`; the error text if it can't."""
+        if port in self._servers:
+            return None
+        if len(self._servers) >= MAX_MAC_PORTS:
+            return f"mac: a command can open at most {MAX_MAC_PORTS} Mac ports"
+
+        async def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            await service_tunnel(self.run_id, port, reader, writer, self._open_service)
+
+        try:
+            self._servers[port] = await asyncio.start_server(accept, "127.0.0.1", port)
+        except OSError:
+            return f"mac: port {port} is already in use in the agent's environment"
+        return None
+
+    def close(self) -> None:
+        for server in self._servers.values():
+            server.close()
+        self._servers.clear()
+
+
+async def service_tunnel(run_id: str, port: int, client_reader: asyncio.StreamReader,
+                         client_writer: asyncio.StreamWriter, open_service: Any) -> None:
+    """One connection to an opened Mac port: a vsock stream to the host whose first frame
+    names the run and the port, then bytes both ways until either side ends."""
+    try:
+        host_reader, host_writer = await open_service()
+        host_writer.write(proto.encode({"type": "svc", "run_id": run_id, "port": port}))
+        await host_writer.drain()
+    except OSError:
+        client_writer.close()
+        return
+    await asyncio.gather(_pipe(client_reader, host_writer), _pipe(host_reader, client_writer))
+
+
+async def bridge_call(run_id: str, secret: bytes, reader: asyncio.StreamReader,
+                      writer: asyncio.StreamWriter, open_host: Any,
+                      forward: Callable[[int], Awaitable[str | None]] | None = None) -> None:
+    """One `mac` call: read the request, stamp it with the run (signed), forward it to the
+    host and pipe the host's answer back. A malformed request gets a refusal frame."""
+    frames = proto.FrameReader(max_frame=MAX_BRIDGE_STDIN * 2)
+    try:
+        request: dict[str, Any] | None = None
+        while request is None:
+            data = await asyncio.wait_for(reader.read(65536), 10)
+            if not data:
+                return
+            got = frames.feed(data)
+            request = got[0] if got else None
+        argv, ticket = request.get("argv"), request.get("ticket")
+        stdin = request.get("stdin", "")
+        if not isinstance(argv, list) or not argv or len(argv) > 256 \
+                or not all(isinstance(w, str) and len(w) <= 4096 for w in argv) \
+                or not isinstance(ticket, dict) or not isinstance(stdin, str):
+            writer.write(proto.encode({"type": "exit", "code": 126,
+                                       "error": "mac: malformed request"}))
+            await writer.drain()
+            return
+        digest = proto.argv_digest(argv)
+        stamped = {"type": "mac", "run_id": run_id, "argv": argv, "ticket": ticket,
+                   "stdin": stdin,
+                   "mac": proto.bridge_stamp(secret, run_id, digest, str(ticket.get("ticket_id", "")))}
+        host_reader, host_writer = await open_host()
+        host_writer.write(proto.encode(stamped))
+        await host_writer.drain()
+        await _relay_reply(host_reader, writer, forward)
+        host_writer.close()
+    except (OSError, TimeoutError, proto.ProtocolError):
+        with contextlib.suppress(Exception):
+            writer.write(proto.encode({"type": "exit", "code": 127,
+                                       "error": "mac: the bridge to the Mac is unavailable"}))
+            await writer.drain()
+    finally:
+        with contextlib.suppress(Exception):
+            writer.close()
+
+
+async def _relay_reply(host_reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
+                       forward: Callable[[int], Awaitable[str | None]] | None) -> None:
+    """The host's answer, frame by frame, to the `mac` command. A `forward` frame is for
+    agentd (only the host sends one, on the connection agentd opened): it opens the run's
+    guest port before the host's exit code reaches the caller, or ends the call with why."""
+    frames = proto.FrameReader()
+    while data := await host_reader.read(65536):
+        for message in frames.feed(data):
+            if message["type"] == "forward":
+                port = message.get("port")
+                if forward is None or not proto.is_int(port) or not 1 <= port <= 65535:
+                    error: str | None = "mac: this command can't open Mac ports"
+                else:
+                    error = await forward(port)
+                if error is not None:
+                    writer.write(proto.encode({"type": "exit", "code": 1, "error": error}))
+                    await writer.drain()
+                    return
+                continue
+            writer.write(proto.encode(message))
+            await writer.drain()
 
 
 async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

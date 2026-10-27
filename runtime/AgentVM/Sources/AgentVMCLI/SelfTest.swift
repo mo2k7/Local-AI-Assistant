@@ -77,6 +77,13 @@ enum SelfTest {
         } catch {
             report.check("edit checks ran", false, String(describing: error))
         }
+        if flags.contains("--bridge") {
+            do {
+                try await bridgeChecks(machine, report: report)
+            } catch {
+                report.check("bridge checks ran", false, String(describing: error))
+            }
+        }
         if flags.contains("--persist") {
             await persistChecks(report: report)
         }
@@ -125,6 +132,103 @@ enum SelfTest {
         } catch AgentVMError.agentRefused(let code, _) {
             report.check("a bind from outside the workspaces share is refused", code == "bad_request", code)
         }
+    }
+
+    /// Phase F: the agent's own literal `mac` call reaches the Mac stamped with its run; a
+    /// script calling `mac` by itself has no ticket; a lane dialing the bridge port can't forge
+    /// agentd's stamp; `mac port N` reaches the Mac's 127.0.0.1:N only while its run lasts.
+    static func bridgeChecks(_ machine: LinuxMachine, report: Report) async throws {
+        final class Seen: @unchecked Sendable {
+            private let lock = NSLock()
+            private var requests: [BridgeRequest] = []
+            func add(_ request: BridgeRequest) { lock.withLock { requests.append(request) } }
+            var all: [BridgeRequest] { lock.withLock { requests } }
+        }
+        let seen = Seen()
+        let services = machine.services
+        machine.bridge.setHandler { request in
+            seen.add(request)
+            if request.argv.count == 2, request.argv[0] == "port", let port = Int(request.argv[1]) {
+                services.allow(runId: request.runId, port: port)
+                return BridgeReply(code: 0, forwardPort: port)
+            }
+            return BridgeReply(stdout: Data("mac heard \(request.argv.joined(separator: " "))\n".utf8), code: 0)
+        }
+        defer { machine.bridge.setHandler(nil) }
+        func ticket(_ argv: [String]) throws -> Data {
+            try AgentdProtocol.canonicalJSON(["ticket_id": UUID().uuidString, "argv_digest": AgentdProtocol.argvDigest(argv)])
+        }
+        let notify = try await machine.run("mac notify hi", lane: 0, tickets: [try ticket(["notify", "hi"])],
+                                           runId: "bridge-1")
+        report.check("the agent's own mac call reaches the Mac stamped with its run",
+                     notify.exitCode == 0 && trimmed(notify) == "mac heard notify hi"
+                     && seen.all.map(\.runId) == ["bridge-1"], "\(notify.exitCode) \(trimmed(notify))")
+        let script = try await machine.run("printf 'mac open x\\n' > /tmp/s.sh && sh /tmp/s.sh; echo exit=$?",
+                                           lane: 1, tickets: [try ticket(["notify", "hi"])])
+        report.check("a script calling mac by itself has no ticket",
+                     script.output.contains("not in the agent's command") && trimmed(script).hasSuffix("exit=126")
+                     && seen.all.count == 1, trimmed(script))
+        let forge = try await machine.run("""
+            python3 -c "
+            import json, socket, struct
+            try:
+                s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM); s.settimeout(5); s.connect((2, 9100))
+            except OSError:
+                print('REFUSED'); raise SystemExit
+            body = json.dumps({'type': 'mac', 'run_id': 'bridge-1', 'argv': ['notify', 'x'],
+                               'ticket': {'ticket_id': 't'}, 'stdin': '', 'mac': '0' * 64}).encode()
+            s.sendall(struct.pack('>I', len(body)) + body)
+            data = b''
+            while chunk := s.recv(65536): data += chunk
+            frames = []
+            while len(data) >= 4:
+                n = struct.unpack('>I', data[:4])[0]; frames.append(json.loads(data[4:4 + n])); data = data[4 + n:]
+            print([f.get('code') for f in frames if f.get('type') == 'exit'])
+            "
+            """, lane: 2)
+        report.check("a lane can't forge agentd's stamp", ["[126]", "REFUSED"].contains(trimmed(forge))
+                     && seen.all.count == 1, trimmed(forge))
+        let bare = try await machine.run("test -e /run/mac.sock; echo $?; mac notify hi; echo exit=$?", lane: 3)
+        report.check("a run without tickets has no bridge", trimmed(bare).hasPrefix("1")
+                     && trimmed(bare).hasSuffix("exit=126") && seen.all.count == 1, trimmed(bare))
+        let (echoPort, listener) = try startEcho()
+        defer { close(listener) }
+        let reach = "python3 -c \"import socket; s = socket.create_connection(('127.0.0.1', \(echoPort)), 5); "
+            + "s.sendall(b'ping'); print(s.recv(64).decode())\""
+        let port = try await machine.run("mac port \(echoPort) && \(reach)", lane: 0,
+                                         tickets: [try ticket(["port", String(echoPort)])], runId: "bridge-port")
+        report.check("mac port reaches the Mac's service", trimmed(port).hasSuffix("pong:ping"), trimmed(port))
+        let after = try await machine.run("\(reach) 2>/dev/null || echo closed", lane: 0)
+        report.check("the Mac port closes with its run", trimmed(after) == "closed"
+                     && !services.isAllowed(runId: "bridge-port", port: echoPort), trimmed(after))
+    }
+
+    /// A loopback service on the Mac answering "pong:" + what it got (one reply per connection).
+    static func startEcho() throws -> (Int, Int32) {
+        let server = socket(AF_INET, SOCK_STREAM, 0)
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(server, $0, length) }
+        }
+        guard server >= 0, bound == 0, listen(server, 8) == 0 else { throw AgentVMError.notRunning }
+        _ = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(server, $0, &length) }
+        }
+        let thread = Thread {
+            while true {
+                let client = accept(server, nil, nil)
+                guard client >= 0 else { return }
+                var buffer = [UInt8](repeating: 0, count: 64)
+                let n = read(client, &buffer, 64)
+                if n > 0 { _ = write(client, Array("pong:".utf8) + buffer[0..<n], 5 + n) }
+                close(client)
+            }
+        }
+        thread.start()
+        return (Int(UInt16(bigEndian: address.sin_port)), server)
     }
 
     /// Phase C: no network device; a run with a proxy reaches public package hosts through
