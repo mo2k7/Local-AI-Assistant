@@ -1,0 +1,554 @@
+# Mission protocol (backend ↔ Mac app)
+
+The wire contract for power features **Session 3**: task-aware layouts, the mission-control
+overview, the daily spend cap, run reports, run comparison and best-of-N. Transport is the
+existing JSON-RPC 2.0 over WebSocket. Runs themselves (`run.start`, `run.stop`, `run.steer`,
+`run.state`, …) are [runs-protocol.md](runs-protocol.md); this document adds only what is
+listed here.
+
+Code: contracts `agent_host/contracts/types/{workspace_layout,mission}.py`, ports
+`agent_host/contracts/ports/{spend,layout,variant_lander}.py`; engines
+`agent_host/core/{workspace,mission,orchestration}/`; IPC handlers
+`agent_host/core/use_cases/mission_handlers.py`; composition `agent_host/composition.py`
+(`build_spend_ledger`, `build_mission_control`). Fixtures: `tests/fixtures/mission/`, kept
+in sync with this file and the code by `tests/unit/test_mission_protocol_doc.py`. The Swift
+models in `ui/AIAgentUI/Mission/` decode the same fixtures.
+
+The LLM is an untrusted principal. Nothing here gives a run broader access: every method
+is UI-only (no model tool, no schema, no system-prompt text; redesign-protocol §6), panels
+are a fixed allowlist of native components that receive data only, and best-of-N variants
+are write-free.
+
+## 1. Overview
+
+| Feature | Methods | Notifications |
+|---|---|---|
+| Task-aware layouts | `layout.get`, `layout.pin`, `layout.unpin`, `layout.undo`, `layout.set` | `run.layout` |
+| Live overview | `mission.snapshot` | `mission.changed` (+ runs-protocol `run.state`) |
+| Daily spend limit | `spend.status`, `spend.set_limit` | `mission.changed` |
+| Run report | `run.report` | — |
+| Compare two runs | `run.compare` | — |
+| Best-of-N | `bestof.start`, `bestof.get`, `bestof.list`, `bestof.choose`, `bestof.cancel`, `bestof.compare` | (variants are ordinary runs) |
+
+Replies are `result` messages whose `result.content` is a JSON **string** holding the object
+shown. Errors are `error` messages with `error.data.reason` (§9). Times are Unix epoch
+milliseconds. Money is US dollars rounded to 6 places; every cost is an estimate from the
+backend's model price table (`agent_host/core/mission/pricing.py`, dated), never a bill.
+
+`spend.*` is always available. The other methods are registered only when the backend runs
+the run manager; the app enables a surface only when its methods are in
+`auth.hello.features`.
+
+## 2. Methods
+
+### `spend.status`
+
+No params. Result: `SpendStatus` (§4.4).
+
+<!-- example: spend.status.result -->
+```json
+{
+  "day": "2026-10-26",
+  "spent_usd": 1.234567,
+  "limit_usd": 5.0,
+  "blocked": false,
+  "estimated": false,
+  "reset": false
+}
+```
+
+### `spend.set_limit`
+
+| Param | Type | Meaning |
+|---|---|---|
+| `limit_usd` | number or null | The daily limit, 0.01 to 10,000 US dollars; `null` turns the limit off. Required. |
+| `owner_authenticated` | `true` | Required when the change loosens the cap (raising it, or turning it off). |
+
+Lowering the limit, or setting one when there is none, applies at once. Raising it or turning
+it off needs owner authentication (Touch ID in the app), else `owner_auth_required`. Every
+change is audited first; a loosening whose audit write fails is refused with
+`store_unavailable`, a tightening still applies and its result carries
+`"audit": "store_unavailable"`. Result: the new `SpendStatus`.
+
+<!-- example: spend.set_limit.params -->
+```json
+{"limit_usd": 10.0, "owner_authenticated": true}
+```
+
+### `mission.snapshot`
+
+| Param | Type | Meaning |
+|---|---|---|
+| `ended_limit` | integer | Ended runs per page, 1 to 200 (default 50). |
+| `ended_cursor` | string | The previous page's `ended_cursor`; omit for the first page. |
+
+Result: `MissionSnapshot` (§4.3). Every live run is in `live`, ordered `needs_you`, then
+`working`, `paused`, `queued` (oldest first within each). Ended runs are newest first and
+are never dropped: `ended_total` counts all of them and `ended_cursor` pages through them
+(`null` on the last page).
+
+<!-- example: mission.snapshot.result -->
+```json
+{
+  "version": 12,
+  "at_ms": 1793059329000,
+  "live": [
+    {
+      "run_id": "run-0123456789abcdef0123456789abcdef",
+      "task": "Compare M4 laptop prices",
+      "state": "needs_you",
+      "step": "Reading apple.com",
+      "step_index": 4,
+      "started_ms": 1793059209000,
+      "ended_ms": null,
+      "tokens": 18250,
+      "cost_usd": 0.0213,
+      "files_touched": 0,
+      "approvals_waiting": 1,
+      "workspace_id": "general",
+      "background": false,
+      "intent": "research",
+      "group_id": null,
+      "variant": null
+    }
+  ],
+  "ended": [
+    {
+      "run_id": "run-fedcba9876543210fedcba9876543210",
+      "task": "Fix the flaky test",
+      "state": "done",
+      "step": "",
+      "step_index": 9,
+      "started_ms": 1793059209000,
+      "ended_ms": 1793059324000,
+      "tokens": 12000,
+      "cost_usd": 0.0138,
+      "files_touched": 2,
+      "approvals_waiting": 0,
+      "workspace_id": "general",
+      "background": false,
+      "intent": "code",
+      "group_id": "bestof-00112233445566778899aabbccddeeff",
+      "variant": "B · Thorough"
+    }
+  ],
+  "ended_total": 1,
+  "ended_cursor": null,
+  "totals": {
+    "live": 1,
+    "working": 0,
+    "needs_you": 1,
+    "queued": 0,
+    "paused": 0,
+    "ended": 1,
+    "tokens": 30250,
+    "cost_usd": 0.0351,
+    "approvals_waiting": 1,
+    "files_touched": 2
+  },
+  "spend": {
+    "day": "2026-10-26",
+    "spent_usd": 1.234567,
+    "limit_usd": 5.0,
+    "blocked": false,
+    "estimated": false,
+    "reset": false
+  }
+}
+```
+
+### `layout.get`
+
+`{"run_id"}` → `RunLayout` (§4.1). Opens the run's layout if its first event hasn't arrived.
+
+### `layout.pin`
+
+`{"run_id"}` → `RunLayout` with `pinned: true`. A pinned layout never changes by itself.
+The workspace remembers it.
+
+### `layout.unpin`
+
+`{"run_id"}` → `RunLayout` with `pinned: false`. The layout follows the run's tools again.
+
+### `layout.undo`
+
+`{"run_id"}` → the previous `RunLayout`, pinned, `reason: "undone"`. `not_found` when there
+is nothing to undo (`can_undo: false`).
+
+### `layout.set`
+
+`{"run_id", "intent"}` → `RunLayout` for that intent, pinned, `reason: "owner"`. The
+workspace remembers it.
+
+### `run.compare`
+
+`{"a": run_id, "b": run_id}` → `RunComparison` (§4.6).
+
+<!-- example: run.compare.result -->
+```json
+{
+  "a": {
+    "run_id": "run-0123456789abcdef0123456789abcdef",
+    "task": "Fix the flaky test",
+    "state": "done",
+    "model": "gemini-3-flash",
+    "tokens": 9000,
+    "cost_usd": 0.012,
+    "duration_ms": 30000,
+    "files_touched": 1,
+    "approvals": 0,
+    "steps": 1,
+    "answer": "Retry the request.\nAdd a 2 s timeout."
+  },
+  "b": {
+    "run_id": "run-fedcba9876543210fedcba9876543210",
+    "task": "Fix the flaky test",
+    "state": "done",
+    "model": "gemini-3-flash",
+    "tokens": 14000,
+    "cost_usd": 0.019,
+    "duration_ms": 50000,
+    "files_touched": 2,
+    "approvals": 1,
+    "steps": 2,
+    "answer": "Retry the request.\nMock the clock."
+  },
+  "answer_diff": [
+    {
+      "op": "same",
+      "text": "Retry the request."
+    },
+    {
+      "op": "removed",
+      "text": "Add a 2 s timeout."
+    },
+    {
+      "op": "added",
+      "text": "Mock the clock."
+    }
+  ],
+  "answer_diff_truncated": false,
+  "files_only_a": [],
+  "files_only_b": [
+    "src/clock.ts"
+  ],
+  "files_both": [
+    "src/api.ts"
+  ],
+  "files_known": true
+}
+```
+
+### `run.report`
+
+`{"run_id", "format": "markdown"}` → `{"title", "filename", "markdown"}`. The app saves the
+Markdown as is, or renders the same text to PDF (`RunReportPDF`). Untrusted run text (task,
+steps, paths) is escaped; the answer keeps its Markdown with raw HTML neutralised.
+
+<!-- example: run.report.result -->
+```json
+{
+  "title": "Fix the flaky test",
+  "filename": "Run report - Fix the flaky test.md",
+  "markdown": "# Fix the flaky test\n\n| | |\n|---|---|\n| State | Done |\n| Started | 2026-10-27 00:01 |\n| Duration | 30 s |\n| Model | gemini-3-flash |\n| Tokens | 9,000 |\n| Cost | ≈ $0.0120 |\n| Files changed | 1 |\n| Approvals | 0 (0 denied) |\n\n## Steps\n\n1. npm test\n\n## Files changed\n\n- src/api.ts\n\n## Result\n\nRetry the request.\nAdd a 2 s timeout.\n\n---\n\n_Exported from AI Agent on 2026-10-27 00:02._\n"
+}
+```
+
+### `bestof.start`
+
+| Param | Type | Meaning |
+|---|---|---|
+| `task` | string | The task, as for `run.start`. Required. |
+| `n` | integer | 2 to 4 variants. Required. |
+| `workspace_id` | string | As for `run.start` (default `"general"`). |
+| `mode` | string | The mode the **winner** acts in: `direct` (default) or `teacher`. `plan` is refused: variants always plan. |
+| `model` | string | The model for every variant without its own. |
+| `models` | list | One model id or `null` per variant. |
+| `approaches` | list | One of `direct`, `thorough`, `cautious`, `inventive` per variant (default in that order). |
+| `deep_think`, `budget` | | As for `run.start`; each variant gets the full budget. |
+
+Starts `n` runs at once (§6). Refused with `spend_limit_reached` when today's cap is reached.
+Result: `BestOfGroup` (§4.5).
+
+<!-- example: bestof.start.params -->
+```json
+{"task": "Fix the flaky test", "n": 2, "approaches": ["direct", "thorough"]}
+```
+
+<!-- example: bestof.group -->
+```json
+{
+  "group_id": "bestof-00112233445566778899aabbccddeeff",
+  "task": "Fix the flaky test",
+  "workspace_id": "general",
+  "mode": "direct",
+  "state": "comparing",
+  "variants": [
+    {
+      "run_id": "run-0123456789abcdef0123456789abcdef",
+      "letter": "A",
+      "approach": "direct",
+      "model": "gemini-3-flash",
+      "label": "A · Direct"
+    },
+    {
+      "run_id": "run-fedcba9876543210fedcba9876543210",
+      "letter": "B",
+      "approach": "thorough",
+      "model": "gemini-3-flash",
+      "label": "B · Thorough"
+    }
+  ],
+  "chosen_run_id": null,
+  "follow_up_run_id": null,
+  "created_ms": 1793059269000
+}
+```
+
+### `bestof.get`
+
+`{"group_id"}` → `BestOfGroup`.
+
+### `bestof.list`
+
+No params → `{"groups": [BestOfGroup]}` (oldest first, at most 50).
+
+### `bestof.choose`
+
+`{"group_id", "run_id"}` → `BestOfGroup` with `state: "chosen"`. The winner must be `done` or
+`needs_you` (`busy` while it still works; `superseded` if it failed or was stopped, or another
+variant was already chosen). Every other live variant is stopped first, then the winner lands
+once (§6). Choosing the same winner again returns the same group.
+
+### `bestof.cancel`
+
+`{"group_id"}` → `BestOfGroup` with `state: "cancelled"`; every live variant is stopped.
+
+### `bestof.compare`
+
+`{"group_id"}` → `{"group_id", "comparisons": [RunComparison]}`: variant A against each other
+variant.
+
+## 3. Notifications
+
+### 3.1 `run.layout`
+
+Sent to every authenticated client whenever a run's layout changes. Lifecycle envelope,
+domain `run`, action `layout`, envelope `id` = the run id (like runs-protocol §3). The payload
+is a `RunLayout`; `layout_seq` is this run's own layout counter (starts at 1), separate from
+the run's `seq`. Apply a layout only if its `layout_seq` is higher than the last one applied.
+
+<!-- example: notification.run.layout -->
+```json
+{
+  "jsonrpc": "2.0",
+  "id": "run-0123456789abcdef0123456789abcdef",
+  "type": "system",
+  "system": {
+    "event": "lifecycle",
+    "domain": "run",
+    "action": "layout",
+    "payload": {
+      "run_id": "run-0123456789abcdef0123456789abcdef",
+      "intent": "code",
+      "panels": [
+        {
+          "id": "run-0123456789abcdef0123456789abcdef.timeline",
+          "kind": "timeline",
+          "role": "primary"
+        },
+        {
+          "id": "run-0123456789abcdef0123456789abcdef.terminal",
+          "kind": "terminal",
+          "role": "side"
+        },
+        {
+          "id": "run-0123456789abcdef0123456789abcdef.diff",
+          "kind": "diff",
+          "role": "side"
+        }
+      ],
+      "reason": "classified",
+      "pinned": false,
+      "layout_seq": 2,
+      "can_undo": true
+    }
+  }
+}
+```
+
+### 3.2 `mission.changed`
+
+Broadcast (domain `mission`, global `seq`) at most once every 500 ms after any run event or
+spend change. Numbers only: the snapshot `version`, the totals and today's spend. Fetch
+`mission.snapshot` for text; per-run live numbers keep arriving as runs-protocol `run.state`.
+
+<!-- example: notification.mission.changed -->
+```json
+{
+  "jsonrpc": "2.0",
+  "id": "6f1c2b9e-0d4a-4a8e-9b51-3c2d7e8f9a10",
+  "type": "system",
+  "system": {
+    "event": "lifecycle",
+    "domain": "mission",
+    "action": "changed",
+    "payload": {
+      "version": 12,
+      "totals": {
+        "live": 1,
+        "working": 0,
+        "needs_you": 1,
+        "queued": 0,
+        "paused": 0,
+        "ended": 1,
+        "tokens": 30250,
+        "cost_usd": 0.0351,
+        "approvals_waiting": 1,
+        "files_touched": 2
+      },
+      "spend": {
+        "spent_usd": 1.234567,
+        "limit_usd": 5.0,
+        "blocked": false
+      }
+    },
+    "seq": 41
+  }
+}
+```
+
+## 4. Objects
+
+### 4.1 `RunLayout` and `PanelSpec`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `run_id` | string | The run. |
+| `intent` | string | `code`, `research`, `document`, `data`, `computer` or `chat`. |
+| `panels` | list | `PanelSpec`s in display order; exactly one is `primary`. |
+| `reason` | string | `classified`, `hint`, `remembered`, `pinned`, `owner`, `undone` or `default`. |
+| `pinned` | bool | The layout won't change by itself. |
+| `layout_seq` | integer | 1, 2, 3… per run. |
+| `can_undo` | bool | `layout.undo` has somewhere to go back to. |
+
+`PanelSpec` is `{"id", "kind", "role"}`. `id` is `"<run_id>.<kind>"`: the same for that run
+and kind in every layout, so the app keys matched-geometry transitions on it. `kind` is one
+of `timeline`, `terminal`, `diff`, `sources`, `document`, `notes`, `table`, `chart`,
+`checklist`, `screen`; `role` is `primary` or `side`.
+
+### 4.2 `MissionRow`
+
+`run_id`, `task`, `state` (runs-protocol states), `step`, `step_index`, `started_ms`,
+`ended_ms`, `tokens`, `cost_usd`, `files_touched`, `approvals_waiting`, `workspace_id`,
+`background`, `intent` (or null), `group_id` and `variant` (`"B · Thorough"`) for best-of-N
+variants (else null).
+
+### 4.3 `MissionSnapshot` and `MissionTotals`
+
+`version`, `at_ms`, `live`, `ended`, `ended_total`, `ended_cursor`, `totals`, `spend`.
+`totals` is `live`, `working`, `needs_you`, `queued`, `paused`, `ended`, `tokens`,
+`cost_usd`, `approvals_waiting`, `files_touched`, over every run the backend knows.
+
+### 4.4 `SpendStatus`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `day` | string | The local calendar day (`YYYY-MM-DD`). The total restarts each day. |
+| `spent_usd` | number | Today's model spend. |
+| `limit_usd` | number or null | The daily limit; `null` = no limit (the default). |
+| `blocked` | bool | `spent_usd >= limit_usd`. |
+| `estimated` | bool | A call had unknown counts or an unknown model (priced at the highest rates). |
+| `reset` | bool | The stored total was unreadable and restarted at 0 today. |
+
+### 4.5 `BestOfGroup` and `BestOfVariant`
+
+`group_id` (`bestof-` + 32 hex), `task`, `workspace_id`, `mode` (the winner's), `state`
+(`running` while a variant still works, `comparing` once each variant ended or waits on you,
+`chosen`, `cancelled`), `variants`, `chosen_run_id`, `follow_up_run_id` (the run the winner
+continues in, when it finished; §6), `created_ms`. A variant is `run_id`, `letter`,
+`approach`, `model`, `label`.
+
+### 4.6 `RunComparison`
+
+`a` and `b` (`run_id`, `task`, `state`, `model`, `tokens`, `cost_usd`, `duration_ms`,
+`files_touched`, `approvals`, `steps`, `answer`), `answer_diff` (lines with `op` `same`,
+`removed` (only in a) or `added` (only in b)), `answer_diff_truncated` (each answer is cut to
+2,000 lines and the diff to 600), and the changed files (`files_only_a`, `files_only_b`,
+`files_both`) when `files_known` (both runs' paths came from their task journal).
+
+## 5. Spend and the cap
+
+- Every model call anywhere in the backend (chat prompts, runs, computer use, the layout hint)
+  reports its token counts; the ledger prices each call (thinking tokens at the output rate,
+  long-context rates above 200,000 prompt tokens) and adds it to today's total. The ledger
+  lives in the backend's state folder (`mission/spend.json`, private, always blocked for the
+  `files` tool).
+- **At the cap**: new prompts, runs and best-of-N starts are refused with
+  `spend_limit_reached` (`data.spent_usd`, `data.limit_usd`; redesign-protocol §2). A working
+  run asks the run manager's spend gate before every model call; when it says no, the run
+  moves to `needs_you` with reason "Daily limit reached" and a Continue / Stop question.
+  Continue re-checks, so it resumes only after the owner raises the limit. As a backstop, the
+  model client refuses any call over the cap before it starts.
+- No limit is set until the owner sets one.
+
+## 6. Best-of-N
+
+1. `bestof.start` starts `n` ordinary runs. Each runs in **Plan mode**, so it is write-free:
+   only read-only commands run, and file changes are proposed as a plan, never applied. Each
+   task carries a labelled approach note, e.g. `[Best-of-3 variant B · Thorough] Be thorough:
+   …`.
+2. The owner compares the variants (`bestof.compare`, `run.compare`, the variants' own
+   timelines) and picks one with `bestof.choose`.
+3. Every other live variant is stopped (their pending cards are denied), then the winner
+   **lands** once:
+   - waiting on you (its plan card): approving that card applies the plan as usual;
+   - finished: a follow-up run (`follow_up_run_id`) in the group's `mode` carries out the
+     winner's approach. Every change it makes asks first, as usual.
+4. With the agent VM's clone-and-land, variants will work in their own clones and the lander
+   will land the winner's clone. Only the lander changes.
+
+## 7. Layouts
+
+The fixed table (`LAYOUT_PANELS`). The first panel is the primary one, except where marked.
+
+| Intent | Panels |
+|---|---|
+| `chat` | `timeline (primary)` |
+| `code` | `timeline (primary)`, `terminal`, `diff` |
+| `research` | `timeline (primary)`, `sources`, `notes` |
+| `document` | `document (primary)`, `timeline` |
+| `data` | `table (primary)`, `chart`, `timeline` |
+| `computer` | `screen (primary)`, `checklist`, `timeline` |
+
+A run's first layout is the workspace's remembered one, else the task rules', else `chat`
+(a cheap model hint may then replace that first layout once, if nothing else changed it).
+Each tool call votes for an intent; a new intent takes over only after **two consecutive**
+votes agree, so one stray call never flips the panels. Pinned layouts never move. When a run
+ends, its final layout is remembered for its workspace (at most 500 workspaces).
+
+## 8. Privacy
+
+- Notifications carry ids, enums and numbers only: `run.layout` holds ids and enums,
+  `mission.changed` numbers only. Task text, steps, answers and paths travel only in RPC
+  results.
+- Audit records hold ids, enums, amounts and `sha256:` digests, never task or answer text:
+  `mission.spend_limit {from, to, loosening, owner_authenticated, …}`,
+  `mission.bestof_start {group_id, n, task_digest}`, `mission.bestof_choose {group_id, run_id}`.
+- The layout hint sends at most the first 2,000 characters of the task to the cheapest model;
+  its reply can only name one of the six intents.
+
+## 9. Errors and rate limits
+
+| Reason | When |
+|---|---|
+| `invalid_params` | A param is missing, has the wrong type or breaks a limit above. |
+| `not_found` | No such run or group, or nothing to undo. |
+| `owner_auth_required` / `owner_auth_invalid` | Loosening the cap without valid owner authentication. |
+| `store_unavailable` | The spend store or the audit log couldn't be written (see `spend.set_limit`). |
+| `busy` | `bestof.choose` on a variant that is still working. |
+| `superseded` | `bestof.choose` on a failed or stopped variant, after another winner, or after cancel. |
+| `spend_limit_reached` | Today's cap is reached. |
+| `cap` | `bestof.start` would pass the run manager's live-run limit (50). |
+
+Every method shares the ordinary 30-per-10-s RPC bucket.

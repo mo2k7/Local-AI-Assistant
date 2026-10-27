@@ -1,0 +1,5 @@
+{
+  "title": "Fix the flaky test",
+  "filename": "Run report - Fix the flaky test.md",
+  "markdown": "# Fix the flaky test\n\n| | |\n|---|---|\n| State | Done |\n| Started | 2026-10-27 00:01 |\n| Duration | 30 s |\n| Model | gemini-3-flash |\n| Tokens | 9,000 |\n| Cost | ≈ $0.0120 |\n| Files changed | 1 |\n| Approvals | 0 (0 denied) |\n\n## Steps\n\n1. npm test\n\n## Files changed\n\n- src/api.ts\n\n## Result\n\nRetry the request.\nAdd a 2 s timeout.\n\n---\n\n_Exported from AI Agent on 2026-10-27 00:02._\n"
+}

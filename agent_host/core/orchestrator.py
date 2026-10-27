@@ -48,9 +48,11 @@ from agent_host.contracts.types.errors import (
     GeminiRateLimitError,
     MalformedResponseError,
     SchemaNotFoundError,
+    SpendLimitReachedError,
     ToolExecutionError,
     ValidationFailedError,
 )
+from agent_host.core.mission.spend import spend_limit_error_data
 from agent_host.contracts.types.ipc_messages import (
     ErrorMessage,
     ResultMessage,
@@ -3073,6 +3075,16 @@ class PromptOrchestrator:
                 code=ErrorMessage.REQUEST_TIMEOUT,
                 message=timeout_message,
                 data=timeout_data or None,
+                require_in_flight=True,
+            )
+        except SpendLimitReachedError as e:
+            # Session 3: the daily spend cap stopped a model call before it started.
+            await self._ipc_bridge.send_request_error(
+                client=client,
+                request_id=request_id,
+                code=-32600,
+                message=str(e),
+                data=spend_limit_error_data(e),
                 require_in_flight=True,
             )
         except GeminiRateLimitError as e:

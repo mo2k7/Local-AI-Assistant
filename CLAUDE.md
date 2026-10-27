@@ -98,6 +98,14 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   `computer.stop` have their own, every other RPC keeps 30 per 10 s.
 - Secure defaults: `audit_include_prompt=false`, TLS verify on; opening apps/files is a carded shell `open`.
   Flipping these requires explicit env opt-in.
+- Mission control, layouts, best-of-N (Session 3; `docs/mission-protocol.md`): every `layout.*`,
+  `mission.*`, `spend.*`, `bestof.*`, `run.compare`, `run.report` method is UI-only. The daily spend cap
+  counts every model call (`contracts/types/usage.py` observers, priced by `core/mission/pricing.py`, unknown
+  models at the highest rates); at the cap new prompts/runs are refused (`spend_limit_reached`), the run
+  manager's `spend_gate` parks working runs, and `gemini_client` refuses any call before it starts. Raising
+  or clearing the limit needs owner auth; lowering never does. Panels are the fixed native `PanelKind`
+  allowlist fed data only. Best-of-N variants run in Plan mode (write-free); choosing stops the rest first
+  and the winner acts under normal cards. `run.layout`/`mission.changed` carry ids, enums and numbers only.
 
 ## Code Style
 

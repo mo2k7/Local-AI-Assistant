@@ -1,0 +1,26 @@
+{
+  "group_id": "bestof-00112233445566778899aabbccddeeff",
+  "task": "Fix the flaky test",
+  "workspace_id": "general",
+  "mode": "direct",
+  "state": "comparing",
+  "variants": [
+    {
+      "run_id": "run-0123456789abcdef0123456789abcdef",
+      "letter": "A",
+      "approach": "direct",
+      "model": "gemini-3-flash",
+      "label": "A · Direct"
+    },
+    {
+      "run_id": "run-fedcba9876543210fedcba9876543210",
+      "letter": "B",
+      "approach": "thorough",
+      "model": "gemini-3-flash",
+      "label": "B · Thorough"
+    }
+  ],
+  "chosen_run_id": null,
+  "follow_up_run_id": null,
+  "created_ms": 1793059269000
+}

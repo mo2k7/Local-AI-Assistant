@@ -1749,3 +1749,12 @@ extension IPCClient {
         try await sendRPC(method: method, params: params)
     }
 }
+
+// MARK: - Mission control, layouts, spend, best-of-N (docs/mission-protocol.md)
+
+extension IPCClient {
+    /// Session 3 requests for `MissionClient` (Mission/MissionClient.swift); the reply's `result.content`.
+    func sendMissionRPC(method: String, params: [String: AnyCodable]) async throws -> String {
+        try await sendRPC(method: method, params: params)
+    }
+}

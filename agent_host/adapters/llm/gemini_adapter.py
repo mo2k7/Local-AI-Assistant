@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from agent_host.contracts.types.errors import AdapterError
+from agent_host.contracts.types.errors import AdapterError, SpendLimitReachedError
 from agent_host.contracts.ports.llm_provider import CancellationSignal, StreamCallback
 from agent_host.gemini_client import (
     GeminiAPIError,
@@ -21,7 +21,8 @@ from agent_host.gemini_client import (
 
 logger = logging.getLogger(__name__)
 
-_PASSTHROUGH = (GeminiAPIError, GeminiRateLimitError, GeminiServerError, GeminiClientError)
+_PASSTHROUGH = (GeminiAPIError, GeminiRateLimitError, GeminiServerError, GeminiClientError,
+                SpendLimitReachedError)
 
 
 class GeminiAdapter:

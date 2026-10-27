@@ -544,6 +544,11 @@ async def run_server(
 
     from agent_host.adapters.runtime.resource_sampler import MacResourceSampler
 
+    # --- Session 3: daily spend cap (docs/mission-protocol.md §5). Built before the run
+    # manager, which asks it before every model call (RunManager(spend_gate=spend_ledger)).
+    from agent_host.composition import build_mission_control, build_spend_ledger
+    spend_ledger = build_spend_ledger(config.memory_root.parent / "mission", approval_clock)
+
     orchestrator = PromptOrchestrator(
         parallel_tools=os.environ.get("AI_AGENT_PARALLEL_TOOLS", "1").strip().lower()
         not in {"0", "false", "no", "off"},
@@ -649,64 +654,28 @@ async def run_server(
         computer_checkpoints=computer_checkpoints,
         approval_responses=approval_responses,
         owner_auth=build_owner_auth_verifier(),
+        spend_gate=spend_ledger,
     )
 
-    # --- Agent runs (docs/runs-protocol.md) ---------------------------
-    # Many concurrent runs, each a prompt the backend starts itself through
-    # infra.handle_prompt; steering reaches the orchestrator at step boundaries.
-    from agent_host.core.runs.prompt_executor import PromptRunExecutor
-    from agent_host.core.runs.run_manager import RunManager
-    from agent_host.core.tool_scheduler import ConcurrencyGovernor
-    from agent_host.core.use_cases.manage_runs import RunUseCases
-
-    async def record_run_audit(event: str, data: dict[str, Any]) -> None:
-        # Owner text never reaches the audit log: run events carry hashes only.
-        await record_approval_audit(event, {**data, "request_id": str(data["run_id"])})
-
-    async def undo_run_file(token: str) -> bool:
-        # Rewind: the files tool's own undo (owner-initiated, like a receipt's Undo).
-        result = await runtime.run_blocking_with_timeout(
-            label="tool.execute", timeout_seconds=tool_timeout_seconds,
-            func=tool_executor.execute,
-            args=("files", {"action": "undo", "undo_token": token}),
-            request_id="run.rewind", method="run.rewind",
-        )
-        return isinstance(result, dict) and result.get("ok") is True
-
-    run_manager = RunManager(
-        executor=PromptRunExecutor(
-            handle_prompt=infra.handle_prompt, handle_cancel=infra.handle_cancel,
-            memory=memory_manager, active_tasks=active_prompt_tasks),
-        governor=ConcurrencyGovernor(), clock=approval_clock, audit=record_run_audit,
-        computer_steer=infra.steer_live_computer, undo_file=undo_run_file,
+    # --- Agent runs (docs/runs-protocol.md): many concurrent runs, each a prompt the
+    # backend starts itself; steering reaches the orchestrator at step boundaries.
+    from agent_host.composition import build_agent_runs
+    run_manager, run_uc, handle_client_disconnect = build_agent_runs(
+        config=config, infra=infra, orchestrator=orchestrator, memory_manager=memory_manager,
+        tool_executor=tool_executor, active_prompt_tasks=active_prompt_tasks, runtime=runtime,
+        record_audit=record_approval_audit, clock=approval_clock, spend_gate=spend_ledger,
+        tool_timeout_seconds=tool_timeout_seconds,
     )
-    orchestrator.set_run_hooks(run_manager.hooks_for)
 
-    # Shared blackboard: one notes page per workspace, inside the (blocked) memory root.
-    from agent_host.adapters.storage.blackboard_store import FileBlackboardStore
-    from agent_host.adapters.tools.blackboard import BlackboardPlugin
-    from agent_host.contracts.types.runs import RunId as _RunId, is_run_id as _is_run_id
-
-    def blackboard_run(request_id: str) -> tuple[str, str] | None:
-        if not _is_run_id(request_id):
-            return None
-        try:
-            spec = run_manager.get(_RunId(request_id)).spec
-        except LookupError:
-            return None
-        return spec.workspace_id, spec.task
-
-    tool_executor.register(BlackboardPlugin(
-        store=FileBlackboardStore(config.memory_root / "blackboard"), run_for=blackboard_run))
-
-    async def run_session_exists(session_id: str) -> bool:
-        return await asyncio.to_thread(memory_manager.get_session, session_id) is not None
-
-    run_uc = RunUseCases(runs=run_manager, session_exists=run_session_exists)
-
-    async def handle_client_disconnect(client: Any) -> None:
-        await infra.handle_client_disconnect(client)
-        await run_uc.client_disconnected(client)
+    # --- Session 3: layouts, mission control, best-of-N, on Session 1's run manager.
+    session3_run_manager = run_manager
+    mission_services = build_mission_control(
+        spend=spend_ledger, state_dir=config.memory_root.parent / "mission", server=server,
+        ipc_bridge=ipc_bridge, audit_logger=audit_logger, gemini_client=gemini_client,
+        clock=approval_clock, owner_auth=build_owner_auth_verifier(),
+        run_manager=session3_run_manager,
+    )
+    mission_services.register(server)
 
     # ------------------------------------------------------------------
     # Use case instances (session / memory / notes / models handlers)
@@ -1013,6 +982,7 @@ async def run_server(
 
     # Start server
     try:
+        await mission_services.start()
         socket_bind_started = time.perf_counter()
         await server.start()
         socket_bind_ms = (time.perf_counter() - socket_bind_started) * 1000.0
@@ -1074,6 +1044,7 @@ async def run_server(
             await asyncio.gather(*active_prompt_tasks.values(), return_exceptions=True)
         await reload_manager.stop()
         await server.stop()
+        await mission_services.stop()
         try:
             # Disconnect/finished callbacks can still own durable lifecycle work.
             # Drain that work before refusing new submissions on the isolated lanes.
