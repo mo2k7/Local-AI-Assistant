@@ -7,7 +7,10 @@
     "properties": {
         "action": {
             "type": "string",
-            "enum": ["read", "post"],
+            "enum": [
+                "read",
+                "post"
+            ],
             "description": "read: the whole page. post: add one entry."
         },
         "text": {
@@ -17,8 +20,28 @@
             "description": "The entry to post (Markdown). Required for post."
         }
     },
-    "required": ["action"],
+    "required": [
+        "action"
+    ],
     "additionalProperties": false,
-    "if": {"properties": {"action": {"const": "post"}}},
-    "then": {"required": ["text"]}
+    "if": {
+        "properties": {
+            "action": {
+                "const": "post"
+            }
+        }
+    },
+    "then": {
+        "required": [
+            "text"
+        ]
+    },
+    "security": {
+        "tier": "T1",
+        "note": "read is T0; post writes only this workspace's own notes page inside the always-blocked memory root (no files, shell or network).",
+        "per_action_tier": {
+            "read": "T0",
+            "post": "T1"
+        }
+    }
 }
