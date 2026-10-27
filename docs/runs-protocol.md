@@ -300,18 +300,23 @@ the text. The text itself is never stored in the audit log.
 
 ## 6. Errors
 
-Errors are JSON-RPC `error` messages with `error.data.reason`:
+Errors are JSON-RPC `error` messages with a stable `error.data.reason`
+(`agent_host/contracts/types/ipc_errors.py`, D-24; the app branches on it only):
 
 | Reason | When |
 |---|---|
-| `invalid_params` | A param is missing, has the wrong type, or breaks a limit above. |
-| `unknown_run` | No run has this id (or it was evicted). |
-| `run_ended` | `run.steer`, `run.pin`, `run.rewind`, `run.budget` or `run.answer` on an ended run. |
-| `unknown_checkpoint` | `run.rewind` with a checkpoint the run doesn't have. |
-| `unknown_question` | `run.answer` with no such open question, or a choice it doesn't offer. |
-| `too_many_runs` | More than 50 live runs (`queued` + `working` + `needs_you` + `paused`). |
+| `invalid_params` | A param is missing, has the wrong type or breaks a limit above; `continues` names a run that is still going; `continues_session` names no conversation. |
+| `not_found` | No such run (or it was evicted), checkpoint or open question / choice. `error.data.what` is `run`, `checkpoint` or `question`. |
+| `not_in_flight` | `run.steer`, `run.pin`, `run.unpin`, `run.budget` or `run.answer` on a run that has ended. |
+| `cap` | More than 50 live runs (`queued` + `working` + `needs_you` + `paused`). |
 
-## 7. Rate limits
+## 7. Reserved names
+
+`run.layout` (a notification: domain `run`, action `layout`, with its own `layout_seq`),
+`run.compare` and `run.report` belong to Session 3 (mission control); `run.background` to
+Session 2. This protocol never uses them.
+
+## 8. Rate limits
 
 Per connection (Rulings 76h/76i): `run.subscribe` shares the 2,000-per-10 s run-reply
 bucket; `run.stop`, `run.steer` and `run.answer` use the owner-control bucket; every other

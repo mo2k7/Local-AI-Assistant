@@ -653,6 +653,10 @@ class PromptOrchestrator:
             "request; tell the user to pick a model with image input and function calling."
         )
 
+    def set_run_hooks(self, lookup: Callable[[str], RunStepHooks | None] | None) -> None:
+        """Agent runs: the steering hooks lookup (wired at the composition root)."""
+        self._run_hooks = lookup
+
     def set_computer_use_launcher(self, launcher: Any) -> None:
         """Wire the computer-use session entry point (set from main.py)."""
         self._computer_use_launcher = launcher

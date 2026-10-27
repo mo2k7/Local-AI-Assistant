@@ -22,6 +22,7 @@ from agent_host.contracts.ports.runs import (
     RunEndedError,
     RunNotFoundError,
     TooManyRunsError,
+    UnknownCheckpointError,
     UnknownQuestionError,
 )
 from agent_host.contracts.types.runs import (
@@ -316,6 +317,12 @@ class RunManager:
             await self._audit_event("run.unpin", {"run_id": run.id, "rule_id": rule_id})
 
     async def rewind(self, run_id: RunId, checkpoint: str) -> RunSnapshot:
+        return (await self.rewind_with_count(run_id, checkpoint))[0]
+
+    async def rewind_with_count(self, run_id: RunId, checkpoint: str) -> tuple[RunSnapshot, int]:
+        run = self._get(run_id)
+        if run.control.checkpoint_history_len(checkpoint) is None:
+            raise UnknownCheckpointError(checkpoint)
         raise NotImplementedError("rewind lands with Task 8")
 
     async def set_budget(self, run_id: RunId, budget: RunBudget) -> RunSnapshot:

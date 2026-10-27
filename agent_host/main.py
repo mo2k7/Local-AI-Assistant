@@ -651,6 +651,35 @@ async def run_server(
         owner_auth=build_owner_auth_verifier(),
     )
 
+    # --- Agent runs (docs/runs-protocol.md) ---------------------------
+    # Many concurrent runs, each a prompt the backend starts itself through
+    # infra.handle_prompt; steering reaches the orchestrator at step boundaries.
+    from agent_host.core.runs.prompt_executor import PromptRunExecutor
+    from agent_host.core.runs.run_manager import RunManager
+    from agent_host.core.tool_scheduler import ConcurrencyGovernor
+    from agent_host.core.use_cases.manage_runs import RunUseCases
+
+    async def record_run_audit(event: str, data: dict[str, Any]) -> None:
+        # Owner text never reaches the audit log: run events carry hashes only.
+        await record_approval_audit(event, {**data, "request_id": str(data["run_id"])})
+
+    run_manager = RunManager(
+        executor=PromptRunExecutor(
+            handle_prompt=infra.handle_prompt, handle_cancel=infra.handle_cancel,
+            memory=memory_manager, active_tasks=active_prompt_tasks),
+        governor=ConcurrencyGovernor(), clock=approval_clock, audit=record_run_audit,
+    )
+    orchestrator.set_run_hooks(run_manager.hooks_for)
+
+    async def run_session_exists(session_id: str) -> bool:
+        return await asyncio.to_thread(memory_manager.get_session, session_id) is not None
+
+    run_uc = RunUseCases(runs=run_manager, session_exists=run_session_exists)
+
+    async def handle_client_disconnect(client: Any) -> None:
+        await infra.handle_client_disconnect(client)
+        await run_uc.client_disconnected(client)
+
     # ------------------------------------------------------------------
     # Use case instances (session / memory / notes / models handlers)
     # ------------------------------------------------------------------
@@ -713,7 +742,7 @@ async def run_server(
     # ------------------------------------------------------------------
     # Client disconnect handler
     # ------------------------------------------------------------------
-    server.set_disconnect_handler(infra.handle_client_disconnect)
+    server.set_disconnect_handler(handle_client_disconnect)
 
     # ------------------------------------------------------------------
     # Reload and version handlers (depend on reload_manager, kept as closures)
@@ -841,12 +870,13 @@ async def run_server(
     # the delegation marker must never reach the model (ambition doc §7).
     orchestrator.set_computer_use_launcher(infra.run_computer_session)
     register_shell(server, config, memory_manager, audit_logger, event_bus, _async_plugins,
-                   permission_classifier, plan_mode_allowed_tools, infra.handle_client_disconnect,
+                   permission_classifier, plan_mode_allowed_tools, handle_client_disconnect,
                    computer_shell=infra.set_computer_shell, blocked=blocked_paths)
     server.register_handler("device.register", infra.handle_device_register)
     server.register_handler("tool.execute_response", infra.handle_tool_execute_response)
     server.register_handler("ping", infra.handle_ping)
     server.register_handler("system.diagnostics", infra.handle_system_diagnostics)
+    run_uc.register(server)
     server.register_handler("session.create", session_uc.handle_create)
     server.register_handler("session.list", session_uc.handle_list)
     server.register_handler("session.list_since", session_uc.handle_list_since)
