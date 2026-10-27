@@ -682,6 +682,23 @@ async def run_server(
     )
     orchestrator.set_run_hooks(run_manager.hooks_for)
 
+    # Shared blackboard: one notes page per workspace, inside the (blocked) memory root.
+    from agent_host.adapters.storage.blackboard_store import FileBlackboardStore
+    from agent_host.adapters.tools.blackboard import BlackboardPlugin
+    from agent_host.contracts.types.runs import RunId as _RunId, is_run_id as _is_run_id
+
+    def blackboard_run(request_id: str) -> tuple[str, str] | None:
+        if not _is_run_id(request_id):
+            return None
+        try:
+            spec = run_manager.get(_RunId(request_id)).spec
+        except LookupError:
+            return None
+        return spec.workspace_id, spec.task
+
+    tool_executor.register(BlackboardPlugin(
+        store=FileBlackboardStore(config.memory_root / "blackboard"), run_for=blackboard_run))
+
     async def run_session_exists(session_id: str) -> bool:
         return await asyncio.to_thread(memory_manager.get_session, session_id) is not None
 
