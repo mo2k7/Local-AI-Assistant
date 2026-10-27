@@ -107,6 +107,9 @@ class BackgroundService:
         self._tracked: dict[str, TrackedRun] = {}
         self._clients: dict[str, object] = {}
         self._denied: set[str] = set()
+        # Runs whose ending catch-up already handled: the stream may still deliver that same
+        # FINISHED event, which then only enriches the result (never a second retry).
+        self._caught_up: set[str] = set()
         self._last_client: object | None = None
         self._watcher: asyncio.Task[None] | None = None
         self._save_lock = asyncio.Lock()
@@ -185,9 +188,9 @@ class BackgroundService:
             await asyncio.sleep(delay)
             delay = min(delay * 2, WATCH_RETRY_MAX_S)
 
-    async def _handle(self, event: RunEvent) -> None:
+    async def _handle(self, event: RunEvent, *, caught_up: bool = False) -> None:
         try:
-            await self._on_event(event)
+            await self._on_event(event, caught_up=caught_up)
         except Exception as exc:  # one bad event never stops the Inbox
             logger.warning("Inbox event failed (%s)", type(exc).__name__)
 
@@ -207,9 +210,10 @@ class BackgroundService:
                 # The receipt id is only in the missed event; Run Again and the error still work.
                 await self._handle(RunEvent(id=snapshot.id, seq=1, kind=RunEventKind.FINISHED,
                                             payload={"outcome": outcome, "task_id": None,
-                                                     "error": snapshot.error}))
+                                                     "error": snapshot.error}),
+                                   caught_up=True)
 
-    async def _on_event(self, event: RunEvent) -> None:
+    async def _on_event(self, event: RunEvent, *, caught_up: bool = False) -> None:
         try:
             snapshot: RunSnapshot | None = self._runs.get(event.id)
         except RunNotFoundError:
@@ -217,14 +221,36 @@ class BackgroundService:
         if event.kind is RunEventKind.APPROVAL_RESOLVED and \
                 event.payload.get("decision") in ("denied", "expired"):
             self._denied.add(event.id)
+        tracked = self._tracked.get(event.id)
+        repeat = (event.kind is RunEventKind.FINISHED and not caught_up
+                  and event.id in self._caught_up)
+        earlier = self._inbox.get(f"inbox-result-{event.id}") if repeat else None
         changes = self._inbox.apply(event, snapshot)
+        resumed = False
         if event.kind is RunEventKind.FINISHED:
-            tracked = self._tracked.get(event.id)
             if tracked is not None:
                 self._tracked[event.id] = replace(tracked, running=False)
-            changes += await self._maybe_retry(event, snapshot)
+            if repeat:
+                # The ending catch-up already handled: the real event adds its receipt and
+                # sentence but keeps that retry (and any "Not retried" note); never a second one.
+                self._caught_up.discard(event.id)
+                before = (earlier.result if earlier is not None else None) or {}
+                if before.get("error"):
+                    changes += self._inbox.update_result(event.id, error=str(before["error"]))
+                if before.get("retried_by"):
+                    changes += self._inbox.set_retried_by(event.id, str(before["retried_by"]))
+            else:
+                if caught_up:
+                    self._caught_up.add(event.id)
+                changes += await self._maybe_retry(event, snapshot)
             self._denied.discard(event.id)
-        if changes or event.kind is RunEventKind.FINISHED:
+        else:
+            self._caught_up.discard(event.id)
+            if (tracked is not None and not tracked.running and snapshot is not None
+                    and not snapshot.state.is_terminal):
+                self._tracked[event.id] = replace(tracked, running=True)  # run.resume
+                resumed = True
+        if changes or resumed or event.kind is RunEventKind.FINISHED:
             self._forget_untracked_specs()
             await self._save()
             await self._emit(changes)

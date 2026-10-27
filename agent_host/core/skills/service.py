@@ -85,7 +85,7 @@ class SkillService:
                          None)
             if match is not None:
                 chosen.append((match[0], match[1].body))
-                self._record_use(match[0])
+        self._record_uses([entry for entry, _ in chosen])  # one state write per prompt
         return format_prompt_block(visible, context, chosen)
 
     # ---- the model's reads ----------------------------------------------------------
@@ -258,14 +258,26 @@ class SkillService:
     # ---- helpers --------------------------------------------------------------------
 
     def _record_use(self, entry: SkillEntry) -> None:
+        self._record_uses([entry])
+
+    def _record_uses(self, entries: list[SkillEntry]) -> None:
+        if not entries:
+            return
+        now = self._clock.wall_ms()
         with self._lock:
-            state = self._states.get(entry.meta.key) or SkillState()
-            self._save(entry.meta.key, replace(state, uses=state.uses + 1,
-                                               last_used_ms=self._clock.wall_ms()))
-        self._emit("skill.loaded", entry)
+            for entry in entries:
+                state = self._states.get(entry.meta.key) or SkillState()
+                self._states[entry.meta.key] = replace(state, uses=state.uses + 1,
+                                                       last_used_ms=now)
+            self._write()
+        for entry in entries:
+            self._emit("skill.loaded", entry)
 
     def _save(self, key: str, state: SkillState) -> None:
         self._states[key] = state
+        self._write()
+
+    def _write(self) -> None:
         try:
             self._store.save(self._states)
         except OSError as exc:

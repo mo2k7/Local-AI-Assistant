@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import stat
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
@@ -62,8 +64,15 @@ class Env:
         self.client = _Client()
 
     async def settle(self) -> None:
-        for _ in range(20):
-            await asyncio.sleep(0)
+        """Until the Inbox took every queued run event and no save is in flight, so "nothing
+        happened" assertions (no retry) can't pass just because the work hadn't run yet."""
+        for _ in range(3):
+            await until(lambda: all(queue.empty() for queue in self.runs._watchers))
+            for _ in range(20):
+                await asyncio.sleep(0)
+            await until(lambda: not self.service._save_lock.locked())
+            for _ in range(20):
+                await asyncio.sleep(0)
 
     def kinds(self) -> list[InboxKind]:
         return [item.kind for item in self.service.items()]
@@ -87,7 +96,7 @@ async def test_background_run_survives_window_close(env: Env) -> None:
     assert env.runs.get(foreground).state is RunState.STOPPED
     assert env.service.running_background() == 1
     await env.runs.finish(background, RunState.DONE, sentence="Tidied 12 files.")
-    await env.settle()
+    await until(lambda: any(i.run_id == background for i in env.service.items()))
     result = next(i for i in env.service.items() if i.run_id == background)
     assert result.kind is InboxKind.RESULT and result.background
     assert env.service.running_background() == 0
@@ -360,6 +369,45 @@ async def test_a_result_missed_while_the_stream_was_down_still_arrives(
         assert env.service.running_background() == 1    # only the retry
     finally:
         await env.service.stop()
+
+
+@pytest.mark.asyncio
+async def test_an_ending_seen_by_catch_up_and_the_stream_is_retried_once(env: Env) -> None:
+    # The race: the new stream already holds the run's FINISHED event when catch-up reads the
+    # failed snapshot. Both see the same ending; only one retry may start.
+    run = await env.service.start_background(RunSpec(task="Book a table"), env.client)
+    env.runs.runs[run] = replace(env.runs.runs[run], state=RunState.FAILED,
+                                 error="The site was down.", ended_ms=9_000)
+    await env.service._catch_up()
+    await env.runs.finish(run, RunState.FAILED, error="The site was down.",
+                          sentence="Couldn't book: the site was down.")
+    await until(lambda: (next((i for i in env.service.items() if i.run_id == run), None)
+                         or SimpleNamespace(result={}))
+                .result.get("sentence") == "Couldn't book: the site was down.")
+    retries = [spec for spec in env.runs.started if spec.retry_of == run]
+    assert len(retries) == 1
+    [result] = [i for i in env.service.items() if i.run_id == run]
+    assert result.result["retried_by"] is not None   # the real event enriched, didn't retry
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_background_run_is_running_again_and_reports_again(env: Env) -> None:
+    run = await env.service.start_background(RunSpec(task="Write the report"), env.client)
+    await env.runs.finish(run, RunState.STOPPED)
+    await until(lambda: any(i.run_id == run for i in env.service.items()))
+    assert env.service.running_tasks() == []
+    # run.resume: the same run goes on from where it stopped.
+    await env.runs.emit(run, RunEventKind.STATE, {"state": "working", "reason": ""},
+                        state=RunState.WORKING)
+    await until(lambda: [s.id for s in env.service.running_tasks()] == [run])
+    # Saved as running: a quit now would bring it back as "The app quit before it finished."
+    await until(lambda: [t.running for t in env.store.load().tracked] == [True])
+    await env.runs.finish(run, RunState.DONE, sentence="Wrote the report.")
+    await until(lambda: any(i.run_id == run and i.result["outcome"] == "done"
+                            for i in env.service.items()))
+    [result] = [i for i in env.service.items() if i.run_id == run]
+    assert result.result["sentence"] == "Wrote the report."
+    assert env.service.running_tasks() == []
 
 
 @pytest.mark.asyncio

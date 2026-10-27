@@ -245,7 +245,7 @@ background task still going, with its spend, a **Cap** menu (it sends `run.budge
 - `inbox.list` items are newest first. `open_count` counts questions and approvals (what needs
   the owner); `running_background` counts background runs still working (the quit prompt).
 - `running` lists those same runs, newest first (`RunningTask`; a finished run moves to the
-  results, and a foreground run is never listed):
+  results, a resumed one (`run.resume`) comes back here, and a foreground run is never listed):
 
 | Field | Type | Meaning |
 |---|---|---|
