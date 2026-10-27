@@ -273,9 +273,11 @@ class WorkspaceRegistry:
             return {} if held is None else dict(held.clones)
 
     def record_held(self, workspace_id: str, clones: Sequence[Mapping[str, Any]],
-                    changes: Sequence[Mapping[str, Any]]) -> int:
+                    changes: Sequence[Mapping[str, Any]], *, complete: bool = True) -> int:
         """Record one run's changes instead of landing them; returns how many paths the
-        workspace now holds. Raises ValueError (nothing recorded) past the path cap."""
+        workspace now holds. Raises ValueError (nothing recorded) past the path cap. An
+        incomplete list (the app's overflowed) means the record can't be trusted: the
+        workspace then lands nothing."""
         clone_of = {c.get("root"): c.get("clone") for c in clones
                     if isinstance(c.get("root"), str) and isinstance(c.get("clone"), str)}
         with self._lock:
@@ -298,6 +300,8 @@ class WorkspaceRegistry:
         identities = {root: _clone_identity(str(clone_of[root]))
                       for root in new if root not in held.clones}
         with self._lock:
+            if not complete:
+                held.broken = True
             added = sum(len(paths) for paths in new.values())
             if held.count + added > self._max_held:
                 raise ValueError("too many changes in this version's copy to keep")

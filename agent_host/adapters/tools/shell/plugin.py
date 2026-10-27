@@ -104,7 +104,7 @@ from agent_host.contracts.types.errors import AgentError, ErrorCode
 from agent_host.contracts.types.result import Failure, Result, Success
 from agent_host.contracts.types.task_context import current_task
 from agent_host.contracts.ports.access import (
-    GENERAL_WORKSPACE_ID, AccessModes, current_workspace, folder_mode, inside_any,
+    GENERAL_WORKSPACE_ID, AccessModes, current_workspace, folder_mode, inside_any, held_edits,
 )
 from agent_host.contracts.types.agent_environment import AccessMode, HarmGuard
 from agent_host.core.access_policy import classify_command_harm
@@ -763,6 +763,13 @@ class ShellPlugin:
                                  run_id=run_id, background=background, timeout_s=timeout_s)
             return _failure(STICKY_DENY_TEXT)
         install = net_eligible and is_install_command(plan.executed)
+        # Session 3: a held best-of-N variant changes files only in its own clone. Refuse,
+        # before any card, what can never run there; the invariant below catches the rest.
+        held = held_edits()
+        if held and _MAC_WORD.search(plan.executed):
+            return _failure(HELD_MAC_TEXT, refused=HELD_MAC_TEXT)
+        if held and not plan.card_free and (install or not (edit_eligible or net_eligible)):
+            return _failure(HELD_EDIT_TEXT, refused=HELD_EDIT_TEXT)
         vm_eligible = edit_eligible or net_eligible
         guarded = mode is not None and not plan.card_free and (
             classify_command_harm(plan.executed) is not None
@@ -838,17 +845,23 @@ class ShellPlugin:
                     raise ValueError("this workspace has no folder it may change")
                 # Held from the clone's refresh until its changes have landed.
                 await vm_locks.enter_async_context(self._workspace_lock(workspace_id))
+                if held:  # its changes are recorded, and land only if the owner chooses it
+                    self._registry().hold(workspace_id)
                 refresh = await asyncio.to_thread(self._registry().prepare, workspace_id, edit_roots)
             except _InstallRun:
                 vm_mode = True
             except (ValueError, OSError) as exc:
                 logger.info("shell: edit stays on the host engine: %s", exc)
+                if held:  # a held variant only in its own copy: never on the host
+                    return _failure(HELD_EDIT_TEXT, refused=HELD_EDIT_TEXT)
                 if decision == "access_edit":  # card-free only with undo: never on the host
                     return _failure(EDIT_UNAVAILABLE_TEXT, refused=EDIT_UNAVAILABLE_TEXT)
             else:
                 vm_mode = "edit"
                 vm_workspace = {"id": workspace_id, "refresh": refresh, "roots": edit_roots,
-                                "required": decision == "access_edit"}
+                                "required": decision == "access_edit" or held}
+                if held:  # the app pins this clone: never evicted or re-cloned
+                    vm_workspace["held"] = True
             if vm_mode is not False and net_eligible:
                 # Legacy (no chosen mode): the owner approved this networked command, so
                 # any public host; a chosen mode asks per unknown host.
@@ -862,6 +875,13 @@ class ShellPlugin:
                                          "start; nothing was run.")
                     self._audit_done(command, outcome)
                     return _failure(outcome.error or "The network proxy could not start.")
+        if held and decision != "auto_read_only" and vm_mode != "edit":
+            # The invariant: a held variant's command that may write runs only as a VM edit.
+            # Today's eligibility rules refuse such commands above; this is the backstop for
+            # any future route that skips the VM edit block.
+            if vm_egress is not None:
+                await vm_egress.close()
+            return _failure(HELD_EDIT_TEXT, refused=HELD_EDIT_TEXT)
         vm_install_run = install and vm_mode is True
         if vm_install_run:  # one install at a time: each snapshots the shared environment
             await vm_locks.enter_async_context(self._install_lock)
@@ -1062,6 +1082,17 @@ class ShellPlugin:
 
     async def _land(self, workspace_id: str, outcome: RunOutcome, *, run_id: str,
                     ctx: Any = None) -> str:
+        registry = self._registry()
+        if registry.is_held(workspace_id):  # Session 3: recorded; lands only if chosen
+            try:
+                count = await asyncio.to_thread(
+                    registry.record_held, workspace_id, outcome.vm_clones,
+                    outcome.vm_changes or (), complete=not outcome.vm_changes_overflow)
+            except ValueError:
+                return ("This version changed too many files to keep; none of its changes "
+                        "can land.")
+            return (f"Changes stay in this version's own copy until you choose it "
+                    f"({count} file{'s' if count != 1 else ''} so far).")
         task = current_task()
         task_id = task.task_id if task is not None else workspace_id
         changes = outcome.vm_changes or ()
@@ -1524,6 +1555,11 @@ EDIT_OUTSIDE_TEXT = (
 EDIT_ADMIN_TEXT = (
     "Administrator commands need Full Access; this workspace allows edits inside its folder "
     "only, so nothing was run.")
+HELD_EDIT_TEXT = (
+    "A Best-of-N version changes files only in its own copy in the agent's environment; this "
+    "command can't run there, so nothing was run.")
+HELD_MAC_TEXT = (
+    "A Best-of-N version works only in its own copy, so it can't use `mac`; nothing was run.")
 EDIT_UNAVAILABLE_TEXT = (
     "The agent's environment is unavailable, and edits without approval run only there (with "
     "undo), so nothing was run.")
