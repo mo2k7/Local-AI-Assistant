@@ -660,6 +660,27 @@ class GeminiClient:
             model_name=model_name, contents=contents, config=config, label="agent_step_generate",
         )
 
+    async def classify_text(self, *, model: str, instruction: str, text: str,
+                            choices: List[str]) -> Optional[str]:
+        """One label from ``choices`` for ``text`` (Session 3's layout hint).
+
+        The reply is constrained to the enum and checked again here. The spend cap and
+        usage accounting apply like any other call.
+        """
+        config = types.GenerateContentConfig(
+            system_instruction=instruction,
+            response_mime_type="text/x.enum",
+            response_schema={"type": "STRING", "enum": list(choices)},
+            temperature=0.0,
+            max_output_tokens=16,
+        )
+        response = await self._aio_generate_with_retry(
+            model_name=self._normalize_model_name(model), contents=[text], config=config,
+            label="classify_text",
+        )
+        reply = (getattr(response, "text", None) or "").strip()
+        return reply if reply in choices else None
+
     async def _aio_generate_with_retry(
         self,
         *,

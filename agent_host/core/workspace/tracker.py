@@ -80,6 +80,13 @@ class LayoutTracker:
         self._history = rest
         return self._change(previous, LayoutReason.UNDONE, pinned=True, remember_previous=False)
 
+    def refine_initial(self, intent: LayoutIntent, reason: LayoutReason) -> RunLayout | None:
+        """Replace the first layout (a late hint). None once anything changed it."""
+        if self._current.layout_seq != 1 or self._current.pinned \
+                or intent is self._current.intent:
+            return None
+        return self._change(intent, reason, pinned=False, remember_previous=False)
+
     def choose(self, intent: LayoutIntent) -> RunLayout:
         """The owner picked this layout: show it and keep it."""
         return self._change(intent, LayoutReason.OWNER, pinned=True, remember_previous=True)
