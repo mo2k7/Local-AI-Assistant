@@ -128,6 +128,7 @@ GOLDEN_METHODS = [
 GOLDEN_FEATURES = [
     'system.approval_events',
     'result.usage',
+    'system.task_events',
     'usage.live',
     'model.warm',
     'prompt.prepare',
