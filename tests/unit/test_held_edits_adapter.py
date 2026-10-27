@@ -199,3 +199,54 @@ async def test_a_copy_swapped_between_the_recheck_and_the_copy_lands_nothing(ph,
                               session_id="chat-1", send=None, expected_digest=reviewed)
     assert (ph["proj"] / "notes.txt").read_text() == "hello\n"
     assert ph["plugin"]._registry().is_held(ws)
+
+
+async def _swap_after_recheck(ph, monkeypatch, ws, change):  # noqa: F811
+    import agent_host.adapters.tools.shell.held_edits as module
+    original_scan = module.ShellHeldEdits._scan
+
+    def scan_then_change(self, workspace_id):
+        result = original_scan(self, workspace_id)          # the re-check passes ...
+        change()                                             # ... then the copy changes
+        return result
+
+    monkeypatch.setattr(module.ShellHeldEdits, "_scan", scan_then_change)
+    adapter = ShellHeldEdits(ph["plugin"])
+    return adapter
+
+
+@pytest.mark.asyncio
+async def test_reviewed_as_changed_then_deleted_after_the_recheck_lands_nothing(ph, monkeypatch) -> None:  # noqa: F811
+    from agent_host.contracts.types.errors import AdapterError
+
+    ws = await held_edit(ph, ("notes.txt", "bye\n"))
+    reviewed = ShellHeldEdits(ph["plugin"]).diff(ws).digest
+    clone = ph["plugin"]._registry().held_clones(ws)[str(ph["proj"])]
+    adapter = await _swap_after_recheck(ph, monkeypatch, ws,
+                                        lambda: os.unlink(os.path.join(clone, "notes.txt")))
+    with pytest.raises(AdapterError, match="nothing was applied"):
+        await adapter.release(ws, task_id="t", run_id=WINNER, request_id=WINNER,
+                              session_id="chat-1", send=None, expected_digest=reviewed)
+    assert (ph["proj"] / "notes.txt").read_text() == "hello\n"   # never sent to the Trash
+
+
+@pytest.mark.asyncio
+async def test_reviewed_as_deleted_then_recreated_after_the_recheck_lands_nothing(ph, monkeypatch) -> None:  # noqa: F811
+    from agent_host.contracts.types.errors import AdapterError
+
+    ws = await held_edit(ph, ("notes.txt", "hello\n"))      # same bytes: no change yet
+    registry = ph["plugin"]._registry()
+    clone = registry.held_clones(ws)[str(ph["proj"])]
+    os.unlink(os.path.join(clone, "notes.txt"))              # the version deletes the file
+    reviewed = ShellHeldEdits(ph["plugin"]).diff(ws)
+    assert [(c.relative, c.kind) for c in reviewed.changes] == [("notes.txt", "deleted")]
+
+    def recreate():
+        with open(os.path.join(clone, "notes.txt"), "w") as handle:
+            handle.write("came back\n")
+
+    adapter = await _swap_after_recheck(ph, monkeypatch, ws, recreate)
+    with pytest.raises(AdapterError, match="nothing was applied"):
+        await adapter.release(ws, task_id="t", run_id=WINNER, request_id=WINNER,
+                              session_id="chat-1", send=None, expected_digest=reviewed.digest)
+    assert (ph["proj"] / "notes.txt").read_text() == "hello\n"

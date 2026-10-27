@@ -15,7 +15,8 @@ import stat
 from typing import Any, Final
 
 from agent_host.adapters.tools.shell.lander import (
-    _DIR_FLAGS, CHANGED_AFTER_REVIEW, LandingError,
+    _DIR_FLAGS, CHANGED_AFTER_REVIEW, EXPECTED_DELETED, EXPECTED_DIR, EXPECTED_LINK,
+    EXPECTED_SPECIAL, LandingError,
 )
 from agent_host.contracts.ports.held_edits import (
     HeldChange, HeldChangeKind, HeldDiff, HeldLanding, SendShellEvent,
@@ -93,7 +94,25 @@ def _text(data: bytes | None) -> list[str] | None:
         return None
 
 
-def _change(root: str, clone: str, relative: str) -> tuple[HeldChange | None, str]:
+def end_state(kind: str, fingerprint: str) -> str:
+    """A path's reviewed end state for the lander: a file's sha256, else a sentinel."""
+    return {"missing": EXPECTED_DELETED, "dir": EXPECTED_DIR,
+            "link": EXPECTED_LINK}.get(kind) or (
+        EXPECTED_SPECIAL if fingerprint == "special" else fingerprint)
+
+
+def _change(root: str, clone: str, relative: str
+            ) -> tuple[HeldChange | None, str, str | None]:
+    """The change (None when there is none), its digest fingerprint, and the path's end state
+    in the clone (None when it is in neither the clone nor the folder)."""
+    change, fingerprint = _diff_one(root, clone, relative)
+    new_kind, _, new_print = _inspect(clone, relative)
+    if new_kind == "missing" and _inspect(root, relative)[0] == "missing":
+        return change, fingerprint, None
+    return change, fingerprint, end_state(new_kind, new_print)
+
+
+def _diff_one(root: str, clone: str, relative: str) -> tuple[HeldChange | None, str]:
     new_kind, new_data, new_print = _inspect(clone, relative)
     old_kind, old_data, _ = _inspect(root, relative)
     if new_kind == "link":
@@ -147,13 +166,13 @@ class ShellHeldEdits:
                 if clone is None:
                     continue
                 for relative in relatives:
-                    change, fingerprint = _change(root, clone, relative)
+                    change, fingerprint, state = _change(root, clone, relative)
+                    if state is not None:   # every touched path's end state, changed or not
+                        reviewed.setdefault(root, {})[relative] = state
                     if change is None:
                         continue
                     changes.append(change)
                     unverifiable = unverifiable or fingerprint == UNVERIFIABLE
-                    if change.kind in ("added", "changed") and len(fingerprint) == 64:
-                        reviewed.setdefault(root, {})[relative] = fingerprint
                     digest.update("\x00".join((root, relative, change.kind, fingerprint,
                                                change.diff or "")).encode())
         except OSError as exc:

@@ -294,6 +294,7 @@ async def test_landing_an_edit_group_needs_touch_id_and_the_reviewed_digest():
     assert events[-1][1] == {"group_id": gid, "run_id": a, "landed": 1, "refused": 0,
                              "conflicts": 0, "clones_left": 0}
     assert events[1][1]["owner_authenticated"] is True
+    assert events[1][1]["digest"] == "sha256:aa"           # audited before the landing
 
 
 @pytest.mark.asyncio

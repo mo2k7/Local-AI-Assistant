@@ -30,8 +30,8 @@ from pathlib import Path
 from typing import Any
 
 from agent_host.adapters.tools.shell.lander import (
-    _DIR_FLAGS, CHANGED_AFTER_REVIEW, Change, Fingerprint, Lander, LandingError,
-    LandingReport, Refused, _parts, fingerprint_of, snapshot,
+    _DIR_FLAGS, CHANGED_AFTER_REVIEW, HELD_CLONE_GONE, Change, Fingerprint, Lander,
+    LandingError, LandingReport, Refused, _parts, fingerprint_of, snapshot,
 )
 from agent_host.contracts.types.receipts import (
     UNDO_WINDOW_MS, FileOpEntry, UndoSpec, new_op_id,
@@ -41,7 +41,6 @@ MAX_REFRESH_PATHS = 10_000
 MAX_LISTED = 20
 #: Paths one held workspace may record before it is refused (checked before recording).
 MAX_HELD_PATHS = 20_000
-HELD_CLONE_GONE = "this version's own copy is gone or was replaced, so nothing landed"
 
 
 @dataclass
@@ -170,7 +169,8 @@ class WorkspaceRegistry:
 
     def land(self, workspace_id: str, clones: Sequence[Mapping[str, Any]],
              changes: Sequence[Mapping[str, Any]], task_id: str, *,
-             expected_content: Mapping[str, str] | None = None
+             expected_content: Mapping[str, str] | None = None,
+             clone_identity: tuple[int, int] | None = None
              ) -> list[tuple[str, LandingReport]]:
         """Lands one run's changes, per folder; the baseline moves to what landed."""
         with self._lock:
@@ -198,7 +198,8 @@ class WorkspaceRegistry:
             try:
                 report = self.lander.land(real_root=Path(root), clone_root=Path(clone),
                                           changes=items, baseline=state.baseline, task_id=task_id,
-                                          expected_content=expected_content)
+                                          expected_content=expected_content,
+                                          clone_identity=clone_identity)
             except (LandingError, OSError) as exc:
                 reports.append((root, LandingReport(refused=tuple(
                     Refused(c.relative, f"not landed: {exc}", False) for c in items))))
@@ -337,17 +338,22 @@ class WorkspaceRegistry:
                     or _clone_identity(clone) != held.identity.get(root):
                 reports.append((root, LandingReport(refused=tuple(
                     Refused(rel, HELD_CLONE_GONE, False) for rel in touched))))
-                continue
+                break   # all or nothing: what landed before is put back below
             try:
                 changes = _held_changes(root, clone, list(touched), state.baseline)
             except OSError:
                 reports.append((root, LandingReport(refused=tuple(
                     Refused(rel, HELD_CLONE_GONE, False) for rel in touched))))
                 continue
-            reports += self.land(workspace_id, [{"root": root, "clone": clone}], changes,
-                                 task_id, expected_content=None if expected is None
-                                 else dict(expected.get(root) or {}))
-        if any(r.reason == CHANGED_AFTER_REVIEW for _, report in reports
+            landed_now = self.land(workspace_id, [{"root": root, "clone": clone}], changes,
+                                   task_id, expected_content=None if expected is None
+                                   else dict(expected.get(root) or {}),
+                                   clone_identity=held.identity.get(root))
+            reports += landed_now
+            if any(r.reason in (CHANGED_AFTER_REVIEW, HELD_CLONE_GONE)
+                   for _, report in landed_now for r in report.refused):
+                break
+        if any(r.reason in (CHANGED_AFTER_REVIEW, HELD_CLONE_GONE) for _, report in reports
                for r in report.refused):
             # All or nothing across the whole release: the folders that already landed are put
             # back too, and the version stays held for another look.

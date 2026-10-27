@@ -60,6 +60,9 @@ _COPY_CHUNK = 1 << 20
 SYMLINK_REFUSAL = "symlinks are not created"
 #: Session 3 (best-of-N with real edits): a file's bytes differ from what the owner reviewed.
 CHANGED_AFTER_REVIEW = "the chosen version changed after you reviewed it; nothing was applied"
+HELD_CLONE_GONE = "this version's own copy is gone or was replaced, so nothing landed"
+#: A reviewed path's end state when it isn't a file's sha256 (Session 5's review).
+EXPECTED_DELETED, EXPECTED_DIR, EXPECTED_LINK, EXPECTED_SPECIAL = "deleted", "dir", "link", "special"
 READ_ONLY_REASON = "inside a Read Only workspace's folder"
 
 
@@ -308,10 +311,14 @@ class Lander:
 
     def land(self, *, real_root: Path, clone_root: Path, changes: Sequence[Change],
              baseline: Mapping[str, Fingerprint], task_id: str,
-             expected_content: Mapping[str, str] | None = None) -> LandingReport:
-        """``expected_content`` (Session 3: a reviewed best-of-N version) maps each file to the
-        sha256 of the bytes the owner reviewed. Each file is hashed as it is copied and checked
-        before its rename; on any mismatch the whole landing is put back (all or nothing)."""
+             expected_content: Mapping[str, str] | None = None,
+             clone_identity: tuple[int, int] | None = None) -> LandingReport:
+        """``expected_content`` (Session 3: a reviewed best-of-N version) maps every reviewed
+        path to its end state: a file's sha256, or "deleted", "dir", "link" or "special". A
+        path not in it, or in another state, is "changed after review": each file is hashed as
+        it is copied and checked before its rename, and on any mismatch the whole landing is
+        put back (all or nothing). ``clone_identity`` is checked on the clone folder actually
+        opened."""
         real = os.path.realpath(real_root)
         if real not in self._granted():
             raise LandingError(f"{real_root} is not a granted folder")
@@ -324,6 +331,13 @@ class Lander:
             raise LandingError("the workspace is not a folder owned by this user")
         real_fd = os.open(real, _DIR_FLAGS)
         clone_fd = os.open(clone, _DIR_FLAGS)
+        if clone_identity is not None:
+            opened_clone = os.fstat(clone_fd)
+            if (opened_clone.st_dev, opened_clone.st_ino) != tuple(clone_identity):
+                os.close(real_fd)
+                os.close(clone_fd)
+                return LandingReport(refused=tuple(
+                    Refused(c.relative, HELD_CLONE_GONE, False) for c in changes))
         landed: list[Landed] = []
         refused: list[Refused] = []
         conflicts: list[Conflict] = []
@@ -364,6 +378,10 @@ class Lander:
                 if self.is_blocked is not None and self.is_blocked(real_path):
                     refused.append(Refused(change.relative, "an always-blocked location", False))
                     continue
+                if expected_content is not None and change.kind == "delete" \
+                        and expected_content.get(change.relative) != EXPECTED_DELETED:
+                    changed_after_review = True   # a delete the owner didn't review
+                    break
                 group = _bulk_key(parts)
                 record = bulk.get(group) if group else None
                 if group and record is None:
@@ -451,6 +469,17 @@ class Lander:
         source_parent = _open_chain(clone_fd, parts[:-1], create=False)
         try:
             source = _stat_at(name, source_parent)
+            if expected_content is not None:
+                # Every reviewed path must still be in its reviewed state, whatever it is.
+                want = expected_content.get(change.relative)
+                state = (None if source is None
+                         else EXPECTED_LINK if stat.S_ISLNK(source.st_mode) or change.is_symlink
+                         else EXPECTED_DIR if stat.S_ISDIR(source.st_mode)
+                         else EXPECTED_SPECIAL if not stat.S_ISREG(source.st_mode) else "file")
+                sentinels = (EXPECTED_DELETED, EXPECTED_DIR, EXPECTED_LINK, EXPECTED_SPECIAL)
+                if want is None or state is None or (
+                        want != state if state != "file" else want in sentinels):
+                    return Refused(change.relative, CHANGED_AFTER_REVIEW, False)
             if source is None:
                 return Refused(change.relative, "no longer in the workspace", False)
             if stat.S_ISLNK(source.st_mode) or change.is_symlink:

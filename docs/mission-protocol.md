@@ -380,7 +380,12 @@ winner's too, its changes now in the real folder): `mission.bestof_discarded`
 `{group_id, workspace_ids}` (ids only) tells the app to remove them, and the result's
 `clones_left` counts any of the others' still there after 10 s. The result's
 `landing` is `{landed, refused, conflicts, undo_tokens, summary}`. `bestof.cancel` on an edit
-group discards every copy.
+group discards every copy. The landing's receipt is this group record (its undo tokens) and
+the `shell.landed` undo controls; it isn't written to the variant's task journal (no recorder
+outlives its run). The lander verifies every reviewed path's end state as it lands: a file's
+bytes are hashed while copied and must match the reviewed sha256, a delete or folder must have
+been reviewed as one, an unlisted path is refused, and the clone it opens must be the reviewed
+one; any difference puts back the whole landing ("nothing was applied", `version_conflict`).
 
 ### `bestof.cancel`
 

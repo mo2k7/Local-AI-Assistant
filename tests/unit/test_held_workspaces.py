@@ -269,3 +269,107 @@ def test_a_landing_that_cant_be_put_back_is_reported_not_hidden(env, monkeypatch
     stuck = [r for r in report.refused if r.reason.startswith("couldn't be put back")]
     assert len(stuck) == 1 and stuck[0].relative.startswith("(land-")
     assert stuck[0].reason == "couldn't be put back: Cannot undo: a.txt changed after it landed"
+
+
+# -- Session 5's review: the reviewed map states every path's final state ------------------
+
+
+def test_reviewed_as_changed_then_deleted_from_the_copy_lands_nothing(env) -> None:
+    clone = env["clone"]
+    (clone / "a.txt").write_text("a2\n")
+    record(env, "a.txt")
+    reviewed = {env["root"]: {"a.txt": _sha(clone / "a.txt")}}
+    (clone / "a.txt").unlink()                                   # after the re-check
+    (_, report), = env["registry"].release(TASK, TASK, expected=reviewed)
+    assert report.landed == ()
+    assert (env["real"] / "a.txt").read_text() == "a1\n"        # never moved to the Trash
+
+
+def test_reviewed_as_deleted_then_recreated_lands_nothing(env) -> None:
+    clone = env["clone"]
+    (clone / "old.txt").unlink()
+    record(env, "old.txt")
+    reviewed = {env["root"]: {"old.txt": "deleted"}}
+    (clone / "old.txt").write_text("came back\n")                # after the re-check
+    (_, report), = env["registry"].release(TASK, TASK, expected=reviewed)
+    assert report.landed == () and (env["real"] / "old.txt").read_text() == "old\n"
+
+
+def test_a_delete_not_in_the_review_never_lands(env) -> None:
+    (env["clone"] / "old.txt").unlink()
+    record(env, "old.txt")
+    (_, report), = env["registry"].release(TASK, TASK, expected={env["root"]: {}})
+    assert report.landed == () and (env["real"] / "old.txt").exists()
+
+
+def test_reviewed_deletes_folders_and_links_land_as_reviewed(env) -> None:
+    clone = env["clone"]
+    (clone / "old.txt").unlink()
+    (clone / "sub").mkdir()
+    (clone / "sub" / "x.txt").write_text("x\n")
+    os.symlink("/etc/hosts", clone / "link")
+    record(env, "old.txt", "sub", "sub/x.txt", "link")
+    reviewed = {env["root"]: {"old.txt": "deleted", "sub": "dir",
+                              "sub/x.txt": _sha(clone / "sub" / "x.txt"), "link": "link"}}
+    (_, report), = env["registry"].release(TASK, TASK, expected=reviewed)
+    assert sorted((i.relative, i.action) for i in report.landed) == [
+        ("old.txt", "deleted"), ("sub", "folder"), ("sub/x.txt", "created")]
+    assert [(r.relative, r.reason) for r in report.refused] == [("link", SYMLINK_REFUSAL)]
+
+
+def test_a_reviewed_folder_that_became_a_file_lands_nothing(env) -> None:
+    clone = env["clone"]
+    (clone / "sub").write_text("now a file\n")
+    record(env, "sub")
+    (_, report), = env["registry"].release(TASK, TASK, expected={env["root"]: {"sub": "dir"}})
+    assert report.landed == () and not (env["real"] / "sub").exists()
+
+
+def test_the_lander_checks_the_clone_it_actually_opened(env) -> None:
+    from agent_host.adapters.tools.shell.lander import Change
+    from agent_host.adapters.tools.shell.workspaces import HELD_CLONE_GONE
+
+    (env["clone"] / "a.txt").write_text("a2\n")
+    status = os.lstat(env["clone"])
+    lander = env["registry"].lander
+    baseline = {"a.txt": __import__(
+        "agent_host.adapters.tools.shell.lander", fromlist=["fingerprint_of"]).fingerprint_of(
+            os.lstat(env["real"] / "a.txt"))}
+    report = lander.land(real_root=env["real"], clone_root=env["clone"],
+                         changes=[Change(0, "a.txt", "upsert")], baseline=baseline,
+                         task_id=TASK, expected_content={"a.txt": _sha(env["clone"] / "a.txt")},
+                         clone_identity=(status.st_dev, status.st_ino + 1))
+    assert report.landed == ()
+    assert [(r.relative, r.reason) for r in report.refused] == [("a.txt", HELD_CLONE_GONE)]
+    assert (env["real"] / "a.txt").read_text() == "a1\n"
+
+
+def test_a_replaced_clone_in_a_later_folder_puts_back_the_earlier_ones(tmp_path) -> None:
+    home = tmp_path / "home"
+    real_a, real_b = home / "app", home / "docs"
+    base = home / "Library" / "Caches" / "com.aiagent.AIAgentApp" / "workspaces"
+    for path in (real_a, real_b, base, home / ".Trash"):
+        path.mkdir(parents=True)
+    (real_a / "a.txt").write_text("a1\n")
+    (real_b / "b.txt").write_text("b1\n")
+    registry = WorkspaceRegistry(lander=Lander(
+        home=home, allowed_roots=[real_a, real_b], trash_dir=home / ".Trash",
+        workspaces_base=base, undo=LandingUndo()))
+    roots = [str(real_a), str(real_b)]
+    registry.prepare(TASK, roots)
+    registry.hold(TASK)
+    clones = []
+    for index, real in enumerate((real_a, real_b)):
+        clone = base / TASK / str(index)
+        clone.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(real, clone)
+        clones.append({"root": str(real), "clone": str(clone)})
+    (base / TASK / "0" / "a.txt").write_text("a2\n")
+    (base / TASK / "1" / "b.txt").write_text("b2\n")
+    registry.record_held(TASK, clones, [{"root": roots[0], "relative": "a.txt", "kind": "upsert"},
+                                        {"root": roots[1], "relative": "b.txt", "kind": "upsert"}])
+    shutil.rmtree(base / TASK / "1")
+    shutil.copytree(real_b, base / TASK / "1")                 # the second copy was replaced
+    reports = registry.release(TASK, TASK)
+    assert all(r.landed == () for _, r in reports)
+    assert (real_a / "a.txt").read_text() == "a1\n" and (real_b / "b.txt").read_text() == "b1\n"

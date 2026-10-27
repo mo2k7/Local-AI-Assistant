@@ -364,8 +364,10 @@ class MissionUseCases:
                 raise _invalid("digest must be the reviewed diff's digest")
             if not digest_param:   # refused before it is audited as a choice
                 raise RequestRefused("invalid_params", _choose_message("review_first"))
+            # Audit before act: the owner's choice and the exact diff reviewed (its digest).
             if not self._audit_event("mission.bestof_choose",
-                                     {"group_id": group_id, "run_id": run_id, **auth_fields}):
+                                     {"group_id": group_id, "run_id": run_id,
+                                      "digest": digest_param, **auth_fields}):
                 raise RequestRefused("store_unavailable", "The audit log couldn't record this.")
 
         async def send_shell(action: str, payload: Mapping[str, Any]) -> bool:
