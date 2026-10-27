@@ -234,17 +234,22 @@ class BackgroundService:
         await self.set_background(run_id, True, client, persist=persist)
         return run_id
 
-    def running_background(self) -> int:
-        count = 0
+    def running_tasks(self) -> list[RunSnapshot]:
+        """The background runs still going, newest first (the Inbox's Running group)."""
+        running: list[RunSnapshot] = []
         for run_id, tracked in self._tracked.items():
             if not tracked.running:
                 continue
             try:
-                if not self._runs.get(RunId(run_id)).state.is_terminal:
-                    count += 1
+                snapshot = self._runs.get(RunId(run_id))
             except RunNotFoundError:
                 continue
-        return count
+            if not snapshot.state.is_terminal:
+                running.append(snapshot)
+        return sorted(running, key=lambda snapshot: snapshot.started_ms, reverse=True)
+
+    def running_background(self) -> int:
+        return len(self.running_tasks())
 
     def approval_window_ms(self, request_id: str) -> int | None:
         """24 h for a background run's cards (owner decision); ``None``: the default.

@@ -1,0 +1,8 @@
+{
+  "run_id": "run-0123456789abcdef0123456789abcdef",
+  "title": "Compare M4 laptop prices",
+  "state": "working",
+  "started_ms": 1793059200000,
+  "cost_usd": 0.0123,
+  "budget": {"max_tokens": null, "max_seconds": null, "max_cost_usd": 0.5}
+}
