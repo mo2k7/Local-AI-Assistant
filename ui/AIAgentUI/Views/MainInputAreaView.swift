@@ -157,8 +157,25 @@ struct MainInputAreaView: View {
                 }
                 #endif
             },
-            continueTask: continueAction
+            continueTask: continueAction,
+            togglePause: togglePauseAction
         )
+    }
+
+    /// Session 1, ⌘⌥P: pause the chat prompt after this step, or let it go on.
+    private var togglePauseAction: (@MainActor () -> Void)? {
+        guard appState.supportsBackendFeature("prompt.pause") else { return nil }
+        return {
+            guard let requestID = appState.currentPromptRequestID else { return }
+            let pausing = ChatPause.shared.phase(for: requestID) == nil
+            Task { @MainActor in
+                do {
+                    try await ChatPause.shared.toggle(requestID: requestID, client: appState.promptPausing)
+                } catch {
+                    appState.lastError = pausing ? PaletteLiveCopy.pauseNotSent : PaletteLiveCopy.continueNotSent
+                }
+            }
+        }
     }
 
     /// Session 1: the paused chat prompt goes on (`prompt.continue`), when the backend can.

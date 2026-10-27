@@ -58,6 +58,45 @@ struct Session1BindingTests {
         #expect(client.subscribed == ["r2"])
     }
 
+    /// The inspector's one pause control and ⌘⌥P: Pause, Don't Pause while it's about to,
+    /// Continue once it waits.
+    @Test func pauseDontPauseAndContinueFromTheWindow() async {
+        let store = RunStore()
+        var working = snap("r4", .working)
+        store.upsert(working)
+        let client = PreviewRunsClient()
+        let env = environment(store: store, client: client)
+        await env.togglePause("r4")
+        #expect(client.paused == ["r4"] && store.entry("r4")?.snapshot.state == .paused)
+        await env.togglePause("r4")
+        #expect(client.continued == ["r4"] && store.entry("r4")?.snapshot.state == .working)
+        working.reason = RunCardActions.pausingReason
+        store.upsert(working)
+        #expect(RunCardActions.pauseControl(state: .working, reason: working.reason) == .cancelPause)
+        await env.togglePause("r4")  // about to pause: Don't Pause takes it back
+        #expect(client.continued == ["r4", "r4"] && client.paused == ["r4"])
+
+        env.select("r4")  // ⌘⌥P acts on the agent the composer steers
+        await env.togglePauseOfTarget()
+        #expect(client.paused == ["r4", "r4"])
+        store.upsert(snap("r5", .done))
+        env.select("r5")
+        await env.togglePauseOfTarget()  // an ended run has nothing to pause
+        #expect(client.paused == ["r4", "r4"] && client.continued == ["r4", "r4"])
+    }
+
+    @Test func theInspectorShowsThePauseControlForALiveRun() throws {
+        let store = RunStore()
+        store.upsert(snap("r6", .working))
+        let entry = try #require(store.entry("r6"))
+        let shots = WorkspaceRender.allModes(
+            AnyView(RunInspectorView(entry: entry, layout: LocalLayoutProvider(), actions: RunInspectorActions())
+                .frame(width: 420, height: 520)), name: "inspector-pause")
+        let light = try #require(shots.light)
+        let dark = try #require(shots.dark)
+        #expect(WorkspaceRender.meanLuminance(dark) < WorkspaceRender.meanLuminance(light))
+    }
+
     @Test func stoppedCardsAndTheInspectorRenderResume() throws {
         let store = RunStore()
         store.upsert(snap("r3", .failed))

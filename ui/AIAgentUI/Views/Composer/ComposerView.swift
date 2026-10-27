@@ -45,6 +45,9 @@ struct ComposerActions {
     var sendToBackground: @MainActor () -> Void = {}
     /// Session 1: the paused task goes on (`prompt.continue`); nil when the backend can't.
     var continueTask: (@MainActor () -> Void)?
+    /// Session 1, ⌘⌥P: the running task pauses after this step, or a paused (or pausing) one
+    /// goes on; nil when the backend can't pause.
+    var togglePause: (@MainActor () -> Void)?
 }
 
 enum ComposerPalette {
@@ -295,9 +298,9 @@ struct ComposerView: View {
                         isEnabled: true
                     ) { steer(.nextStep) }
                 }
-                if pausedLabel != nil, let go = actions.continueTask {
+                if let pausedLabel, let go = actions.continueTask {
                     ComposerCircleButton(icon: .play, size: 26, isActive: true,
-                                         help: ComposerCopy.continueTip) { go() }
+                                         help: ComposerText.pauseButtonTip(pausedLabel)) { go() }
                 }
                 ComposerStopButton { actions.stop() }
             } else {
@@ -506,6 +509,10 @@ struct ComposerView: View {
             return true
         case .commandOptionReturn:
             sendToBackground()
+            return true
+        case .commandOptionP:
+            guard state.isBusy, let toggle = actions.togglePause else { return false }
+            toggle()
             return true
         default:
             break

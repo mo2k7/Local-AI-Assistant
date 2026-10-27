@@ -20,6 +20,8 @@ struct RunInspectorActions {
     var onStop: @MainActor () -> Void = {}
     /// Session 1: a stopped or failed run goes on from where it ended.
     var onResume: @MainActor () -> Void = {}
+    /// Session 1: Pause after this step, Don't Pause while it's about to, Continue (⌘⌥P).
+    var onTogglePause: @MainActor () -> Void = {}
     /// Session 3: other finished runs to compare with, and the run report.
     var compareCandidates: [(id: String, title: String)] = []
     var onCompare: @MainActor (_ otherRunID: String) -> Void = { _ in }
@@ -95,6 +97,13 @@ struct RunInspectorView: View {
                     .foregroundStyle(Theme.fg1)
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if let control = RunCardActions.pauseControl(state: snapshot.state, reason: snapshot.reason) {
+                    Button(action: actions.onTogglePause) {
+                        Label(RunCardActions.title(control), systemImage: RunCardActions.icon(control).systemName)
+                    }
+                    .buttonStyle(WorkspaceButtonStyle(fill: false))
+                    .help(RunCardActions.help(control))
+                }
                 if RunPresentation.isLive(snapshot.state) {
                     StopConfirmButton(task: snapshot.spec.task, fill: false, onStop: actions.onStop)
                 }
