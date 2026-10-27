@@ -64,9 +64,12 @@ final class HiddenMacSetup {
         phase = .starting
         do {
             let secret = try SecretFile.loadOrCreate(path: folder.agentSecret.path)
-            try MacSetupKit.write(to: folder.setupKit, agentBinary: agentBinary, secret: secret)
+            let developer = hiddenMac.developer
+            try MacSetupKit.write(to: folder.setupKit, agentBinary: agentBinary, secret: secret,
+                                  developerDir: developer?.developerDir)
             let kit = MacMachine.Share(name: MacSetupKit.shareName, hostURL: folder.setupKit, readOnly: true)
-            let started = makeMachine(folder, [kit])
+            // The host's Xcode too, so the installer can accept its licence once.
+            let started = makeMachine(folder, [kit] + (developer.map { [$0.share] } ?? []))
             try await started.start()
             machine = started
             phase = .waitingForOwner(note: nil)
