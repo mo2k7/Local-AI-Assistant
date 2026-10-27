@@ -1,0 +1,63 @@
+"""Adaptive compaction in a live run (spec §10, M5 exit) on the real backend: old, finished tool
+results are stored exactly and stubbed; the run's own words stay; the model can read an archived
+result back byte for byte; the decision is logged."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from tests.unit.runs_harness import ModelCall, RunHarness, call, text
+
+pytestmark = pytest.mark.asyncio
+TASK = "Collect the findings, then report. Do NOT include anything about Acme."
+
+
+def _stub_ids(c: ModelCall) -> list[str]:
+    ids = []
+    for content in c.contents or []:
+        for part in content.parts or []:
+            response = part.function_response
+            if response is not None and isinstance(response.response, dict):
+                inner = response.response.get("output") if "output" in response.response \
+                    else response.response
+                for candidate in (response.response, inner if isinstance(inner, dict) else {}):
+                    if "archived_result" in candidate:
+                        ids.append(candidate["archived_result"])
+    return ids
+
+
+async def test_finished_results_are_archived_and_read_back_exactly(monkeypatch, tmp_path):
+    seen: list[ModelCall] = []
+    readback: dict[str, Any] = {}
+
+    def script(c: ModelCall) -> dict[str, Any]:
+        seen.append(c)
+        step = len(c.function_responses())
+        if step < 4:
+            return call("blackboard", action="post", text=f"finding {step} " + "x" * 3900)
+        if step < 8:
+            return call("blackboard", action="read")
+        stubs = _stub_ids(c)
+        if stubs and "read" not in readback:
+            readback["read"] = stubs[0]
+            return call("artifact", action="read_archived", id=stubs[0])
+        if "read" in readback and "result" not in readback:
+            readback["result"] = c.function_responses()[-1]
+        return text("report done")
+
+    async with RunHarness(monkeypatch, tmp_path, script) as h:
+        run_id = (await h.call("run.start", {"task": TASK}))["run"]["id"]
+        await h.wait_for(lambda: h.run_manager.get(run_id).state.value == "done", timeout=20)
+
+    assert readback.get("read"), "an older tool result was archived and stubbed"
+    stubbed_call = next(c for c in seen if _stub_ids(c))
+    # The owner's task is never touched; every model turn is still there, in order.
+    assert TASK in stubbed_call.task_text
+    roles = [content.role for content in stubbed_call.contents or []]
+    assert roles.count("model") == len(stubbed_call.function_responses())
+    # The archived original comes back exactly (the full blackboard page as it was read).
+    original = readback["result"]["output"]["archived_result"]
+    assert original["name"] == "blackboard"
+    assert "finding 0 " + "x" * 3900 in original["response"]["output"]["text"]

@@ -21,13 +21,33 @@ _MAX_REQUEST_ID: Final = 160
 
 
 class MemoryArchUseCases:
-    def __init__(self, *, manifests: ManifestLog | None) -> None:
+    def __init__(self, *, manifests: ManifestLog | None, flags: Any = None,
+                 on_flag: Callable[[str, bool], None] | None = None) -> None:
         self._manifests = manifests
+        self._flags, self._on_flag = flags, on_flag
 
     def handlers(self) -> dict[str, Handler]:
         table: dict[str, Callable[[Mapping[str, Any]], Awaitable[Any]]] = {
             "context.manifest": self._context_manifest}
+        if self._flags is not None:
+            table.update({"arch.flags": self._arch_flags, "arch.flags_set": self._arch_flags_set})
         return {name: self._wrap(method) for name, method in table.items()}
+
+    async def _arch_flags(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        return {"flags": self._flags.snapshot()}
+
+    async def _arch_flags_set(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        """Turning an optimization on or off never changes a permission, so it needs no owner
+        authentication; the env can still force any of them off."""
+        import asyncio
+
+        name, value = params.get("name"), params.get("enabled")
+        if not isinstance(name, str) or not isinstance(value, bool):
+            raise ValueError("name (string) and enabled (bool) are required")
+        await asyncio.to_thread(self._flags.set, name, value)
+        if self._on_flag is not None:
+            self._on_flag(name, value)
+        return {"flags": self._flags.snapshot()}
 
     def _wrap(self, method: Callable[[Mapping[str, Any]], Awaitable[Any]]) -> Handler:
         async def handle(request: Any, client: Any) -> None:

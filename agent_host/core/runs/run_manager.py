@@ -12,12 +12,14 @@ import asyncio
 import hashlib
 import logging
 import uuid
+import json
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
 from agent_host.contracts.ports.clock import Clock
+from agent_host.contracts.ports.run_durability import CheckpointMark, RunDurableState
 from agent_host.contracts.ports.runs import (
     RunEndedError,
     RunNotFoundError,
@@ -31,6 +33,7 @@ from agent_host.contracts.types.runs import (
     MAX_REASON_CHARS,
     MAX_STEP_CHARS,
     BudgetLimit,
+    CheckpointRef,
     PinnedRule,
     QuestionChoice,
     RunBudget,
@@ -44,9 +47,11 @@ from agent_host.contracts.types.runs import (
     run_id_of,
     run_prompt_id,
 )
+from agent_host.contracts.types.projects import scope_for_workspace
 from agent_host.contracts.types.usage import Usage, current_usage_snapshot
 from agent_host.core.reliability import exempt_from_prompt_timeout
-from agent_host.core.runs.control import RunControl
+from agent_host.core.runs.control import RESUME_TEXT, RunControl
+from agent_host.core.knowledge.task_state import interruption_note
 from agent_host.core.runs.executor import RunExecutor, RunOutcome
 from agent_host.core.runs.pricing import estimate_cost_usd
 from agent_host.core.runs.rewind import changes_not_undoable, undo_tokens_after
@@ -63,6 +68,7 @@ MAX_SUBSCRIBER_BACKLOG: Final = 20_000
 BUDGET_REASON: Final = "Budget reached"
 DAILY_LIMIT_REASON: Final = "Daily limit reached"
 APPROVAL_REASON: Final = "Waiting for your approval"
+RESTORED_REASON: Final = "The app closed while this agent was working"
 PAUSING_REASON: Final = "Pauses after this step"
 _BUDGET_UNITS: Final = {BudgetLimit.TOKENS: "tokens", BudgetLimit.TIME: "seconds"}
 
@@ -259,6 +265,9 @@ class RunManager:
         self._requeue_delay_s = requeue_delay_ms / 1000
         self._runs: dict[RunId, _Run] = {}
         self._watchers: set[asyncio.Queue[RunEvent | None]] = set()
+        # Session 7: L2 durable task state (contracts/ports/run_durability.py). None keeps
+        # runs in memory only, exactly as before.
+        self._durable: Any | None = None
 
     # -- RunManagerPort --------------------------------------------------------------
 
@@ -427,6 +436,7 @@ class RunManager:
         run = self._live(run_id)
         if not run.pause_requested and run.pause_release is None:
             run.pause_requested = True
+            run.control.bump_intent()
             await self._audit_event("run.pause", {"run_id": run.id})
             self._emit(run, RunEventKind.STATUS, {"text": PAUSING_REASON})
             if run.state is RunState.WORKING:
@@ -440,6 +450,7 @@ class RunManager:
             raise ValueError("Only a paused run can continue")
         await self._audit_event("run.continue", {"run_id": run.id})
         self._emit(run, RunEventKind.STATUS, {"text": "Continued"})
+        run.control.bump_intent()
         run.pause_requested = False
         if run.pause_release is not None:
             run.pause_release.set()
@@ -447,6 +458,73 @@ class RunManager:
         elif run.state is RunState.WORKING:
             self._set_state(run, RunState.WORKING, "")
         return self._snapshot(run)
+
+    # -- Session 7: durable runs (additive) ------------------------------------------------
+
+    def set_durability(self, durable: Any | None) -> None:
+        """``RunDurabilityPort``: every checkpoint and every run end is handed to it (it only
+        enqueues; it persists off the loop)."""
+        self._durable = durable
+
+    def _durable_checkpoint(self, run: _Run) -> None:
+        try:
+            refs = run.control.checkpoints
+            marks = tuple(CheckpointMark(ref.checkpoint, ref.step, ref.label, ref.created_ms,
+                                         run.control.checkpoint_history_len(ref.checkpoint) or 0)
+                          for ref in refs)
+            self._durable.on_checkpoint(RunDurableState(
+                run_id=run.id, spec_json=json.dumps(run.spec.to_wire(), sort_keys=True),
+                model=run.spec.model or "", scope=scope_for_workspace(run.spec.workspace_id).wire,
+                step=run.control.current_step, attempts=run.attempts,
+                session_id=run.session_id, intent_revision=run.control.intent_revision,
+                last_seq=run.seq, checkpoints=marks,
+                # A copy of the list (it keeps growing). Its Content objects are shared: the
+                # orchestrator never mutates one in place (notes replace the last turn).
+                history=tuple(run.control.history or ()),
+                background=run.background, lead_session=run.spec.lead_session or ""))
+        except Exception:
+            logger.warning("durable checkpoint skipped", exc_info=True)
+
+    def restore(self, records: list[Any], *, reason: str = RESTORED_REASON) -> list[RunId]:
+        """Runs that were working when the app closed come back STOPPED (never paused), with
+        their exact conversation, checkpoints, prompt attempts and chat, so Resume and rewind
+        work. Nothing about access comes back: approvals and grants are asked for again."""
+        restored: list[RunId] = []
+        for record in records:
+            run_id = RunId(record.run_id)
+            if run_id in self._runs or record.history is None:
+                continue
+            try:
+                wire = json.loads(record.spec_json)
+                # lead_session is host-set (Session 3): from_wire refuses it from the app.
+                lead = wire.pop("lead_session", None) or record.lead_session or None
+                spec = RunSpec.from_wire(wire)
+                if lead:
+                    spec = replace(spec, lead_session=str(lead))
+            except (ValueError, TypeError):
+                logger.warning("a saved run could not be read back")
+                continue
+            now = self._clock.wall_ms()
+            run = _Run(run_id, spec, spec.budget, None, now)
+            run.events = deque(maxlen=self._max_events)
+            run.control = RunControl(run_id, emit=lambda kind, payload, r=run:
+                                     self._emit(r, kind, payload),
+                                     clock=self._clock,
+                                     gate=lambda step, r=run: self._gate(r, step))
+            run.control.restore(
+                record.history,
+                [(CheckpointRef(m.checkpoint, m.step, m.label or f"Step {m.step}",
+                                m.created_ms), m.history_len) for m in record.checkpoints],
+                intent_revision=record.intent_revision,
+                resume_text=f"{RESUME_TEXT} {interruption_note(tuple(record.pending_calls))}")
+            run.attempts, run.session_id = record.attempts, record.session_id
+            run.background = bool(record.background)
+            run.state, run.ended_ms, run.reason = RunState.STOPPED, now, reason
+            run.step = "Stopped"
+            self._runs[run_id] = run
+            self._emit(run, RunEventKind.STATUS, {"text": reason})
+            restored.append(run_id)
+        return restored
 
     def _reopen(self, run: _Run, reason: str = "Rewound") -> None:
         """An ended run goes on (a rewind or resume): back in the queue with the same id."""
@@ -598,6 +676,11 @@ class RunManager:
             finished["error"] = run.error
         self._emit(run, RunEventKind.FINISHED, finished)
         run.finished_seq = run.seq
+        if self._durable is not None:
+            try:
+                self._durable.on_finish(run.id)
+            except Exception:
+                logger.warning("durable run end not recorded", exc_info=True)
         self._evict()
 
     def _evict(self) -> None:
@@ -746,6 +829,8 @@ class RunManager:
             queue.put_nowait(event)
         if kind in (RunEventKind.PIN, RunEventKind.CHECKPOINT):
             self._publish(run, force=True)
+        if kind is RunEventKind.CHECKPOINT and self._durable is not None:
+            self._durable_checkpoint(run)
 
     def _set_state(self, run: _Run, state: RunState, reason: str = "") -> None:
         run.state, run.reason = state, reason[:MAX_REASON_CHARS]

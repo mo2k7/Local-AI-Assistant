@@ -28,3 +28,16 @@ Reply:
 - `coverage` is `partial` when direct evidence didn't fit or a source was unavailable
   (`evidence_gaps` says which), never because optional context was left out.
 - The newest 500 manifests are kept, in the always-blocked memory root (`arch.db`, encrypted).
+
+## 2. `arch.flags` and `arch.flags_set`
+
+The independent optimization switches (spec §25). Reply to both: `{"flags": [{"name", "label",
+"why", "enabled", "default", "set", "forced_off", "stopped_reason"}]}`.
+
+`arch.flags_set {name, enabled}` stores the choice (encrypted, in `arch.db`). Turning an
+optimization on or off never changes a permission, so it needs no owner authentication.
+`forced_off` means the launch environment turned it off (`AI_AGENT_ARCH_DISABLE`);
+`stopped_reason` means it failed in this session and fell back to plain work with the same model
+and effort. Names: `structured_context`, `provider_caching`, `adaptive_compaction`,
+`semantic_reuse`, `procedures`, `incremental_recompute`, `prefix_scheduling`,
+`artifact_capture`, `durable_runs`.

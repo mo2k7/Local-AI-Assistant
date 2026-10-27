@@ -179,3 +179,34 @@ def context_too_large_message(exc: ContextTooLarge, model: str | None) -> str:
             "- Split it into parts and send them one at a time.\n"
             "- Attach fewer or smaller files.\n"
             "- Pick a model that reads more at once.")
+
+
+def with_system_items(manifest: ContextManifest, *, system_instruction: str,
+                      tools: Sequence[object], project_instructions: str = "",
+                      estimator: TokenEstimator | None = None) -> ContextManifest:
+    """The manifest with the request's system instruction (and the project's owner-written
+    instructions, which ride in it) as mandatory section-A items. The cache-prefix identity
+    then covers what really leads the request: system instruction, tool definitions, then the
+    stable sections of the user turn."""
+    from dataclasses import replace
+
+    est = estimator or TokenEstimator()
+    system_digest = canonical_digest(system_instruction)
+    items = [ContextItem("system_instruction", ContextSection.A_POLICY,
+                         InclusionReason.MANDATORY_INSTRUCTION, "system_instruction",
+                         len(system_instruction), est.estimate(system_instruction), True,
+                         source_version=system_digest)]
+    if project_instructions:
+        items.append(ContextItem("project_instructions", ContextSection.A_POLICY,
+                                 InclusionReason.MANDATORY_INSTRUCTION, "project_instructions",
+                                 len(project_instructions), est.estimate(project_instructions),
+                                 True, source_version=canonical_digest(project_instructions)))
+    # Tool definitions (names, descriptions, schemas) are part of the cacheable prefix too.
+    tools_digest = canonical_digest([t if isinstance(t, dict) else repr(t) for t in tools])
+    extra = sum(item.tokens_estimate for item in items)
+    return replace(manifest, items=(*items, *manifest.items),
+                   mandatory_ids=(*(item.item_id for item in items), *manifest.mandatory_ids),
+                   token_estimate=manifest.token_estimate + extra,
+                   token_uncertainty=est.uncertainty(manifest.token_estimate + extra),
+                   cache_prefix_id=canonical_digest([system_digest, tools_digest,
+                                                     manifest.cache_prefix_id]))

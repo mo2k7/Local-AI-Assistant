@@ -34,7 +34,9 @@ from agent_host.core.parallel_tools import (
     unanswered_payloads,
 )
 from agent_host.core.tool_scheduler import ToolScheduler
-from agent_host.core.context.assembler import ContextTooLarge, context_too_large_message
+from agent_host.core.context.assembler import (
+    ContextTooLarge, context_too_large_message, with_system_items,
+)
 from agent_host.core.runs.control import INTERRUPTED_TEXT, RunStepHooks, StepInterrupted
 from agent_host.contracts.types.tool_context import (
     NoteToolContext,
@@ -928,6 +930,13 @@ class PromptOrchestrator:
         from agent_host.contracts.types.usage import bind_usage_sink, reset_usage_sink
         usage_meter = UsageMeter(key=request_id, mode=execution_mode.value, deep_think=deep_think)
         usage_token = bind_usage_sink(usage_meter)
+        # Session 7: the chat and the exact selected configuration, for tools in this prompt.
+        from agent_host.contracts.types.accounting import (
+            PromptIdentity, bind_prompt_identity, reset_prompt_identity,
+        )
+        identity_token = bind_prompt_identity(PromptIdentity(
+            session_id=session_id, model=str(model or self._config.model_name or ""),
+            reasoning="deep" if deep_think else "default"))
         approval_budget_context = approval_wait_budget()
         approval_budget_context.__enter__()
 
@@ -1062,8 +1071,6 @@ class PromptOrchestrator:
                     client=client, request_id=request_id,
                     payload=StatusUpdate.complete(request_id).to_bytes(), require_in_flight=True)
                 return
-            if memory_arch is not None and getattr(prepared, "manifest", None) is not None:
-                memory_arch.record_manifest(str(request_id), session_id, prepared.manifest)
             prompt_for_model = prepared.augmented_prompt
             resolved_user_prompt = prompt
             clarification_context_block = ""
@@ -1408,6 +1415,12 @@ class PromptOrchestrator:
                 system_instruction = f"{mode_handler.get_system_prompt_addition()}\n\n{system_instruction}"
 
             active_tools = mode_handler.filter_active_tools(self._tools)
+            # Session 7: the manifest, once, with the final system instruction (the real start
+            # of the cacheable prefix) and the project's instructions as mandatory items.
+            if memory_arch is not None and getattr(prepared, "manifest", None) is not None:
+                memory_arch.record_manifest(str(request_id), session_id, with_system_items(
+                    prepared.manifest, system_instruction=system_instruction,
+                    tools=active_tools, project_instructions=_project_block))
 
             def _decorate_mode_result(text: str) -> str:
                 if execution_mode != ExecutionMode.PLAN:
@@ -1570,6 +1583,20 @@ class PromptOrchestrator:
                         pending.cancel()
                         raise
 
+                # Session 7 (M5): before a continuation, finished tool results may be stored
+                # exactly and stubbed when that pays or is needed to fit the model. The swap is
+                # in place (the run's checkpoints hold this list) and only if nothing changed.
+                if (memory_arch is not None and (chain_depth > 1 or history_modified)
+                        and callable(getattr(memory_arch, "compact", None))):
+                    revision_of = getattr(run_hooks, "intent_revision", None)
+                    compacted = await memory_arch.compact(
+                        str(request_id), conversation_history, model,
+                        revision=(lambda: int(getattr(run_hooks, "intent_revision", 0) or 0))
+                        if revision_of is not None else (lambda: 0),
+                        max_steps=self._max_tool_chain_depth)
+                    if compacted is not None:
+                        conversation_history[:] = compacted
+                        history_modified = True
                 try:
                     # The first call sends the prompt unless the owner's notes (or a rewind)
                     # already changed the conversation; then the whole conversation goes.
@@ -3449,4 +3476,5 @@ class PromptOrchestrator:
             usage_meter.freeze()
             approval_budget_context.__exit__(None, None, None)
             reset_usage_sink(usage_token)
+            reset_prompt_identity(identity_token)
             reset_request_context(context_tokens)

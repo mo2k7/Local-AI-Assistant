@@ -202,3 +202,31 @@ def billed_operation(kind: BilledOperation) -> Iterator[None]:
 
 def current_operation() -> BilledOperation | None:
     return _OPERATION.get()
+
+
+@dataclass(frozen=True)
+class PromptIdentity:
+    """Who a running prompt is for and how it thinks: the chat, its memory scope, the selected
+    model and reasoning setting. Bound by the orchestrator for the prompt's whole life, so tools
+    and services in it key semantic reuse to the exact selected configuration (spec §3.2)."""
+
+    session_id: str
+    model: str
+    reasoning: str = "default"
+    scope: str = "general"
+
+
+_PROMPT_IDENTITY: contextvars.ContextVar[PromptIdentity | None] = contextvars.ContextVar(
+    "prompt_identity", default=None)
+
+
+def bind_prompt_identity(identity: PromptIdentity) -> contextvars.Token[PromptIdentity | None]:
+    return _PROMPT_IDENTITY.set(identity)
+
+
+def reset_prompt_identity(token: contextvars.Token[PromptIdentity | None]) -> None:
+    _PROMPT_IDENTITY.reset(token)
+
+
+def current_prompt_identity() -> PromptIdentity | None:
+    return _PROMPT_IDENTITY.get()

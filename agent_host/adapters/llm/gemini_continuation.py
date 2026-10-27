@@ -108,3 +108,18 @@ def pending_calls(contents: Sequence[types.Content]) -> list[str]:
                 remaining.remove(name)
         return remaining
     return []
+
+
+class GeminiContinuationCodec:
+    """``core/knowledge/task_state.ContinuationCodec`` for Gemini Contents."""
+
+    format: Final = FORMAT
+
+    def encode(self, history: list[Any], *, model: str) -> bytes:
+        return encode_contents(history, model=model)
+
+    def decode(self, data: bytes, *, model: str) -> list[Any]:
+        return list(decode_contents(data, model=model))
+
+    def pending_calls(self, history: list[Any]) -> list[str]:
+        return pending_calls(history)

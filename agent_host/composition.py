@@ -653,6 +653,14 @@ class MemoryArchServices:
         self.store = store
         self._gemini = gemini_client
         self.manifests = ManifestLog(store, store) if store is not None else None
+        self.flags: Any = None
+        self.semantic: Any = None
+        self.artifacts: Any = None
+        self.durable: Any = None
+        self.durable_pump: Any = None
+        self.compactor: Any = None
+        self.cache_ratio: dict[str, float] = {}      # measured cached share per model
+        self.finished_steps: list[int] = []          # model calls of finished runs (forecast)
 
     def input_limit(self, model: str | None) -> int | None:
         from agent_host.adapters.llm.gemini_capabilities import capabilities_for, with_catalog
@@ -667,24 +675,264 @@ class MemoryArchServices:
         if self.manifests is not None:
             self.manifests.record(request_id, session_id, manifest)
 
+    # -- adaptive compaction (spec §10; ADR-0005) ------------------------------------------
 
-def build_memory_architecture(*, config: Config, memory_manager: Any, orchestrator: Any,
-                              gemini_client: Any, server: Any) -> MemoryArchServices:
+    def observe_usage(self, call: Any) -> None:
+        """Usage observer: the measured share of prompt tokens served from the cache, per
+        model (exponentially weighted). Memory only; never raises."""
+        try:
+            prompt = getattr(call, "prompt_tokens", None)
+            cached = getattr(call, "cached_tokens", None)
+            if not prompt or cached is None:
+                return
+            ratio = max(0.0, min(1.0, cached / prompt))
+            known = self.cache_ratio.get(call.model)
+            self.cache_ratio[call.model] = ratio if known is None else 0.8 * known + 0.2 * ratio
+        except Exception:
+            return
+
+    async def compact(self, request_id: str, history: list[Any], model: str | None, *,
+                      revision: Any = lambda: 0, max_steps: int = 30) -> list[Any] | None:
+        """A compacted history to use from the next call, or None to keep this one."""
+        import asyncio
+        from datetime import date
+
+        from agent_host.adapters.llm.gemini_capabilities import capabilities_for
+        from agent_host.contracts.types.memory_arch import RunIdentity
+        from agent_host.core.accounting.price_catalog import DEFAULT_CATALOG
+        from agent_host.core.context.compaction import (
+            CompactionRequest, Economics, remaining_calls_forecast,
+        )
+
+        flags = self.flags
+        if self.compactor is None or flags is None or not flags.enabled("adaptive_compaction"):
+            return None
+        name = (model or getattr(self._gemini, "model_name", "") or "").strip()
+        if not name:
+            return None
+        card, _ = DEFAULT_CATALOG.rate_for("gemini", name, on=date.today())
+        if card is None:
+            card = DEFAULT_CATALOG.fallback_rates("gemini", name, on=date.today())
+        steps = sum(1 for content in history if getattr(content, "role", "") == "model")
+        remaining, why = remaining_calls_forecast(steps_so_far=steps,
+                                                  finished_run_steps=self.finished_steps,
+                                                  max_steps=max_steps)
+        ratio = self.cache_ratio.get(name, 0.0)
+        safe_id = "".join(ch if ch.isalnum() or ch in "._:-" else "-" for ch in request_id)[:128]
+        request = CompactionRequest(
+            identity=RunIdentity("owner", "general", safe_id or "request", state_version=steps),
+            snapshot_event_seq=len(history), history=list(history),
+            capabilities=capabilities_for("gemini", name),
+            economics=Economics(input_rate=card.input_per_m,
+                                cached_rate=card.cached_input_per_m or card.input_per_m,
+                                cache_hit_ratio=ratio, remaining_calls=remaining,
+                                assumptions=(f"forecast: {why}",)),
+            input_limit_tokens=self.input_limit(name), reserve_tokens=8_000,
+            current_revision=revision, current_length=lambda: len(history))
+        try:
+            result = await asyncio.to_thread(self.compactor.compact_context, request)
+        except Exception as exc:
+            flags.trip("adaptive_compaction", f"{type(exc).__name__} while compacting")
+            return None
+        if self.store is not None:
+            try:
+                import time as _time
+                await asyncio.to_thread(self.store.log_compaction, safe_id or "request",
+                                        result.decision, _time.time_ns() // 1_000_000)
+            except Exception:
+                logger.warning("compaction decision not logged", exc_info=True)
+        if not result.decision.committed or len(history) != request.snapshot_event_seq:
+            return None
+        return result.history
+
+
+def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any, gemini: Any,
+                              server: Any, tools: Any = None, runs: Any = None
+                              ) -> MemoryArchServices:
     """Open ``<memory_root>/arch.db`` (key: the memory master key's ``memory-arch`` purpose
-    key, Keychain-backed), wire the orchestrator and register the UI-only ``context.*`` RPCs.
-    A store that can't open degrades to today's behavior (no manifests), never a failed start."""
+    key, Keychain-backed), wire the orchestrator, the ``artifact`` tool, the executor hooks
+    (effect journal, table capture) and the UI-only ``context.*`` / ``arch.*`` RPCs. A store that
+    can't open degrades to today's behavior (no manifests, no artifacts), never a failed start."""
     from agent_host.adapters.storage.arch_store import ArchStore
     from agent_host.contracts.ports.memory_arch import ArchStoreUnavailable
+    from agent_host.core.knowledge.flags import ArchFlags
     from agent_host.core.use_cases.manage_memory_arch import MemoryArchUseCases
 
     store: Any = None
     try:
-        store = ArchStore(config.memory_root,
-                          key=memory_manager.store.purpose_key("memory-arch"))
+        store = ArchStore(config.memory_root, key=memory.store.purpose_key("memory-arch"))
     except (ArchStoreUnavailable, ValueError) as exc:
         logger.warning("memory architecture store unavailable: %s", exc)
-    services = MemoryArchServices(store=store, gemini_client=gemini_client)
+    services = MemoryArchServices(store=store, gemini_client=gemini)
+    services.flags = ArchFlags(store)
+    composer = getattr(memory, "_composer", None)
+    if composer is not None:
+        composer.structured = services.flags.enabled("structured_context")
     orchestrator.set_memory_arch(services)
-    for name, handler in MemoryArchUseCases(manifests=services.manifests).handlers().items():
+    if store is not None and tools is not None:
+        _wire_artifacts(services, store=store, memory=memory, tools=tools, runs=runs,
+                        gemini=gemini)
+    if store is not None and runs is not None and services.flags.enabled("durable_runs"):
+        _wire_durable_runs(services, store=store, runs=runs, gemini=gemini)
+    use_cases = MemoryArchUseCases(manifests=services.manifests, flags=services.flags,
+                                   on_flag=lambda name, value: _apply_flag(memory, name, value))
+    for name, handler in use_cases.handlers().items():
         server.register_handler(name, handler)
     return services
+
+
+def _wire_durable_runs(services: MemoryArchServices, *, store: Any, runs: Any,
+                       gemini: Any) -> None:
+    """Session 7, M2 (ADR-0010): every run checkpoint is kept in L2 with its exact native
+    conversation; runs that were working when the app closed come back STOPPED and resumable;
+    effects they had started without a recorded result are marked outcome-unknown."""
+    import asyncio
+
+    from agent_host.adapters.llm.gemini_continuation import GeminiContinuationCodec
+    from agent_host.core.execution.effects import EffectJournal
+    from agent_host.core.knowledge.task_state import RunDurability
+
+    durable = RunDurability(store, store, GeminiContinuationCodec(),
+                            default_model=lambda: str(getattr(gemini, "model_name", "") or ""))
+    from dataclasses import replace as _replace
+
+    journal = EffectJournal(store, request_id=lambda: "")
+    records = []
+    for record in durable.restorable():
+        # The step in flight when the app closed is in the effect journal (intent recorded,
+        # no receipt): the resumed run is told its outcome is unknown.
+        unknown = journal.mark_unknown_after_restart(record.run_id)
+        records.append(_replace(record, pending_calls=(*record.pending_calls, *unknown)))
+    for run_id in runs.restore(records):
+        durable.mark_restored(run_id)
+    runs.set_durability(durable)
+    services.durable = durable
+
+    async def pump() -> None:
+        while True:
+            await asyncio.sleep(1.0)
+            try:
+                await durable.flush()
+            except Exception:
+                logger.warning("durable run flush failed", exc_info=True)
+
+    try:
+        services.durable_pump = asyncio.get_running_loop().create_task(pump())
+    except RuntimeError:          # no loop (tests building the services directly)
+        services.durable_pump = None
+
+
+def _apply_flag(memory: Any, name: str, value: bool) -> None:
+    composer = getattr(memory, "_composer", None)
+    if name == "structured_context" and composer is not None:
+        composer.structured = value
+
+
+def _scope_resolver(memory: Any, runs: Any) -> Any:
+    from agent_host.contracts.types.accounting import current_prompt_identity
+    from agent_host.contracts.types.projects import scope_for_workspace
+    from agent_host.contracts.types.runs import run_id_of
+
+    def scope_for(request_id: str) -> str:
+        run_id = run_id_of(request_id)
+        if run_id is not None and runs is not None:
+            try:
+                return scope_for_workspace(runs.get(run_id).spec.workspace_id).wire
+            except LookupError:
+                pass
+        identity = current_prompt_identity()
+        session_scope = getattr(memory, "scope_of_session", None)
+        if identity is not None and callable(session_scope):
+            try:
+                return str(session_scope(identity.session_id).wire)   # Session 4's projects
+            except Exception:
+                return "general"
+        return identity.scope if identity is not None else "general"
+    return scope_for
+
+
+def _wire_artifacts(services: MemoryArchServices, *, store: Any, memory: Any, tools: Any,
+                    runs: Any, gemini: Any) -> None:
+    """Session 7, M4/M6-M8: exact table work, typed plans, semantic reuse and procedures,
+    reachable through the ``artifact`` tool; effects journaled and big tables captured at the
+    one executor; Notes filled from an artifact without the model retyping it."""
+    from datetime import date
+    from decimal import Decimal
+
+    from agent_host.adapters.tools.artifact import ArtifactPlugin
+    from agent_host.adapters.tools.manage_notes.handler import set_note_artifact_renderer
+    from agent_host.contracts.types.accounting import BillingQuantities, current_prompt_identity
+    from agent_host.contracts.types.memory_arch import ModelConfig
+    from agent_host.core.accounting.price_catalog import DEFAULT_CATALOG
+    from agent_host.core.execution import table_ops
+    from agent_host.core.execution.artifacts import ArtifactError, ArtifactStore
+    from agent_host.core.execution.effects import EffectJournal
+    from agent_host.core.execution.plan_service import PlanService
+    from agent_host.core.execution.procedures import ProcedureRegistry
+    from agent_host.core.execution.semantic_results import SemanticResultService
+    from agent_host.core.execution.tool_hooks import ToolHooks
+    from agent_host.observability import get_request_context
+
+    flags = services.flags
+    artifacts = ArtifactStore(store)
+    semantic = SemanticResultService(
+        store, store, family_enabled=lambda _family: flags.enabled("semantic_reuse"))
+    services.semantic = semantic
+
+    def model_config() -> ModelConfig:
+        identity = current_prompt_identity()
+        name = identity.model if identity is not None and identity.model else \
+            str(getattr(gemini, "model_name", "") or "unknown")
+        return ModelConfig("gemini", name, reasoning=identity.reasoning if identity else "default")
+
+    def estimate_usd(tokens_in: int, tokens_out: int) -> Decimal:
+        priced = DEFAULT_CATALOG.price(BillingQuantities(ordinary_input=tokens_in,
+                                                         output=tokens_out),
+                                       provider="gemini", model=model_config().model,
+                                       on=date.today())
+        return priced.total
+
+    scope_for = _scope_resolver(memory, runs)
+    plans = PlanService(artifacts, semantic, model_config,
+                        optimize=flags.enabled("incremental_recompute"))
+    procedures = ProcedureRegistry(store) if flags.enabled("procedures") else None
+    tools.register(ArtifactPlugin(store=artifacts, plans=plans, scope_for=scope_for,
+                                  procedures=procedures, estimate_usd=estimate_usd))
+
+    def request_id() -> str:
+        return str(get_request_context().get("request_id") or "")
+
+    tools.set_hooks(ToolHooks(
+        journal=EffectJournal(store, request_id=request_id), artifacts=artifacts,
+        scope_for=scope_for, request_id=request_id,
+        capture_enabled=lambda: flags.enabled("artifact_capture")))
+
+    def render_note(session_id: str, artifact_id: str, fmt: str) -> str | None:
+        session_scope = getattr(memory, "scope_of_session", None)
+        scope = "general"
+        if callable(session_scope):
+            try:
+                scope = str(session_scope(session_id).wire)
+            except Exception:
+                scope = "general"
+        try:
+            _meta, table = artifacts.load(artifact_id, scope=scope)
+        except ArtifactError:
+            return None
+        return table_ops.render(table, fmt=fmt if fmt in ("markdown", "csv") else "markdown")
+
+    set_note_artifact_renderer(render_note)
+    services.artifacts = artifacts
+
+    # Adaptive compaction (M5): finished tool results archived exactly, structural only.
+    from agent_host.adapters.llm.gemini_compaction import GeminiNativeHistory
+    from agent_host.contracts.types.memory_arch import EvidenceKind
+    from agent_host.contracts.types.usage import add_usage_observer
+    from agent_host.core.context.compaction import CompactionService
+
+    def archive(data: bytes) -> Any:
+        return store.put(scope=scope_for(request_id()), kind=EvidenceKind.COMPACTION_INPUT,
+                         data=data, media_type="application/json")
+
+    services.compactor = CompactionService(GeminiNativeHistory(), archive)
+    add_usage_observer(services.observe_usage)

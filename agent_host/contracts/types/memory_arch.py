@@ -494,6 +494,8 @@ class TaskCheckpoint:
     spec_json: str = ""                # the RunSpec as its own wire JSON
     checkpoint_ids: tuple[str, ...] = ()
     checkpoint_history_lens: tuple[int, ...] = ()
+    background: bool = False           # Session 2: a background run stays in its Inbox flow
+    lead_session: str = ""             # Session 3: the chat that delegated it (host-set)
 
     def __post_init__(self) -> None:
         _check_scope(self.scope)
@@ -683,6 +685,7 @@ class Procedure:
     useful_executions: int = 0
     fallback: str = "model"            # what happens when a precondition fails
     retired_reason: str = ""
+    input_digests: tuple[str, ...] = ()   # distinct validated inputs (newest 50)
 
     def __post_init__(self) -> None:
         _check_id("procedure_id", self.procedure_id)

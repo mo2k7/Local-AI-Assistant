@@ -683,8 +683,8 @@ async def run_server(
         orchestrator=orchestrator, permission_classifier=permission_classifier,
     )
     mission_services.register(server)
-    build_memory_architecture(config=config, memory_manager=memory_manager, server=server,
-                              orchestrator=orchestrator, gemini_client=gemini_client)
+    build_memory_architecture(config=config, memory=memory_manager, server=server, runs=run_manager,
+                              orchestrator=orchestrator, gemini=gemini_client, tools=tool_executor)
 
     # ------------------------------------------------------------------
     # Use case instances (session / memory / notes / models handlers)

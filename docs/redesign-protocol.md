@@ -286,11 +286,12 @@ that constant. Listing a method family here reserves its boundary; it does not a
 - `inbox.*`
 - `run.background`
 - `context.*`
+- `arch.*`
 
 Session 3's methods above are specified in [mission-protocol.md](mission-protocol.md); Session 2's
 (`skill.*`, `inbox.*`, `run.background`) in [skills-inbox-protocol.md](skills-inbox-protocol.md).
 The model-facing `skill` tool is a separate name: it reads skill text only.
-Session 7's (`context.*`) are in [memory-architecture/protocol.md](memory-architecture/protocol.md).
+Session 7's (`context.*`, `arch.*`) are in [memory-architecture/protocol.md](memory-architecture/protocol.md).
 
 ## 7. Enums
 

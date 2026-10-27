@@ -108,12 +108,11 @@ def test_the_composition_root_opens_arch_db_and_wires_everything(manager, tmp_pa
     orchestrator = SimpleNamespace(set_memory_arch=lambda services: setattr(
         orchestrator, "services", services))
     config = Config(gemini_api_key="test-key", memory_root=manager.root_dir)
-    services = build_memory_architecture(config=config, memory_manager=manager,
+    services = build_memory_architecture(config=config, memory=manager,
                                          orchestrator=orchestrator,
-                                         gemini_client=SimpleNamespace(model_name=""),
-                                         server=server)
+                                         gemini=SimpleNamespace(model_name=""), server=server)
     assert orchestrator.services is services and services.manifests is not None
-    assert set(registered) == {"context.manifest"}
+    assert set(registered) == {"context.manifest", "arch.flags", "arch.flags_set"}
     db = Path(manager.root_dir) / "arch.db"
     assert db.exists() and stat.S_IMODE(db.stat().st_mode) == 0o600
     # The key is the memory master key's own purpose key: a second open reads the same data.
@@ -131,3 +130,43 @@ def test_a_paired_device_cannot_read_context_manifests(manager, tmp_path):
     device.is_local_owner = False
     asyncio.run(handler(SimpleNamespace(id="rpc-2", params={"request_id": "req-9"}), device))
     assert device.sent[-1]["error"]["data"]["reason"] == "owner_auth_required"
+
+
+def test_the_composition_root_registers_the_artifact_tool_and_executor_hooks(manager):
+    from agent_host.tools.executor import ToolExecutor
+
+    executor = ToolExecutor()
+    server = SimpleNamespace(register_handler=lambda name, fn: None)
+    orchestrator = SimpleNamespace(set_memory_arch=lambda services: None)
+    config = Config(gemini_api_key="test-key", memory_root=manager.root_dir)
+    services = build_memory_architecture(config=config, memory=manager, orchestrator=orchestrator,
+                                         gemini=SimpleNamespace(model_name="gemini-3.6-flash"),
+                                         server=server, tools=executor)
+    assert "artifact" in executor.list_plugins()
+    assert executor._hooks is not None and services.artifacts is not None
+    from agent_host.adapters.tools.manage_notes import handler
+    assert handler._ARTIFACT_RENDERER is not None
+    handler.set_note_artifact_renderer(None)
+
+
+def test_flags_rpc_lists_and_sets_and_env_forces_off(manager, tmp_path, monkeypatch):
+    from agent_host.core.knowledge.flags import ArchFlags
+
+    store = ArchStore(tmp_path / "arch", key=b"x" * 32)
+    applied: list[tuple[str, bool]] = []
+    flags = ArchFlags(store, env={"AI_AGENT_ARCH_DISABLE": "procedures"})
+    uc = MemoryArchUseCases(manifests=None, flags=flags,
+                            on_flag=lambda n, v: applied.append((n, v)))
+    listing = json.loads(_call(uc.handlers()["arch.flags"], {})["result"]["content"])
+    by_name = {f["name"]: f for f in listing["flags"]}
+    assert by_name["procedures"]["enabled"] is False and by_name["procedures"]["forced_off"]
+    assert by_name["structured_context"]["enabled"] is True
+    reply = _call(uc.handlers()["arch.flags_set"], {"name": "semantic_reuse", "enabled": False})
+    assert {f["name"]: f["enabled"] for f in json.loads(reply["result"]["content"])["flags"]}[
+        "semantic_reuse"] is False
+    assert applied == [("semantic_reuse", False)]
+    assert ArchFlags(store, env={}).enabled("semantic_reuse") is False      # persisted
+    bad = _call(uc.handlers()["arch.flags_set"], {"name": "x", "enabled": True})
+    assert bad["error"]["data"]["reason"] == "invalid_params"
+    flags.trip("adaptive_compaction", "validation kept failing")
+    assert flags.enabled("adaptive_compaction") is False
