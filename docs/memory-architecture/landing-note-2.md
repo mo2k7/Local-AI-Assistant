@@ -80,5 +80,6 @@ Progress and the full checklist: `docs/superpowers/plans/2026-10-27-session7-pro
 - mypy clean (378 files); ruff clean; main.py 1212 (guard 1500); `test_main_wiring_pin` passes.
 - Swift via `swift-slot.sh`: inspector, flags, compaction, settings and QA source-rule suites
   (38 passed on the last run).
-- Under the lock: merge main, then the `LANDING=1` full Swift suite, the full Python suite and the
-  assemble-only check.
+- Under the lock: merge main, then the `LANDING=1` full Swift suite and the full Python suite. The
+  assemble-only check is skipped this time: the owner is running the app from the main checkout, and
+  until the integrator says otherwise no session runs `start_latest_app.sh` or touches its cache.
