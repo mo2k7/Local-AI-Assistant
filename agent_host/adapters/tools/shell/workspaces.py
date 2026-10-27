@@ -162,7 +162,8 @@ MAX_EVENT_ITEMS = 200
 
 
 def landing_event(reports: Sequence[tuple[str, LandingReport]], *, run_id: str, session_id: str,
-                  workspace_id: str, clones: Sequence[Mapping[str, Any]], summary: str) -> dict[str, Any]:
+                  workspace_id: str, clones: Sequence[Mapping[str, Any]], summary: str,
+                  request_id: str = "") -> dict[str, Any]:
     """`shell.landed` for the app: what landed (with each change's undo token), what didn't,
     and each conflict with the clone the owner's answer resolves it from."""
     clone_of = {c.get("root"): c.get("clone") for c in clones
@@ -173,8 +174,8 @@ def landing_event(reports: Sequence[tuple[str, LandingReport]], *, run_id: str, 
                for root, r in reports for item in r.refused]
     conflicts = [{"root": root, "relative": item.relative, "clone": clone_of.get(root)}
                  for root, r in reports for item in r.conflicts if clone_of.get(root)]
-    return {"run_id": run_id, "session_id": session_id, "workspace_id": workspace_id,
-            "summary": summary, "landed": landed[:MAX_EVENT_ITEMS],
+    return {"run_id": run_id, "session_id": session_id, "request_id": request_id,
+            "workspace_id": workspace_id, "summary": summary, "landed": landed[:MAX_EVENT_ITEMS],
             "refused": refused[:MAX_EVENT_ITEMS], "conflicts": conflicts[:MAX_EVENT_ITEMS],
             "more": max(len(landed), len(refused), len(conflicts)) > MAX_EVENT_ITEMS}
 

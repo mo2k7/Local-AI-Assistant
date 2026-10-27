@@ -225,6 +225,9 @@ async def test_approved_edit_runs_in_the_vm_and_lands(ph) -> None:
     assert len(landed) == 1  # shell.landed: the owner's undo controls get each change's token
     event = landed[0]
     assert event["session_id"] == "chat-1" and event["summary"].startswith("Changes to your folders")
+    # The prompt's request id: a run's is "<run id>" or "<run id>.<n>", so the app finds a
+    # run's landings without a chat session.
+    assert event["request_id"] == "req-1"
     assert [(c["relative"], c["action"]) for c in event["landed"]] == [("notes.txt", "replaced")]
     assert event["landed"][0]["undo_token"].startswith("land-")
     assert event["refused"] == [] and event["conflicts"] == [] and event["more"] is False

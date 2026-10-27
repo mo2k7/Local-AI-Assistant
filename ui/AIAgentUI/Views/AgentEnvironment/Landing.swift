@@ -23,6 +23,8 @@ struct LandingConflict: Equatable, Sendable, Identifiable {
 struct LandingEvent: Equatable, Sendable, Identifiable {
     let runID: String
     let sessionID: String
+    /// The prompt's request id (a Session 1 run's is "<run id>" or "<run id>.<n>").
+    var requestID: String = ""
     let workspaceID: String
     let summary: String
     var landed: [LandedChange]
@@ -32,7 +34,7 @@ struct LandingEvent: Equatable, Sendable, Identifiable {
     var id: String { runID }
 
     static func == (a: LandingEvent, b: LandingEvent) -> Bool {
-        a.runID == b.runID && a.landed == b.landed && a.conflicts == b.conflicts && a.summary == b.summary
+        a.runID == b.runID && a.requestID == b.requestID && a.landed == b.landed && a.conflicts == b.conflicts && a.summary == b.summary
             && a.refused.map { "\($0.root)/\($0.relative)" } == b.refused.map { "\($0.root)/\($0.relative)" }
     }
 
@@ -56,7 +58,8 @@ struct LandingEvent: Equatable, Sendable, Identifiable {
             guard let v = strings(item, "root", "relative", "clone") else { return nil }
             return LandingConflict(root: v[0], relative: v[1], clone: v[2])
         }
-        return LandingEvent(runID: runID, sessionID: payload["session_id"] as? String ?? "", workspaceID: workspaceID,
+        return LandingEvent(runID: runID, sessionID: payload["session_id"] as? String ?? "",
+                            requestID: payload["request_id"] as? String ?? "", workspaceID: workspaceID,
                             summary: payload["summary"] as? String ?? "", landed: landed,
                             refused: refused.map { (root: $0.0, relative: $0.1, reason: $0.2) },
                             conflicts: conflicts, more: payload["more"] as? Bool ?? false)
@@ -119,6 +122,11 @@ final class LandingStore {
     }
 
     func landings(for sessionID: String) -> [LandingEvent] { events[sessionID] ?? [] }
+
+    /// Every chat's landings that match (e.g. a run's, by `requestID`), oldest first per chat.
+    func landings(where matches: (LandingEvent) -> Bool) -> [LandingEvent] {
+        events.keys.sorted().flatMap { (events[$0] ?? []).filter(matches) }
+    }
 
     /// Undoes every change of one landing (newest first, the order they reverse cleanly).
     func undo(_ landing: LandingEvent) async throws {

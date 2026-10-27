@@ -128,3 +128,24 @@ func chatPromptsNameTheirWorkspace() throws {
     let plain = try #require(PromptRequest(text: "x", model: "m").toJSONString())
     #expect(!plain.contains("workspace_id"))
 }
+
+/// A run's landings are found by the prompt's request id ("<run id>" or "<run id>.<n>"),
+/// since a run has no chat session on the wire.
+@Test @MainActor
+func landingsAreFoundByTheRunsRequestID() throws {
+    let store = LandingStore(transport: FakeTransport())
+    func event(_ run: String, session: String, request: String) -> IPCSystemEvent {
+        IPCSystemEvent(domain: "shell", action: "landed", payload: [
+            "run_id": run, "session_id": session, "request_id": request, "workspace_id": "general",
+            "summary": "1 landed", "landed": [["root": "/r", "relative": "a.txt", "action": "created",
+                                               "undo_token": "land-1"]],
+        ], seq: nil)
+    }
+    store.observe(event("shell-1", session: "s1", request: "run-abc"))
+    store.observe(event("shell-2", session: "s2", request: "run-abc.2"))
+    store.observe(event("shell-3", session: "s2", request: "chat-req"))
+    let parsed = try #require(store.landings(for: "s1").first)
+    #expect(parsed.requestID == "run-abc")
+    let forRun = store.landings { $0.requestID == "run-abc" || $0.requestID.hasPrefix("run-abc.") }
+    #expect(forRun.map(\.runID) == ["shell-1", "shell-2"])
+}

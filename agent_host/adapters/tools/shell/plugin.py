@@ -1074,7 +1074,8 @@ class ShellPlugin:
             with contextlib.suppress(Exception):
                 await send("landed", landing_event(
                     reports, run_id=run_id, session_id=str(getattr(ctx, "session_id", "")),
-                    workspace_id=workspace_id, clones=outcome.vm_clones, summary=text))
+                    workspace_id=workspace_id, clones=outcome.vm_clones, summary=text,
+                    request_id=str(getattr(ctx, "request_id", "") or "")))
         return text
 
     # ------------------------------------------------------------------ planning
