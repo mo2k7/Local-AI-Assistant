@@ -86,3 +86,78 @@ The Mac app (`ui/AIAgentUI/Memory/ContextCompaction.swift`):
 - Compact Now is `/compact` in the composer and a pinned **Compact Now** row in the palette. Both
   appear only when the backend lists `context.compact`. A running prompt is compacted by its
   request id, an idle chat by its session id. The toast shows the backend's note or refusal.
+
+## 4. `knowledge.*`: the memory inspector (M10, spec §20.2, §21.1)
+
+UI-only, answered only for the Mac app's own connection (`owner_auth_required` otherwise).
+`scope` is `general` (default) or `project:<id>`; a project reads itself plus general. Memory is
+private per project (Session 4): every record says whose it is (`project`), a change must name
+the record's own scope (another project's scope answers `not_found`), and a project's records reach
+only that project's prompts. The chat's signed project binding decides, never a caller's argument.
+
+A record on the wire:
+
+```json
+{"id": "mem:…" | "k-…", "kind": "owner_preference" | "project_fact" | "project_decision" |
+ "inferred_note" | "source_claim" | "task_choice" | …, "scope": "general",
+ "trust": "owner_stated" | "owner_approved" | "assistant_inferred" | "migrated_unverified" | …,
+ "owner_stated": true, "state": "active" | "superseded" | "forgotten" | "revoked",
+ "text": "…(at most 4,000 characters)", "text_available": true,
+ "source": {"origin": "owner" | "migration" | …, "session_id": "…", "session_title": "…",
+            "message_id": "…"},
+ "created_ms": 0, "updated_ms": 0, "superseded_by": "", "undo_until_ms": 0,
+ "project": {"id": "" | "<project id>", "name": "" | "<project name>"}}
+```
+
+`mem:<id>` records govern the existing long-term memories (their text is read from that store, never
+copied); `k-…` records were stated or approved here.
+
+| Method | Params | Reply |
+|---|---|---|
+| `knowledge.list` | `scope?` (or `"all"`: general and every project, each record once), `include_inactive?` | `{scope, records, projects: [{id, name}]}`. First purges what was forgotten more than 30 s ago (for a `mem:` record, the memory itself is deleted). |
+| `knowledge.history` | `id`, `scope?` | `{versions}`, newest first |
+| `knowledge.forget` | `id`, `scope?` | `{record, undo_until_ms}`. Leaves recall and the prompt at once. |
+| `knowledge.undo_forget` | `id`, `scope?` | `{record}`; `expired` once the 30 s window has passed |
+| `knowledge.correct` | `id`, `text`, `scope?` | `{record, superseded}`: a new owner-stated version |
+| `knowledge.make_preference` | `id`, `scope?` | `{record, superseded}`: the owner approves an inferred note as a preference |
+| `knowledge.remember` | `text`, `kind: preference \| fact`, `scope?` | `{record}`, owner-stated |
+
+Refusals: `invalid_params`, `not_found`, `expired`.
+
+What reaches the model, in memory-on chats only:
+- every active owner preference in the readable scope (at most 30) appears under
+  `[OWNER_PREFERENCES]` near the stable start of the prompt, mandatory, labelled as guidance that
+  never grants access or approves anything;
+- owner-stated facts and decisions appear under `[OWNER_FACTS]` when relevant to the request
+  (retrieval, 1,000-token budget).
+
+Section-marker shapes inside that text are escaped anywhere in the line.
+
+## 5. `arch.run_usage`: a run's usage in its inspector (spec §21.2)
+
+UI-only, answered only for the Mac app's own connection (`owner_auth_required` otherwise).
+Offered only when the per-call usage journal is running.
+
+Request: `{"run_id": "run-<32 hex>"}` (a run id, not a prompt id; every start of the run's
+prompt, `<run id>.<n>`, counts toward it). Anything else is `invalid_params`.
+
+The backend writes the journal's pending entries first, so the reply includes the last
+second's calls. Reply (counts, model names and amounts only; amounts are exact decimal
+strings in US dollars, never floats):
+
+```json
+{"run_id": "run-…", "calls": 14,
+ "measured_usd": "0.0412", "estimated_usd": "0.0031",
+ "possibly_charged_calls": 1, "unpriced_calls": 1,
+ "models": [{"model": "gemini-3.6-flash", "calls": 12, "usd": "0.0398"}]}
+```
+
+- `measured_usd`: calls the provider reported usage for, priced by the one catalog.
+- `estimated_usd`: calls priced from an estimate (for example input counted from the request).
+- `unpriced_calls`: calls whose cost isn't known; they are not in either amount, never $0.
+- `possibly_charged_calls`: calls that ended without a usage report (failed, cancelled, lost)
+  and may still have been billed.
+- `models`: at most 8, the most expensive first.
+
+A run with no calls yet answers zeros. The app shows the section only once a reply arrives, so
+an older backend without the method simply has no Usage section (the cost chip still shows).

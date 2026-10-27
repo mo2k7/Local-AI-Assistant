@@ -33,6 +33,7 @@ pytest-cov = "^7.0.0"
 pytest-asyncio = "^1.3.0"
 ruff = "^0.14.13"
 mypy = "^1.19.1"
+pytest-xdist = ">=3.6,<4"
 
 [build-system]
 requires = ["poetry-core"]

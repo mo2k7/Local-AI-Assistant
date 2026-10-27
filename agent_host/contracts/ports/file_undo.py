@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -34,13 +34,27 @@ class FileUndoPort(Protocol):
 PlanUndoProblem = Literal["restarted", "not_this_run"]
 
 
+PlanUndoOutcome = Literal["undone", "cant_undo", "failed"]
+
+
 @dataclass(frozen=True)
 class PlanUndoResult:
     """One op of an approved plan after an owner's undo (a rewind), newest first."""
 
     name: str  # the item's display name (no folders, no content)
-    outcome: Literal["undone", "cant_undo", "failed"]
+    outcome: PlanUndoOutcome
     reason: str | None = None  # UndoReason, UndoFailure or PlanUndoProblem
+
+
+@dataclass(frozen=True)
+class ExternalUndo:
+    """Another engine's change in the same rewind (a VM edit run's landing): undone in its
+    turn, newest first together with the files engine's own. ``undo`` does the re-checked
+    reversal itself and says how it went (an exception counts as failed)."""
+
+    at_ms: int  # when it landed (epoch ms)
+    name: str  # display name (no folders, no content)
+    undo: Callable[[], tuple[PlanUndoOutcome, str | None]]
 
 
 class RewindUndoPort(Protocol):
@@ -51,4 +65,5 @@ class RewindUndoPort(Protocol):
     ``since_ms``, never silently dropped."""
 
     def undo_since(self, *, since_ms: int, tokens: Sequence[str], proposed_plans: Sequence[str],
-                   request_ids: frozenset[str], now_ms: int) -> list[PlanUndoResult]: ...
+                   request_ids: frozenset[str], now_ms: int,
+                   external: Sequence[ExternalUndo] = ()) -> list[PlanUndoResult]: ...

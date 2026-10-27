@@ -32,7 +32,7 @@ from agent_host.adapters.tools.files.operation_engine import FileChangedError, _
 from agent_host.adapters.tools.files.undo import (
     HashBudget, capture_undo_fingerprint, quick_matches, verify_full,
 )
-from agent_host.contracts.ports.file_undo import PlanUndoResult, UndoAttempt, UndoCheck
+from agent_host.contracts.ports.file_undo import ExternalUndo, PlanUndoResult, UndoAttempt, UndoCheck
 from agent_host.contracts.ports.roots import BLOCKED_REASON
 from agent_host.contracts.types.receipts import (
     UNDO_WINDOW_MS, FileOpKind, ReceiptLimits, UndoAction, UndoFailure, UndoReason, UndoSpec, new_op_id,
@@ -284,10 +284,21 @@ def _reverse(changes: FileChanges, token: str) -> tuple[str, str | None]:
         return "failed", "io"
 
 
+def _external(step: ExternalUndo) -> PlanUndoResult:
+    try:
+        outcome, reason = step.undo()
+    except PermissionError:
+        return PlanUndoResult(step.name, "failed", "permission")
+    except Exception:  # never fail the rewind: what it touched is reported kept
+        return PlanUndoResult(step.name, "failed", "io")
+    return PlanUndoResult(step.name, outcome, reason)
+
+
 def undo_since(changes: FileChanges, *, since_ms: int, tokens: Sequence[str],
                proposed_plans: Sequence[str], request_ids: frozenset[str],
-               now_ms: int) -> list[PlanUndoResult]:
-    """``RewindUndoPort``: everything newest first by when it landed."""
+               now_ms: int, external: Sequence[ExternalUndo] = ()) -> list[PlanUndoResult]:
+    """``RewindUndoPort``: everything newest first by when it landed, another engine's
+    changes (``external``: a VM run's landings) in their turn."""
     ledger, results = changes.plan_undo, []
     restarted = since_ms < ledger.started_ms
     items: list[tuple[int, int, str, Any]] = []  # (landed ms, order, kind, what)
@@ -309,7 +320,12 @@ def undo_since(changes: FileChanges, *, since_ms: int, tokens: Sequence[str],
                 results.append(PlanUndoResult("its approved changes", "cant_undo", "not_this_run"))
             continue
         items.extend((op.at_ms, op.seq, "op", (plan_id, request_id, op)) for op in ops if op.at_ms >= since_ms)
+    items.extend((step.at_ms, -order, "external", step) for order, step in enumerate(external)
+                 if step.at_ms >= since_ms)
     for _at, _order, kind, what in sorted(items, key=lambda item: (item[0], item[1]), reverse=True):
+        if kind == "external":
+            results.append(_external(what))
+            continue
         if kind == "token":
             token, place = what
             outcome, reason = _reverse(changes, token)

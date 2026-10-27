@@ -85,6 +85,11 @@ struct ModelSettingsPane: View {
                 SettingsRowDivider()
                 apiKeyRow
             }
+            #if os(macOS)
+            if appState.supportsBackendFeature("arch.flags") {   // Session 7 (M10): rollout switches
+                OptimizationsGroup(client: appState.ipcClientForSkillsInbox)
+            }
+            #endif
         }
         .task { await loadStoredAPIKey() }
     }

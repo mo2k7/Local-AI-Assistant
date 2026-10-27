@@ -70,7 +70,10 @@ struct ToolCall: Identifiable, Equatable, Sendable {
     var result: String?
     var error: String?
     let timestamp: Date
-    
+    /// The backend's id for this invocation, the same on each of its updates (nil from older
+    /// backends). Matching uses it first (`isSameCall`).
+    let callID: String?
+
     init(
         id: UUID = UUID(),
         name: String,
@@ -78,7 +81,8 @@ struct ToolCall: Identifiable, Equatable, Sendable {
         status: ToolCallStatus = .pending,
         result: String? = nil,
         error: String? = nil,
-        timestamp: Date = Date()
+        timestamp: Date = Date(),
+        callID: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -87,6 +91,7 @@ struct ToolCall: Identifiable, Equatable, Sendable {
         self.result = result
         self.error = error
         self.timestamp = timestamp
+        self.callID = callID
     }
     
     /// Human-readable summary of arguments
@@ -188,12 +193,31 @@ enum ToolCallStatus: String, Codable, Equatable, Sendable {
 }
 
 extension ToolCall {
+    /// Arguments the host adds to a call's completion message (Session 3's Lead + workers: a
+    /// delegate's child `run_id` and budget, a collect's agents cut short). The wire has no
+    /// per-call id, so a call is matched by name and arguments; these keys never split a call.
+    static let hostAddedArgumentKeys: [String: Set<String>] = [
+        "delegate": ["run_id", "cap_usd"], "collect": ["cut_short"],
+    ]
+
+    /// The same invocation: the backend's call ids when both carry one, else the same tool
+    /// with the same model-written arguments (the host's own keys aside).
+    func isSameCall(as other: ToolCall) -> Bool {
+        guard name == other.name else { return false }
+        if let mine = callID, let theirs = other.callID { return mine == theirs }
+        guard let added = Self.hostAddedArgumentKeys[name] else { return arguments == other.arguments }
+        return arguments.filter { !added.contains($0.key) } == other.arguments.filter { !added.contains($0.key) }
+    }
+
     func merged(with update: ToolCall) -> ToolCall {
-        guard name == update.name, arguments == update.arguments else {
+        guard isSameCall(as: update) else {
             return update
         }
 
-        var merged = self
+        // One identity, the update's arguments (they carry the host's additions).
+        var merged = ToolCall(id: id, name: name, arguments: update.arguments, status: status,
+                              result: result, error: error, timestamp: timestamp,
+                              callID: callID ?? update.callID)
         merged.status = update.status
         if let updateResult = update.result {
             merged.result = updateResult

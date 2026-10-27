@@ -44,7 +44,7 @@ class RunManagerPort(Protocol):
         """
         ...
 
-    async def stop(self, run_id: RunId) -> RunSnapshot:
+    async def stop(self, run_id: RunId, *, reason: str = "Stopped by you") -> RunSnapshot:
         """Stop the run through the existing Stop path. Idempotent for ended runs."""
         ...
 

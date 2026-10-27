@@ -8,6 +8,9 @@
 //
 
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 enum WorkspaceMotion {
     /// Layout moves (cards between columns, panels): response 0.4, damping 0.86.
@@ -133,21 +136,88 @@ struct KeyHint: View {
 /// A run's state dot; a working run's dot pulses. The pulse is an SF Symbol effect, drawn by
 /// the system rather than re-running the view every frame, so eight live dots cost nothing
 /// per frame (tokens.md: breathing dot → `.symbolEffect(.pulse)`). Reduce Motion: still.
+/// A run's status dot. A live one pulses on a Core Animation layer, so the pulse costs no SwiftUI
+/// update and no layout per frame. (A repeating symbol effect inside a run card's 1 s TimelineView
+/// rebuilt and laid out every live card on every frame and blanked the window.) Still under
+/// Reduce Motion and in snapshots.
 struct LiveDot: View {
     let color: Color
     var live = false
     var size: CGFloat = 8
     @ReducedMotion private var reduceMotion
+    @Environment(\.staticSnapshotRendering) private var staticRendering
 
     var body: some View {
-        Image(systemName: "circle.fill")
-            .font(.system(size: size))
-            .foregroundStyle(color)
-            .symbolEffect(.pulse, options: .repeating, isActive: live && !reduceMotion)
-            .frame(width: size, height: size)
-            .accessibilityHidden(true)
+        Group {
+            #if os(macOS)
+            if live && !reduceMotion && !staticRendering {
+                PulsingDotLayer(color: NSColor(color))
+            } else {
+                Circle().fill(color)
+            }
+            #else
+            Circle().fill(color)
+            #endif
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
     }
 }
+
+#if os(macOS)
+/// The live dot's pulse: an opacity animation the render server runs on the dot's own layer.
+struct PulsingDotLayer: NSViewRepresentable {
+    let color: NSColor
+
+    func makeNSView(context: Context) -> PulsingDotView { PulsingDotView() }
+    func updateNSView(_ view: PulsingDotView, context: Context) { view.color = color }
+}
+
+final class PulsingDotView: NSView {
+    static let pulseKey = "aiagent.pulse"
+
+    var color: NSColor = .controlAccentColor {
+        didSet { if color != oldValue { needsDisplay = true } }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        effectiveAppearance.performAsCurrentDrawingAppearance { layer?.backgroundColor = color.cgColor }
+    }
+
+    override func layout() {
+        super.layout()
+        layer?.cornerRadius = min(bounds.width, bounds.height) / 2
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, let layer, layer.animation(forKey: Self.pulseKey) == nil else { return }
+        let pulse = CABasicAnimation(keyPath: "opacity")
+        pulse.fromValue = 1
+        pulse.toValue = 0.35
+        pulse.duration = 1
+        pulse.autoreverses = true
+        pulse.repeatCount = .infinity
+        pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        pulse.isRemovedOnCompletion = false
+        layer.add(pulse, forKey: Self.pulseKey)
+    }
+
+    /// Clicks go to the card under the dot.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+#endif
 
 /// One segment per step so far; the last one pulses while the run works.
 struct StepStrip: View {

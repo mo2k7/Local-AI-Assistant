@@ -148,18 +148,31 @@ def preview(meta: ArtifactMeta, table: Table, rows: int = PREVIEW_ROWS) -> dict[
 
 # -- capture of large tabular tool results -------------------------------------------------
 
+# A truncated table read is finished here, through the files tool (``continue_read``: the
+# executor's validation and the tool's own checks on every part), so the model gets the whole
+# table in one call instead of paging and appending it (integrator, 2026-10-27).
+MAX_READ_PARTS: Final = 400
+MAX_READ_CHARS: Final = 16_000_000
+READ_SECONDS: Final = 60.0
+PART_CHARS: Final = 200_000          # the files tool's largest page
+TABLE_KINDS: Final = frozenset({"text", "xlsx"})
+_INCOMPLETE_NOTE: Final = ("the file continues past what was read: read the rest with files "
+                           "read 'next' and add it with artifact append")
 
-def looks_tabular(text: str) -> Table | None:
-    if len(text) < CAPTURE_MIN_CHARS or text.count("\n") < CAPTURE_MIN_ROWS:
+
+def looks_tabular(text: str, *, more: bool = False) -> Table | None:
+    """``more``: the read was cut short, so the first part is judged on its own (a narrow
+    sheet's first page can be small)."""
+    if not more and (len(text) < CAPTURE_MIN_CHARS or text.count("\n") < CAPTURE_MIN_ROWS):
         return None
     first = text.split("\n", 1)[0]
     if not any(sep in first for sep in (",", "\t", ";", "|")):
         return None
     try:
-        table = ops.from_csv(text)
+        table = ops.from_text(text)
     except (TableError, Exception):
         return None
-    if len(table.columns) < 2 or table.row_count < CAPTURE_MIN_ROWS:
+    if len(table.columns) < 2 or table.row_count < (20 if more else CAPTURE_MIN_ROWS):
         return None
     ragged = sum(1 for r in table.rows if any(v is None for v in r.values()))
     if ragged > table.row_count // 10:
@@ -173,31 +186,145 @@ class CaptureResult:
     meta: ArtifactMeta
 
 
+@dataclass
+class _Gathered:
+    parts: list[tuple[int, str]]
+    next: Mapping[str, Any] | None
+    why: str = ""
+
+
+def _group(kind: str, arguments: Mapping[str, Any]) -> int:
+    return int(arguments.get("page", 1) or 1) if kind == "xlsx" else 0
+
+
+def _gather(kind: str, output: Mapping[str, Any], arguments: Mapping[str, Any],
+            continue_read: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None
+            ) -> _Gathered:
+    """Follow ``next`` until the table ends, a part fails, or a limit is reached."""
+    import time
+
+    text = str(output.get("text", ""))
+    found = _Gathered([(_group(kind, arguments), text)],
+                      output.get("next") if output.get("truncated") else None)
+    if output.get("omissions"):
+        found.why = str(output.get("message") or "some of it can't be read")
+    if continue_read is None or not isinstance(found.next, Mapping):
+        return found
+    path = arguments.get("path")
+    started, chars, lines = time.monotonic(), len(text), text.count("\n")
+    asked = {json.dumps(found.next, sort_keys=True, default=str)}
+    while isinstance(found.next, Mapping):
+        if (len(found.parts) >= MAX_READ_PARTS or chars >= MAX_READ_CHARS
+                or lines >= ops.MAX_ROWS or time.monotonic() - started > READ_SECONDS):
+            found.why = "the table is larger than one read can take"
+            return found
+        args = {**found.next, "action": "read", "path": path, "max_chars": PART_CHARS}
+        try:
+            reply = continue_read(args)
+        except Exception:
+            reply = {}
+        part = reply.get("output") if isinstance(reply, Mapping) else None
+        if not (isinstance(reply, Mapping) and reply.get("ok") and isinstance(part, Mapping)
+                and part.get("kind") == kind and isinstance(part.get("text"), str)):
+            found.why = "a later part of the file couldn't be read"
+            return found
+        found.parts.append((_group(kind, args), part["text"]))
+        chars, lines = chars + len(part["text"]), lines + part["text"].count("\n")
+        if part.get("omissions"):
+            found.why = str(part.get("message") or "some of it can't be read")
+        following = part.get("next") if part.get("truncated") else None
+        key = json.dumps(following, sort_keys=True, default=str)
+        if isinstance(following, Mapping) and key in asked:
+            found.next, found.why = following, "the file didn't read on past one point"
+            return found
+        asked.add(key)
+        found.next = following
+    return found
+
+
+def _trim_tail(text: str, following: Mapping[str, Any] | None
+               ) -> tuple[str, Mapping[str, Any] | None]:
+    """A text read cut mid-row: keep whole rows and start ``next`` at the cut row."""
+    if following is None or text.endswith("\n") or "\n" not in text:
+        return text, following
+    span, encoding = following.get("byte_range"), following.get("encoding")
+    if not (isinstance(span, list) and len(span) == 2 and isinstance(encoding, str)):
+        return text, following
+    keep, tail = text.rsplit("\n", 1)
+    try:
+        back = len(tail.encode(encoding))
+    except (LookupError, UnicodeError):
+        return text, following
+    return keep + "\n", {**following, "byte_range": [int(span[0]) - back, span[1]]}
+
+
+def _table_of(kind: str, found: _Gathered) -> Table | None:
+    groups: dict[int, list[str]] = {}
+    for group, text in found.parts:
+        groups.setdefault(group, []).append(text)
+    texts = ["".join(parts) for parts in groups.values()]
+    if kind == "text":
+        whole, found.next = _trim_tail(texts[0], found.next)
+        texts = [whole]
+    try:
+        table = ops.from_text(texts[0])
+        rows = list(table.rows)
+        notes = list(table.notes)
+        for text in texts[1:]:
+            page = ops.from_text(text, columns=table.columns)
+            rows.extend(page.rows)
+            notes.extend(page.notes)
+        complete = found.next is None and not found.why
+        if not complete:
+            notes.append(_INCOMPLETE_NOTE)
+        return Table(table.columns, tuple(rows), complete, tuple(dict.fromkeys(notes)))
+    except TableError:
+        return None
+
+
 def capture_read(result: Mapping[str, Any], *, store: ArtifactStore, scope: str,
-                 path_label: str) -> CaptureResult | None:
-    """For a ``files read`` result whose text is a large table: keep the table as an artifact
-    and give the model its contract and first rows instead of the whole text."""
+                 path_label: str, arguments: Mapping[str, Any] | None = None,
+                 continue_read: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None
+                 ) -> CaptureResult | None:
+    """For a ``files read`` result whose text is a large table: read the rest of it (when cut
+    short and ``continue_read`` is given), keep the whole table as an artifact and give the
+    model its contract and first rows instead of the text."""
     output = result.get("output") if isinstance(result.get("output"), Mapping) else result
-    if not isinstance(output, Mapping) or output.get("kind") != "text":
+    if not isinstance(output, Mapping) or output.get("kind") not in TABLE_KINDS:
         return None
     text = output.get("text")
     if not isinstance(text, str):
         return None
-    table = looks_tabular(text)
+    kind = str(output["kind"])
+    more = bool(output.get("truncated")) and isinstance(output.get("next"), Mapping)
+    if looks_tabular(text, more=more) is None:
+        return None
+    found = _gather(kind, output, arguments or {}, continue_read)
+    table = _table_of(kind, found)
     if table is None:
         return None
-    truncated = bool(output.get("truncated"))
-    table = Table(table.columns, table.rows, complete=not truncated, notes=table.notes + (
-        ("the file continues past what was read: read the rest with files read 'next' and "
-         "add it with artifact append",) if truncated else ()))
     meta = store.save(table, scope=scope, title=path_label[-120:], made_by="files.read",
                       sources=(path_label[:1024],))
-    described = {key: value for key, value in output.items() if key != "text"}
+    described = {key: value for key, value in output.items()
+                 if key not in ("text", "next", "truncated", "pages")}
     described["text"] = ""
+    described["truncated"] = not table.complete
+    described["read_parts"] = len(found.parts)
+    if found.next is not None:
+        described["next"] = dict(found.next)
     described["as_table"] = preview(meta, table)
-    described["note"] = ("This file is a table, kept exactly as artifact "
-                         f"{meta.artifact_id}. Use the artifact tool for exact rows, filters, "
-                         "totals and joins instead of reading it all.")
+    if table.complete:
+        described["note"] = (
+            f"This file is a table, kept exactly and completely as artifact {meta.artifact_id} "
+            f"({table.row_count} rows). For totals, counts or groups call artifact "
+            "action=aggregate with this id, group_by and metrics; for rows use filter or read. "
+            "Don't read the file again.")
+    else:
+        described["note"] = (
+            f"This file is a table. Its first {table.row_count} rows are kept exactly as "
+            f"artifact {meta.artifact_id}, but {found.why or 'the read was cut short'}. The "
+            "file goes on: read the rest with files read and the `next` arguments, then add it "
+            "with artifact append, or tell the owner the totals cover only these rows.")
     new = dict(result)
     if "output" in result:
         new["output"] = described
@@ -302,6 +429,7 @@ def run_action(store: ArtifactStore, action: str, args: Mapping[str, Any],
             result = saved(out, "aggregate", meta)
             if out.row_count <= 50:
                 result["result_rows"] = result.pop("first_rows")
+                result["table_markdown"] = ops.render(out, fmt="markdown")  # ready to show
             return result
         if action == "diff":
             old_meta, old = load("id")
