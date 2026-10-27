@@ -20,13 +20,17 @@ extension MacMachine: HiddenMacMachine {}
 /// Runs the agent's `mac <command>` below Full Access (agent environment H3).
 @MainActor
 protocol HiddenMacRunning: AnyObject {
-    func run(runId: String, argv: [String], cwd: String?, stdin: Data, roots: [String]) async -> BridgeReply
+    /// `roots`: the folders this call may see; `clones`: an edit run's writable clones of
+    /// some of them (folder → clone), whose changes land with the run's other edits.
+    func run(runId: String, argv: [String], cwd: String?, stdin: Data, roots: [String],
+             clones: [String: String]) async -> BridgeReply
 }
 
 /// The hidden Mac (agent environment H2/H3): boots on the first `mac` command below Full
-/// Access, sees the run's granted folders read-only (writes stay with the Linux
-/// environment's clone-and-land, which has undo), runs each command as the guest user in a
-/// free lane, and stops after `idleSeconds` with nothing to do.
+/// Access and stops after `idleSeconds` with nothing to do. A call sees exactly its own
+/// folders: the run's granted folders read-only, or its edit run's clones writable (they
+/// land through the run's lander, with undo). Calls overlap only when they share the very
+/// same folders, read-only or for the same run; any other call waits for the machine.
 @MainActor
 @Observable
 final class HiddenMac: HiddenMacRunning {
@@ -39,6 +43,8 @@ final class HiddenMac: HiddenMacRunning {
     nonisolated static let bootTimeout: Double = 240
     nonisolated static let maxStdin = 128 * 1024
     nonisolated static let maxOutput = 4 << 20
+    /// How long a call waits for the machine to be free of other calls' folders.
+    nonisolated static let admitTimeout: Double = 150
 
     let folder: MacMachine.Folder
     private(set) var state: State = .notInstalled
@@ -46,8 +52,12 @@ final class HiddenMac: HiddenMacRunning {
     private let makeMachine: @MainActor (MacMachine.Folder, [MacMachine.Share]) -> any HiddenMacMachine
     private var machine: (any HiddenMacMachine)?
     private var booting: Task<any HiddenMacMachine, Error>?
-    private var shareRoots: [String] = []
-    private var activeRoots: [String: [String]] = [:]
+    /// The folders the machine shares now.
+    private var currentShares: [MacMachine.Share] = []
+    /// Calls admitted to the machine: their run and folders.
+    private var admitted: [UUID: (runId: String, shares: [MacMachine.Share])] = [:]
+    /// Calls in flight, admitted or waiting (the idle stop waits for none).
+    private var inFlight = 0
     private var reservedLanes: Set<Int> = []
     /// The lanes each VM run's `mac` calls hold now (Stop ends them with the run).
     private var lanesOfRun: [String: Set<Int>] = [:]
@@ -78,7 +88,8 @@ final class HiddenMac: HiddenMacRunning {
 
     // MARK: Running a command
 
-    func run(runId: String, argv: [String], cwd: String?, stdin: Data, roots: [String]) async -> BridgeReply {
+    func run(runId: String, argv: [String], cwd: String?, stdin: Data, roots: [String],
+             clones: [String: String] = [:]) async -> BridgeReply {
         refresh()
         switch state {
         case .notInstalled:
@@ -102,16 +113,21 @@ final class HiddenMac: HiddenMacRunning {
         } catch {
             return .refused("mac: the hidden Mac's secret can't be used: \(error)", code: 127)
         }
+        let shares = MacMachine.shares(forRoots: roots, clones: clones)
         idleStop?.cancel()
-        activeRoots[runId] = roots
+        inFlight += 1
         defer {
-            activeRoots[runId] = nil
+            inFlight -= 1
             scheduleIdleStop()
         }
-        let shares: [MacMachine.Share]
+        let call = UUID()
+        guard await admit(call, runId: runId, shares: shares) else {
+            return .refused("mac: the hidden Mac is busy with other commands; try again", code: 75)
+        }
+        defer { admitted[call] = nil }
         let ready: any HiddenMacMachine
         do {
-            (ready, shares) = try await prepare(secret: secret)
+            ready = try await prepare(secret: secret, shares: shares)
         } catch {
             return .refused("mac: the hidden Mac didn't start: \(error)", code: 127)
         }
@@ -137,20 +153,33 @@ final class HiddenMac: HiddenMacRunning {
         }
     }
 
-    /// The running machine with every active run's folders shared (booting it if needed).
-    /// While other commands run, folders are only added, so theirs never disappear.
-    private func prepare(secret: Data) async throws -> (any HiddenMacMachine, [MacMachine.Share]) {
-        let wanted = Array(Set(activeRoots.values.flatMap { $0 } + (activeRoots.count > 1 ? shareRoots : []))).sorted()
+    /// Waits until the machine can show exactly `shares`: no other call, or only calls with
+    /// the very same folders, all read-only or all for this run (never another run's clone).
+    private func admit(_ call: UUID, runId: String, shares: [MacMachine.Share]) async -> Bool {
+        let deadline = Date().addingTimeInterval(Self.admitTimeout)
+        let writes = shares.contains { !$0.readOnly }
+        while true {
+            let others = admitted.values
+            if others.allSatisfy({ $0.shares == shares && (!writes || $0.runId == runId) }) {
+                admitted[call] = (runId, shares)
+                return true
+            }
+            guard Date() < deadline, !Task.isCancelled else { return false }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+
+    /// The running machine showing exactly `shares` (booting it if needed).
+    private func prepare(secret: Data, shares: [MacMachine.Share]) async throws -> any HiddenMacMachine {
         if let booting {
             let ready = try await booting.value
-            return try await share(wanted, on: ready, secret: secret)
+            return try await show(shares, on: ready, secret: secret)
         }
         if let machine {
-            return try await share(wanted, on: machine, secret: secret)
+            return try await show(shares, on: machine, secret: secret)
         }
-        let shares = MacMachine.readOnlyShares(forRoots: wanted)
         let fresh = makeMachine(folder, shares)
-        shareRoots = wanted
+        currentShares = shares
         let boot = Task { @MainActor in
             try await fresh.start()
             try await fresh.connectLanes(secret: secret, timeout: Self.bootTimeout)
@@ -162,22 +191,24 @@ final class HiddenMac: HiddenMacRunning {
             booting = nil
             machine = ready
             refresh()
-            return (ready, shares)
+            return ready
         } catch {
             booting = nil
+            currentShares = []
             await fresh.stop()
             throw error
         }
     }
 
-    private func share(_ roots: [String], on ready: any HiddenMacMachine,
-                       secret: Data) async throws -> (any HiddenMacMachine, [MacMachine.Share]) {
-        if roots != shareRoots {
-            shareRoots = roots
-            await ready.setShares(MacMachine.readOnlyShares(forRoots: roots))
+    private func show(_ shares: [MacMachine.Share], on ready: any HiddenMacMachine,
+                      secret: Data) async throws -> any HiddenMacMachine {
+        if shares != currentShares {
+            // Only when no other call has the machine (`admit`): nobody's folders change mid-run.
+            currentShares = shares
+            await ready.setShares(shares)
         }
         try await ready.connectLanes(secret: secret, timeout: 30)  // reconnects a lane that closed
-        return (ready, MacMachine.readOnlyShares(forRoots: shareRoots))
+        return ready
     }
 
     private func reserveLane(on ready: any HiddenMacMachine) async -> Int? {
@@ -193,11 +224,11 @@ final class HiddenMac: HiddenMacRunning {
 
     private func scheduleIdleStop() {
         idleStop?.cancel()
-        guard activeRoots.isEmpty, machine != nil else { return }
+        guard inFlight == 0, machine != nil else { return }
         let delay = UInt64(idleSeconds * 1_000_000_000)
         idleStop = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: delay)
-            guard let self, !Task.isCancelled, self.activeRoots.isEmpty else { return }
+            guard let self, !Task.isCancelled, self.inFlight == 0 else { return }
             await self.shutDown()
         }
     }
@@ -214,7 +245,7 @@ final class HiddenMac: HiddenMacRunning {
         idleStop?.cancel()
         guard let running = machine else { return }
         machine = nil
-        shareRoots = []
+        currentShares = []
         await running.stop()
         refresh()
     }
@@ -223,7 +254,7 @@ final class HiddenMac: HiddenMacRunning {
 
     /// The one-time setup takes the machine's disk: nothing else may run it meanwhile.
     func claimForSetup() async -> Bool {
-        guard activeRoots.isEmpty, booting == nil, !settingUp else { return false }
+        guard inFlight == 0, booting == nil, !settingUp else { return false }
         await shutDown()
         settingUp = true
         refresh()

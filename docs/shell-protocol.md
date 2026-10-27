@@ -690,12 +690,15 @@ and audits `shell.bridge` (the words' digest, never the words) before answering.
   with the hidden Mac's own secret, vsock 10100 + lane, two lanes) and runs `/bin/sh -c`
   with every word quoted (stdin up to 128 KB piped in) as the hidden standard user
   `aiagent`, never root, in its own process group, for at most 120 s; nothing the command
-  started outlives it. Only the folders in the answer's `share_roots` that are also the
-  run's are shared, read-only (VirtioFS, under `/Volumes/My Shared Files/<folder>`; while
-  other calls run, folders are only added): the backend leaves out any granted folder that
-  is, or holds, an always-blocked location, since guest paths are beyond the shell's checks
-  (no list, no folders). The call starts in the mapped folder, else the guest user's home.
-  When the VM command ends, its hidden Mac commands are killed. The machine boots on the
+  started outlives it. It sees only the folders in the answer's `share_roots` that are also
+  the run's (the backend leaves out any granted folder that is, or holds, an always-blocked
+  location, since guest paths are beyond the shell's checks; no list, no folders), under
+  `/Volumes/My Shared Files/<folder>-<hash>`: read-only, or, for a call from a VM edit run,
+  that run's workspace clones, writable, whose changes land with the run's other edits
+  (lander, undo). The machine shows exactly one call's folders at a time: calls overlap only
+  when their folders are the same and read-only or the same run's; any other call waits. The
+  call starts in the mapped folder, else the guest user's home. When the VM command ends, its
+  hidden Mac commands are killed. The machine boots on the
   first call and stops after 5 idle minutes. Until macOS is installed and its one-time setup
   is done (Settings › Agent Environment › Hidden Mac), the call exits 127 saying so. Setup
   shares only a kit (the agent, its LaunchDaemon, the secret, `install.sh`) with the guest;

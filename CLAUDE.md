@@ -123,8 +123,10 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   landed path), and in every chosen mode the harm guards (purchase, send,
   credential) and code they can't read (inline interpreters, AppleScript, substitution, pipes into a shell) ask
   for Touch ID. Below Full, `mac <cmd>` runs in the hidden Mac (`agentd-mac`, agentd's protocol with its own
-  secret) as the hidden standard user `aiagent`, never root, with the run's folders shared read-only; it is
-  ready only after the owner's one-time setup and the agent proving the secret. Installs (`vm_install`) are
+  secret) as the hidden standard user `aiagent`, never root; a call sees only its run's folders the backend
+  names (never one holding an always-blocked location), read-only or its edit run's clones (landed through
+  the lander), never another run's; it is ready only after the owner's one-time setup and the agent proving
+  the secret. Installs (`vm_install`) are
   one checked argv of named packages, carded below Full, snapshotted
   first and rolled back if interrupted. `mac` host commands (Full Access only) run through the privileged
   helper (`runtime/AIAgentHelper`): same-team code signing both ways, a Touch ID-signed Full token per app

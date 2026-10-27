@@ -33,18 +33,22 @@ private func folder(_ name: String) -> String {
 
 @MainActor
 private func executor(_ recorder: Recorder, copies: String, host: (any HostCommandRunning)? = nil,
-                      hiddenMac: (any HiddenMacRunning)? = nil) -> HostActionExecutor {
+                      hiddenMac: (any HiddenMacRunning)? = nil,
+                      clones: [VMClone] = []) -> HostActionExecutor {
     HostActionExecutor(effects: recorder.effects, viewCopies: URL(fileURLWithPath: copies), hostCommands: host,
-                       hiddenMac: hiddenMac)
+                       hiddenMac: hiddenMac, editClones: { _ in clones })
 }
 
 /// Stands in for the hidden Mac.
 @MainActor
 private final class FakeHiddenMac: HiddenMacRunning {
     var calls: [(runId: String, argv: [String], cwd: String?, stdin: Data, roots: [String])] = []
+    var clones: [[String: String]] = []
 
-    func run(runId: String, argv: [String], cwd: String?, stdin: Data, roots: [String]) async -> BridgeReply {
+    func run(runId: String, argv: [String], cwd: String?, stdin: Data, roots: [String],
+             clones: [String: String]) async -> BridgeReply {
         calls.append((runId, argv, cwd, stdin, roots))
+        self.clones.append(clones)
         return BridgeReply(stdout: Data("15.0\n".utf8), code: 0)
     }
 }
@@ -309,4 +313,17 @@ func theHiddenMacSeesOnlyFoldersBothTheRunAndTheBackendAllow() async {
     _ = await run.execute(route: "hidden_mac", argv: ["ls"], open: nil, stdin: Data(), runId: "r2",
                           roots: [a, b], services: nil)
     #expect(hidden.calls.last?.roots == [])  // an answer without a share list shares nothing
+}
+
+@Test @MainActor
+func anEditRunsClonesOfTheVisibleFoldersGoToTheHiddenMac() async {
+    let hidden = FakeHiddenMac()
+    let a = folder("a"), b = folder("b")
+    let run = executor(Recorder(), copies: folder("copies"), hiddenMac: hidden,
+                       clones: [VMClone(real: a, clone: "/caches/workspaces/req-1/0"),
+                                VMClone(real: b, clone: "/caches/workspaces/req-1/1")])
+    _ = await run.execute(route: "hidden_mac", argv: ["swift", "build"], open: nil, stdin: Data(), runId: "r1",
+                          roots: [a, b], services: nil, shareRoots: [a])
+    #expect(hidden.calls.last?.roots == [a])
+    #expect(hidden.clones.last == [a: "/caches/workspaces/req-1/0"])  // b isn't visible: neither is its clone
 }

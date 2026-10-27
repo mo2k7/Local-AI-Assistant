@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Virtualization
 
@@ -40,13 +41,17 @@ public final class MacMachine: @unchecked Sendable {
 
     public struct Share: Sendable, Equatable {
         public let name: String
+        /// What the guest sees: the owner's folder, or an edit run's clone of it.
         public let hostURL: URL
         public let readOnly: Bool
+        /// The owner's folder this share stands for (paths in it map into the share).
+        public let path: String
 
-        public init(name: String, hostURL: URL, readOnly: Bool) {
+        public init(name: String, hostURL: URL, readOnly: Bool, path: String? = nil) {
             self.name = name
             self.hostURL = hostURL
             self.readOnly = readOnly
+            self.path = path ?? hostURL.path
         }
     }
 
@@ -201,34 +206,37 @@ public final class MacMachine: @unchecked Sendable {
         return VZMultipleDirectoryShare(directories: directories)
     }
 
-    /// The owner's granted folders as read-only shares, one name each (the folder's name,
-    /// made safe and unique: "site", "site-2").
-    public static func readOnlyShares(forRoots roots: [String]) -> [Share] {
-        var used: Set<String> = []
-        return roots.map { root in
+    /// One share per folder: its edit run's writable clone (`clones[folder]`) when it has
+    /// one, else the folder itself, read-only. A name is the folder's name (made safe) and a
+    /// short hash of what is shared, so names never collide and never change while other
+    /// calls run ("site-1a2b3c4d", "site-edit-5e6f7a8b").
+    public static func shares(forRoots roots: [String], clones: [String: String] = [:]) -> [Share] {
+        var seen: Set<String> = []
+        return roots.compactMap { root in
+            let clone = clones[root]
+            let source = clone ?? root
+            let digest = SHA256.hash(data: Data(source.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
             let base = URL(fileURLWithPath: root).lastPathComponent
             var safe = String(base.unicodeScalars.map { scalar -> Character in
                 CharacterSet.alphanumerics.contains(scalar) || "._-".unicodeScalars.contains(scalar)
                     ? Character(scalar) : "-"
-            })
+            }.prefix(48))
             if safe.isEmpty || safe.hasPrefix(".") { safe = "folder" + safe }
-            var name = String(safe.prefix(64))
-            var n = 2
-            while used.contains(name.lowercased()) {
-                name = "\(safe.prefix(60))-\(n)"
-                n += 1
-            }
-            used.insert(name.lowercased())
-            return Share(name: name, hostURL: URL(fileURLWithPath: root), readOnly: true)
+            let name = "\(safe)-\(clone == nil ? "" : "edit-")\(digest)"
+            guard seen.insert(name).inserted else { return nil }  // the same folder twice
+            return Share(name: name, hostURL: URL(fileURLWithPath: source), readOnly: clone == nil, path: root)
         }
     }
+
+    /// The owner's granted folders as read-only shares.
+    public static func readOnlyShares(forRoots roots: [String]) -> [Share] { shares(forRoots: roots) }
 
     /// Where a host path appears in the guest: inside a share, under /Volumes/My Shared
     /// Files/<name>; nil when no share holds it.
     public static func guestPath(forHostPath path: String, shares: [Share]) -> String? {
         let target = URL(fileURLWithPath: path).standardizedFileURL.path
         for share in shares {
-            let root = share.hostURL.standardizedFileURL.path
+            let root = URL(fileURLWithPath: share.path).standardizedFileURL.path
             if target == root { return "\(guestSharesRoot)/\(share.name)" }
             if target.hasPrefix(root.hasSuffix("/") ? root : root + "/") {
                 return "\(guestSharesRoot)/\(share.name)/" + target.dropFirst(root.count).drop(while: { $0 == "/" })

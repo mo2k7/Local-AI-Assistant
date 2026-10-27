@@ -136,22 +136,40 @@ final class MacSetupTests {
 
     // MARK: Folders in the guest
 
-    @Test func grantedFoldersGetSafeUniqueShareNames() {
-        let shares = MacMachine.readOnlyShares(forRoots: [
-            "/Users/o/Projects/site", "/Users/o/Work/site", "/Users/o/My Notes", "/Users/o/.hidden", "/Users/o/Work/Site",
-        ])
-        #expect(shares.map(\.name) == ["site", "site-2", "My-Notes", "folder.hidden", "Site-3"])
-        let allReadOnly = shares.allSatisfy { $0.readOnly }
-        #expect(allReadOnly)
-        #expect(shares[2].hostURL.path == "/Users/o/My Notes")
+    @Test func grantedFoldersGetSafeStableNamesThatNeverCollide() throws {
+        let roots = ["/Users/o/Projects/site", "/Users/o/Work/site", "/Users/o/My Notes", "/Users/o/.hidden"]
+        let shares = MacMachine.readOnlyShares(forRoots: roots)
+        let names = shares.map(\.name)
+        let pattern = try Regex("^(site|My-Notes|folder\\.hidden)-[0-9a-f]{8}$")
+        #expect(names.allSatisfy { $0.wholeMatch(of: pattern) != nil }, "\(names)")
+        #expect(names[0].hasPrefix("site-") && names[1].hasPrefix("site-") && names[0] != names[1])
+        #expect(names[2].hasPrefix("My-Notes-") && names[3].hasPrefix("folder.hidden-"))
+        #expect(MacMachine.readOnlyShares(forRoots: roots.reversed()).map(\.name) == names.reversed())  // stable
+        let readOnly = shares.map(\.readOnly)
+        #expect(readOnly == [true, true, true, true])
+        #expect(shares[2].hostURL.path == "/Users/o/My Notes" && shares[2].path == "/Users/o/My Notes")
+        #expect(MacMachine.readOnlyShares(forRoots: [roots[0], roots[0]]).count == 1)
+    }
+
+    @Test func anEditRunsCloneIsSharedWritableUnderItsOwnName() {
+        let clone = "/Users/o/Library/Caches/com.aiagent.AIAgentApp/workspaces/req-1/0"
+        let shares = MacMachine.shares(forRoots: ["/Users/o/Projects/site", "/Users/o/Docs"],
+                                       clones: ["/Users/o/Projects/site": clone])
+        #expect(shares[0].hostURL.path == clone && !shares[0].readOnly && shares[0].path == "/Users/o/Projects/site")
+        #expect(shares[0].name.hasPrefix("site-edit-"))
+        #expect(shares[0].name != MacMachine.readOnlyShares(forRoots: ["/Users/o/Projects/site"])[0].name)
+        #expect(shares[1].readOnly && shares[1].hostURL.path == "/Users/o/Docs")
+        // Paths in the owner's folder map into the clone's share.
+        #expect(MacMachine.guestPath(forHostPath: "/Users/o/Projects/site/src", shares: shares)
+                == "/Volumes/My Shared Files/\(shares[0].name)/src")
     }
 
     @Test func hostPathsMapIntoTheGuestsSharedFolders() {
         let shares = MacMachine.readOnlyShares(forRoots: ["/Users/o/Projects/site", "/Users/o/Work/site"])
         #expect(MacMachine.guestPath(forHostPath: "/Users/o/Projects/site", shares: shares)
-                == "/Volumes/My Shared Files/site")
+                == "/Volumes/My Shared Files/\(shares[0].name)")
         #expect(MacMachine.guestPath(forHostPath: "/Users/o/Work/site/src/app", shares: shares)
-                == "/Volumes/My Shared Files/site-2/src/app")
+                == "/Volumes/My Shared Files/\(shares[1].name)/src/app")
         #expect(MacMachine.guestPath(forHostPath: "/Users/o/Projects/site/../secret", shares: shares) == nil)
         #expect(MacMachine.guestPath(forHostPath: "/Users/o/Projects/site2", shares: shares) == nil)
         #expect(MacMachine.guestPath(forHostPath: "/etc", shares: shares) == nil)

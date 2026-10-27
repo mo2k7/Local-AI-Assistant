@@ -76,14 +76,20 @@ final class HostActionExecutor {
     private let viewCopies: URL
     private let hostCommands: (any HostCommandRunning)?
     private let hiddenMac: (any HiddenMacRunning)?
+    /// An edit run's workspace clones (none for other runs): the hidden Mac writes there.
+    private let editClones: @MainActor (String) async -> [VMClone]
 
     init(effects: Effects = .live, viewCopies: URL = HostActionExecutor.defaultViewCopies,
          hostCommands: (any HostCommandRunning)? = FullAccessHelper.shared,
-         hiddenMac: (any HiddenMacRunning)? = HiddenMac.shared) {
+         hiddenMac: (any HiddenMacRunning)? = HiddenMac.shared,
+         editClones: @escaping @MainActor (String) async -> [VMClone] = {
+             await AgentVMRunner.shared.editClones(forRun: $0)
+         }) {
         self.effects = effects
         self.viewCopies = viewCopies
         self.hostCommands = hostCommands
         self.hiddenMac = hiddenMac
+        self.editClones = editClones
     }
 
     /// A host command (Full Access), as the owner or as root, through the helper.
@@ -117,8 +123,15 @@ final class HostActionExecutor {
             guard let hiddenMac else {
                 return .refused("mac: the hidden Mac isn't available in this build of the app", code: 127)
             }
-            return await hiddenMac.run(runId: runId, argv: argv, cwd: cwd, stdin: stdin,
-                                       roots: Self.visibleRoots(roots, allowed: shareRoots))
+            let visible = Self.visibleRoots(roots, allowed: shareRoots)
+            // An edit run's clones of those folders: writable there, landed with its edits.
+            let byReal = Dictionary(visible.map { (LaneProtocol.realPath($0), $0) }, uniquingKeysWith: { a, _ in a })
+            var clones: [String: String] = [:]
+            for clone in await editClones(runId) {
+                if let root = byReal[LaneProtocol.realPath(clone.real)] { clones[root] = clone.clone }
+            }
+            return await hiddenMac.run(runId: runId, argv: argv, cwd: cwd, stdin: stdin, roots: visible,
+                                       clones: clones)
         case "host_root":
             // `mac sudo …`: the words after sudo run as root (the helper never runs sudo itself).
             guard argv.first == "sudo", argv.count >= 2, !argv[1].hasPrefix("-") else {
