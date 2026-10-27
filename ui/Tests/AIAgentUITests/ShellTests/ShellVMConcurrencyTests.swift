@@ -4,14 +4,21 @@ import Testing
 @testable import AIAgentApp
 
 /// Stands in for the agent's VM: every run waits at a gate until `open()` or its stop.
+/// `untilStarted(n)` resumes the moment the n-th run is inside, so a test forces the overlap
+/// instead of timing it (no deadline a loaded machine can miss; the suite's time limit only
+/// guards against a real hang, which is what a serialized second run would be).
 private actor GatedVM: ShellVMRunner {
     private(set) var started: [String] = []
     private(set) var stopped: [String] = []
     private var gates: [String: CheckedContinuation<Void, Never>] = [:]
+    private var startWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
     private var opened = false
 
     private func gate(_ runId: String, _ command: String) async -> AgentVMRunner.Output? {
         started.append(runId)
+        let ready = startWaiters.filter { started.count >= $0.count }
+        startWaiters.removeAll { started.count >= $0.count }
+        for waiter in ready { waiter.continuation.resume() }
         if !opened && !stopped.contains(runId) {
             await withCheckedContinuation { gates[runId] = $0 }
         }
@@ -44,6 +51,12 @@ private actor GatedVM: ShellVMRunner {
     }
 
     func startedCount() -> Int { started.count }
+
+    /// Returns once `count` runs are inside the VM at the same time as far as the gate knows.
+    func untilStarted(_ count: Int) async {
+        if started.count >= count { return }
+        await withCheckedContinuation { startWaiters.append((count, $0)) }
+    }
 }
 
 private func vmRequest(_ runId: String, _ command: String) -> ShellRunRequest {
@@ -53,16 +66,7 @@ private func vmRequest(_ runId: String, _ command: String) -> ShellRunRequest {
     return request
 }
 
-private func waitUntil(_ condition: @escaping @Sendable () async -> Bool) async -> Bool {
-    let deadline = Date().addingTimeInterval(20)  // generous: the full suite runs in parallel
-    while Date() < deadline {
-        if await condition() { return true }
-        try? await Task.sleep(nanoseconds: 10_000_000)
-    }
-    return false
-}
-
-@Test
+@Test(.timeLimit(.minutes(2)))
 func vmRunsInOneShellOverlapAndLeaveTheHostShellFree() async throws {
     let fixture = try ShellFixture()
     defer { fixture.cleanup() }
@@ -71,7 +75,8 @@ func vmRunsInOneShellOverlapAndLeaveTheHostShellFree() async throws {
     await session.useVMRunner(vm)
     let first = Task { await session.run(vmRequest("vm-1", "cat a"), onOutput: { _ in }) }
     let second = Task { await session.run(vmRequest("vm-2", "cat b"), onOutput: { _ in }) }
-    #expect(await waitUntil { await vm.startedCount() == 2 })  // both in the VM at once
+    await vm.untilStarted(2)  // forced, not timed: the first is held at the gate meanwhile
+    #expect(await vm.startedCount() == 2)  // both in the VM at once
     // The host shell isn't held by them: a host command runs to the end meanwhile.
     let (host, output) = await session.exec("echo host")
     #expect(host.exitCode == 0 && output.contains("host"))
@@ -82,7 +87,7 @@ func vmRunsInOneShellOverlapAndLeaveTheHostShellFree() async throws {
     await session.terminate()
 }
 
-@Test
+@Test(.timeLimit(.minutes(2)))
 func stopReachesEachVMRunAndEndingTheShellStopsThemAll() async throws {
     let fixture = try ShellFixture()
     defer { fixture.cleanup() }
@@ -91,7 +96,8 @@ func stopReachesEachVMRunAndEndingTheShellStopsThemAll() async throws {
     await session.useVMRunner(vm)
     let first = Task { await session.run(vmRequest("vm-a", "sleep 9"), onOutput: { _ in }) }
     let second = Task { await session.run(vmRequest("vm-b", "sleep 9"), onOutput: { _ in }) }
-    #expect(await waitUntil { await vm.startedCount() == 2 })
+    await vm.untilStarted(2)
+    #expect(await vm.startedCount() == 2)
     await session.stop(runId: "vm-b")
     #expect((await second.value).stopped)
     await session.terminate()
