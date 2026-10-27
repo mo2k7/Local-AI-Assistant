@@ -120,7 +120,7 @@ def test_handler_names():
         "spend.status", "spend.set_limit", "mission.snapshot", "layout.get", "layout.pin",
         "layout.unpin", "layout.undo", "layout.set", "run.compare", "run.report",
         "bestof.start", "bestof.get", "bestof.list", "bestof.choose", "bestof.cancel",
-        "bestof.compare", "bestof.report"}
+        "bestof.compare", "bestof.report", "bestof.diff", "bestof.estimate"}
 
 
 def test_without_runs_only_spend_is_registered():

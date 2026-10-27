@@ -24,6 +24,7 @@ EXPECTED = {
     "expired", "superseded", "capability_missing", "blocked_path", "outside_ceiling", "cap",
     "spend_limit_reached",  # Session 3: the daily spend cap
     "chat_busy",  # Session 6: one prompt per chat at a time
+    "read_only",  # Session 3: best-of-N versions can't change a Read Only workspace
 }
 
 

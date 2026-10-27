@@ -30,6 +30,10 @@ class RunArchivePort(Protocol):
 
     def get(self, run_id: RunId) -> ArchivedRun | None: ...
 
+    def all(self) -> tuple[ArchivedRun, ...]:
+        """Every kept run, oldest first."""
+        ...
+
     def children_of(self, run_id: RunId) -> tuple[ArchivedRun, ...]:
         """The runs this run started as agents, oldest first."""
         ...

@@ -18,6 +18,10 @@ SendShellEvent = Callable[[str, Mapping[str, Any]], Awaitable[bool]]
 
 
 class HeldEditsPort(Protocol):
+    def available(self) -> bool:
+        """Variants can edit their own copies here (the agent's environment is on)."""
+        ...
+
     def diff(self, workspace_id: str) -> HeldDiff:
         """What the variant changed in its copy. Raises ``AdapterError``."""
         ...

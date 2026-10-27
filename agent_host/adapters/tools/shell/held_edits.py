@@ -123,6 +123,10 @@ class ShellHeldEdits:
     def __init__(self, plugin: Any) -> None:
         self._plugin = plugin       # the shell plugin owns the registry and its lander
 
+    def available(self) -> bool:
+        from agent_host.adapters.tools.shell.plugin import _vm_edit_enabled
+        return _vm_edit_enabled()
+
     def diff(self, workspace_id: str) -> HeldDiff:
         return self._scan(workspace_id)[0]
 

@@ -14,6 +14,7 @@ ErrorReason = Literal[
     "above_floor", "locked", "version_conflict", "store_unavailable",
     "not_owner", "not_in_flight", "busy", "expired", "superseded", "capability_missing",
     "blocked_path", "outside_ceiling", "cap", "spend_limit_reached", "chat_busy",
+    "read_only",
 ]
 ERROR_REASONS: Final[frozenset[str]] = frozenset(get_args(ErrorReason))
 CODE_MALFORMED: Final = -32602

@@ -294,3 +294,14 @@ async def test_live_and_archived_helpers_merge_in_start_order_without_doubles():
     helpers = await history.helpers_of(RID_A)
     assert [h.task for h in helpers] == ["Make the alpha folder", "Research astro"]
     assert helpers[1].state is RunState.WORKING and live == RID_C
+
+
+def test_recent_costs_of_a_model_come_from_its_done_runs():
+    archive = Archive(archived(RID_A, cost_usd=0.01),
+                      archived(RID_B, cost_usd=0.5, state=RunState.FAILED),
+                      archived(RID_C, cost_usd=0.03, model="gemini-2.5-pro"))
+    archive.all = lambda: tuple(archive.runs.values())       # the port's newest-last listing
+    history = RunHistory(FakeRuns(), RunFactsBook(), archive, Conversation())
+    assert history.recent_costs("gemini-3-flash") == [0.01]
+    assert history.recent_costs("gemini-2.5-pro") == [0.03]
+    assert history.recent_costs(None) == []

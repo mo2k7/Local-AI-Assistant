@@ -20,9 +20,8 @@ import re
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Final
+from typing import Final, Protocol
 
-from agent_host.contracts.ports.access import AccessModes
 from agent_host.contracts.ports.clock import Clock
 from agent_host.contracts.ports.held_edits import HeldEditsPort, SendShellEvent
 from agent_host.contracts.ports.runs import RunEndedError, RunManagerPort, RunNotFoundError
@@ -58,6 +57,12 @@ _READY: Final = frozenset({RunState.DONE, RunState.NEEDS_YOU})
 #: How long choosing waits for the app to remove the losing copies before reporting any left.
 DISCARD_WAIT_S: Final = 10.0
 _NOT_READY: Final = frozenset({RunState.QUEUED, RunState.WORKING, RunState.PAUSED})
+
+
+class ModeSource(Protocol):
+    """Where the owner's chosen access mode of a workspace comes from (``AccessModes``)."""
+
+    def mode_for(self, workspace_id: str) -> AccessMode | None: ...
 
 
 class GroupNotFoundError(LookupError):
@@ -96,7 +101,7 @@ class _Group:
 class BestOfN:
     def __init__(self, runs: RunManagerPort, spend: SpendGatePort, lander: VariantLanderPort,
                  facts: RunFactsBook, clock: Clock, *, held: HeldEditsPort | None = None,
-                 access: AccessModes | None = None,
+                 access: ModeSource | None = None,
                  on_discarded: Callable[[str, tuple[str, ...]], Awaitable[None]] | None = None,
                  discard_wait_s: float = DISCARD_WAIT_S) -> None:
         self._runs, self._spend, self._lander = runs, spend, lander
@@ -126,7 +131,7 @@ class BestOfN:
         if not all(isinstance(a, Approach) for a in chosen_approaches):
             raise ValueError("unknown approach")
         if edits:
-            if self._held is None:
+            if self._held is None or not self._held.available():
                 raise ValueError("edits_unavailable")
             if self._access is not None and \
                     self._access.mode_for(spec.workspace_id) == AccessMode.READ_ONLY:

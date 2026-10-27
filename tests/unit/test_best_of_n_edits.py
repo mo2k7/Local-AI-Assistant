@@ -28,6 +28,9 @@ class Held:
         self.fail: str | None = None
         self.log: list[tuple[str, str]] = []
 
+    def available(self):
+        return True
+
     def diff(self, workspace_id):
         return self.diffs.get(workspace_id, HeldDiff((), "sha256:none", False))
 
@@ -205,3 +208,108 @@ async def test_an_evicted_open_edit_group_discards_its_copies(monkeypatch):
     await asyncio.sleep(0)
     ids = tuple(held_workspace_id(v.run_id) for v in first.variants)
     assert held.discarded == list(ids) and events == [(first.group_id, ids)]
+
+
+# -- the UI-only RPCs ---------------------------------------------------------------------
+
+
+def rpcs(*, mode=None):
+    from types import SimpleNamespace
+
+    from agent_host.core.mission.spend import SpendLedger
+    from agent_host.core.use_cases.mission_handlers import MissionUseCases
+    from tests.unit.test_mission_handlers import Audit, Store as SpendStore, Verifier
+
+    best, runs, held, events = make(mode=mode)
+    ledger = SpendLedger(SpendStore(), Clock(), local_day=lambda ms: "2026-10-27")
+    ledger.load()
+    audit = Audit()
+    uc = MissionUseCases(spend=ledger, owner_auth=Verifier(), audit=audit, clock=Clock(),
+                         runs=runs, facts=RunFactsBook(), best_of=best)
+    return SimpleNamespace(handlers=uc.handlers(), best=best, runs=runs, held=held,
+                           audit=audit)
+
+
+async def rpc(env, method, **params):
+    from types import SimpleNamespace
+
+    from tests.unit.test_mission_handlers import Client
+
+    client = Client()
+    await env.handlers[method](SimpleNamespace(id="req-1", method=method, params=params), client)
+    return client
+
+
+@pytest.mark.asyncio
+async def test_bestof_start_with_edits_and_the_read_only_reason():
+    env = rpcs()
+    group = (await rpc(env, "bestof.start", task="Fix it", n=2, edits=True)).content()
+    assert group["edits"] is True and all(s.held_edits for s in env.runs.started)
+    env = rpcs(mode=AccessMode.READ_ONLY)
+    assert (await rpc(env, "bestof.start", task="Fix it", n=2, edits=True)).reason() == \
+        "read_only"
+    assert (await rpc(env, "bestof.start", task="Fix it", n=2, edits="yes")).reason() == \
+        "invalid_params"
+
+
+@pytest.mark.asyncio
+async def test_bestof_diff_rpc():
+    env = rpcs()
+    group = (await rpc(env, "bestof.start", task="Fix it", n=2, edits=True)).content()
+    a = group["variants"][0]["run_id"]
+    env.held.diffs[held_workspace_id(a)] = HeldDiff(
+        (HeldChange("/p", "x.py", "changed", "-a\n+b\n"),), "sha256:aa", False)
+    body = (await rpc(env, "bestof.diff", group_id=group["group_id"], run_id=a)).content()
+    assert body == {"changes": [{"root": "/p", "relative": "x.py", "kind": "changed",
+                                 "diff": "-a\n+b\n", "note": None}],
+                    "digest": "sha256:aa", "truncated": False}
+    plain = (await rpc(env, "bestof.start", task="Fix it", n=2)).content()
+    assert (await rpc(env, "bestof.diff", group_id=plain["group_id"],
+                      run_id=plain["variants"][0]["run_id"])).reason() == "invalid_params"
+
+
+@pytest.mark.asyncio
+async def test_landing_an_edit_group_needs_touch_id_and_the_reviewed_digest():
+    env = rpcs()
+    group = (await rpc(env, "bestof.start", task="Fix it", n=2, edits=True)).content()
+    a = group["variants"][0]["run_id"]
+    env.runs.finish(a)
+    gid = group["group_id"]
+    refused = await rpc(env, "bestof.choose", group_id=gid, run_id=a, digest="sha256:aa")
+    assert refused.reason() == "owner_auth_required" and env.held.released == []
+    no_review = await rpc(env, "bestof.choose", group_id=gid, run_id=a,
+                          owner_authenticated=True)
+    assert no_review.reason() == "invalid_params" and env.held.released == []
+    landed = await rpc(env, "bestof.choose", group_id=gid, run_id=a, digest="sha256:aa",
+                       owner_authenticated=True)
+    body = landed.content()
+    assert body["chosen_run_id"] == a and body["landing"]["landed"] == 1
+    events = [(event, data) for event, data in env.audit.events
+              if event.startswith("mission.bestof_")]
+    assert [e for e, _ in events] == ["mission.bestof_start", "mission.bestof_choose",
+                                      "mission.bestof_land"]
+    assert events[-1][1] == {"group_id": gid, "run_id": a, "landed": 1, "refused": 0,
+                             "conflicts": 0, "clones_left": 0}
+    assert events[1][1]["owner_authenticated"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_copy_changed_since_review_has_its_own_reason():
+    env = rpcs()
+    group = (await rpc(env, "bestof.start", task="Fix it", n=2, edits=True)).content()
+    a = group["variants"][0]["run_id"]
+    env.runs.finish(a)
+    env.held.fail = "the version's copy changed since you reviewed it; review it again"
+    client = await rpc(env, "bestof.choose", group_id=group["group_id"], run_id=a,
+                       digest="sha256:old", owner_authenticated=True)
+    assert client.reason() == "version_conflict"
+    assert "review it again" in client.last()["error"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_bestof_estimate_rpc():
+    env = rpcs()
+    body = (await rpc(env, "bestof.estimate", n=2, model="gemini-2.5-pro")).content()
+    assert body == {"low_usd": 0.115, "typical_usd": 0.23, "high_usd": 0.69,
+                    "basis": "typical"}
+    assert (await rpc(env, "bestof.estimate", n=9)).reason() == "invalid_params"
