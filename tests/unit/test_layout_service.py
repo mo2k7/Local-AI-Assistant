@@ -9,7 +9,7 @@ from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.runs import RunEventKind, RunSpec
 from agent_host.contracts.types.workspace_layout import LayoutIntent, LayoutReason, RunLayout
 from agent_host.core.workspace.service import LayoutService
-from tests.unit.mission_fakes import Clock, FakeRuns, snapshot
+from tests.unit.mission_fakes import Clock, FakeRuns, eventually, snapshot
 
 TOOL = RunEventKind.TOOL
 
@@ -220,10 +220,7 @@ async def test_run_consumes_watch_all_until_stopped():
     stop = asyncio.Event()
     task = asyncio.create_task(service.run(stop))
     runs.emit(rid, RunEventKind.STATUS, text="go")
-    for _ in range(50):
-        if published:
-            break
-        await asyncio.sleep(0.01)
+    await eventually(lambda: bool(published), what="the first run.layout")
     stop.set()
     await asyncio.wait_for(task, 1)
     assert published and published[0].run_id == rid
