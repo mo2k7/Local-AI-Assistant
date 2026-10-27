@@ -398,3 +398,51 @@ Also: `test_variants_are_write_free_plan_mode`, `test_default_approaches_and_let
 - [x] **Step 3:** Take the merge lock (parallel-sessions §3), `git -C "<main>" merge --ff-only feat/mission-control`.
 - [x] **Step 4:** With the lock held, in the main checkout: `poetry run pytest tests --ignore=tests/integration -q -p no:cacheprovider --no-cov` (0 failures), `swift build --package-path ui`, `swift test --package-path ui`, `scripts/start_latest_app.sh frontend --assemble-only`. Fix forward if anything is red.
 - [x] **Step 5:** Release the lock; send Sessions 1, 2 and 4 the protocol doc path and field names.
+
+---
+
+## Addendum (2026-10-27): Lead + workers (brief 3C), owner-confirmed
+
+The owner confirmed in this session that Lead + workers must ship. Goal: in normal chat the owner says "Compare hugo, jekyll and astro, use separate agents" (or gives any task that splits into independent parts). The chat agent starts child agents that appear on the Run Board, waits for them, and answers in the chat with their merged results.
+
+**Decisions:**
+- **Model tools.** `delegate{task, budget?}` returns at once with `{run_id, task, state}`. `collect{ids, timeout_s?}` waits (default 600 s, max 1,800 s) and returns each child's final answer, or its state (`failed`, `stopped`, `needs_you`, still working) when the wait ends first. Answers are capped at 8,000 characters each and 32,000 in total.
+- **Leads and children.**
+  - A lead is a chat prompt (children get `RunSpec.lead_session` = the chat's session id; additive field, approved by Session 1) or a run (children get `RunSpec.parent` = that run).
+  - Children inherit the lead's mode, model, deep think and workspace (chat leads use the default workspace), and get no other access.
+  - Approval cards go to the lead's app connection (`RunManagerPort.start(spec, client=…)`), so they show in the chat and on the Run Board.
+- **Guards.**
+  - Depth 1: a run with `parent` or `lead_session`, or any run this service started, can't delegate.
+  - Fan-out: at most 6 live children per lead (the governor's baseline), and at most 24 per lead in total.
+  - `collect` reads only the caller's own children.
+  - The spend cap refuses `delegate` when blocked; per-run budgets come from `budget` or a run lead's budget.
+- **Not in Plan mode.** Neither tool is in the Plan-mode allowlist, so Plan-mode chats and Best-of-N variants can't delegate.
+- **Permission.** `delegate` is T1 with a registered permission class that says no permission is needed: starting an agent changes nothing, and each agent asks before its own changes. `collect` is T0. Each start is audited as `mission.delegate` with ids and a task digest.
+- **Chat timeline.**
+  - The `delegate` tool card's result reads "Started agent: <task>", and its success notification adds `run_id` to the echoed arguments so the app can show the child's live state and link to the Run Board.
+  - The `collect` card reads "Collected N agents".
+  - Session 4 renders live state and the link; Session 1's board nests children under `parent` / `lead_session`. Both have been asked.
+
+### Task 15: `RunSpec.lead_session` (additive)
+Files: `agent_host/contracts/types/runs.py` (the field, validated like an id: 1–128 of `[A-Za-z0-9._:-]`; in `to_wire`, not accepted from `run.start`), `docs/runs-protocol.md` §4.1 row, `tests/fixtures/runs/*` if pinned. Tests: `test_lead_session_validated_and_on_the_wire`, plus Session 1's run protocol tests stay green.
+
+### Task 16: `DelegationService` (core/orchestration/delegation.py)
+`DelegationCaller(request_id, session_id, client, mode, model, deep_think)`. `DelegationService(runs, *, run_id_of, spend, clock, audit, max_live=6, max_total=24)`: `async delegate(args, caller) -> dict`, `async collect(args, caller) -> dict`, `async handle(name, args, caller) -> dict`, `lead_of(run_id)`, `children_of(lead_key)`. Tests: `test_delegate_respects_depth_and_fanout`, `test_children_never_exceed_parent_access`, `test_collect_returns_each_child_result`, `test_collect_only_reads_own_children`, `test_collect_timeout_reports_states`, `test_spend_cap_refuses_delegate`, `test_audit_has_no_task_text`.
+
+### Task 17: Orchestrator branch, schemas, routing entry, permission class, composition
+Files:
+- `agent_host/core/orchestrator.py`: `set_delegation()` plus one branch, modelled on `request_permission` and shell. It sends the executing card, runs under `_step_scope` and `exempt_from_prompt_timeout`, appends the function response, then sends a success/failed card with the summary.
+- `schemas/delegate.json`, `schemas/collect.json`.
+- `agent_host/system_prompt.py` routing entry.
+- `agent_host/composition.py`: `build_mission_control` takes `orchestrator` and `permission_classifier`.
+- `agent_host/main.py`: two keyword arguments.
+
+Tests: `test_delegation_routing_entry_present`, `test_schemas_validate_and_declare_tiers`, `test_delegate_needs_no_permission_card`.
+
+### Task 18: End to end on the real backend (RunHarness)
+One chat prompt with a scripted model: 3 × `delegate`, then `collect`, then a final answer that merges the three children's answers. The children run through the real RunManager and prompt pipeline. Test: `test_lead_and_workers_end_to_end`.
+
+### Task 19: Docs, status, land
+- `docs/mission-protocol.md` gets a Lead + workers section.
+- `CLAUDE.md` invariants line.
+- Brief status; land through the lock.

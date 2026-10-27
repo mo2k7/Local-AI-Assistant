@@ -1,0 +1,33 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "$id": "delegate",
+    "title": "delegate",
+    "description": "Start another agent on one self-contained part of the task. It works on its own, shows on the owner's Run Board and returns its run id at once; call collect with the ids to get the answers. Use it when the owner asks for separate or parallel agents, or when the task splits into independent parts. Give each agent a complete task: it can't see this conversation. Agents you start can't start agents.",
+    "type": "object",
+    "properties": {
+        "task": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 20000,
+            "description": "The agent's complete task, as you would write it to a new assistant."
+        },
+        "budget": {
+            "type": "object",
+            "description": "Optional caps for this agent. Omit to use none (or the current run's caps).",
+            "properties": {
+                "max_tokens": {"type": "integer", "minimum": 1},
+                "max_seconds": {"type": "integer", "minimum": 1},
+                "max_cost_usd": {"type": "number", "exclusiveMinimum": 0}
+            },
+            "additionalProperties": false
+        }
+    },
+    "required": [
+        "task"
+    ],
+    "additionalProperties": false,
+    "security": {
+        "tier": "T1",
+        "note": "Starts an ordinary run with the caller's mode and workspace and no broader access; the run asks the owner before its own changes. Depth 1, at most 6 at once, the daily spend cap applies. No request_permission card is needed."
+    }
+}

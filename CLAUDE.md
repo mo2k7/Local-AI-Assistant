@@ -106,6 +106,9 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   or clearing the limit needs owner auth; lowering never does. Panels are the fixed native `PanelKind`
   allowlist fed data only. Best-of-N variants run in Plan mode (write-free); choosing stops the rest first
   and the winner acts under normal cards. `run.layout`/`mission.changed` carry ids, enums and numbers only.
+  Lead + workers: the model tools `delegate`/`collect` start child runs (depth 1, ≤6 live and ≤24 per lead, not in
+  Plan mode, spend cap applies, a child's caps never exceed what a run lead has left) with the lead's mode, model and
+  workspace and no broader access; `collect` reads only the caller's own children (mission-protocol §10).
 - Agent environment (Session 5; `docs/superpowers/specs/2026-10-26-agent-environment-design.md`, wire in
   `docs/shell-protocol.md` §2.1 `vm*`): VM lanes are authenticated agentd connections (mutual HMAC over vsock,
   secret over hvc0, never the kernel command line); each run pivots into the environment overlay with an
@@ -145,8 +148,12 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   blocked memory root. Each start of a run's prompt has its own request id (`<run id>.<n>` after a rewind of an
   ended run or `run.resume`; map with `run_id_of`), because the conversation store refuses a reused event id;
   never weaken that guard. `run.resume` (stopped/failed only) keeps the whole history, undoes nothing.
+  A run's `input_paths` are only shaped by the run contract and passed as the prompt's own, so the prompt's
+  blocked-path and allowed-root checks decide each one.
   `prompt.steer` corrects the owner's own running chat prompt the same way (owning connection only; a note never
   answers a card). Typing a correction while this chat's card waits denies that card (never approves).
+  Links in chat answers (model text): only http(s) with a host stay clickable (`ModelTextLinks`, both
+  renderers plus an openURL guard); never make a model-written `file:`/app-scheme link one click away.
 - Skills, background tasks, Inbox (Session 2; `docs/skills-inbox-protocol.md`): skill text is
   untrusted guidance — it never grants a permission or approves a card. Only name + description
   of the chat's visible skills reach the prompt; bodies and files come from the read-only `skill`
@@ -211,6 +218,28 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
 - Rich chat (`Views/Components/RichMarkdown/`): native Markdown + math, no web views or JS. Math renders through
   the `MathTypesetting` seam, else as Unicode (`TeXUnicode`); `run`-domain events route in `SystemEventRouter`
   (synchronous, beside `computer`), never through `AppState.handleSystemEvent`.
+- **Workspaces → Runs window** (Session 4, `ui/AIAgentUI/Workspace/`): sidebar Inbox · Mission Control ·
+  Workspaces (Run Board, History) · Skills · Settings; canvas = Run board + run inspector; the composer becomes
+  the selected agent's steer box (⏎ / ⌥⏎ / ⌘. through Session 1's `SteeringComposerModel`); Stop asks first.
+  The window shows it once the backend answers `run.list`, the single-task view otherwise; ⌥Space is quick
+  capture + steer sharing the window's `SteeringController`. Per-run data comes only from Session 1's
+  `RunEntry` (cards read `snapshot`/`latestSteer`, only the open run's timeline reads `events`); `BoardIndex`
+  republishes columns only on a column move. Never make a board or card read every run's snapshot.
+  Session 3's engines enter through `MissionLayoutProvider`/`MissionEvents` (routed in `SystemEventRouter`),
+  spend, Best-of-N, compare and report; its `delegate`/`collect` steps show each child agent live in the chat
+  timeline (`TimelineDelegation`: only `run-`+32-hex ids from tool arguments, ≤ 24). Session 2's Inbox is
+  `inbox.list`/`inbox.act` once it answers (`InboxFeed`; run-derived rows fill only its reload gap; row ids are
+  the backend's), skills are `SkillsLibraryModel` with per-workspace overrides, New Skill goes through the
+  import preview. Every approval card in the window uses `ApprovalCardRegistry.shared` (never
+  `ApprovalCardHost(request:)`); the Inbox never offers Always Allow. The access pill is Session 5's
+  `AccessModesModel` (enforced per run by the backend); General always follows the backend because the chat
+  runs in General, and `WorkspaceStore` only mirrors. Model text (answers, diffs) is untrusted and
+  fail-closed: no link opens anything, invisibles escaped, capped in characters, paragraphs and lines
+  (`RunAnswerText` in front of Session 1's `RichMarkdownView`).
+- **120 Hz gate** (`BoardPerformanceTests`): 8 runs at 20 tokens/s each into the real `RunStore` with the open
+  run streaming; main-thread CPU per frame at the display's max rate (≥120 Hz): best-of-3 p95 < half a frame
+  and worst < a frame. It runs alone: `AI_AGENT_PERF_GATE=1 swift test --package-path ui --filter
+  BoardPerformanceTests` (skipped inside the full parallel suite). Keep it green; read the PERF lines it prints.
 
 ## Gotchas
 

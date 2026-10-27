@@ -21,8 +21,8 @@
         "manage_notes",
         "computer_use",
         "files",
-        "shell"
-      ],
+        "shell",
+        "delegate"],
       "description": "Tool name that will be invoked after the user approves."
     },
     "action": {

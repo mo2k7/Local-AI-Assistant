@@ -5052,3 +5052,12 @@ extension AppState {
     }
 }
 #endif
+
+// MARK: - Session 4 workspace window (appended)
+
+extension AppState {
+    /// Mission control's wire (`spend.*`, `mission.*`) for the workspace window's spend chip.
+    var missionTransport: any MissionTransport { ipcClient }
+    /// Session 5's `access.*` for the workspace pill.
+    var accessTransport: any AccessModesTransport { ipcClient }
+}
