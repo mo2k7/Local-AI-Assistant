@@ -618,6 +618,7 @@ async def run_server(
         tool_executor=tool_executor, active_prompt_tasks=active_prompt_tasks, runtime=runtime,
         record_audit=record_approval_audit, clock=approval_clock, spend_gate=spend_ledger,
         tool_timeout_seconds=tool_timeout_seconds, ipc_bridge=ipc_bridge,
+        shell_plugin=_async_plugins.get("shell"),  # rewind undoes a run's VM landings too
     )
 
     # --- Session 3: layouts, mission control, best-of-N, on Session 1's run manager.

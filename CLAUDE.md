@@ -11,6 +11,7 @@ poetry install                           # deps into in-project .venv (Python 3.
 poetry run playwright install webkit      # browser for browse_web JS rendering
 poetry env use python3.13 && poetry install   # recreate .venv if it breaks (see Environment)
 poetry run pytest                        # run tests (coverage auto-enabled)
+poetry run pytest -n 3                   # same suite on 3 workers (pytest-xdist); never more than 3 (16 GB RAM)
 poetry run pytest tests/unit/test_X.py   # single file
 poetry run ruff check .                  # lint
 poetry run mypy agent_host               # type-check (tests/ and ui/ excluded)
@@ -158,8 +159,10 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   audited by SHA-256 only. Rewind undoes `files` direct changes by their `undo_token` and approved plans op by op
   through `files/plan_undo.py` (Phase 2's FileUndoPort subset: each op fingerprinted when it ran and re-checked at
   undo time, moved back by the engine's one move primitive with an identity check, never replacing, never
-  hard-deleting, protected places still needing their own card; never model-visible), newest first; it reports
-  what it can't undo (shell commands, changed items, a restart since). The Run board allows a plain Allow only for `request_permission`
+  hard-deleting, protected places still needing their own card; never model-visible) and a run's VM landings by
+  Session 5's `LandingUndo.tokens_for` + `reverse` (`shell/landing_rewind.py`; every step re-checked fd-relative,
+  all or nothing), all in one newest-first order; it reports what it can't undo (shell commands, changed items,
+  a Read Only or revoked folder, a restart since). The Run board allows a plain Allow only for `request_permission`
   (as the chat does); approval-port cards keep owner auth, computer-use tasks their own panel. Code-block Run
   starts a run after the owner confirms the exact command (fenced as data). The blackboard lives in the
   blocked memory root. Each start of a run's prompt has its own request id (`<run id>.<n>` after a rewind of an
