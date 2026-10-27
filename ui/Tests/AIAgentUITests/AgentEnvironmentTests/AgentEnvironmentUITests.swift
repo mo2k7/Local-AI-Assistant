@@ -231,3 +231,18 @@ func setWithANewFolderAsksTheOwnerFirst() async throws {
     #expect(asked == 1)
     #expect(transport.sent.last?.params["owner_authenticated"] == nil)
 }
+
+/// Removing a folder whose effective mode is Read Only lifts its protection, so the owner
+/// confirms first; removing an editable one stays instant.
+@Test @MainActor
+func removingAReadOnlyFolderAsksTheOwnerFirst() async throws {
+    let transport = FakeTransport()
+    transport.replies["access.list"] = #"{"modes": [\#(twoFolders)]}"#
+    transport.replies["access.remove_folder"] = twoFolders
+    var asked = 0
+    let model = AccessModesModel(transport: transport, ownerAuth: { asked += 1 })
+    try await model.refresh()
+    try await model.removeFolder("/Users/o/reference", from: "site")  // Read Only
+    #expect(asked == 1)
+    #expect(transport.sent.last?.params["owner_authenticated"]?.value as? Bool == true)
+}

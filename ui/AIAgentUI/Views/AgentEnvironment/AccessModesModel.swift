@@ -130,9 +130,15 @@ final class AccessModesModel {
                                              "read_only": AnyCodable(readOnly), "owner_authenticated": AnyCodable(true)])
     }
 
-    /// `access.remove_folder`: removing tightens, so it is instant.
+    /// `access.remove_folder`: instant for an editable folder; a Read Only one (its own flag or
+    /// a Read Only workspace) asks the owner first, since removing it lifts that protection.
     func removeFolder(_ path: String, from workspaceID: String) async throws {
-        try await send("access.remove_folder", ["workspace_id": AnyCodable(workspaceID), "folder": AnyCodable(path)])
+        var params: [String: AnyCodable] = ["workspace_id": AnyCodable(workspaceID), "folder": AnyCodable(path)]
+        if entry(workspaceID).folders.first(where: { $0.path == path })?.mode == .readOnly {
+            try await ownerAuth()
+            params["owner_authenticated"] = AnyCodable(true)
+        }
+        try await send("access.remove_folder", params)
     }
 
     /// `access.set_folder`: marking a folder Read Only is instant; clearing it asks the owner first.
