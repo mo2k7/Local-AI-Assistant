@@ -20,6 +20,12 @@ struct RunApprovalNote: Equatable, Identifiable, Sendable {
     let risk: String
     let requiresOwnerAuth: Bool
     var id: String { approvalID }
+
+    /// Whether the board may answer it with a plain Allow / Deny: exactly where the chat
+    /// does (`ApprovalRouting` .alert, `request_permission`). Approval-port cards go through
+    /// `ApprovalCardHost` (owner auth); a computer-use task through its own approval panel,
+    /// which checks permissions and starts the live session.
+    var boardCanAnswer: Bool { tool == "request_permission" }
 }
 
 /// The run's own open question (today: "Budget reached" / "Daily limit reached").

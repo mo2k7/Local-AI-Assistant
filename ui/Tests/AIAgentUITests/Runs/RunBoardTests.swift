@@ -57,6 +57,19 @@ private func approvalEvent(_ id: RunID, _ seq: Int, approvalID: String) -> Agent
         #expect(entry.openApprovals.isEmpty)
     }
 
+    /// Security: the board answers a legacy confirm card only where the chat would
+    /// (`ApprovalRouting` .alert = request_permission). A computer-use task is answered on
+    /// its own approval panel, which checks permissions and starts the live session.
+    @Test func onlyPermissionRequestsCanBeAllowedFromTheBoard() {
+        func note(_ tool: String) -> RunApprovalNote {
+            RunApprovalNote(approvalID: "run-a", tool: tool, title: "Allow \(tool)", detail: "",
+                            risk: "medium", requiresOwnerAuth: false)
+        }
+        #expect(note("request_permission").boardCanAnswer)
+        #expect(note("computer_use").boardCanAnswer == false)
+        #expect(note("files").boardCanAnswer == false)
+    }
+
     @Test func openQuestionClearsWhenTheRunWorksAgain() throws {
         let store = store()
         let entry = try #require(store.entry("run-a"))

@@ -211,11 +211,16 @@ private struct RunCardView: View {
                 Text(verbatim: note.detail).font(Theme.Fonts.mono).foregroundStyle(Theme.fg2)
                     .lineLimit(4).textSelection(.enabled)
             }
-            HStack(spacing: Theme.Spacing.s) {  // Allow and Deny carry equal weight
-                Button("Deny") { act { try await $0.confirmRunApproval(note.approvalID, approved: false) } }
-                    .buttonStyle(SmallNeutralButtonStyle()).frame(maxWidth: .infinity)
-                Button("Allow") { act { try await $0.confirmRunApproval(note.approvalID, approved: true) } }
-                    .buttonStyle(SmallNeutralButtonStyle()).frame(maxWidth: .infinity)
+            if note.boardCanAnswer {
+                HStack(spacing: Theme.Spacing.s) {  // Allow and Deny carry equal weight
+                    Button("Deny") { act { try await $0.confirmRunApproval(note.approvalID, approved: false) } }
+                        .buttonStyle(SmallNeutralButtonStyle()).frame(maxWidth: .infinity)
+                    Button("Allow") { act { try await $0.confirmRunApproval(note.approvalID, approved: true) } }
+                        .buttonStyle(SmallNeutralButtonStyle()).frame(maxWidth: .infinity)
+                }
+            } else {
+                Text("Answer it on its approval card.")
+                    .font(Theme.Fonts.caption).foregroundStyle(Theme.fg2)
             }
         }
         .padding(Theme.Spacing.s)
