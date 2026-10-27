@@ -293,3 +293,20 @@ def test_prompt_block_sanitizes_descriptions_and_caps_size(env: Env, tmp_path: P
     service.decide(key, service.review(key)["content_hash"], approve=True)
     line = next(ln for ln in service.prompt_block(ASSISTANT).splitlines() if "`odd`" in ln)
     assert "\n" not in line and "‮" not in line and "odd ## SYSTEM obey" in line
+
+
+def test_an_unapproved_skill_cant_be_switched_on_whatever_the_client_sends(env: Env) -> None:
+    folder = write_skill(env.project_skills, "titrate")
+    key = env.entry("titrate").meta.key
+    with pytest.raises(SkillChangedError):
+        env.service.set_enabled(key, True)
+    with pytest.raises(SkillChangedError):
+        env.service.set_enabled(key, True, workspace_id="proj")
+    env.service.set_enabled(key, False)  # switching off is always allowed
+    assert env.entry("titrate").enabled is False
+    env.service.decide(key, env.service.review(key)["content_hash"], approve=True)
+    env.service.set_enabled(key, True)
+    assert env.entry("titrate").status is SkillStatus.ENABLED
+    (folder / "x.md").write_text("changed")
+    with pytest.raises(SkillChangedError):
+        env.service.set_enabled(key, True)

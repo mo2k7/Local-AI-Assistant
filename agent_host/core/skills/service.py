@@ -128,7 +128,10 @@ class SkillService:
 
     def set_enabled(self, key: str, enabled: bool, workspace_id: str | None = None) -> SkillEntry:
         with self._lock:
-            self._by_key(key)
+            entry, _ = self._by_key(key)
+            if enabled and entry.status not in (SkillStatus.ENABLED, SkillStatus.DISABLED):
+                # Whatever the client sends: only content the owner approved can be switched on.
+                raise SkillChangedError("Review and approve this skill before turning it on.")
             state = self._states.get(key) or SkillState()
             if workspace_id is None:
                 state = replace(state, enabled=enabled)
