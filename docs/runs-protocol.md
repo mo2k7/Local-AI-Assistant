@@ -235,6 +235,7 @@ still waiting when the prompt ends is reported `dropped`.
 | `retry_of` | string or null | The failed run this one retries (Session 2). |
 | `continues` | string or null | A finished run whose conversation this run carries on: it reuses that run's chat session (memory and shell session). |
 | `continues_session` | string or null | An existing chat session to carry on the same way. Not with `continues`. |
+| `input_paths` | array of strings | Files attached to the task, at most 100, each a non-empty path of at most 4,096 characters. Omitted from a snapshot when empty. The run passes them as the prompt's `input_paths`, so the prompt's own checks decide each one when the run's prompt starts (always-blocked paths, allowed roots, must exist); a refused path fails the run with that message as `error`. |
 
 Unknown fields are refused.
 

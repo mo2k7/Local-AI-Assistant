@@ -29,6 +29,9 @@ settings:
 packages:
   AIAgentCore:
     path: AIAgentCore
+  # Chat math (Session 1): vendored SwiftMath 1.7.3, see Vendor/SwiftMath/VENDORED.md.
+  SwiftMath:
+    path: Vendor/SwiftMath
 
 targets:
   AIAgentApp:
@@ -41,6 +44,7 @@ targets:
           - "Preview Content/**"
     dependencies:
       - package: AIAgentCore
+      - package: SwiftMath
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.aiagent.AIAgentApp

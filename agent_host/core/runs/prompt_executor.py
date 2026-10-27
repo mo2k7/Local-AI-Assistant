@@ -60,6 +60,8 @@ class PromptRunExecutor:
             # Session 2 binds the run's skills; Session 5 its workspace's access mode.
             "skill_mode": spec.skill_mode, "skills": list(spec.skills),
             "workspace_id": spec.workspace_id,
+            # Attached files: handle_prompt checks each one exactly as for a chat prompt.
+            "input_paths": list(spec.input_paths),
         }
         if spec.model:
             params["model"] = spec.model

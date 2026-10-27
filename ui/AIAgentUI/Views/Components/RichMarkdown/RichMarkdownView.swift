@@ -4,8 +4,8 @@
 //
 //  Native Markdown + LaTeX for chat, notes and documents (power features Session 1, no web
 //  views). Paragraphs are one `Text` each (Markdown runs + math), so text stays selectable;
-//  math renders through `MathTypesetting` when one is installed, else as Unicode math text
-//  (`TeXUnicode`). While streaming, unfinished math shows a placeholder, never raw TeX.
+//  math renders through `MathTypesetting` (SwiftMath on macOS) when it can, else as Unicode
+//  math text (`TeXUnicode`). While streaming, unfinished math shows a placeholder, never raw TeX.
 //  Fonts and colors come from `Theme` only; math uses the body font size.
 //
 
@@ -31,7 +31,13 @@ struct RenderedMath {
 @MainActor
 enum MathTypesetters {
     /// The installed typesetter; nil draws math as Unicode text.
-    static var current: MathTypesetting?
+    static var current: MathTypesetting? = {
+        #if os(macOS)
+        SwiftMathTypesetter()
+        #else
+        nil
+        #endif
+    }()
 }
 
 enum RichMarkdownStyle: Sendable {
@@ -84,7 +90,8 @@ enum RichMarkdownText {
     static func mathText(_ tex: String, color: Color) -> Text {
         #if os(macOS)
         if let math = MathTypesetters.current?.render(tex, fontSize: mathFontSize, color: color, display: false) {
-            return Text(Image(nsImage: math.image)).baselineOffset(-math.descent)
+            return Text(Image(nsImage: math.image).renderingMode(.template)).foregroundColor(color)
+                .baselineOffset(-math.descent)
         }
         #endif
         return Text(verbatim: TeXUnicode.convert(tex)).italic()
@@ -111,6 +118,13 @@ enum RichMarkdownText {
             case .pendingMath: pendingMathPlaceholder
             }
         }.joined()
+    }
+
+    /// What VoiceOver reads for inlines with math (typeset math is an image inside the Text): the
+    /// same words with the math as Unicode. nil when there's no math: the Text reads itself.
+    static func accessibilityLabel(for inlines: [RichInline]) -> String? {
+        guard inlines.contains(where: { if case .markdown = $0 { false } else { true } }) else { return nil }
+        return plain(inlines)
     }
 
     /// Plain text of the blocks: Markdown markup removed, math as Unicode.
@@ -182,6 +196,19 @@ struct RichMarkdownView: View {
     }
 }
 
+/// Reads typeset inline math aloud as Unicode (`RichMarkdownText.accessibilityLabel`).
+private struct MathAccessibility: ViewModifier {
+    let inlines: [RichInline]
+
+    func body(content: Content) -> some View {
+        if let label = RichMarkdownText.accessibilityLabel(for: inlines) {
+            content.accessibilityLabel(Text(verbatim: label))
+        } else {
+            content
+        }
+    }
+}
+
 private struct RichBlockView: View, Equatable {
     let block: RichBlock
     let style: RichMarkdownStyle
@@ -192,10 +219,12 @@ private struct RichBlockView: View, Equatable {
             RichMarkdownText.text(for: inlines)
                 .font(level == 1 ? Theme.Fonts.paneTitle : level == 2 ? Theme.Fonts.rowTitle : Theme.Fonts.body)
                 .foregroundStyle(Theme.fg1)
+                .modifier(MathAccessibility(inlines: inlines))
                 .accessibilityAddTraits(.isHeader)
         case .paragraph(let inlines):
             RichMarkdownText.text(for: inlines).font(Theme.Fonts.body).foregroundStyle(Theme.fg1)
                 .fixedSize(horizontal: false, vertical: true)
+                .modifier(MathAccessibility(inlines: inlines))
         case .bullet(let items):
             list(items.map { (marker: "\u{2022}", inlines: $0) })
         case .numbered(let start, let items):
@@ -205,6 +234,7 @@ private struct RichBlockView: View, Equatable {
                 RoundedRectangle(cornerRadius: 1).fill(Theme.fg3).frame(width: 2)
                 RichMarkdownText.text(for: inlines, color: Theme.fg2).font(Theme.Fonts.body)
                     .foregroundStyle(Theme.fg2).fixedSize(horizontal: false, vertical: true)
+                    .modifier(MathAccessibility(inlines: inlines))
             }
         case .code(let language, let text, let closed):
             RichCodeBlockView(language: language, code: text, closed: closed)
@@ -226,6 +256,7 @@ private struct RichBlockView: View, Equatable {
                     Text(verbatim: item.marker).font(Theme.Fonts.body).foregroundStyle(Theme.fg2)
                     RichMarkdownText.text(for: item.inlines).font(Theme.Fonts.body).foregroundStyle(Theme.fg1)
                         .fixedSize(horizontal: false, vertical: true)
+                        .modifier(MathAccessibility(inlines: item.inlines))
                 }
             }
         }
@@ -237,6 +268,7 @@ private struct RichBlockView: View, Equatable {
                 GridRow {
                     ForEach(Array(headers.enumerated()), id: \.offset) { _, cell in
                         RichMarkdownText.text(for: cell).font(Theme.Fonts.rowTitle).foregroundStyle(Theme.fg1)
+                            .modifier(MathAccessibility(inlines: cell))
                     }
                 }
                 Divider()
@@ -244,6 +276,7 @@ private struct RichBlockView: View, Equatable {
                     GridRow {
                         ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
                             RichMarkdownText.text(for: cell).font(Theme.Fonts.body).foregroundStyle(Theme.fg1)
+                                .modifier(MathAccessibility(inlines: cell))
                         }
                     }
                 }
@@ -277,7 +310,8 @@ private struct RichDisplayMathView: View {
         #if os(macOS)
         if let math = MathTypesetters.current?.render(tex, fontSize: RichMarkdownText.mathFontSize,
                                                        color: Theme.fg1, display: true) {
-            Image(nsImage: math.image).accessibilityLabel(Text(verbatim: TeXUnicode.convert(tex)))
+            Image(nsImage: math.image).renderingMode(.template).foregroundStyle(Theme.fg1)
+                .accessibilityLabel(Text(verbatim: TeXUnicode.convert(tex)))
         } else {
             unicode
         }
