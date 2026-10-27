@@ -550,9 +550,7 @@ async def run_server(
 
     # --- Session 3: daily spend cap (docs/mission-protocol.md §5). Built before the run
     # manager, which asks it before every model call (RunManager(spend_gate=spend_ledger)).
-    from agent_host.composition import (build_mission_control, build_spend_ledger,
-                                        build_usage_meter, register_model_warm,
-                                        register_speculative_recall)
+    from agent_host.composition import build_mission_control, build_session6, build_spend_ledger
     spend_ledger = build_spend_ledger(config.memory_root.parent / "mission", approval_clock)
 
     orchestrator = PromptOrchestrator(
@@ -684,10 +682,9 @@ async def run_server(
         orchestrator=orchestrator, permission_classifier=permission_classifier,
     )
     mission_services.register(server)
-    usage_meter = build_usage_meter(state_dir=config.memory_root.parent / "usage",  # Session 6
-                                    clock=approval_clock, server=server, ipc_bridge=ipc_bridge)
-    register_model_warm(server, gemini_client)  # Session 6: warm the provider connection
-    register_speculative_recall(server, memory_manager)  # Session 6: recall ready at Send
+    usage_meter = build_session6(config=config, server=server, ipc_bridge=ipc_bridge,  # Session 6
+                                 clock=approval_clock, gemini_client=gemini_client,
+                                 memory_manager=memory_manager)
 
     # ------------------------------------------------------------------
     # Use case instances (session / memory / notes / models handlers)

@@ -153,3 +153,23 @@ async def test_the_model_warm_rpc_warms_the_providers_connection(mock):
     assert mock.connections == 1
     await handlers["model.warm"](SimpleNamespace(id="warm-2", params={}), _Client())
     assert json.loads(sent[-1]["result"]["content"]) == {"warmed": False}, "rate-limited"
+
+
+def test_build_session6_wires_every_session6_rpc_in_one_call(tmp_path):
+    """``main`` makes one call (``build_session6``): the usage meter, ``model.warm`` and
+    ``prompt.prepare`` are all registered and advertised, and memory gets the speculative recall."""
+    from types import SimpleNamespace
+
+    from agent_host.composition import build_session6
+
+    handlers, features, recalls = {}, [], []
+    server = SimpleNamespace(register_handler=lambda name, fn: handlers.__setitem__(name, fn),
+                             advertise_feature=features.append)
+    memory = SimpleNamespace(set_speculative_recall=recalls.append)
+    usage = build_session6(config=SimpleNamespace(memory_root=tmp_path / "memory"), server=server,
+                           ipc_bridge=SimpleNamespace(), clock=SimpleNamespace(),
+                           gemini_client=SimpleNamespace(), memory_manager=memory)
+    assert {"usage.summary", "usage.chat", "model.warm", "prompt.prepare"} <= set(handlers)
+    assert set(features) == {"usage.live", "model.warm", "prompt.prepare"}
+    assert len(recalls) == 1
+    assert usage.ledger._store._path == tmp_path / "usage" / "usage.json"

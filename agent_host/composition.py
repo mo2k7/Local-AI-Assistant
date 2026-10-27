@@ -424,6 +424,18 @@ class UsageServices:
         await self.ledger.stop()
 
 
+def build_session6(*, config: Any, server: Any, ipc_bridge: Any, clock: Any, gemini_client: Any,
+                   memory_manager: Any) -> UsageServices:
+    """Session 6 in one call from ``main``: the usage meter (``usage.*``, ``usage.changed``),
+    ``model.warm`` and speculative recall (``prompt.prepare``). Returns the usage services
+    (``start`` / ``stop``)."""
+    usage = build_usage_meter(state_dir=config.memory_root.parent / "usage", clock=clock,
+                              server=server, ipc_bridge=ipc_bridge)
+    register_model_warm(server, gemini_client)
+    register_speculative_recall(server, memory_manager)
+    return usage
+
+
 def register_model_warm(server: Any, gemini_client: Any) -> None:
     """``model.warm`` (Session 6, UI-only): the app asks for it when the owner starts typing, so
     the first prompt after a pause doesn't wait on a TCP + TLS handshake. Rate-limited by the
