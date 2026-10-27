@@ -1,0 +1,158 @@
+"""Best-of-N with real edits, on the shell's clone-and-land (Session 3, landing 2).
+
+``ShellHeldEdits`` is core's ``HeldEditsPort``: what a variant changed in its own clone (read
+fd-relative with O_NOFOLLOW on every component, at most 256 KB a file), landing the owner's
+chosen variant through ``ShellPlugin.release_held`` (registry, lander, audit, ``shell.landed``),
+and discarding the others (the app deletes their clone folders; ``remaining`` checks).
+"""
+
+from __future__ import annotations
+
+import difflib
+import hashlib
+import os
+import stat
+from typing import Any, Final
+
+from agent_host.adapters.tools.shell.lander import _DIR_FLAGS, LandingError
+from agent_host.contracts.ports.held_edits import (
+    HeldChange, HeldChangeKind, HeldDiff, HeldLanding, SendShellEvent,
+)
+from agent_host.contracts.types.errors import AdapterError
+
+MAX_DIFF_BYTES: Final = 256 * 1024
+MAX_SHOWN: Final = 500
+LINK_NOTE: Final = "a link; links never land"
+BINARY_NOTE: Final = "binary or larger than 256 KB"
+FOLDER_NOTE: Final = "a folder"
+_SOURCE: Final = "held_edits"
+
+
+def _inspect(root: str, relative: str) -> tuple[str, bytes | None, str]:
+    """(kind, bytes or None when too large, fingerprint) of one path: kind is missing, file,
+    dir or link (a link anywhere on the way counts as a link)."""
+    parts = relative.split("/")
+    fd = os.open(root, _DIR_FLAGS)
+    try:
+        for name in parts[:-1]:
+            try:
+                status = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return "missing", None, ""
+            if stat.S_ISLNK(status.st_mode):
+                return "link", None, ""
+            if not stat.S_ISDIR(status.st_mode):
+                return "missing", None, ""
+            next_fd = os.open(name, _DIR_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        try:
+            status = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return "missing", None, ""
+        if stat.S_ISLNK(status.st_mode):
+            return "link", None, ""
+        if stat.S_ISDIR(status.st_mode):
+            return "dir", None, "dir"
+        if not stat.S_ISREG(status.st_mode) or status.st_size > MAX_DIFF_BYTES:
+            return "file", None, f"{status.st_size}:{status.st_mtime_ns}"
+        leaf = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+        try:
+            data = os.read(leaf, MAX_DIFF_BYTES + 1)
+        finally:
+            os.close(leaf)
+        return "file", data, hashlib.sha256(data).hexdigest()
+    finally:
+        os.close(fd)
+
+
+def _text(data: bytes | None) -> list[str] | None:
+    if data is None or b"\x00" in data:
+        return None
+    try:
+        return data.decode("utf-8").splitlines(keepends=True)
+    except UnicodeDecodeError:
+        return None
+
+
+def _change(root: str, clone: str, relative: str) -> tuple[HeldChange | None, str]:
+    new_kind, new_data, new_print = _inspect(clone, relative)
+    old_kind, old_data, _ = _inspect(root, relative)
+    if new_kind == "link":
+        return HeldChange(root, relative, "link", None, LINK_NOTE), "link"
+    if new_kind == "missing":
+        if old_kind == "missing":
+            return None, ""
+        old = _text(old_data) if old_kind == "file" else None
+        diff = "".join(difflib.unified_diff(old, [], f"a/{relative}", "/dev/null")) \
+            if old is not None else None
+        note = None if diff is not None else (FOLDER_NOTE if old_kind == "dir" else BINARY_NOTE)
+        return HeldChange(root, relative, "deleted", diff or None, note), "deleted"
+    if new_kind == "dir":
+        if old_kind == "dir":
+            return None, ""
+        return HeldChange(root, relative, "added", None, FOLDER_NOTE), "dir"
+    if old_kind == "file" and old_data is not None and old_data == new_data:
+        return None, ""
+    kind: HeldChangeKind = "changed" if old_kind == "file" else "added"
+    new, old = _text(new_data), (_text(old_data) if old_kind == "file" else [])
+    if new is None or old is None:
+        return HeldChange(root, relative, kind, None, BINARY_NOTE), new_print
+    source = f"a/{relative}" if kind == "changed" else "/dev/null"
+    diff = "".join(difflib.unified_diff(old, new, source, f"b/{relative}"))
+    return HeldChange(root, relative, kind, diff, None), new_print
+
+
+class ShellHeldEdits:
+    def __init__(self, plugin: Any) -> None:
+        self._plugin = plugin       # the shell plugin owns the registry and its lander
+
+    def diff(self, workspace_id: str) -> HeldDiff:
+        registry = self._plugin._registry()
+        clones = registry.held_clones(workspace_id)
+        changes: list[HeldChange] = []
+        digest = hashlib.sha256()
+        try:
+            for root, relatives in registry.pending(workspace_id).items():
+                clone = clones.get(root)
+                if clone is None:
+                    continue
+                for relative in relatives:
+                    change, fingerprint = _change(root, clone, relative)
+                    if change is None:
+                        continue
+                    changes.append(change)
+                    digest.update("\x00".join((root, relative, change.kind, fingerprint,
+                                               change.diff or "")).encode())
+        except OSError as exc:
+            raise AdapterError("the variant's copy can't be read", source=_SOURCE,
+                               cause=exc) from exc
+        return HeldDiff(changes=tuple(changes[:MAX_SHOWN]), digest="sha256:" + digest.hexdigest(),
+                        truncated=len(changes) > MAX_SHOWN)
+
+    async def release(self, workspace_id: str, *, task_id: str, run_id: str, request_id: str,
+                      session_id: str, send: SendShellEvent | None) -> HeldLanding:
+        try:
+            reports, text = await self._plugin.release_held(
+                workspace_id, task_id=task_id, run_id=run_id, request_id=request_id,
+                session_id=session_id, send=send)
+        except (ValueError, OSError, LandingError) as exc:
+            raise AdapterError("the chosen version couldn't land", source=_SOURCE,
+                               cause=exc) from exc
+        tokens = tuple(dict.fromkeys(item.undo_token for _, report in reports
+                                     for item in report.landed if item.undo_token))
+        return HeldLanding(landed=sum(len(r.landed) for _, r in reports),
+                           refused=sum(len(r.refused) for _, r in reports),
+                           conflicts=sum(len(r.conflicts) for _, r in reports),
+                           undo_tokens=tokens, summary=text)
+
+    def discard(self, workspace_id: str) -> tuple[str, ...]:
+        registry = self._plugin._registry()
+        clones = tuple(registry.held_clones(workspace_id).values())
+        registry.discard(workspace_id)
+        return clones
+
+    def remaining(self, clones: tuple[str, ...]) -> tuple[str, ...]:
+        base = os.path.abspath(str(self._plugin._registry().lander.workspaces_base))
+        return tuple(c for c in clones
+                     if os.path.abspath(c).startswith(base + os.sep) and os.path.lexists(c))

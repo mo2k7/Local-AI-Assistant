@@ -1,0 +1,93 @@
+"""The shell side of best-of-N with real edits: what a variant changed, landing the winner
+(through the lander, the audit and the `shell.landed` event), discarding the rest."""
+
+from __future__ import annotations
+
+import os
+import shutil
+
+import pytest
+
+from agent_host.adapters.tools.shell.held_edits import ShellHeldEdits
+from agent_host.contracts.ports.access import bind_held_edits, reset_held_edits
+from tests.unit.test_shell_edit_landing import _edit, ph  # noqa: F401  (fixture)
+
+WINNER = "run-" + "e" * 32
+
+
+async def held_edit(ph, edit):  # noqa: F811
+    token = bind_held_edits()
+    try:
+        ph["app"].edit = edit
+        await _edit(ph, "sed -i s/hello/bye/ notes.txt")
+    finally:
+        reset_held_edits(token)
+    run, = [p for p in ph["app"].runs if p.get("vm") == "edit"]
+    return run["vm_workspace"]["id"]
+
+
+@pytest.mark.asyncio
+async def test_diff_then_release_lands_through_the_lander_and_tells_the_app(ph) -> None:  # noqa: F811
+    ws = await held_edit(ph, ("notes.txt", "bye\n"))
+    adapter = ShellHeldEdits(ph["plugin"])
+    diff = adapter.diff(ws)
+    change, = diff.changes
+    assert (change.root, change.relative, change.kind) == (str(ph["proj"]), "notes.txt",
+                                                           "changed")
+    assert change.diff == "--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-hello\n+bye\n"
+    assert diff.digest.startswith("sha256:") and not diff.truncated
+    sent = []
+
+    async def send(action, payload):
+        sent.append((action, payload))
+        return True
+
+    landing = await adapter.release(ws, task_id="task-1", run_id=WINNER, request_id=WINNER,
+                                    session_id="chat-1", send=send)
+    assert (landing.landed, landing.refused, landing.conflicts) == (1, 0, 0)
+    assert landing.undo_tokens[0].startswith("land-")
+    assert landing.summary.startswith("Changes to your folders: 1 landed")
+    assert (ph["proj"] / "notes.txt").read_text() == "bye\n"
+    (action, payload), = sent
+    assert action == "landed" and payload["request_id"] == WINNER
+    assert [c["relative"] for c in payload["landed"]] == ["notes.txt"]
+    assert not ph["plugin"]._registry().is_held(ws)
+
+
+@pytest.mark.asyncio
+async def test_diff_kinds_notes_and_digest(ph) -> None:  # noqa: F811
+    ws = await held_edit(ph, ("added.txt", "new file\n"))
+    registry = ph["plugin"]._registry()
+    clone = registry.held_clones(ws)[str(ph["proj"])]
+    (ph["proj"] / "gone.txt").write_text("x\n")              # in the real folder only
+    os.symlink("/etc/hosts", os.path.join(clone, "link"))
+    with open(os.path.join(clone, "blob.bin"), "wb") as handle:
+        handle.write(b"\x00\xff" * 10)
+    registry.record_held(ws, [{"root": str(ph["proj"]), "clone": clone}], [
+        {"root": str(ph["proj"]), "relative": rel, "kind": "upsert"}
+        for rel in ("gone.txt", "link", "blob.bin")])
+    adapter = ShellHeldEdits(ph["plugin"])
+    first = adapter.diff(ws)
+    kinds = {c.relative: (c.kind, c.note) for c in first.changes}
+    assert kinds == {"added.txt": ("added", None), "gone.txt": ("deleted", None),
+                     "link": ("link", "a link; links never land"),
+                     "blob.bin": ("added", "binary or larger than 256 KB")}
+    added = next(c for c in first.changes if c.relative == "added.txt")
+    assert added.diff == "--- /dev/null\n+++ b/added.txt\n@@ -0,0 +1 @@\n+new file\n"
+    with open(os.path.join(clone, "added.txt"), "w") as handle:
+        handle.write("edited again\n")
+    assert adapter.diff(ws).digest != first.digest           # what the owner saw has changed
+
+
+@pytest.mark.asyncio
+async def test_discard_returns_the_clones_and_remaining_checks_them(ph) -> None:  # noqa: F811
+    ws = await held_edit(ph, ("notes.txt", "bye\n"))
+    adapter = ShellHeldEdits(ph["plugin"])
+    clones = adapter.discard(ws)
+    assert len(clones) == 1 and clones[0].endswith(f"/workspaces/{ws}/0")
+    assert not ph["plugin"]._registry().is_held(ws)
+    assert adapter.remaining(clones) == clones
+    shutil.rmtree(clones[0])
+    assert adapter.remaining(clones) == ()
+    assert adapter.remaining(("/etc",)) == ()                # never looks outside the base
+    assert (ph["proj"] / "notes.txt").read_text() == "hello\n"

@@ -40,7 +40,7 @@ import re
 import shlex
 import signal as _signal
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -81,7 +81,7 @@ from agent_host.adapters.tools.shell.egress_proxy import EgressProxy, ProxyHandl
 from agent_host.adapters.tools.shell.vm_egress import (
     TaskHostMemory, VmEgressPolicy, VmEgressProxy,
 )
-from agent_host.adapters.tools.shell.lander import Lander, LandingUndo
+from agent_host.adapters.tools.shell.lander import Lander, LandingReport, LandingUndo
 from agent_host.adapters.tools.shell.workspaces import (
     WorkspaceRegistry, journal_entries, landing_event, landing_text,
 )
@@ -1124,6 +1124,34 @@ class ShellPlugin:
                     workspace_id=workspace_id, clones=outcome.vm_clones, summary=text,
                     request_id=str(getattr(ctx, "request_id", "") or "")))
         return text
+
+    async def release_held(self, workspace_id: str, *, task_id: str, run_id: str,
+                           request_id: str, session_id: str,
+                           send: Callable[[str, Any], Awaitable[bool]] | None
+                           ) -> tuple[list[tuple[str, LandingReport]], str]:
+        """Session 3: land the owner's chosen best-of-N variant the way ``_land`` lands a run:
+        through the registry and the lander, audited, then the owner's ``shell.landed``
+        controls (undo, conflicts). The variant's task journal isn't reachable from here."""
+        registry = self._registry()
+        clones = [{"root": root, "clone": clone}
+                  for root, clone in registry.held_clones(workspace_id).items()]
+        reports = await asyncio.to_thread(registry.release, workspace_id, task_id,
+                                          request_id=request_id)
+        if self._audit is not None:
+            with contextlib.suppress(Exception):
+                self._audit("shell.vm_landing", {
+                    "run_id": run_id, "held": True,
+                    "landed": sum(len(r.landed) for _, r in reports),
+                    "refused": sum(len(r.refused) for _, r in reports),
+                    "conflicts": sum(len(r.conflicts) for _, r in reports),
+                })
+        text = landing_text(reports)
+        if send is not None and reports:
+            with contextlib.suppress(Exception):
+                await send("landed", landing_event(
+                    reports, run_id=run_id, session_id=session_id, workspace_id=workspace_id,
+                    clones=clones, summary=text, request_id=request_id))
+        return reports, text
 
     # ------------------------------------------------------------------ planning
 
