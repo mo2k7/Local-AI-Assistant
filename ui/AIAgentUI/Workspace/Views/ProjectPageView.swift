@@ -28,6 +28,7 @@ struct ProjectPageView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.Spacing.l) {
                 header
+                folder
                 instructions
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
@@ -79,6 +80,28 @@ struct ProjectPageView: View {
             Button("Cancel", role: .cancel) {}
             Button("Rename") { Task { await env.projects?.rename(projectID, name: newName) } }
         }
+    }
+
+    /// The project's folder and access mode (granted and enforced where they always were).
+    private var folder: some View {
+        let path = env.workspaces.workspace(projectID)?.folderPath
+        let mode = env.accessMode(projectID)
+        return HStack(spacing: 8) {
+            Label {
+                Text(verbatim: path.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? "No folder: chats here can't change files")
+                    .lineLimit(1).truncationMode(.middle)
+            } icon: {
+                Image(systemName: "folder").foregroundStyle(Theme.fg2)
+            }
+            .font(Theme.Fonts.secondaryBody)
+            .foregroundStyle(Theme.fg2)
+            Spacer(minLength: 8)
+            WorkspaceChip(mode.title, color: AccessModePill.color(mode), symbol: mode.symbol)
+                .help(env.accessEnforced(projectID) ? "Enforced for every chat and run in this project"
+                                                    : "Not enforced by the backend yet")
+        }
+        .padding(10)
+        .modifier(WorkspaceCardSurface())
     }
 
     private var instructions: some View {
