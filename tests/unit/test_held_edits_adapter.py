@@ -250,3 +250,31 @@ async def test_reviewed_as_deleted_then_recreated_after_the_recheck_lands_nothin
         await adapter.release(ws, task_id="t", run_id=WINNER, request_id=WINNER,
                               session_id="chat-1", send=None, expected_digest=reviewed.digest)
     assert (ph["proj"] / "notes.txt").read_text() == "hello\n"
+
+
+@pytest.mark.asyncio
+async def test_the_end_state_comes_from_the_same_read_as_the_diff(ph, monkeypatch) -> None:  # noqa: F811
+    import hashlib
+
+    import agent_host.adapters.tools.shell.held_edits as module
+
+    ws = await held_edit(ph, ("notes.txt", "shown\n"))
+    clone = ph["plugin"]._registry().held_clones(ws)[str(ph["proj"])]
+    real_inspect = module._inspect
+    reads = {"clone": 0}
+
+    def inspect(root, relative):
+        kind, data, fingerprint = real_inspect(root, relative)
+        if root == clone:
+            reads["clone"] += 1
+            if reads["clone"] > 1:                           # a second look sees other bytes
+                swapped = b"swapped between reads\n"
+                return kind, swapped, hashlib.sha256(swapped).hexdigest()
+        return kind, data, fingerprint
+
+    monkeypatch.setattr(module, "_inspect", inspect)
+    diff, _, reviewed = ShellHeldEdits(ph["plugin"])._scan(ws)
+    change, = diff.changes
+    assert "+shown" in (change.diff or "")
+    assert reviewed[str(ph["proj"])]["notes.txt"] == hashlib.sha256(b"shown\n").hexdigest()
+    assert reads["clone"] == 1                               # one read of the copy per path

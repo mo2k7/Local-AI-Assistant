@@ -104,17 +104,20 @@ def end_state(kind: str, fingerprint: str) -> str:
 def _change(root: str, clone: str, relative: str
             ) -> tuple[HeldChange | None, str, str | None]:
     """The change (None when there is none), its digest fingerprint, and the path's end state
-    in the clone (None when it is in neither the clone nor the folder)."""
-    change, fingerprint = _diff_one(root, clone, relative)
-    new_kind, _, new_print = _inspect(clone, relative)
-    if new_kind == "missing" and _inspect(root, relative)[0] == "missing":
+    in the clone (None when it is in neither the clone nor the folder). Each side is read
+    once: the diff, its digest and the end state the lander checks all come from that read."""
+    clone_read = _inspect(clone, relative)
+    real_read = _inspect(root, relative)
+    change, fingerprint = _diff_one(root, relative, clone_read, real_read)
+    if clone_read[0] == "missing" and real_read[0] == "missing":
         return change, fingerprint, None
-    return change, fingerprint, end_state(new_kind, new_print)
+    return change, fingerprint, end_state(clone_read[0], clone_read[2])
 
 
-def _diff_one(root: str, clone: str, relative: str) -> tuple[HeldChange | None, str]:
-    new_kind, new_data, new_print = _inspect(clone, relative)
-    old_kind, old_data, _ = _inspect(root, relative)
+def _diff_one(root: str, relative: str, clone_read: tuple[str, bytes | None, str],
+              real_read: tuple[str, bytes | None, str]) -> tuple[HeldChange | None, str]:
+    new_kind, new_data, new_print = clone_read
+    old_kind, old_data, _ = real_read
     if new_kind == "link":
         return HeldChange(root, relative, "link", None, LINK_NOTE), "link"
     if new_kind == "missing":
