@@ -70,9 +70,9 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | 3.3d | No reuse of expired approvals or one-time host tickets | planned | M8 test |
 | 3.3e | Preserve Touch ID, deadlines, audit, undo | tested | approval/Touch ID/audit paths untouched; `results_holding_undo_tokens_stay_verbatim_for_rewind` |
 | 3.3f | Persisted task state never re-enables access that resets on relaunch | completed | `RunDurableState` holds no grants or approvals; restored runs come back STOPPED and ask again |
-| 3.4a | Distinguish user requests, runs, nodes, HTTP requests, billed operations | planned | M1 journal schema |
-| 3.4b | Include maintenance, validation, retries, failed charged attempts, speculative work | planned | M1 |
-| 3.4c | Missing usage = unknown, never zero | tested | `missing_counts_are_unknown_or_estimate_never_free`, `non_integer_counts_are_unknown`; M1 ledger pending |
+| 3.4a | Distinguish user requests, runs, nodes, HTTP requests, billed operations | tested | journal entries carry call_id (per HTTP attempt), request, run, session and BilledOperation (test_usage_journal) |
+| 3.4b | Include maintenance, validation, retries, failed charged attempts, speculative work | tested | every try is a call_id; failed/cancelled attempts recorded possibly charged (test_usage_convergence); maintenance ops billed (`test_maintenance_operations_are_billed_like_any_other`) |
+| 3.4c | Missing usage = unknown, never zero | tested | attempts are UNKNOWN and kept out of the meter's dollars (`test_a_failed_attempt_is_possibly_charged_and_never_shown_as_free`) |
 | 3.4d | Latency/payload/HTTP-count wins are not bill wins | planned | M11 report |
 | 3.4e | Response IDs / artifact refs do not make processing free | planned | M1/M5 economics |
 | 3.4f | Never multiply independent savings percentages | planned | M11 report test |
@@ -228,14 +228,14 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 ### §18 Unified price catalog and usage ledger
 | ID | Requirement | Status | Evidence |
 |---|---|---|---|
-| 18.1 | One authoritative service replacing duplicated calculations | planned | M1 |
+| 18.1 | One authoritative service replacing duplicated calculations | tested | one PriceCatalog behind `call_cost`; one UsageLedger (Session 6's) with the journal as its second view (ADR-0003) |
 | 18.2 | PriceCatalog fields (provider…verification date) | planned | M1 |
 | 18.3 | Decimal/integer money | tested | `PriceCatalog` |
 | 18.4 | Historical rate versions | tested | Argon 2026-12-01, 3.6/3.8 Flash 2027-01-01 |
-| 18.5 | UsageLedger fields (ids, model identity, raw envelope, disjoint quantities, reasoning subset, tools, compaction/validation, local estimates, tier, rate version, status) | planned | M1 |
-| 18.6 | No double-counted reasoning; fields not assumed exclusive | planned | M1 tests |
-| 18.7 | Idempotent ingestion + reconciliation | planned | M1 |
-| 18.8 | All surfaces consume it: run cards, Mission Control, daily limits, receipts, reports | planned | M1/M10 |
+| 18.5 | UsageLedger fields (ids, model identity, raw envelope, disjoint quantities, reasoning subset, tools, compaction/validation, local estimates, tier, rate version, status) | tested | `UsageEntry` filled from the extended ModelCallUsage (call_id, response_id, model_version, tool-use, total) (test_usage_convergence) |
+| 18.6 | No double-counted reasoning; fields not assumed exclusive | tested | test_usage_normalize; a total mismatch makes the entry an estimate |
+| 18.7 | Idempotent ingestion + reconciliation | tested | `test_a_repeat_of_the_same_call_is_stored_once`, `test_a_late_report_reconciles_an_unknown_attempt` |
+| 18.8 | All surfaces consume it: run cards, Mission Control, daily limits, receipts, reports | in progress | run cards, Mission Control, the daily cap and the meter price through the one catalog and the one event stream; receipts in M10; M11 report uses the catalog |
 | 18.9 | No monetary cap by default | planned | Session 3 tests kept |
 | 18.10 | With a cap: atomic reservations across runs, reconcile, pause at safe boundaries, explain overshoot, never downgrade model/effort | in progress | `core/accounting/reservations.py` tested (10, incl. `concurrent_calls_cannot_jointly_overshoot`, `every_exit_path_releases`); wiring M1/M9 with Session 3's gate |
 | 18.11 | Estimates displayed as estimates | planned | M1/M10 |
@@ -274,7 +274,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | ID | Milestone | Status | Commits | Tests |
 |---|---|---|---|---|
 | M0 | Discovery and baseline + independent slice | tested (lands with this branch) | 7e67a3be…c3dcbcdc | memory_arch suite |
-| M1 | Provider capabilities and unified accounting | in progress | catalog + normalizer + reservations on branch | test_price_catalog, test_usage_normalize, test_reservations; ledger merge waits for Session 6 |
+| M1 | Provider capabilities and unified accounting | tested (follow-up landing) | feat/memory-arch-m11 | test_usage_convergence (11), test_usage_journal (7), test_price_catalog, test_usage_normalize; Session 6/3 suites green |
 | M2 | Exact archive, native state, durable checkpoints | tested | e2b2f781, fa32a2d5 | test_arch_store, test_run_durability, test_durable_runs_e2e, test_effect_journal |
 | M3 | Four-layer context assembly and retrieval | in progress | assembler wired; knowledge + retrieval services tested, wiring next | test_context_assembler, test_assembler_integration, test_knowledge, test_retrieval |
 | M4 | Artifact dataflow and deterministic execution | tested | e2b2f781, 256860ea, fa32a2d5 | test_table_ops, test_artifact_tool, test_security_review_fixes |
@@ -396,3 +396,6 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
   reserves worst case incl. in-flight) and BudgetedClient (every billed google-genai method;
   anything unreviewed refused), backend isolation (throwaway HOME, scrubbed AI_AGENT_*, in-memory
   key, temp Trash), the single command and a dry run through the real backend. Runbook §7.
+- 2026-10-27: M1 on feat/memory-arch-m11: ONE UsageLedger (Session 6's) with the per-call journal as its
+  second view, the extended ModelCallUsage, and the attempt channel for possibly charged failed or
+  cancelled calls. 526 passed across memory-arch and Session 6/3/1 usage, spend and streaming suites.

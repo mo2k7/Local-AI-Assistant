@@ -297,3 +297,21 @@ def test_compact_now_schedules_a_running_task_or_freshens_an_idle_chat(manager, 
     refused = _call(compact, {"session_id": empty.session_id})
     assert refused["error"]["data"]["reason"] == "not_found"
     assert _call(compact, {})["error"]["data"]["reason"] == "invalid_params"
+
+
+def test_the_composition_root_makes_one_ledger_with_the_journal_as_its_second_view(manager,
+                                                                                   tmp_path):
+    from agent_host.adapters.storage.usage_store import JsonUsageStore
+    from agent_host.core.accounting.usage_journal import UsageJournal
+    from agent_host.core.services.usage_ledger import UsageLedger
+
+    clock = SimpleNamespace(wall_ms=lambda: 0, monotonic_ms=lambda: 0)
+    ledger = UsageLedger(JsonUsageStore(tmp_path / "usage.json"), clock)
+    server = SimpleNamespace(register_handler=lambda *_a: None)
+    config = Config(gemini_api_key="test-key", memory_root=manager.root_dir)
+    services = build_memory_architecture(
+        config=config, memory=manager, server=server, usage=SimpleNamespace(ledger=ledger),
+        orchestrator=SimpleNamespace(set_memory_arch=lambda s: None),
+        gemini=SimpleNamespace(model_name="m"))
+    assert isinstance(services.usage_journal, UsageJournal)
+    assert ledger._journal is services.usage_journal          # one ledger, one intake

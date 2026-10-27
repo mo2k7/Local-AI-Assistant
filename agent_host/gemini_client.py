@@ -12,8 +12,10 @@ import logging
 import math
 import os
 import re
+import sys
 import threading
 import time
+import uuid
 
 import httpx
 from typing import Any, Dict, List, Optional, Union
@@ -758,6 +760,7 @@ class GeminiClient:
                 self._report_usage(model_name, response)
                 return response
             except genai_errors.APIError as e:
+                self._report_attempt(model_name, e)   # Session 7: possibly charged
                 code = getattr(e, "code", None)
                 msg = getattr(e, "message", None) or str(e)
                 if code == self.RATE_LIMIT_STATUS:
@@ -990,10 +993,29 @@ class GeminiClient:
                 getattr(metadata, "candidates_token_count", None),
                 getattr(metadata, "thoughts_token_count", None),
                 cached=getattr(metadata, "cached_content_token_count", None),
+                # Session 7 (M1): the per-call journal's identity and envelope.
+                call_id=uuid.uuid4().hex,
+                tool_use=getattr(metadata, "tool_use_prompt_token_count", None),
+                total=getattr(metadata, "total_token_count", None),
+                response_id=getattr(response, "response_id", None),
+                model_version=getattr(response, "model_version", None),
             )
         except ValueError:
             return
         report_model_usage(call)
+
+    @staticmethod
+    def _report_attempt(model_name: str, failure: BaseException | None) -> None:
+        """Session 7 (M1): a call that ended without a usage report. The provider may still
+        have billed it, so the usage ledger's journal records it as possibly charged."""
+        from agent_host.contracts.types.usage import ModelCallUsage, report_model_attempt
+        cancelled = failure is not None and "cancel" in type(failure).__name__.lower()
+        try:
+            report_model_attempt(ModelCallUsage(
+                model=model_name, call_id=uuid.uuid4().hex,
+                outcome="cancelled" if cancelled else "failed"))
+        except ValueError:
+            pass
 
     @staticmethod
     def _report_usage_progress(model_name: str, response: Any,
@@ -1038,6 +1060,7 @@ class GeminiClient:
         check_cancelled()
         check_model_call()  # the daily spend cap (raises SpendLimitReachedError)
         stream = None
+        reported = False
         parts: list[types.Part] = []
         last_response: types.GenerateContentResponse | None = None
         last_candidate: types.Candidate | None = None
@@ -1098,6 +1121,7 @@ class GeminiClient:
             if result["text"] is None and result["function_call"] is None:
                 raise GeminiClientError("Incomplete model stream: no answer or tool call returned")
             self._report_usage(model_name, complete_response)
+            reported = True
             return result
         except GeminiClientError:
             raise
@@ -1114,6 +1138,8 @@ class GeminiClient:
                 "Interrupted model stream; partial text may be available. Continue explicitly."
             ) from exc
         finally:
+            if stream is not None and not reported:   # sent, but no usage came back
+                self._report_attempt(model_name, sys.exc_info()[1])
             close = getattr(stream, "close", None)
             if callable(close):
                 try:
@@ -1164,6 +1190,7 @@ class GeminiClient:
                 return self._parse_response(response)
                 
             except genai_errors.APIError as e:
+                self._report_attempt(model_name, e)   # Session 7: possibly charged
                 # Handle API errors based on error code
                 error_code = getattr(e, 'code', None)
                 error_message = getattr(e, "message", None)

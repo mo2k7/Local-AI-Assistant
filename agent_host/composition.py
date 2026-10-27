@@ -419,20 +419,22 @@ class UsageServices:
 
     async def start(self) -> None:
         from agent_host.contracts.types.usage import (
-            add_usage_observer, add_usage_progress_observer,
+            add_attempt_observer, add_usage_observer, add_usage_progress_observer,
         )
 
         await self.ledger.start()
         add_usage_observer(self.ledger.record)
         add_usage_progress_observer(self.ledger.progress)
+        add_attempt_observer(self.ledger.attempt)   # Session 7 (M1): possibly charged calls
 
     async def stop(self) -> None:
         from agent_host.contracts.types.usage import (
-            remove_usage_observer, remove_usage_progress_observer,
+            remove_attempt_observer, remove_usage_observer, remove_usage_progress_observer,
         )
 
         remove_usage_progress_observer(self.ledger.progress)
         remove_usage_observer(self.ledger.record)
+        remove_attempt_observer(self.ledger.attempt)
         await self.ledger.stop()
 
 
@@ -812,6 +814,7 @@ class MemoryArchServices:
         self.forced: set[str] = set()                # request or run ids: compact next step
         self.skips: dict[str, str] = {}              # why an asked-for compaction stored nothing
         self.runs: Any = None
+        self.usage_journal: Any = None
         self.cache_ratio: dict[str, float] = {}      # measured cached share per model
         self.finished_steps: list[int] = []          # model calls of finished runs (forecast)
 
@@ -1009,8 +1012,8 @@ class MemoryArchServices:
 
 
 def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any, gemini: Any,
-                              server: Any, tools: Any = None, runs: Any = None
-                              ) -> MemoryArchServices:
+                              server: Any, tools: Any = None, runs: Any = None,
+                              usage: Any = None) -> MemoryArchServices:
     """Open ``<memory_root>/arch.db`` (key: the memory master key's ``memory-arch`` purpose
     key, Keychain-backed), wire the orchestrator, the ``artifact`` tool, the executor hooks
     (effect journal, table capture) and the UI-only ``context.*`` / ``arch.*`` RPCs. A store that
@@ -1037,6 +1040,15 @@ def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any,
     if store is not None and runs is not None and services.flags.enabled("durable_runs"):
         _wire_durable_runs(services, store=store, runs=runs, gemini=gemini)
     services.runs = runs
+    ledger: Any = getattr(usage, "ledger", None)
+    if store is not None and callable(getattr(ledger, "attach_journal", None)):
+        # M1 (ADR-0003): ONE usage ledger, two views. Session 6's totals and this per-call
+        # journal (encrypted in arch.db) come from the same reports and the same catalog.
+        from agent_host.core.accounting.price_catalog import DEFAULT_CATALOG
+        from agent_host.core.accounting.usage_journal import UsageJournal
+
+        services.usage_journal = UsageJournal(store, DEFAULT_CATALOG)
+        ledger.attach_journal(services.usage_journal)
 
     def fresh_window(session_id: str) -> bool:
         """Compact Now on an idle chat: its next window starts after its latest exchange."""
