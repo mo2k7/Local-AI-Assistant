@@ -440,9 +440,9 @@ class PromptOrchestrator:
                 ).to_bytes(),
                 require_in_flight=True,
             )
-            approved = await asyncio.wait_for(
-                future, timeout=self._confirmation_timeout_seconds
-            )
+            wait_s, background_wait = self._confirmation_wait(request_id)
+            with exempt_from_prompt_timeout() if background_wait else contextlib.nullcontext():
+                approved = await asyncio.wait_for(future, timeout=wait_s)
         except asyncio.TimeoutError:
             approved = None
         finally:
@@ -658,6 +658,25 @@ class PromptOrchestrator:
     def set_computer_use_launcher(self, launcher: Any) -> None:
         """Wire the computer-use session entry point (set from main.py)."""
         self._computer_use_launcher = launcher
+
+    # Session 2: a per-request approval window (ms) for the legacy confirmation waits, e.g. 24 h
+    # for a background run's cards (owner decision). None keeps the configured window.
+    _approval_window: Callable[[str], int | None] | None = None
+
+    def set_approval_window(self, policy: Callable[[str], int | None] | None) -> None:
+        self._approval_window = policy
+
+    def _confirmation_wait(self, request_id: str) -> tuple[float, bool]:
+        """(seconds to wait, whether the wait is exempt from the prompt timeout)."""
+        window: int | None = None
+        if self._approval_window is not None:
+            try:
+                window = self._approval_window(request_id)
+            except Exception:  # fail to the default window, never to "no deadline"
+                window = None
+        if isinstance(window, int) and not isinstance(window, bool) and window > 0:
+            return window / 1000.0, True
+        return self._confirmation_timeout_seconds, False
 
     # Skills (Session 2): set from main.py; None leaves prompts exactly as before.
     _skill_prompt_source: SkillPromptSource | None = None
@@ -2051,7 +2070,8 @@ class PromptOrchestrator:
                                                 "task": _cu_task_text,
                                             },
                                             "safety": [],
-                                            "timeout_seconds": self._confirmation_timeout_seconds,
+                                            "timeout_seconds": self._confirmation_wait(
+                                                request_id)[0],
                                         },
                                     ).to_bytes(),
                                     require_in_flight=True,
@@ -2076,14 +2096,15 @@ class PromptOrchestrator:
                             try:
                                 # Ruling 112: waiting for the owner to approve a
                                 # computer-use task is not prompt time.
+                                _wait_s, _background_wait = self._confirmation_wait(request_id)
                                 with (
                                     exempt_from_prompt_timeout()
-                                    if _is_computer_use
+                                    if _is_computer_use or _background_wait
                                     else contextlib.nullcontext()
                                 ):
                                     approved = await asyncio.wait_for(
                                         confirmation_future,
-                                        timeout=self._confirmation_timeout_seconds,
+                                        timeout=_wait_s,
                                     )
                             except asyncio.TimeoutError:
                                 if not _is_computer_use:

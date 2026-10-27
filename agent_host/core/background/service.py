@@ -284,7 +284,7 @@ class BackgroundService:
         if item.kind is not InboxKind.QUESTION or item.question is None:
             raise ValueError("Approvals are answered on their card.")
         choices = item.question.get("choices") or []
-        if choice not in choices:
+        if not isinstance(choice, str) or choice not in choices:
             raise ValueError(f"choice must be one of: {', '.join(map(str, choices))}")
         try:
             await self._runs.answer(RunId(item.run_id), str(item.question["question_id"]),
