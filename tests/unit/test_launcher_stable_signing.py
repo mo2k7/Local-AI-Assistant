@@ -155,9 +155,7 @@ def test_the_hidden_macs_guest_agent_is_signed_before_the_app(tmp_path):
     resolver = _function("_resolve_sign_identity")
     block = _function("_sign_and_verify_bundle") + "\n_sign_and_verify_bundle\n"
     bundle = tmp_path / "fixture.app"
-    resources = bundle / "Contents/Resources/AIAgentUI_AIAgentApp.bundle"
-    resources.mkdir(parents=True)
-    (resources / "secrets.json").write_text("[]")
+    _app_resources(bundle)
     (bundle / "Contents/Helpers").mkdir(parents=True)
     (bundle / "Contents/Helpers/agentd-mac").write_text("")
     calls = tmp_path / "calls.log"
