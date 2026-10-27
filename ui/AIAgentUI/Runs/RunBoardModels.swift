@@ -105,6 +105,25 @@ enum RunListModel {
     }
 }
 
+// MARK: - Pause after this step
+
+enum RunPauseControl: Equatable, Sendable { case pause, continueRun }
+
+extension RunCardActions {
+    static let pauseTitle = "Pause"
+    static let continueTitle = "Continue"
+    static let pauseHelp = "Pause after this step: it finishes the step it is on, then waits"
+    static let continueHelp = "Go on from the next step"
+    /// The backend's reason while a pause waits for the step boundary (§2.12).
+    static let pausingReason = "Pauses after this step"
+
+    /// Pause for a live run; Continue once it waits, or while it's about to (that cancels it).
+    static func pauseControl(state: RunState, reason: String) -> RunPauseControl? {
+        guard !state.isTerminal else { return nil }
+        return state == .paused || reason == pausingReason ? .continueRun : .pause
+    }
+}
+
 // MARK: - Background (Session 2)
 
 /// `run.background` (IPCClient conforms).

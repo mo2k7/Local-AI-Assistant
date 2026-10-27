@@ -149,7 +149,8 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   ended run or `run.resume`; map with `run_id_of`), because the conversation store refuses a reused event id;
   never weaken that guard. `run.resume` (stopped/failed only) keeps the whole history, undoes nothing.
   A run's `input_paths` are only shaped by the run contract and passed as the prompt's own, so the prompt's
-  blocked-path and allowed-root checks decide each one.
+  blocked-path and allowed-root checks decide each one. Pause after this step (`run.pause`/`prompt.pause`) parks
+  at the next step boundary through the same gate; Stop still ends it and paused time isn't working time.
   `prompt.steer` corrects the owner's own running chat prompt the same way (owning connection only; a note never
   answers a card). Typing a correction while this chat's card waits denies that card (never approves).
   Links in chat answers (model text): only http(s) with a host stay clickable (`ModelTextLinks`, both

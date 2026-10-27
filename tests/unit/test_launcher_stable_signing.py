@@ -17,8 +17,8 @@ def _function(name: str) -> str:
     return match.group()
 
 
-def _app_resources(bundle: Path, *, math_fonts: bool = True) -> None:
-    """The resources the verify step checks: the app's own bundle and SwiftMath's fonts."""
+def _app_resources(bundle: Path, *, math_fonts: bool = True, math_license: bool = True) -> None:
+    """The resources the verify step checks: the app's own bundle, SwiftMath's fonts and notice."""
     resources = bundle / "Contents/Resources/AIAgentUI_AIAgentApp.bundle"
     resources.mkdir(parents=True)
     (resources / "secrets.json").write_text("[]")
@@ -26,14 +26,18 @@ def _app_resources(bundle: Path, *, math_fonts: bool = True) -> None:
         fonts = bundle / "Contents/Resources/SwiftMath_SwiftMath.bundle/Contents/Resources/mathFonts.bundle"
         fonts.mkdir(parents=True)
         (fonts / "latinmodern-math.otf").write_bytes(b"OTTO")
+    if math_license:
+        notice = bundle / "Contents/Resources/SwiftMath_SwiftMath.bundle/Contents/Resources"
+        notice.mkdir(parents=True, exist_ok=True)
+        (notice / "SwiftMath-LICENSE.txt").write_text("MIT License")
 
 
 def _sign_frontend(tmp_path, *, identity=True, fail_sign=False, revoked=False, fail_verify=False,
-                   math_fonts=True):
+                   math_fonts=True, math_license=True):
     resolver = _function("_resolve_sign_identity")
     block = _function("_sign_and_verify_bundle") + "\n_sign_and_verify_bundle\n"
     bundle = tmp_path / "fixture.app"
-    _app_resources(bundle, math_fonts=math_fonts)
+    _app_resources(bundle, math_fonts=math_fonts, math_license=math_license)
     env = {key: value for key, value in os.environ.items()
            if not key.startswith("AI_AGENT_") and key not in {"BASH_ENV", "ENV"}}
     env.update(APP_BUNDLE=str(bundle), LOG_FILE=str(tmp_path / "sign.log"),
@@ -64,6 +68,13 @@ def test_frontend_refuses_an_app_without_swiftmath_fonts(tmp_path):
     assert result.returncode == 1
     assert "SwiftMath_SwiftMath.bundle has no latinmodern-math.otf" in result.stderr
     assert "chat math would trap on its first formula" in result.stderr
+
+
+def test_frontend_refuses_an_app_without_swiftmaths_license_notice(tmp_path):
+    result = _sign_frontend(tmp_path, math_license=False)
+    assert result.returncode == 1
+    assert "SwiftMath_SwiftMath.bundle has no SwiftMath-LICENSE.txt" in result.stderr
+    assert "SwiftMath's MIT notice must ship with it" in result.stderr
 
 
 def test_frontend_accepts_verified_stable_identity(tmp_path):
