@@ -43,6 +43,7 @@ class ScannedSkill:
     content_hash: str
     problem: str | None
     file_digests: Mapping[str, str] = field(default_factory=dict)  # rel → sha256 of its bytes
+    blobs: Mapping[str, bytes] = field(default_factory=dict)  # the hashed bytes (keep_bytes)
 
 
 def _components(rel: str) -> list[str]:
@@ -152,8 +153,9 @@ def content_hash(folder: Path, files: Sequence[str]) -> str:
     return _hash_blobs(_read_all(folder, files))
 
 
-def scan_skill_folder(folder: Path) -> ScannedSkill:
-    """Scan one skill folder. Problems are reported, never raised."""
+def scan_skill_folder(folder: Path, *, keep_bytes: bool = False) -> ScannedSkill:
+    """Scan one skill folder. Problems are reported, never raised. ``keep_bytes`` returns the
+    exact bytes that were hashed (for a review, so nothing is read twice)."""
     name = folder.name
 
     def failed(problem: str, files: Sequence[str] = ()) -> ScannedSkill:
@@ -185,7 +187,8 @@ def scan_skill_folder(folder: Path) -> ScannedSkill:
     digests = {rel: hashlib.sha256(data).hexdigest() for rel, data in blobs.items()}
     mismatch = (None if front.name == name
                 else f"The name in SKILL.md must match its folder name ({name}).")
-    return ScannedSkill(str(folder), name, front, body, tuple(files), digest, mismatch, digests)
+    return ScannedSkill(str(folder), name, front, body, tuple(files), digest, mismatch, digests,
+                        blobs if keep_bytes else {})
 
 
 def _is_real_dir(path: Path) -> bool:
@@ -195,7 +198,8 @@ def _is_real_dir(path: Path) -> bool:
         return False
 
 
-def scan_skills_dir(skills_dir: Path, *, guard: Sequence[Path] = ()) -> list[ScannedSkill]:
+def scan_skills_dir(skills_dir: Path, *, guard: Sequence[Path] = (),
+                    keep_bytes_for: str | None = None) -> list[ScannedSkill]:
     """Every skill folder directly inside ``skills_dir``, sorted by name.
 
     ``skills_dir`` and each ``guard`` path (e.g. the ``.aiagent`` folder above it) must be
@@ -212,5 +216,6 @@ def scan_skills_dir(skills_dir: Path, *, guard: Sequence[Path] = ()) -> list[Sca
     for entry in candidates:
         if entry.name.startswith(".") or not entry.is_dir(follow_symlinks=False):
             continue
-        found.append(scan_skill_folder(Path(entry.path)))
+        found.append(scan_skill_folder(Path(entry.path),
+                                       keep_bytes=entry.name == keep_bytes_for))
     return found

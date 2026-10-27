@@ -18,8 +18,8 @@ from agent_host.contracts.ports.skills import (
     SkillChangedError, SkillFileError, SkillLibraryPort, SkillNotFoundError, SkillStatePort,
 )
 from agent_host.contracts.types.skills import (
-    MAX_SKILL_MD_BYTES, SkillContext, SkillEntry, SkillRecord, SkillScope, SkillState,
-    SkillStatus,
+    MAX_FILE_BYTES, MAX_SKILL_MD_BYTES, SkillContext, SkillEntry, SkillRecord, SkillScope,
+    SkillState, SkillStatus,
 )
 from agent_host.core.skills.policy import format_prompt_block, is_visible, status_for, wrap_body
 
@@ -130,40 +130,49 @@ class SkillService:
             return self._by_key(key)[0]
 
     def review(self, key: str) -> dict[str, Any]:
-        """Everything the approval would cover: every hashed file, as text where it is text
-        and with an explicit "not shown" note otherwise, so nothing is approved unseen."""
+        """Everything an approval would cover, built from the exact bytes the scan hashed (no
+        second read to race): each file as text, or marked not shown with why. A skill whose
+        scripts can't all be shown is not approvable."""
         _, record = self._by_key(key)
-        fresh = self._library.rescan(record.meta) or record
+        snapshot = self._library.snapshot(record.meta)
+        if snapshot is None:
+            raise SkillNotFoundError("That skill is no longer in the library.")
+        fresh = snapshot.record
         files: list[dict[str, Any]] = []
+        problem = fresh.problem
         skill_md = ""
         for rel in fresh.meta.files:
-            try:
-                data = self._library.read_file(fresh.meta, rel)
-            except SkillFileError:
-                files.append({"path": rel, "text": None, "shown": False,
-                              "note": "Not shown: larger than 256 KB"})
-                continue
-            if hashlib.sha256(data).hexdigest() != fresh.file_digests.get(rel):
-                raise SkillChangedError("The skill changed while loading it; try again.")
-            try:
-                text = data.decode("utf-8")
-            except UnicodeDecodeError:
-                files.append({"path": rel, "text": None, "shown": False, "note": "Not text"})
-                continue
-            if rel == "SKILL.md":
-                skill_md = text
-            files.append({"path": rel, "text": text, "shown": True, "note": None})
+            data = snapshot.blobs.get(rel, b"")
+            item: dict[str, Any] = {"path": rel, "text": None, "shown": False, "note": None}
+            if len(data) > MAX_FILE_BYTES:
+                item["note"] = f"Too large to show ({len(data) // 1024} KB)"
+            else:
+                try:
+                    item.update(text=data.decode("utf-8"), shown=True)
+                except UnicodeDecodeError:
+                    item["note"] = f"Not text ({len(data)} bytes)"
+            if rel == "SKILL.md" and item["shown"]:
+                skill_md = item["text"]
+            if not item["shown"] and rel.startswith("scripts/") and problem is None:
+                problem = f"{rel} can't be shown, so it can't be approved."
+            files.append(item)
         return {"key": key, "name": fresh.meta.name, "content_hash": fresh.meta.content_hash,
-                "skill_md": skill_md, "files": files}
+                "skill_md": skill_md, "files": files, "approvable": problem is None,
+                "problem": problem}
 
     def decide(self, key: str, content_hash: str, approve: bool) -> SkillEntry:
         with self._lock:
             entry, record = self._by_key(key)
             if record.meta.scope is not SkillScope.PROJECT:
                 raise ValueError("Only project skills need approval.")
-            if record.problem is not None:
-                raise SkillChangedError(record.problem)
-            if record.meta.content_hash != content_hash:
+            if approve:
+                review = self.review(key)
+                if review["content_hash"] != content_hash:
+                    raise SkillChangedError(
+                        "The skill changed since you reviewed it; review it again.")
+                if not review["approvable"]:
+                    raise SkillChangedError(str(review["problem"]))
+            elif record.meta.content_hash != content_hash:
                 raise SkillChangedError("The skill changed since you reviewed it; review it again.")
             state = self._states.get(key) or SkillState()
             state = (replace(state, approved_hash=content_hash, denied_hash=None) if approve

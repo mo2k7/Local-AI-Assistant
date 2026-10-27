@@ -11,14 +11,14 @@ from __future__ import annotations
 import hashlib
 import os
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from agent_host.adapters.skills.fs import (
     ScannedSkill, SkillPathError, read_skill_file, scan_skills_dir,
 )
 from agent_host.contracts.types.skills import (
-    MAX_FILE_BYTES, SkillMeta, SkillRecord, SkillScope, StagedSkill,
+    MAX_FILE_BYTES, SkillMeta, SkillRecord, SkillScope, SkillSnapshot, StagedSkill,
 )
 
 _DUPLICATE = "Another skill already uses this name."
@@ -44,37 +44,43 @@ class FileSkillLibrary:
         now = self._clock()
         if self._cached is not None and now - self._cached[0] < self._ttl:
             return list(self._cached[1])
-        records = self._scan_all()
+        records, _ = self._scan_all()
         self._cached = (now, records)
         return list(records)
 
     def invalidate(self) -> None:
         self._cached = None
 
-    def _scan_all(self) -> list[SkillRecord]:
+    def _scan_all(self, keep_bytes_for: str | None = None
+                  ) -> tuple[list[SkillRecord], dict[str, Mapping[str, bytes]]]:
         records: list[SkillRecord] = []
+        blobs: dict[str, Mapping[str, bytes]] = {}
         locations: dict[str, tuple[str, str]] = {}
         seen: set[str] = set()
         aiagent = self._global_dir.parent
         global_anchor = os.path.realpath(aiagent.parent)
         prefix = f"{aiagent.name}/{self._global_dir.name}/"
-        for scanned in scan_skills_dir(self._global_dir, guard=(aiagent,)):
+        for scanned in scan_skills_dir(self._global_dir, guard=(aiagent,),
+                                       keep_bytes_for=keep_bytes_for):
             record = self._record(scanned, "global", SkillScope.GLOBAL, "Global", seen)
             records.append(record)
+            blobs[record.meta.key] = scanned.blobs
             locations[record.meta.key] = (global_anchor, prefix + scanned.name + "/")
         for root in self._project_roots():
             real_root = os.path.realpath(root)
             base = Path(real_root) / ".aiagent"
             label = Path(real_root).name or real_root
-            for scanned in scan_skills_dir(base / "skills", guard=(base,)):
+            for scanned in scan_skills_dir(base / "skills", guard=(base,),
+                                           keep_bytes_for=keep_bytes_for):
                 record = self._record(scanned, project_key_prefix(real_root),
                                       SkillScope.PROJECT, label, seen)
                 if record.meta.key in locations:
                     continue  # the same granted folder listed twice
                 records.append(record)
+                blobs[record.meta.key] = scanned.blobs
                 locations[record.meta.key] = (real_root, f".aiagent/skills/{scanned.name}/")
         self._locations = locations
-        return records
+        return records, blobs
 
     @staticmethod
     def _record(scanned: ScannedSkill, key_prefix: str, scope: SkillScope, label: str,
@@ -96,9 +102,18 @@ class FileSkillLibrary:
 
     def rescan(self, meta: SkillMeta) -> SkillRecord | None:
         """A fresh full scan (same guards, same duplicate check); this skill's record."""
-        records = self._scan_all()
+        records, _ = self._scan_all()
         self._cached = (self._clock(), records)
         return next((record for record in records if record.meta.key == meta.key), None)
+
+    def snapshot(self, meta: SkillMeta) -> SkillSnapshot | None:
+        """A fresh anchored scan that keeps this skill's hashed bytes: no second read."""
+        records, blobs = self._scan_all(keep_bytes_for=meta.name)
+        self._cached = (self._clock(), records)
+        record = next((r for r in records if r.meta.key == meta.key), None)
+        if record is None:
+            return None
+        return SkillSnapshot(record=record, blobs=dict(blobs.get(meta.key, {})))
 
     # ---- reads ----------------------------------------------------------------------
 

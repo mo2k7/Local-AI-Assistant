@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from typing import Protocol
 
 from agent_host.contracts.types.skills import (
-    SkillContext, SkillMeta, SkillRecord, SkillState, StagedSkill,
+    SkillContext, SkillMeta, SkillRecord, SkillSnapshot, SkillState, StagedSkill,
 )
 
 
@@ -37,6 +37,10 @@ class SkillLibraryPort(Protocol):
 
     def rescan(self, meta: SkillMeta) -> SkillRecord | None:
         """A fresh scan of one skill folder; ``None`` when it is gone."""
+        ...
+
+    def snapshot(self, meta: SkillMeta) -> SkillSnapshot | None:
+        """A fresh anchored scan of this skill plus the exact bytes it hashed."""
         ...
 
     def read_file(self, meta: SkillMeta, rel: str) -> bytes:

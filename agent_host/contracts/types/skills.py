@@ -101,6 +101,14 @@ class SkillRecord:
 
 
 @dataclass(frozen=True)
+class SkillSnapshot:
+    """A fresh scan of one skill with the exact bytes it hashed (for the owner's review)."""
+
+    record: SkillRecord
+    blobs: Mapping[str, bytes]
+
+
+@dataclass(frozen=True)
 class SkillEntry:
     """A skill as the library shows it: metadata plus the owner's settings for it."""
 
@@ -170,7 +178,8 @@ __all__ = [
     "DEFAULT_SKILL_WORKSPACE", "MAX_DEPTH", "MAX_DESCRIPTION_CHARS", "MAX_FILES",
     "MAX_FILE_BYTES", "MAX_PROMPT_BLOCK_CHARS", "MAX_PROMPT_SKILLS", "MAX_SKILL_BYTES",
     "MAX_SKILL_MD_BYTES", "SKILL_NAME_PATTERN", "SkillContext", "SkillEntry",
-    "SkillFrontmatter", "SkillMeta", "SkillMode", "SkillRecord", "SkillScope", "SkillState",
+    "SkillFrontmatter", "SkillMeta", "SkillMode", "SkillRecord", "SkillScope", "SkillSnapshot",
+    "SkillState",
     "SkillStatus", "StagedSkill", "bind_skill_context", "current_skill_context",
     "is_skill_name", "reset_skill_context",
 ]

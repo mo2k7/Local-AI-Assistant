@@ -124,9 +124,39 @@ def test_review_shows_every_file_the_hash_covers(env: Env) -> None:
     assert set(files) == set(env.entry("titrate").meta.files)
     assert files["refs/notes.md"] == {"path": "refs/notes.md", "text": "hidden instructions",
                                       "shown": True, "note": None}
-    assert files["logo.png"]["shown"] is False and files["logo.png"]["note"] == "Not text"
-    assert files["big.txt"]["shown"] is False and "larger than" in files["big.txt"]["note"]
-    assert "STEPS" not in review and review["skill_md"].startswith("---")
+    assert files["logo.png"]["shown"] is False
+    assert files["logo.png"]["note"] == "Not text (6 bytes)"
+    assert files["big.txt"]["shown"] is False
+    assert files["big.txt"]["note"] == "Too large to show (300 KB)"
+    assert review["skill_md"].startswith("---")
+    assert review["approvable"] is True and review["problem"] is None
+
+
+def test_review_uses_the_scanned_bytes_not_a_second_read(env: Env, monkeypatch) -> None:
+    write_skill(env.project_skills, "titrate", extra={"refs/a.md": "A"})
+    key = env.entry("titrate").meta.key
+    from agent_host.adapters.skills import library as library_module
+
+    def no_reads(*_a, **_k):
+        raise AssertionError("review must not re-read files")
+
+    monkeypatch.setattr(library_module, "read_skill_file", no_reads)
+    review = env.service.review(key)
+    assert {f["path"]: f["text"] for f in review["files"]}["refs/a.md"] == "A"
+
+
+def test_skill_with_an_unshowable_script_is_not_approvable(env: Env) -> None:
+    folder = write_skill(env.project_skills, "titrate")
+    (folder / "scripts").mkdir()
+    (folder / "scripts" / "tool.bin").write_bytes(b"\xcf\xfa\xed\xfe\x00\xff")
+    key = env.entry("titrate").meta.key
+    review = env.service.review(key)
+    assert review["approvable"] is False
+    assert review["problem"] == "scripts/tool.bin can't be shown, so it can't be approved."
+    with pytest.raises(SkillChangedError):
+        env.service.decide(key, review["content_hash"], approve=True)
+    env.service.decide(key, review["content_hash"], approve=False)  # denying is always allowed
+    assert env.entry("titrate").status is SkillStatus.DENIED
 
 
 def test_decide_with_stale_hash_is_refused(env: Env) -> None:
