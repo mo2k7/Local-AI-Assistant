@@ -899,6 +899,14 @@ class PromptOrchestrator:
         provider_cancel = threading.Event()
         chat_steering = getattr(self, "_chat_steering", None)
         opened_chat_steering = False
+
+        def _end_chat_steering() -> None:
+            # Before the owner hears the prompt ended (complete or an error): from then on a
+            # pause, continue or correction is refused (not_in_flight), never accepted for a
+            # prompt with no step left. Idempotent; the finally covers every silent exit.
+            if opened_chat_steering and chat_steering is not None:
+                chat_steering.close(request_id)
+
         ephemeral_delivery = False
         request_retention: object | None = None
 
@@ -3292,6 +3300,7 @@ class PromptOrchestrator:
                     )
 
             # Send complete status
+            _end_chat_steering()
             await self._ipc_bridge.send_request_message(
                 client=client,
                 request_id=request_id,
@@ -3300,6 +3309,7 @@ class PromptOrchestrator:
             )
 
         except asyncio.CancelledError:
+            _end_chat_steering()
             logger.info(f"Prompt request cancelled: {request_id}")
             await self._ipc_bridge.send_request_error(
                 client=client,
@@ -3309,6 +3319,7 @@ class PromptOrchestrator:
             )
             raise
         except self._RequestTimeoutError as e:
+            _end_chat_steering()
             timeout_data = dict(getattr(e, "error_data", {}) or {})
             timeout_message = str(timeout_data.get("user_message", "")).strip() or _format_exception_message(
                 e,
@@ -3323,6 +3334,7 @@ class PromptOrchestrator:
                 require_in_flight=True,
             )
         except SpendLimitReachedError as e:
+            _end_chat_steering()
             # Session 3: the daily spend cap stopped a model call before it started.
             await self._ipc_bridge.send_request_error(
                 client=client,
@@ -3333,6 +3345,7 @@ class PromptOrchestrator:
                 require_in_flight=True,
             )
         except GeminiRateLimitError as e:
+            _end_chat_steering()
             await self._ipc_bridge.send_request_error(
                 client=client,
                 request_id=request_id,
@@ -3341,6 +3354,7 @@ class PromptOrchestrator:
                 require_in_flight=True,
             )
         except GeminiAPIError as e:
+            _end_chat_steering()
             await self._ipc_bridge.send_request_error(
                 client=client,
                 request_id=request_id,
@@ -3349,6 +3363,7 @@ class PromptOrchestrator:
                 require_in_flight=True,
             )
         except MalformedResponseError as e:
+            _end_chat_steering()
             await self._ipc_bridge.send_request_error(
                 client=client,
                 request_id=request_id,
@@ -3357,6 +3372,7 @@ class PromptOrchestrator:
                 require_in_flight=True,
             )
         except Exception as e:
+            _end_chat_steering()
             logger.exception(f"Error handling prompt: {e}")
             message = _format_exception_message(e)
             await self._ipc_bridge.send_request_error(
