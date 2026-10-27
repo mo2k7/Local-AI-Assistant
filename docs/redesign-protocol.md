@@ -114,6 +114,7 @@ no method or backend feature.
 | `outside_ceiling` | -32600 | The path is outside `AI_AGENT_ALLOWED_ROOTS`. |
 | `cap` | -32600 | A count or size cap was reached. |
 | `spend_limit_reached` | -32600 | Today's model spend reached the owner's daily limit (Session 3, [mission-protocol.md](mission-protocol.md)). |
+| `chat_busy` | -32600 | The chat is still answering an earlier prompt: one prompt per chat at a time (Session 6). Correct it with `prompt.steer`, stop it, or wait. |
 
 Extra `data` fields by reason:
 

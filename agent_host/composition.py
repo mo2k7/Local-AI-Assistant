@@ -538,6 +538,9 @@ def build_agent_runs(*, config: Config, infra: Any, orchestrator: Any, memory_ma
         )
         return isinstance(result, dict) and result.get("ok") is True
 
+    # Session 6: the owner's parallel chats and the runs share one governor. Runs count the
+    # owner's working chats as load; a chat finishing admits the next queued run.
+    chat_admission = infra.chat_admission
     run_manager = RunManager(
         executor=PromptRunExecutor(
             handle_prompt=infra.handle_prompt, handle_cancel=infra.handle_cancel,
@@ -545,7 +548,9 @@ def build_agent_runs(*, config: Config, infra: Any, orchestrator: Any, memory_ma
         governor=ConcurrencyGovernor(), clock=clock, audit=record_run_audit,
         computer_steer=infra.steer_live_computer, undo_file=undo_run_file,
         spend_gate=spend_gate,  # Session 3's daily cap parks working runs
+        external_load=chat_admission.load,
     )
+    chat_admission.bind(run_manager.governor, on_release=run_manager.capacity_changed)
     orchestrator.set_run_hooks(run_manager.hooks_for)
 
     def blackboard_run(request_id: str) -> tuple[str, str] | None:

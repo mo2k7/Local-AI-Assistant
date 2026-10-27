@@ -387,15 +387,19 @@ async def test_busy_response_backpressure_does_not_block_reading_stop() -> None:
 
 
 @pytest.mark.anyio
-async def test_prompt_admission_is_global_per_client_and_precedes_database_await() -> None:
+async def test_owner_chat_admission_is_global_and_precedes_database_await() -> None:
     from types import SimpleNamespace
     from agent_host.contracts.types.domain import MemoryMode
     from tests.unit.test_cu_live_ipc import Client, Model, make
 
+    from agent_host.core.tool_scheduler import ConcurrencyGovernor, GovernorConfig
+
     infra, _, _, first = make(Model([]))
     second, third = Client("second"), Client("third")
     infra.MAX_ACTIVE_PROMPTS = 2
-    infra.MAX_CLIENT_PROMPTS = 1
+    # The owner's chats are admitted on the governor: limit 1, no owner reserve here.
+    infra.chat_admission.bind(ConcurrencyGovernor(GovernorConfig(baseline=1, floor=1,
+                                                                 owner_reserve=0)))
     lookup_started = asyncio.Event()
     lookup_release = asyncio.Event()
     process_started = asyncio.Event()
@@ -421,7 +425,7 @@ async def test_prompt_admission_is_global_per_client_and_precedes_database_await
 
     def request(ident):
         return SimpleNamespace(id=ident, method="prompt", params={
-            "prompt": "hello", "session_id": "session-control-test",
+            "prompt": "hello", "session_id": f"session-{ident}",
         })
 
     preparing = asyncio.create_task(infra.handle_prompt(request("first"), first))
@@ -432,14 +436,13 @@ async def test_prompt_admission_is_global_per_client_and_precedes_database_await
         await asyncio.wait_for(asyncio.shield(refused), .1)
         assert first.sent[-1]["error"]["data"]["reason"] == "busy"
         assert calls == ["first"]
-        another = asyncio.create_task(infra.handle_prompt(request("second"), second))
-        await asyncio.sleep(0)
-        await infra.handle_prompt(request("global-full"), third)
-        assert third.sent[-1]["error"]["data"]["reason"] == "busy"
+        # The owner's chats share one governor across connections (no per-socket cap).
+        await infra.handle_prompt(request("second"), second)
+        assert second.sent[-1]["error"]["data"]["reason"] == "busy"
         lookup_release.set()
-        await asyncio.gather(preparing, another)
+        await preparing
         await process_started.wait()
-        assert len(tracked) == 2
+        assert len(tracked) == 1
         # Admission is held for the active prompt after its handler returns.
         await infra.handle_prompt(request("still-full"), third)
         assert third.sent[-1]["error"]["data"]["reason"] == "busy"
