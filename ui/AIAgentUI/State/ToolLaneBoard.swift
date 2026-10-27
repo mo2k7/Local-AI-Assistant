@@ -6,8 +6,9 @@
 //
 //  The backend runs parallel-safe calls together and sends a tool_call update per call, with
 //  no per-call id. `currentToolCall` keeps one identity for the latest call; the board keeps
-//  them all: an update continues the unfinished call with the same name and arguments, and
-//  anything else is a new call. Approval cards are not calls and never get a chip.
+//  them all: an update continues the unfinished call with the same name and arguments (the
+//  host's own additions aside, `ToolCall.isSameCall`), and anything else is a new call.
+//  Approval cards are not calls and never get a chip.
 //
 
 import Foundation
@@ -23,9 +24,7 @@ enum ToolLaneBoard {
     static func apply(_ calls: [ToolCall], incoming: ToolCall) -> [ToolCall] {
         guard !incoming.isApprovalRequest else { return calls }
         var updated = calls
-        if let index = updated.lastIndex(where: {
-            $0.name == incoming.name && $0.arguments == incoming.arguments && !$0.status.isComplete
-        }) {
+        if let index = updated.lastIndex(where: { $0.isSameCall(as: incoming) && !$0.status.isComplete }) {
             updated[index] = updated[index].merged(with: incoming)
         } else {
             updated.append(incoming)
