@@ -14,6 +14,8 @@ import os
 import re
 import threading
 import time
+
+import httpx
 from typing import Any, Dict, List, Optional, Union
 
 from google import genai
@@ -127,6 +129,7 @@ class GeminiClient:
         use_vertexai: bool = False,
         vertex_project: Optional[str] = None,
         vertex_location: str = "us-central1",
+        base_url: Optional[str] = None,
     ) -> None:
         """Initialize the Gemini client.
         
@@ -165,12 +168,21 @@ class GeminiClient:
         self.vertex_project = vertex_project.strip() if isinstance(vertex_project, str) else None
         self.vertex_location = vertex_location.strip() if vertex_location else "us-central1"
         self.http_timeout_seconds = self._resolve_http_timeout_seconds()
-        http_options = (
+        # Session 6 (time to first token): one client per process keeps its HTTPS connection
+        # to the provider open between prompts. httpx drops an idle connection after 5 s by
+        # default, so a prompt typed after a pause paid a new TCP + TLS handshake; idle
+        # connections now live KEEPALIVE_SECONDS (a server-closed one is detected and replaced).
+        # `base_url` is for offline tests against a local mock of the API.
+        self._last_warm = float("-inf")
+        self._warm_lock = threading.Lock()
+        http_options: Optional[types.HttpOptions] = types.HttpOptions(
             # The SDK accepts integer milliseconds, while our configuration is
             # seconds. Round up so sub-millisecond positive settings stay finite.
-            types.HttpOptions(timeout=math.ceil(self.http_timeout_seconds * 1000))
-            if self.http_timeout_seconds is not None
-            else None
+            timeout=(math.ceil(self.http_timeout_seconds * 1000)
+                     if self.http_timeout_seconds is not None else None),
+            base_url=base_url,
+            client_args={"limits": httpx.Limits(max_keepalive_connections=32,
+                                                keepalive_expiry=self.KEEPALIVE_SECONDS)},
         )
 
         if self.use_vertexai:
@@ -205,6 +217,24 @@ class GeminiClient:
         self._cached_models_expires_at = 0.0
     
     _MODEL_CACHE_TTL_SECONDS = 600.0
+    KEEPALIVE_SECONDS = 240.0
+    WARM_INTERVAL_SECONDS = 30.0
+
+    def warm_connection(self) -> bool:
+        """Open (or keep open) the connection the next prompt will use, so it doesn't pay the
+        handshake: a one-row model list, which costs no tokens. At most once per
+        ``WARM_INTERVAL_SECONDS``; never raises. True when a request was made and answered."""
+        with self._warm_lock:
+            now = time.monotonic()
+            if now - self._last_warm < self.WARM_INTERVAL_SECONDS:
+                return False
+            self._last_warm = now
+        try:
+            self._client.models.list(config=types.ListModelsConfig(page_size=1))
+            return True
+        except Exception as exc:  # warming is a hint; the prompt itself reports real errors
+            logger.info("Model connection warm-up skipped: %s", type(exc).__name__)
+            return False
 
     def list_models(
         self,

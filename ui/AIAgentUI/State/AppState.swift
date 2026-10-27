@@ -5232,6 +5232,14 @@ extension AppState {
         ParallelChats.shared.receive(sessionId, event)
     }
 
+    /// Typing warms the provider connection (`model.warm`), when the backend offers it.
+    func installModelWarmup(_ warmup: ModelWarmup = .shared) {
+        warmup.send = { [weak self] in
+            guard let self, self.supportsBackendFeature("model.warm") else { return }
+            _ = try? await self.ipcClient.sendRunRPC(method: "model.warm", params: [:])
+        }
+    }
+
     /// Notifications for chats off screen, titled with the owner's own chat title.
     func installChatNotifications(_ notifier: ChatNotifier) {
         ParallelChats.shared.notify = { [weak self] notice in

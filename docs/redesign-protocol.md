@@ -250,6 +250,7 @@ Names each completed phase adds to `auth.hello.features`.
 | `run.compare` | Session 3 | Compare two runs. |
 | `run.report` | Session 3 | Markdown run reports. |
 | `bestof.*` | Session 3 | Best-of-N runs (with the run manager). |
+| `model.warm` | Session 6 | Pre-warm the provider connection while the owner types (no tokens). |
 | `usage.live` | Session 6 | `usage.summary`, `usage.chat` and live `usage.changed` broadcasts ([usage-protocol.md](usage-protocol.md)). |
 
 ## 6. UI-only methods (D-21)
@@ -288,11 +289,13 @@ that constant. Listing a method family here reserves its boundary; it does not a
 - `inbox.*`
 - `run.background`
 - `usage.*`
+- `model.warm`
 
 Session 3's methods above are specified in [mission-protocol.md](mission-protocol.md); Session 2's
 (`skill.*`, `inbox.*`, `run.background`) in [skills-inbox-protocol.md](skills-inbox-protocol.md).
 The model-facing `skill` tool is a separate name: it reads skill text only. Session 6's
-`usage.*` (the usage meter) is in [usage-protocol.md](usage-protocol.md).
+`usage.*` (the usage meter) is in [usage-protocol.md](usage-protocol.md); `model.warm` (no params,
+reply `{"warmed": bool}`) opens the provider connection ahead of a prompt and costs no tokens.
 
 ## 7. Enums
 

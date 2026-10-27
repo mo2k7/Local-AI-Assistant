@@ -184,3 +184,29 @@ struct ChatNotificationTests {
     }
 }
 #endif
+
+#if os(macOS)
+@MainActor
+@Suite("Model warm-up")
+struct ModelWarmupTests {
+    @Test func typingWarmsTheConnectionAtMostEvery25Seconds() async {
+        var now = ContinuousClock.now
+        let warmup = ModelWarmup(now: { now })
+        var sent = 0
+        warmup.send = { sent += 1 }
+        warmup.ownerIsTyping()
+        warmup.ownerIsTyping()
+        for _ in 0..<5 { await Task.yield() }
+        #expect(sent == 1)
+        now = now.advanced(by: .seconds(26))
+        warmup.ownerIsTyping()
+        for _ in 0..<5 { await Task.yield() }
+        #expect(sent == 2)
+    }
+
+    @Test func nothingIsSentWithoutABackendHook() {
+        let warmup = ModelWarmup()
+        warmup.ownerIsTyping()  // no send installed: a no-op
+    }
+}
+#endif

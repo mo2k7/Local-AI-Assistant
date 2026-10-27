@@ -424,6 +424,25 @@ class UsageServices:
         await self.ledger.stop()
 
 
+def register_model_warm(server: Any, gemini_client: Any) -> None:
+    """``model.warm`` (Session 6, UI-only): the app asks for it when the owner starts typing, so
+    the first prompt after a pause doesn't wait on a TCP + TLS handshake. Rate-limited by the
+    client; costs no tokens; never fails the caller."""
+    import asyncio
+    import json
+
+    from agent_host.contracts.types.ipc_messages import ResultMessage
+
+    async def handle_model_warm(request: Any, client: Any) -> None:
+        warm = getattr(gemini_client, "warm_connection", None)
+        warmed = bool(await asyncio.to_thread(warm)) if callable(warm) else False
+        await client.send(ResultMessage.create(request.id, json.dumps({"warmed": warmed})).to_bytes())
+
+    server.register_handler("model.warm", handle_model_warm)
+    if callable(advertise := getattr(server, "advertise_feature", None)):
+        advertise("model.warm")
+
+
 def build_usage_meter(*, state_dir: Path, clock: Any, server: Any, ipc_bridge: Any) -> UsageServices:
     """``<state>/usage/usage.json``; registers ``usage.summary`` / ``usage.chat``."""
     from agent_host.adapters.storage.usage_store import JsonUsageStore
