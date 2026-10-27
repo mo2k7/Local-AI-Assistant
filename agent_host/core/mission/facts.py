@@ -17,6 +17,8 @@ from typing import Final
 from agent_host.contracts.types.runs import RunEvent, RunEventKind, RunState
 
 MAX_STEP_CHARS: Final = 200
+# A little more than the run manager keeps (50): facts of runs it evicted can't be reported.
+MAX_ENDED_RUNS: Final = 64
 
 
 @dataclass(frozen=True)
@@ -45,11 +47,15 @@ class _Live:
 
 
 class RunFactsBook:
-    def __init__(self, *, max_ended: int = 200, max_answer_chars: int = 64_000,
+    def __init__(self, *, max_ended: int = MAX_ENDED_RUNS, max_answer_chars: int = 64_000,
                  max_steps: int = 200) -> None:
         self._max_ended, self._max_chars, self._max_steps = max_ended, max_answer_chars, max_steps
         self._live: dict[str, _Live] = {}
         self._ended: OrderedDict[str, _Live] = OrderedDict()
+
+    @property
+    def max_ended(self) -> int:
+        return self._max_ended
 
     def on_event(self, event: RunEvent) -> None:
         if event.id in self._ended:

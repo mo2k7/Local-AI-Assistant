@@ -207,8 +207,11 @@ final class PermissionStore {
 
     // MARK: Always Blocked (display and early feedback only — C10)
 
-    /// True for anything in ~/Library, ~/.ssh or any Keychains folder. This only drives
-    /// what the UI shows; `allowed_roots` and `_path_security.py` are the enforcement.
+    /// True for anything in ~/Library, ~/.ssh or any Keychains folder, except what the backend
+    /// treats as ordinary files: iCloud Drive (`~/Library/Mobile Documents/com~apple~CloudDocs`
+    /// and everything in it) and entries inside a CloudStorage provider folder (Rulings
+    /// 83e/83h/84c). This only drives what the UI shows; `allowed_roots` and
+    /// `_path_security.py` are the enforcement.
     func isBlocked(_ url: URL) -> Bool {
         Self.isBlocked(url, home: homeDirectory)
     }
@@ -218,23 +221,54 @@ final class PermissionStore {
         Self.isBlocked(Self.url(forDisplayPath: path, home: homeDirectory), home: homeDirectory)
     }
 
+    /// Both the path as written and as resolved are checked; either one blocked blocks it, so a
+    /// link inside iCloud Drive that points into ~/Library stays blocked (as the backend's
+    /// lexical and resolved spellings do).
     nonisolated static func isBlocked(_ url: URL, home: URL) -> Bool {
         let candidates = [url.standardizedFileURL, url.standardizedFileURL.resolvingSymlinksInPath()]
         let homes = [home.standardizedFileURL, home.standardizedFileURL.resolvingSymlinksInPath()]
         for candidate in candidates {
-            let path = candidate.path.lowercased()
             if candidate.pathComponents.contains(where: { $0.caseInsensitiveCompare("Keychains") == .orderedSame }) {
                 return true
             }
+            let path = fold(candidate.path)
             for homeURL in homes {
-                let homePath = homeURL.path.lowercased()
-                for blocked in ["/library", "/.ssh"] {
-                    let prefix = homePath + blocked
-                    if path == prefix || path.hasPrefix(prefix + "/") { return true }
+                let homePath = fold(homeURL.path)
+                let ssh = homePath + "/.ssh"
+                if path == ssh || path.hasPrefix(ssh + "/") { return true }
+                let library = homePath + "/library"
+                if path == library { return true }
+                if path.hasPrefix(library + "/") {
+                    let inside = path.dropFirst(library.count + 1).split(separator: "/").map(String.init)
+                    if !isOrdinaryCloudFolder(["library"] + inside) { return true }
                 }
             }
         }
         return false
+    }
+
+    /// The backend's deny key (contracts/ports/roots.py `fold_path`): NFC, case-folded, the
+    /// macOS data-volume alias removed, no trailing slash.
+    nonisolated static func fold(_ path: String) -> String {
+        let dataVolume = "/system/volumes/data"
+        var text = path.precomposedStringWithCanonicalMapping
+        let lowered = text.lowercased()
+        if lowered == dataVolume {
+            text = "/"
+        } else if lowered.hasPrefix(dataVolume + "/") {
+            text = String(text.dropFirst(dataVolume.count))
+        }
+        while text.count > 1 && text.hasSuffix("/") { text.removeLast() }
+        return text.lowercased().precomposedStringWithCanonicalMapping
+    }
+
+    /// The backend's `cloud_relative` (Rulings 83e/84c), on folded components from the home:
+    /// iCloud Drive itself and anything in it; inside a CloudStorage provider only, never the
+    /// container, a provider root or another app's iCloud container.
+    nonisolated static func isOrdinaryCloudFolder(_ relative: [String]) -> Bool {
+        guard relative.count >= 3, relative[0] == "library" else { return false }
+        if relative[1] == "mobile documents" { return relative[2] == "com~apple~clouddocs" }
+        return relative[1] == "cloudstorage" && relative.count >= 4
     }
 
     nonisolated static func url(forDisplayPath path: String, home: URL) -> URL {

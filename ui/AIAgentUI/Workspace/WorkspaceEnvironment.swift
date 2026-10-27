@@ -530,6 +530,9 @@ final class WorkspaceEnvironment {
     func addWorkspace(folder path: String) async -> Workspace? {
         do {
             try await grantFolder(path)
+        } catch let failure as WorkspaceFolderGrantFailure {
+            toast = failure.message
+            return nil
         } catch {
             toast = Self.addFolderFailed
             return nil

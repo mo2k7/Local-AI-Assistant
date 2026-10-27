@@ -243,3 +243,20 @@ async def test_stopping_the_lead_during_collect_leaves_children_running():
         runs.finish_with(RunId(rid), f"answer {rid[-4:]}")
     later = await service.handle("collect", {"ids": ids, "timeout_s": 5}, chat())
     assert [r["answer"] for r in later["results"]] == [f"answer {rid[-4:]}" for rid in ids]
+
+
+@pytest.mark.asyncio
+async def test_siblings_spend_counts_against_the_lead():
+    service, runs, _ = make()
+    lead = runs.add(snapshot(RunSpec("Lead", budget=RunBudget(max_tokens=10_000,
+                                                              max_cost_usd=0.5)),
+                             state=RunState.WORKING, tokens=2_000, cost_usd=0.1)).id
+    first = (await delegate(service, as_run(lead), "A"))["run_id"]
+    assert runs.started[-1].budget == RunBudget(max_tokens=8_000, max_cost_usd=0.4)
+    runs.set_state(RunId(first), RunState.WORKING, tokens=5_000, cost_usd=0.3)
+    await delegate(service, as_run(lead), "B")
+    # What A already spent comes off what the lead has left: 10k - 2k - 5k, $0.5 - 0.1 - 0.3.
+    assert runs.started[-1].budget == RunBudget(max_tokens=3_000, max_cost_usd=0.1)
+    runs.set_state(RunId(first), RunState.DONE, tokens=8_000, cost_usd=0.3, ended_ms=9)
+    refused = await delegate(service, as_run(lead), "C")
+    assert not refused["ok"] and "budget is used up" in refused["error"]

@@ -48,9 +48,8 @@ extension WorkspaceEnvironment {
             workspaces: WorkspaceStore(persistence: FileWorkspacePersistence(url: workspacesURL()), auth: auth),
             grantFolder: { path in
                 let permissions = PermissionStore(backend: LivePermissionBackend(shell: appState.shellAllowListService))
-                guard !permissions.isBlocked(URL(fileURLWithPath: path)) else { throw GrantRefused() }
-                guard await auth.authorize(reason: grantReason) else { throw GrantRefused() }
-                try await permissions.addFolder(path, mode: .readWrite, ownerAuthenticated: true)
+                try await WorkspaceFolderGrant.grant(path, permissions: permissions,
+                                                     authorize: { await auth.authorize(reason: grantReason) })
             },
             mission: missionClient,
             // Session 2: the same shared Inbox and library the menu bar and Settings use.
