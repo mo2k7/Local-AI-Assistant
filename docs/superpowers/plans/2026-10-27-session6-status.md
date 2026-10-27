@@ -38,7 +38,13 @@ no live model calls. Landed as one slice (approved: the pieces interlock).
   workload tests bounced at load ~100). The follow-up now waits until the tail really ends
   (deadline 120 s, only for a wedged save; Stop cancels the wait), tested with the tail held
   on a gate 6 s past the moment the server starts waiting, and mutation-checked (a 5 s cap or
-  no wait both fail).
+  no wait both fail). A second, instant race remained (refusals within 1-3 ms in the landing
+  check; Session 1's report also said 8 ms): a diagnostic on the workload backend caught the
+  previous prompt's task already done while its done-callback had not yet released the chat.
+  Now only a holder that has sent no answer and is still preparing or running refuses at once
+  (`ChatAdmission.bind_task` knows its task); any other waits on the release itself
+  (`ChatAdmission.wait_released`). Deterministic tests force that gap; three mutations
+  (finished counted as answering, no wait, a sent answer ignored) each fail them.
 
 ## Gates (offline, real code paths)
 
