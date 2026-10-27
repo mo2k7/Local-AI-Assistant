@@ -1742,7 +1742,10 @@ final class AppState: ObservableObject {
             deepThink: deepThinkForRequest,
             correlationId: correlationId
         )
-        if requestId != nil { ParallelChats.shared.began(sessionForRequest) }
+        if let requestId {
+            ParallelChats.shared.began(sessionForRequest)
+            UsageMeterStore.shared.foregroundRequestID = requestId
+        }
         if requestId == nil {
             activePromptExecutionMode = nil
             if fromComposer, currentInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -2308,6 +2311,7 @@ final class AppState: ObservableObject {
         invalidateInFlightResponseState(resetStatus: true)
         applyActiveSession(id: targetSessionId, title: session.title, memoryMode: session.memoryMode)
         ParallelChats.shared.opened(targetSessionId)
+        refreshChatUsage(targetSessionId)
         notes.removeAll()
         lastError = nil
         status = .idle
@@ -5119,6 +5123,7 @@ extension AppState {
             lastResultUsage: ChatState.shared.lastResultUsage,
             runEventMapper: runEventStream?.swapMapper(RunEventMapper()))
         ipcClient.focus(requestId: nil)
+        UsageMeterStore.shared.foregroundRequestID = nil
     }
 
     /// Opening a chat that was answering off screen: put it back exactly as it was left, then
@@ -5149,6 +5154,7 @@ extension AppState {
             statusDetail = ""
             return true
         }
+        UsageMeterStore.shared.foregroundRequestID = parked.requestId
         ipcClient.focus(requestId: parked.requestId)
         return true
     }
@@ -5165,8 +5171,19 @@ extension AppState {
 
     /// The chat on screen ended its prompt.
     func foregroundPromptEnded() {
+        UsageMeterStore.shared.foregroundRequestID = nil
         guard !activeSessionId.isEmpty else { return }
         ParallelChats.shared.foregroundEnded(activeSessionId)
+    }
+
+    /// The chat on screen's usage total (its header), from the usage ledger.
+    func refreshChatUsage(_ sessionId: String) {
+        guard !sessionId.isEmpty, supportsBackendFeature("usage.live") else { return }
+        let client = UsageClient(transport: ipcClient)
+        Task { @MainActor in
+            guard let total = try? await client.chatTotal(sessionID: sessionId) else { return }
+            UsageMeterStore.shared.setChatTotal(sessionId, total)
+        }
     }
 
     /// An event of a chat off screen: its dot, and a notification when it ends or needs you.

@@ -106,6 +106,7 @@ struct WorkspaceRootView: View {
         case .board(let id), .history(let id): return env.workspaceName(id)
         case .skills: return "Skills"
         case .settings: return "Settings"
+        case .usage: return "Usage"
         }
     }
 
@@ -166,6 +167,10 @@ struct WorkspaceRootView: View {
                 }
             case .settings:
                 if let settings { settings() } else { Text("Settings").foregroundStyle(Theme.fg2) }
+            case .usage:
+                UsagePageView(model: env.usage, chatTitle: { id in
+                    env.legacySessions.first { $0.sessionId == id }?.title
+                })
             }
         }
     }

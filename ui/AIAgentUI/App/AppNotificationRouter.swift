@@ -24,6 +24,8 @@ final class AppNotificationRouter: NSObject, UNUserNotificationCenterDelegate {
         case receipt
         /// A click on a chat's notification (Session 6): open that chat.
         case chat
+        /// A click on an agent run's notification (Session 6): reveal that run.
+        case run
     }
 
     /// Opens the receipt a notification names (`ReceiptCenter` knows it), else Task History.
@@ -38,6 +40,13 @@ final class AppNotificationRouter: NSObject, UNUserNotificationCenterDelegate {
         AgentWindowController.shared.show(tab: .timeline)
         guard let session = appState.sessions.first(where: { $0.sessionId == sessionId }) else { return }
         Task { await appState.switchSession(session) }
+    }
+
+    /// Reveals the run a notification names (Session 6, `RunChatNotifier`).
+    var openRun: @MainActor (_ notificationIdentifier: String) -> Void = { identifier in
+        let runID = String(identifier.dropFirst(RunChatNotifier.category.count + 1))
+        AgentWindowController.shared.show(tab: .timeline)
+        Task { _ = await AgentWindowController.shared.revealRun(runID) }
     }
 
     private var installed = false
@@ -58,6 +67,7 @@ final class AppNotificationRouter: NSObject, UNUserNotificationCenterDelegate {
         guard actionIdentifier == UNNotificationDefaultActionIdentifier else { return .guardResponder }
         if category == ReceiptNotifier.notificationCategory { return .receipt }
         if category == ChatNotifier.category { return .chat }
+        if category == RunChatNotifier.category { return .run }
         return .guardResponder
     }
 
@@ -69,6 +79,8 @@ final class AppNotificationRouter: NSObject, UNUserNotificationCenterDelegate {
             openReceipt(identifier)
         case .chat:
             openChat(identifier)
+        case .run:
+            openRun(identifier)
         case .guardResponder:
             await forwardToGuard()
         }
@@ -92,6 +104,8 @@ final class AppNotificationRouter: NSObject, UNUserNotificationCenterDelegate {
             await openReceiptClicked(identifier)
         case .chat:
             await openChatClicked(identifier)
+        case .run:
+            await openRunClicked(identifier)
         case .guardResponder:
             await GuardNotificationResponder.shared.userNotificationCenter(center, didReceive: response)
         }
@@ -103,6 +117,10 @@ final class AppNotificationRouter: NSObject, UNUserNotificationCenterDelegate {
 
     private func openChatClicked(_ identifier: String) {
         openChat(identifier)
+    }
+
+    private func openRunClicked(_ identifier: String) {
+        openRun(identifier)
     }
 }
 #endif

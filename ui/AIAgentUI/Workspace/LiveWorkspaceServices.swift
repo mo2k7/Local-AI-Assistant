@@ -62,6 +62,8 @@ extension WorkspaceEnvironment {
                 guard await auth.authorize(reason: WorkspaceStore.authReason) else { throw WorkspaceAccessDeclined() }
             }))
         MissionEvents.sink = { [weak env] note in env?.receiveMission(note) }
+        // Session 6: the Usage page reads the usage ledger (usage.summary).
+        env.usage = UsagePageModel(client: UsageClient(transport: appState.ipcClientForSkillsInbox))
         WorkspaceAccessEvents.sink = { [weak env] payload in env?.receiveAccess(payload) }
         // Session 3's delegated agents in the chat: live rows and Open in Run Board.
         DelegatedAgentLinks.follow = { [weak env] id in Task { await env?.follow(id) } }

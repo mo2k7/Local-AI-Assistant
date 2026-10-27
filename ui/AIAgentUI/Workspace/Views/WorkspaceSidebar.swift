@@ -51,7 +51,11 @@ struct WorkspaceSidebar: View {
         } header: {
             Text("Workspaces")
         }
+        // Session 6: the current workspace's chats (its runs), live first, one click to switch.
+        WorkspaceChatsSection(workspaceID: env.currentWorkspaceID, index: env.index, store: env.store,
+                              selectedRunID: env.navigation.selectedRunID, onOpen: { env.openRun($0) })
         Section {
+            row("Usage", symbol: "chart.bar.xaxis", destination: .usage)
             row("Skills", symbol: "sparkles", destination: .skills)
             row("Settings", symbol: "gearshape", destination: .settings)
         }

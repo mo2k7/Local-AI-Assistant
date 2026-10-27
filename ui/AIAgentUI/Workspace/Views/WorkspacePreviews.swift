@@ -685,4 +685,37 @@ enum PreviewWorkspace {
         .preferredColorScheme(.light).forceReducedMotion()
 }
 
+// MARK: - Session 6: chats in the sidebar
+
+@MainActor
+private func chatsPreview() -> some View {
+    let env = PreviewWorkspace.environment()
+    return List {
+        WorkspaceChatsSection(workspaceID: "ledger-app", index: env.index, store: env.store,
+                              selectedRunID: "run-demo-1", onOpen: { _ in })
+    }
+    .listStyle(.sidebar)
+    .frame(width: 240, height: 320)
+}
+
+#Preview("WorkspaceChatsSection · Light") { chatsPreview().preferredColorScheme(.light) }
+#Preview("WorkspaceChatsSection · Dark") { chatsPreview().preferredColorScheme(.dark) }
+#Preview("WorkspaceChatsSection · Reduce Motion") { chatsPreview().forceReducedMotion() }
+
+@MainActor
+private func chatRowPreview() -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+        ForEach(["run-demo-1", "run-demo-2", "run-demo-3"], id: \.self) { id in
+            if let entry = PreviewWorkspace.store.entry(id) {
+                WorkspaceChatRow(entry: entry, selected: id == "run-demo-1", onOpen: { _ in })
+            }
+        }
+    }
+    .padding(12)
+    .frame(width: 240)
+}
+
+#Preview("WorkspaceChatRow · Light") { chatRowPreview().preferredColorScheme(.light) }
+#Preview("WorkspaceChatRow · Dark") { chatRowPreview().preferredColorScheme(.dark) }
+#Preview("WorkspaceChatRow · Reduce Motion") { chatRowPreview().forceReducedMotion() }
 #endif

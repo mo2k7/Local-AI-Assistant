@@ -264,6 +264,18 @@ final class SystemEventRouter {
         if MissionEvents.receive(event) { return }
         // Session 4: access.changed also reaches the workspace pill (not consumed).
         WorkspaceAccessEvents.observe(event)
+        // Session 6: usage.changed moves the usage meters, synchronously like runs.
+        if UsageMeterStore.shared.receive(event) { return }
+        // Session 6: a run (the workspace window's chat) that finishes or needs you notifies.
+        if event.domain == "run", event.action == "state",
+           let id = (event.payload["run"] as? [String: Any])?["id"] as? String {
+            let before = runs.entry(id)?.snapshot.state
+            _ = runs.receive(event)
+            #if os(macOS)
+            if let after = runs.entry(id)?.snapshot { RunChatNotifier.shared.observe(id, from: before, to: after) }
+            #endif
+            return
+        }
         if runs.receive(event) { return }
         if corrections.receive(event, recorder: recorder) { return }
         pending.append(event)

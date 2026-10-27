@@ -18,6 +18,8 @@ enum WorkspaceDestination: Hashable, Sendable {
     case history(String)
     case skills
     case settings
+    /// Session 6: the Usage page (today and this month, by model and by chat).
+    case usage
 }
 
 @MainActor

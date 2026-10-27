@@ -69,6 +69,8 @@ final class WorkspaceEnvironment {
     var isNewRunSheetPresented = false
     var toast: String?
     var legacySessions: [SessionListItem] = []
+    /// Session 6: the Usage page (its client is set by the live composition).
+    var usage = UsagePageModel(client: nil)
     /// The live `tool.confirm` path for approval cards (nil in previews).
     @ObservationIgnored var approvalResponder: (any ApprovalResponding)?
 
