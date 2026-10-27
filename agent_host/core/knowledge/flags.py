@@ -55,6 +55,9 @@ FLAGS: Final[tuple[FlagSpec, ...]] = (
     FlagSpec("prefix_scheduling", False, "Send similar requests together",
              "This optimization isn't built yet. When it is, it never delays a request you are "
              "waiting on.", available=False),
+    FlagSpec("discourse_state", True, "Remember where the chat stands",
+             "Keeps track of what was already explained and how you like answers, so follow-ups "
+             "skip repeated setup."),
     FlagSpec("artifact_capture", True, "Keep big tables exact",
              "Large tables you read are kept as tables instead of being retyped."),
     FlagSpec("durable_runs", True, "Agents survive a restart",

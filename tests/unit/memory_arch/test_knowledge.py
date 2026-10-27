@@ -198,12 +198,14 @@ def test_legacy_memories_are_governed_with_their_recorded_provenance(env):
     assert (pref.kind, pref.trust) == (RecordKind.OWNER_PREFERENCE, TrustClass.OWNER_STATED)
     assert (inferred.kind, inferred.trust) == (RecordKind.SOURCE_CLAIM,
                                                TrustClass.ASSISTANT_INFERRED)
-    assert task.kind == RecordKind.TASK_CHOICE
+    # A past request is history: never an owner preference, never a task choice (M3, ADR-0012).
+    assert task.kind == RecordKind.INFERRED_NOTE and task.trust == TrustClass.OWNER_STATED
     assert "user_stated" in pref.provenance.note and pref.provenance.message_id == "msg1"
     assert service.adopt_legacy(memory_id="m1", scope=G, legacy_kind="preference",
                                 session_id="s1", message_id="msg1", trust_flags=["user_stated"],
                                 created_ms=5, fact_key="preference_tea") == pref   # idempotent
-    assert service.task_choice_legacy_ids(scope=G, session_id="s2") == frozenset({"m3"})
+    assert service.is_adopted("m3", scope=G) and not service.is_adopted("m9", scope=G)
+    assert service.inactive_legacy_ids(scope=G) == frozenset()      # all still recallable
     service.forget("mem:m2", scopes=(G,))
     assert service.inactive_legacy_ids(scope=G) == frozenset({"m2"})
     clock.now += 31_000

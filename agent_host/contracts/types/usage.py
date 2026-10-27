@@ -13,7 +13,8 @@ import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Final, Literal, Protocol
+from contextlib import AbstractContextManager, nullcontext
+from typing import Any, Final, Literal, Protocol
 
 from agent_host.contracts.types.errors import SpendLimitReachedError
 
@@ -21,6 +22,13 @@ UsageMode = Literal["direct", "plan", "teacher"]
 MAX_MODELS: Final = 8
 MAX_MODEL_ID_CHARS: Final = 120
 logger = logging.getLogger(__name__)
+
+
+CALL_OUTCOMES = frozenset({"completed", "failed", "cancelled"})
+
+
+def _short(value: object) -> str:
+    return value[:MAX_MODEL_ID_CHARS] if isinstance(value, str) else ""
 
 
 def _count(value: object) -> int | None:
@@ -45,6 +53,15 @@ class ModelCallUsage:
     # Session 6: a speculative call made while the owner typed (speculative recall); its
     # counts are an estimate (the embedding API reports none), so its cost is too.
     speculative: bool = False
+    # Session 7 (M1, spec §18.5): the per-call journal's identity and envelope. ``call_id`` is
+    # one per HTTP attempt (the journal's idempotency key); ``outcome`` is "completed" for a
+    # report with usage, else "failed" / "cancelled" (an attempt the provider may have billed).
+    call_id: str = ""
+    tool_use_tokens: int | None = None   # usage_metadata.tool_use_prompt_token_count
+    total_tokens: int | None = None      # usage_metadata.total_token_count
+    response_id: str = ""
+    model_version: str = ""
+    outcome: str = "completed"
 
     def __post_init__(self) -> None:
         if not isinstance(self.model, str) or not self.model.strip():
@@ -53,15 +70,24 @@ class ModelCallUsage:
             raise ValueError("model id too long")
         if not isinstance(self.cached_suspect, bool) or not isinstance(self.speculative, bool):
             raise ValueError("cached_suspect and speculative must be bools")
-        for name in ("prompt_tokens", "candidates_tokens", "thoughts_tokens", "cached_tokens"):
+        for name in ("prompt_tokens", "candidates_tokens", "thoughts_tokens", "cached_tokens",
+                     "tool_use_tokens", "total_tokens"):
             value = getattr(self, name)
             if value is not None and _count(value) is None:
                 raise ValueError(f"{name} must be an int >= 0 or None")
+        for name in ("call_id", "response_id", "model_version"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or len(value) > MAX_MODEL_ID_CHARS:
+                raise ValueError(f"{name} must be a string of at most {MAX_MODEL_ID_CHARS}")
+        if self.outcome not in CALL_OUTCOMES:
+            raise ValueError(f"outcome must be one of {sorted(CALL_OUTCOMES)}")
 
     @classmethod
     def from_counters(cls, model: str, prompt: object, candidates: object,
                       thoughts: object, *, cached: object = None,
-                      speculative: bool = False) -> "ModelCallUsage":
+                      speculative: bool = False, call_id: str = "", tool_use: object = None,
+                      total: object = None, response_id: object = None,
+                      model_version: object = None) -> "ModelCallUsage":
         """Coerces whatever the SDK returned: anything not a non-negative int is unknown. A
         cached count that is present but impossible is 0 and marks the call suspect."""
         prompt_tokens = _count(prompt)
@@ -71,7 +97,9 @@ class ModelCallUsage:
         return cls(model=model.strip()[:MAX_MODEL_ID_CHARS], prompt_tokens=prompt_tokens,
                    candidates_tokens=_count(candidates), thoughts_tokens=_count(thoughts),
                    cached_tokens=0 if suspect else cached_tokens, cached_suspect=suspect,
-                   speculative=speculative)
+                   speculative=speculative, call_id=call_id[:MAX_MODEL_ID_CHARS],
+                   tool_use_tokens=_count(tool_use), total_tokens=_count(total),
+                   response_id=_short(response_id), model_version=_short(model_version))
 
     @property
     def reported(self) -> bool:
@@ -192,6 +220,35 @@ def remove_usage_observer(observer: UsageObserver) -> None:
         _OBSERVERS = tuple(item for item in _OBSERVERS if item != observer)
 
 
+# Session 7 (M1): calls that ended without a usage report (a failed or cancelled HTTP attempt
+# the provider may still have billed) have their own channel, so the existing observers (the
+# daily cap, the run board, the meter's totals) keep their meaning; the usage ledger's journal
+# view records them as possibly charged, never free.
+_ATTEMPT_OBSERVERS: tuple[UsageObserver, ...] = ()
+
+
+def add_attempt_observer(observer: UsageObserver) -> None:
+    global _ATTEMPT_OBSERVERS
+    with _OBSERVERS_LOCK:
+        if observer not in _ATTEMPT_OBSERVERS:
+            _ATTEMPT_OBSERVERS = (*_ATTEMPT_OBSERVERS, observer)
+
+
+def remove_attempt_observer(observer: UsageObserver) -> None:
+    global _ATTEMPT_OBSERVERS
+    with _OBSERVERS_LOCK:
+        _ATTEMPT_OBSERVERS = tuple(item for item in _ATTEMPT_OBSERVERS if item != observer)
+
+
+def report_model_attempt(call: ModelCallUsage) -> None:
+    """Never raises."""
+    for observer in _ATTEMPT_OBSERVERS:
+        try:
+            observer(call)
+        except Exception as exc:
+            logger.warning("attempt observer failed: %s", type(exc).__name__)
+
+
 # Session 6 (the usage meter): which chat and prompt a model call belongs to. The prompt that
 # owns the call binds it beside its usage sink; observers read it on the calling thread.
 @dataclass(frozen=True)
@@ -255,6 +312,30 @@ _MODEL_CALL_GUARD: Callable[[], None] | None = None
 def install_model_call_guard(guard: Callable[[], None] | None) -> None:
     global _MODEL_CALL_GUARD
     _MODEL_CALL_GUARD = guard
+
+
+# Session 7 (M9, spec §18.10): with a daily limit set, each model call holds its expected cost
+# for as long as it runs, so calls running at once can't jointly pass the limit. The reserver is
+# installed with Session 3's guard; the hold raises SpendLimitReachedError before any request.
+ModelCallReserver = Callable[[str, Any, Any], AbstractContextManager[object]]
+_MODEL_CALL_RESERVER: ModelCallReserver | None = None
+
+
+def install_model_call_reserver(reserver: ModelCallReserver | None) -> None:
+    global _MODEL_CALL_RESERVER
+    _MODEL_CALL_RESERVER = reserver
+
+
+def model_call_hold(model: str, contents: Any, config: Any) -> AbstractContextManager[object]:
+    """Enter before the request, exit when the call ends (every path)."""
+    reserver = _MODEL_CALL_RESERVER
+    if reserver is None:
+        return nullcontext()
+    try:
+        return reserver(model, contents, config)
+    except Exception as exc:  # building the hold never blocks a call (only its refusal does)
+        logger.warning("spend reservation skipped: %s", type(exc).__name__)
+        return nullcontext()
 
 
 def check_model_call() -> None:

@@ -100,6 +100,7 @@ struct PrivacySettingsPane: View {
 
     @State private var memories: MemoryItemsModel
     @State private var showMemories = false
+    @State private var showInspector = false
     @State private var sessionTitleDraft = ""
     #if os(iOS)
     @State private var showGrantedFoldersSheet = false
@@ -154,6 +155,12 @@ struct PrivacySettingsPane: View {
             guard showMemories else { return }
             Task { await memories.load(sessionId: newValue) }
         }
+        #if os(macOS)
+        .sheet(isPresented: $showInspector) {   // Session 7 (M10): the memory inspector
+            MemoryInspectorView(model: MemoryInspectorModel(client: appState.ipcClientForSkillsInbox),
+                                onClose: { showInspector = false })
+        }
+        #endif
         #if os(iOS)
         .sheet(isPresented: $showGrantedFoldersSheet) {
             if #available(iOS 17.0, *) {
@@ -222,6 +229,14 @@ struct PrivacySettingsPane: View {
             if showMemories {
                 memoryList
                     .transition(.riseIn())
+            }
+            if appState.supportsBackendFeature("knowledge.list") {   // Session 7 (M10)
+                SettingsRowDivider()
+                SettingsFormRow(label: MemoryInspectorCopy.settingsLabel, sub: MemoryInspectorCopy.settingsSub) {
+                    Button(MemoryInspectorCopy.review) { showInspector = true }
+                        .buttonStyle(SettingsRowButtonStyle())
+                        .accessibilityIdentifier("settings.memories.inspector")
+                }
             }
             SettingsRowDivider()
             // STUB(T11): receipts and their retention don't exist in the backend — BACKEND.md R5, R12.
