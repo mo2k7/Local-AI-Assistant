@@ -243,6 +243,12 @@ Names each completed phase adds to `auth.hello.features`.
 | Feature | Phase | Enables |
 |---|---|---|
 | `shell.install_protection.v1` | P0 WP0.1 | Mandatory native install/real-venv write protection (§9). |
+| `spend.*` | Session 3 | The daily spend limit (always registered; [mission-protocol.md](mission-protocol.md) §5). |
+| `mission.snapshot` | Session 3 | The mission-control overview (with the run manager). |
+| `layout.*` | Session 3 | Task-aware layouts: pin, undo, set (with the run manager). |
+| `run.compare` | Session 3 | Compare two runs. |
+| `run.report` | Session 3 | Markdown run reports. |
+| `bestof.*` | Session 3 | Best-of-N runs (with the run manager). |
 
 ## 6. UI-only methods (D-21)
 
