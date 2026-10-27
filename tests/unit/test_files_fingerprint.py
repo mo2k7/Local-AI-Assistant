@@ -56,11 +56,13 @@ def _export(folder: Path, count: int) -> Path:
 def test_large_folder_can_be_proposed_and_moved(files, tmp_path: Path) -> None:
     export = _export(tmp_path / "Photos Export", 7000)
     (tmp_path / "Archive").mkdir()
-    started = time.monotonic()
+    # A performance gate on the proposal's own work: process CPU time (every thread, system time
+    # for the 7000 lstat calls included), so a loaded machine's scheduler waits don't count.
+    started = time.process_time()
     plan = call(files, "propose", ops=[
         {"op": "move", "from": str(export), "to": str(tmp_path / "Archive/Photos Export")}
     ])
-    assert time.monotonic() - started < 3
+    assert time.process_time() - started < 3
     result = asyncio.run(approve_and_apply(files, plan["plan_id"]))
     assert result["output"]["ok"], result
     assert len(list((tmp_path / "Archive/Photos Export").rglob("*.HEIC"))) == 7000

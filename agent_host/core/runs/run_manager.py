@@ -120,7 +120,7 @@ class _Run:
     rewinding: asyncio.Lock = field(default_factory=asyncio.Lock)
     pause_requested: bool = False      # Pause after this step: parks at the next boundary
     pause_release: asyncio.Event | None = None  # set while parked; Continue sets it
-    meter_seen: tuple[int, int, int] = (0, 0, 0)
+    meter_seen: tuple[int, int, int, int] = (0, 0, 0, 0)  # in, out, thinking, cached
     last_publish: int | None = None
     publish_pending: bool = False
 
@@ -194,24 +194,24 @@ class RunHandle:
         """A new prompt starts for this run: a fresh request id, and its usage meter starts
         from zero."""
         self._run.attempts += 1
-        self._run.meter_seen = (0, 0, 0)
+        self._run.meter_seen = (0, 0, 0, 0)
 
     def record_usage(self, usage: Usage) -> None:
         """Fold in the current prompt's cumulative usage (counts only what is new)."""
         self.record_usage_counts(usage.models[-1] if usage.models else "",
                                  usage.tokens_in or 0, usage.tokens_out or 0,
-                                 usage.tokens_thinking or 0)
+                                 usage.tokens_thinking or 0, usage.tokens_cached or 0)
 
     def record_usage_counts(self, model: str, tokens_in: int, tokens_out: int,
-                            tokens_thinking: int) -> None:
-        current = (tokens_in, tokens_out, tokens_thinking)
+                            tokens_thinking: int, tokens_cached: int = 0) -> None:
+        current = (tokens_in, tokens_out, tokens_thinking, tokens_cached)
         delta = tuple(max(0, now - seen) for now, seen in zip(current, self._run.meter_seen))
         self._run.meter_seen = tuple(max(now, seen) for now, seen in  # type: ignore[assignment]
                                      zip(current, self._run.meter_seen))
         if not any(delta):
             return
         model = model or self._run.spec.model or "default"
-        self._run.tokens += sum(delta)
+        self._run.tokens += sum(delta[:3])  # cached tokens are already part of the input
         self._run.cost_usd += estimate_cost_usd(model, *delta)
         self._manager._publish(self._run)
 
@@ -246,7 +246,8 @@ class RunManager:
                  max_live: int = 50, requeue_delay_ms: int = 1000,
                  spend_gate: Any | None = None,
                  computer_steer: Callable[[str], bool] | None = None,
-                 undo_file: UndoFile | None = None) -> None:
+                 undo_file: UndoFile | None = None,
+                 external_load: Callable[[], float] | None = None) -> None:
         self._executor, self._governor, self._clock, self._audit = (
             executor, governor, clock, audit)
         # Session 3's daily spend cap: any object whose .check() has .allowed.
@@ -255,6 +256,8 @@ class RunManager:
         self._computer_steer = computer_steer
         # Undoes one files change by its undo_token (files{action:"undo"}); True if undone.
         self._undo_file = undo_file
+        # Session 6: slots the owner's working chats hold on this governor (runs queue behind).
+        self._external_load = external_load
         self._max_events, self._max_ended, self._max_live = max_events, max_ended, max_live
         self._requeue_delay_s = requeue_delay_ms / 1000
         self._runs: dict[RunId, _Run] = {}
@@ -523,8 +526,18 @@ class RunManager:
             raise RunEndedError(run_id)
         return run
 
+    @property
+    def governor(self) -> ConcurrencyGovernor:
+        return self._governor
+
+    def capacity_changed(self) -> None:
+        """A slot outside the runs freed up (an owner chat finished): admit queued runs."""
+        self._pump()
+
     def _pump(self) -> None:
-        in_use = sum(run.occupies_slot for run in self._runs.values())
+        in_use = float(sum(run.occupies_slot for run in self._runs.values()))
+        if self._external_load is not None:
+            in_use += self._external_load()
         for run in list(self._runs.values()):
             if run.state is not RunState.QUEUED or run.driver is not None or run.held:
                 continue

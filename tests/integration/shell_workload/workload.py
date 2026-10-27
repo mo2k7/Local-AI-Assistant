@@ -438,6 +438,15 @@ class HarnessApp:
                 raise TimeoutError(f"harness not idle: {status}")
             time.sleep(0.05)
 
+    def cpu_seconds(self) -> float:
+        """CPU time the harness app (the shell engine: PTY, caps, redaction) has used so far."""
+        out = subprocess.run(["ps", "-o", "time=", "-p", str(self.proc.pid)],
+                             capture_output=True, text=True, check=True).stdout.strip()
+        seconds = 0.0
+        for part in out.split(":"):        # [[hh:]mm:]ss.ss
+            seconds = seconds * 60 + float(part)
+        return seconds
+
     def drawer(self, run_id: str) -> dict[str, Any]:
         tag = str(uuid.uuid4())
         start = self.mark()

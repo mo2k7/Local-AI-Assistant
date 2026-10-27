@@ -22,11 +22,31 @@ final class AppNotificationRouter: NSObject, UNUserNotificationCenterDelegate {
         case guardResponder
         /// A click on a receipt notification.
         case receipt
+        /// A click on a chat's notification (Session 6): open that chat.
+        case chat
+        /// A click on an agent run's notification (Session 6): reveal that run.
+        case run
     }
 
     /// Opens the receipt a notification names (`ReceiptCenter` knows it), else Task History.
     var openReceipt: @MainActor (_ notificationIdentifier: String) -> Void = { identifier in
         AppNavigation.shared.openReceiptWindow(ReceiptCenter.shared.receipt(forNotificationIdentifier: identifier))
+    }
+
+    /// Opens the chat a notification names (Session 6, `ChatNotifier`).
+    var openChat: @MainActor (_ notificationIdentifier: String) -> Void = { identifier in
+        let sessionId = String(identifier.dropFirst(ChatNotifier.category.count + 1))
+        let appState = AppState.shared
+        AgentWindowController.shared.show(tab: .timeline)
+        guard let session = appState.sessions.first(where: { $0.sessionId == sessionId }) else { return }
+        Task { await appState.switchSession(session) }
+    }
+
+    /// Reveals the run a notification names (Session 6, `RunChatNotifier`).
+    var openRun: @MainActor (_ notificationIdentifier: String) -> Void = { identifier in
+        let runID = String(identifier.dropFirst(RunChatNotifier.category.count + 1))
+        AgentWindowController.shared.show(tab: .timeline)
+        Task { _ = await AgentWindowController.shared.revealRun(runID) }
     }
 
     private var installed = false
@@ -44,9 +64,11 @@ final class AppNotificationRouter: NSObject, UNUserNotificationCenterDelegate {
     /// Which handler a notification click goes to. Only the default action (a click on the
     /// banner) of a receipt notification is the router's; everything else is the guard's.
     nonisolated static func route(category: String, actionIdentifier: String) -> Route {
-        guard category == ReceiptNotifier.notificationCategory,
-              actionIdentifier == UNNotificationDefaultActionIdentifier else { return .guardResponder }
-        return .receipt
+        guard actionIdentifier == UNNotificationDefaultActionIdentifier else { return .guardResponder }
+        if category == ReceiptNotifier.notificationCategory { return .receipt }
+        if category == ChatNotifier.category { return .chat }
+        if category == RunChatNotifier.category { return .run }
+        return .guardResponder
     }
 
     /// Handles a click. `forwardToGuard` is the unchanged guard path. Internal for tests.
@@ -55,6 +77,10 @@ final class AppNotificationRouter: NSObject, UNUserNotificationCenterDelegate {
         switch Self.route(category: category, actionIdentifier: actionIdentifier) {
         case .receipt:
             openReceipt(identifier)
+        case .chat:
+            openChat(identifier)
+        case .run:
+            openRun(identifier)
         case .guardResponder:
             await forwardToGuard()
         }
@@ -76,6 +102,10 @@ final class AppNotificationRouter: NSObject, UNUserNotificationCenterDelegate {
         switch Self.route(category: request.content.categoryIdentifier, actionIdentifier: response.actionIdentifier) {
         case .receipt:
             await openReceiptClicked(identifier)
+        case .chat:
+            await openChatClicked(identifier)
+        case .run:
+            await openRunClicked(identifier)
         case .guardResponder:
             await GuardNotificationResponder.shared.userNotificationCenter(center, didReceive: response)
         }
@@ -83,6 +113,14 @@ final class AppNotificationRouter: NSObject, UNUserNotificationCenterDelegate {
 
     private func openReceiptClicked(_ identifier: String) {
         openReceipt(identifier)
+    }
+
+    private func openChatClicked(_ identifier: String) {
+        openChat(identifier)
+    }
+
+    private func openRunClicked(_ identifier: String) {
+        openRun(identifier)
     }
 }
 #endif

@@ -173,7 +173,12 @@ def test_parser_worker_has_no_secrets_and_no_network(tmp_path: Path, monkeypatch
     assert report["net"] != "connected"
 
 
-def test_isolated_worker_still_reads_every_format(reader, sample_files) -> None:
+def test_isolated_worker_still_reads_every_format(reader, sample_files, monkeypatch) -> None:
+    # A cold Vision compile for the PNG can outrun the worker's 90 s budget on a loaded machine
+    # (the read then came back empty); this test is about isolation, not that budget.
+    from tests.unit.test_files_ocr_cold_start import patient_workers
+
+    patient_workers(monkeypatch)
     for name, expected in [("sample.pdf", "PDF reader"), ("sample.docx", "Document reader"),
                            ("sample.png", "READER"), ("sample.zip", "inside.txt")]:
         result = _read(reader, sample_files / name)

@@ -115,6 +115,7 @@ struct PrivacySettingsPane: View {
         (.check, true, "Your messages, and the files, web pages and command output a task reads"),
         (.check, true, "Screenshots of the app it’s operating during Computer Use: that app only, with password fields blacked out"),
         (.check, true, "Saved memories, to find related ones, when Memory is on"),
+        (.check, true, "Your draft, after you pause typing, to prepare memory search, when Prepare answers while I type is on. It isn’t stored."),
         (.x, false, "Never: other apps’ windows, the contents of password fields, or your audit log"),
     ]
 
@@ -132,6 +133,7 @@ struct PrivacySettingsPane: View {
             memorySection
             chatsSection
             webSection
+            typingSection
             #if os(iOS)
             folderAccessSection
             #endif
@@ -348,6 +350,22 @@ struct PrivacySettingsPane: View {
         }
     }
     #endif
+
+    // MARK: While You Type (Session 6)
+
+    static let prepareWhileTypingSub = "Sends your draft to Google for memory search after you pause typing, so the answer starts sooner. Never stored."
+
+    private var typingSection: some View {
+        SettingsGroup(title: "While You Type") {
+            SettingsFormRow(label: "Prepare answers while I type", sub: Self.prepareWhileTypingSub) {
+                Toggle("Prepare answers while I type", isOn: Binding(
+                    get: { SpeculativePrep.shared.isEnabled },
+                    set: { SpeculativePrep.shared.isEnabled = $0 }))
+                    .labelsHidden()
+                    .accessibilityIdentifier("settings.privacy.prepareWhileTyping")
+            }
+        }
+    }
 
     // MARK: Sent to Gemini
 

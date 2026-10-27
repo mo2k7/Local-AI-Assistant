@@ -74,6 +74,7 @@ struct WorkspaceSidebar: View {
             Text("Recents")
         }
         Section {
+            row("Usage", symbol: "chart.bar.xaxis", destination: .usage)
             row("Skills", symbol: "sparkles", destination: .skills)
             row("Settings", symbol: "gearshape", destination: .settings)
         }
@@ -195,19 +196,32 @@ struct SidebarChatRow: View {
     @State private var newTitle = ""
 
     var body: some View {
-        Label {
-            Text(verbatim: chat.title).lineLimit(1)
-        } icon: {
-            Image(systemName: "bubble.left").foregroundStyle(Theme.fg2)
+        HStack(spacing: 6) {
+            Label {
+                Text(verbatim: chat.title).lineLimit(1)
+            } icon: {
+                Image(systemName: "bubble.left").foregroundStyle(Theme.fg2)
+            }
+            .accessibilityLabel(Text(verbatim: "Chat \(chat.title)"))
+            Spacer(minLength: 0)
+            // Session 6: answering (breathing), needs you, a new answer unseen, or failed.
+            ChatActivityDot(entry: ParallelChats.shared.entry(chat.id))
         }
         .font(indent ? Theme.Fonts.secondaryBody : Theme.Fonts.body)
         .padding(.leading, indent ? 18 : 0)
-        .contextMenu { ChatActionsMenu(chat: chat, env: env, renaming: $renaming, newTitle: $newTitle) }
+        .contextMenu {
+            // Session 6: stop a chat that is answering, without opening it.
+            let activity = ParallelChats.shared.activity(chat.id)
+            if activity == .working || activity == .needsYou, let stop = ParallelChats.shared.stop {
+                Button("Stop Answering", systemImage: "stop.circle") { Task { await stop(chat.id) } }
+                Divider()
+            }
+            ChatActionsMenu(chat: chat, env: env, renaming: $renaming, newTitle: $newTitle)
+        }
         .alert("Rename Chat", isPresented: $renaming) {
             TextField("Title", text: $newTitle)
             Button("Cancel", role: .cancel) {}
             Button("Rename") { Task { await env.renameChat(chat.id, to: newTitle) } }
         }
-        .accessibilityLabel(Text(verbatim: "Chat \(chat.title)"))
     }
 }

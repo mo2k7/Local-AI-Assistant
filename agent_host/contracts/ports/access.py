@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from contextvars import ContextVar, Token
+from dataclasses import dataclass
 from typing import Final, Protocol
 
 from agent_host.contracts.types.agent_environment import AccessMode
@@ -37,18 +38,41 @@ def default_mode(workspace_id: str) -> AccessMode:
     return AccessMode.READ_ONLY if workspace_id == GENERAL_WORKSPACE_ID else AccessMode.EDIT
 
 
+#: At most this many folders per workspace.
+MAX_WORKSPACE_FOLDERS: Final = 16
+
+
+@dataclass(frozen=True)
+class WorkspaceFolder:
+    """One of a workspace's folders. `read_only` (the owner's, per folder) only ever
+    tightens the workspace's mode: a reference folder kept read-only in an editable project."""
+
+    path: str
+    read_only: bool = False
+
+
+def folder_mode(workspace_mode: AccessMode, *, read_only: bool) -> AccessMode:
+    """A folder's effective mode: the workspace's, or Read Only when the folder is."""
+    return AccessMode.READ_ONLY if read_only else workspace_mode
+
+
 class AccessModes(Protocol):
     def mode_for(self, workspace_id: str) -> AccessMode | None:
         """The owner's chosen mode, or None when they never chose one."""
         ...
 
+    def folders_for(self, workspace_id: str) -> list[WorkspaceFolder]:
+        """The workspace's folders (set by the UI), in the owner's order; none for general."""
+        ...
+
     def folder_for(self, workspace_id: str) -> str | None:
-        """The workspace's project folder (set by the UI with its mode), if any."""
+        """The workspace's first folder, if any (callers that predate several folders)."""
         ...
 
     def read_only_folders(self) -> list[str]:
-        """The folders of every workspace the owner made Read Only. A run without a bound
-        workspace still may not change anything inside them (fail closed by path)."""
+        """Every folder whose effective mode is Read Only: all folders of a Read Only
+        workspace, and each folder marked Read Only. No run, bound or not and whatever its
+        mode, changes anything inside them (fail closed by path)."""
         ...
 
 

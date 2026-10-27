@@ -331,6 +331,13 @@ final class RunEventStream {
         ingest(message)
     }
 
+    /// Session 6 (parallel chats): each chat's prompt keeps its own mapper state. Switching
+    /// chats swaps it out and back, so one chat's steps never land in another's receipt.
+    func swapMapper(_ next: RunEventMapper) -> RunEventMapper {
+        defer { mapper = next }
+        return mapper
+    }
+
     /// The host sends nothing when a card is answered, so whoever sent `tool.confirm`
     /// reports the owner's answer here. Never call this with `.timedOut` from the UI.
     func approvalAnswered(id: String, decision: ApprovalDecision) {

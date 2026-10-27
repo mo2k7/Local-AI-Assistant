@@ -36,23 +36,42 @@ class ModelCallUsage:
     prompt_tokens: int | None = None      # usage_metadata.prompt_token_count
     candidates_tokens: int | None = None  # usage_metadata.candidates_token_count
     thoughts_tokens: int | None = None    # usage_metadata.thoughts_token_count
+    # usage_metadata.cached_content_token_count: input tokens served from the provider's
+    # cache, already included in prompt_tokens (Session 6). ``cached_suspect``: the provider
+    # sent an impossible count (negative, not a number, more than the prompt), so it was
+    # dropped to 0 and the call's cost is an estimate.
+    cached_tokens: int | None = None
+    cached_suspect: bool = False
+    # Session 6: a speculative call made while the owner typed (speculative recall); its
+    # counts are an estimate (the embedding API reports none), so its cost is too.
+    speculative: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.model, str) or not self.model.strip():
             raise ValueError("model id required")
         if len(self.model) > MAX_MODEL_ID_CHARS:
             raise ValueError("model id too long")
-        for name in ("prompt_tokens", "candidates_tokens", "thoughts_tokens"):
+        if not isinstance(self.cached_suspect, bool) or not isinstance(self.speculative, bool):
+            raise ValueError("cached_suspect and speculative must be bools")
+        for name in ("prompt_tokens", "candidates_tokens", "thoughts_tokens", "cached_tokens"):
             value = getattr(self, name)
             if value is not None and _count(value) is None:
                 raise ValueError(f"{name} must be an int >= 0 or None")
 
     @classmethod
     def from_counters(cls, model: str, prompt: object, candidates: object,
-                      thoughts: object) -> "ModelCallUsage":
-        """Coerces whatever the SDK returned: anything not a non-negative int is unknown."""
-        return cls(model=model.strip()[:MAX_MODEL_ID_CHARS], prompt_tokens=_count(prompt),
-                   candidates_tokens=_count(candidates), thoughts_tokens=_count(thoughts))
+                      thoughts: object, *, cached: object = None,
+                      speculative: bool = False) -> "ModelCallUsage":
+        """Coerces whatever the SDK returned: anything not a non-negative int is unknown. A
+        cached count that is present but impossible is 0 and marks the call suspect."""
+        prompt_tokens = _count(prompt)
+        cached_tokens = _count(cached)
+        suspect = cached is not None and (
+            cached_tokens is None or (prompt_tokens is not None and cached_tokens > prompt_tokens))
+        return cls(model=model.strip()[:MAX_MODEL_ID_CHARS], prompt_tokens=prompt_tokens,
+                   candidates_tokens=_count(candidates), thoughts_tokens=_count(thoughts),
+                   cached_tokens=0 if suspect else cached_tokens, cached_suspect=suspect,
+                   speculative=speculative)
 
     @property
     def reported(self) -> bool:
@@ -75,6 +94,7 @@ class Usage:
     deep_think: bool
     steps_run: int | None = None      # P5 (D-13); absent until then
     steps_total: int | None = None    # P5, Plan Mode only
+    tokens_cached: int | None = None  # Σ cached_tokens (Session 6), part of tokens_in
 
     def __post_init__(self) -> None:
         if self.calls_reported > self.model_calls or self.model_calls < 0:
@@ -99,6 +119,7 @@ class Usage:
             wire["models"] = list(self.models)
         for key, value in (("tokens_in", self.tokens_in), ("tokens_out", self.tokens_out),
                            ("tokens_thinking", self.tokens_thinking),
+                           ("tokens_cached", self.tokens_cached),
                            ("steps_run", self.steps_run), ("steps_total", self.steps_total)):
             if value is not None:
                 wire[key] = value
@@ -169,6 +190,60 @@ def remove_usage_observer(observer: UsageObserver) -> None:
     global _OBSERVERS
     with _OBSERVERS_LOCK:
         _OBSERVERS = tuple(item for item in _OBSERVERS if item != observer)
+
+
+# Session 6 (the usage meter): which chat and prompt a model call belongs to. The prompt that
+# owns the call binds it beside its usage sink; observers read it on the calling thread.
+@dataclass(frozen=True)
+class UsageAttribution:
+    session_id: str
+    request_id: str
+
+
+_USAGE_ATTRIBUTION: contextvars.ContextVar[UsageAttribution | None] = contextvars.ContextVar(
+    "usage_attribution", default=None
+)
+
+
+def bind_usage_attribution(session_id: str, request_id: str
+                           ) -> contextvars.Token[UsageAttribution | None]:
+    return _USAGE_ATTRIBUTION.set(UsageAttribution(session_id, request_id))
+
+
+def reset_usage_attribution(token: contextvars.Token[UsageAttribution | None]) -> None:
+    _USAGE_ATTRIBUTION.reset(token)
+
+
+def current_usage_attribution() -> UsageAttribution | None:
+    return _USAGE_ATTRIBUTION.get()
+
+
+# Session 6: the counts so far of a model call still streaming (cumulative, from the
+# provider's per-chunk metadata). Display only: progress never reaches a sink, the spend
+# cap or a ledger total; the call's final ``report_model_usage`` does.
+_PROGRESS_OBSERVERS: tuple[UsageObserver, ...] = ()
+
+
+def add_usage_progress_observer(observer: UsageObserver) -> None:
+    global _PROGRESS_OBSERVERS
+    with _OBSERVERS_LOCK:
+        if observer not in _PROGRESS_OBSERVERS:
+            _PROGRESS_OBSERVERS = (*_PROGRESS_OBSERVERS, observer)
+
+
+def remove_usage_progress_observer(observer: UsageObserver) -> None:
+    global _PROGRESS_OBSERVERS
+    with _OBSERVERS_LOCK:
+        _PROGRESS_OBSERVERS = tuple(item for item in _PROGRESS_OBSERVERS if item != observer)
+
+
+def report_model_usage_progress(call: ModelCallUsage) -> None:
+    """Never raises."""
+    for observer in _PROGRESS_OBSERVERS:
+        try:
+            observer(call)
+        except Exception as exc:
+            logger.warning("usage progress observer failed: %s", type(exc).__name__)
 
 
 # The model-call guard (Session 3's daily spend cap): the model client calls

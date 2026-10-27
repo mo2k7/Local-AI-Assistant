@@ -123,8 +123,10 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   has no network device and each run has its own network namespace (loopback only, so runs can't reach each
   other's ports): a run reaches the internet only through its own `vm_egress` proxy (read-only mirrors
   free; upload-capable registries and other hosts ask once per task below Full; private/metadata/IP literals
-  never). Access modes are per workspace, set only by `access.set` from the UI (loosening needs owner auth, Full
-  resets on start); a prompt or run is bound to the workspace it names (`workspace_id`: the chat sends
+  never). Access modes are per workspace, set only by `access.*` from the UI (`docs/access-protocol.md`;
+  loosening, adding a folder or clearing a folder's Read Only needs owner auth, Full resets on start); a workspace
+  binds folders (each checked against the blocked set, in one workspace only; a folder's own Read Only only
+  tightens); a prompt or run is bound to the workspace it names (`workspace_id`: the chat sends
   `general`, a run its `RunSpec`'s), a mode applies only after the owner chooses it, an unbound run never
   borrows a looser one, no run in any mode changes a Read Only workspace's folder (the lander re-checks each
   landed path), and in every chosen mode the harm guards (purchase, send,
@@ -175,6 +177,17 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   task's cost cap is `budget.max_cost_usd`, set by the Inbox (`run.budget`). `inbox.json` keeps
   only results; an open card's or question's text is never written to disk.
   State: `skills-state.json` and `inbox.json` in the always-blocked state folder.
+
+- Parallel chats and the usage meter (Session 6; `docs/usage-protocol.md`): the owner's chats are
+  admitted on the run manager's governor (one system), one prompt per chat (`chat_busy`); a chat
+  keeps answering off screen, its events wait in `IPCClient`'s per-request track and replay on
+  return, and its approval cards show only in that chat. Pause after this step is per prompt
+  (`ChatPause`): only that prompt's end clears it (`IPCClient.onPromptEnded`), never a chat switch,
+  and its notes go into its own chat's run; a run whose chat goes off screen stays open in the
+  timeline (`TimelineRunRecorder.park`/`resume`, `endParked` when it ends off screen). The usage ledger is a usage observer
+  (memory only under a lock, async flush) priced by `core/mission/pricing.py` (cached input at each
+  row's dated cached rate; unknown models at the highest full rate); it stores counts only, never
+  prompt text, titles or request ids. `usage.*`, `model.warm` and `prompt.prepare` are UI-only.
 
 ## Code Style
 

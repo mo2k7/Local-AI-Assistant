@@ -382,6 +382,9 @@ async def test_an_install_is_carded_even_in_edit_and_runs_the_checked_argv(ph) -
         def folder_for(self, workspace_id: str) -> None:
             return None
 
+        def folders_for(self, workspace_id: str) -> list:
+            return []
+
         def read_only_folders(self) -> list[str]:
             return []
 
