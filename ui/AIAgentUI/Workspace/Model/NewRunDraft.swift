@@ -34,6 +34,14 @@ struct NewRunDraft: Equatable {
         self.task = task
     }
 
+    /// Session 2: the cost cap once "Run in Background" changes. Turning it on with no cost cap
+    /// fills in the owner's cap for new background tasks (shown in the Cost field); a cap the
+    /// owner typed is never overwritten; turning it off changes nothing. Without a new-task cap
+    /// the field stays empty (no default spend limit).
+    static func costCap(background on: Bool, current: Double?, newTaskCap: Double?) -> Double? {
+        on && current == nil ? newTaskCap : current
+    }
+
     private var trimmedTask: String { task.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     /// The first problem to show, or nil when the draft can start.
