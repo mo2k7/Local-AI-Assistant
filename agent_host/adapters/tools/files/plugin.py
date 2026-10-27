@@ -25,7 +25,9 @@ from agent_host.adapters.tools.files.info import file_info
 from agent_host.adapters.tools.files.read import read_file
 from agent_host.adapters.tools.files.read.archive import SENSITIVE_MEMBER_OK
 from agent_host.adapters.tools.files.sensitive import sensitive_read
-from agent_host.contracts.ports.access import current_workspace, inside_any
+from agent_host.contracts.ports.access import (
+    GENERAL_WORKSPACE_ID, current_workspace, folder_mode, inside_any,
+)
 from agent_host.contracts.types.agent_environment import AccessMode
 from agent_host.contracts.ports.spotlight import SpotlightPort
 from agent_host.contracts.ports.roots import BlockedSet
@@ -162,6 +164,20 @@ _CHANGE_ACTIONS = frozenset({"create_folder", "rename", "copy", "undo", "propose
 READ_ONLY_FILES_TEXT = (
     "This workspace is Read Only: the owner allows only reading here, so nothing was changed. "
     "Ask the owner to switch it to Edit Approved Files or Full Access.")
+OUTSIDE_PROJECT_FILES_TEXT = (
+    "That is outside this project's folders, so nothing was read or changed: a project's agent "
+    "reads only its own folders and changes only those that aren't Read Only. Ask the owner to "
+    "add the folder to this project, or work on it from the chat it belongs to.")
+_READ_ACTIONS = frozenset({"read", "info"})
+
+
+@dataclass(frozen=True)
+class _ProjectScope:
+    """Slice B: what a project's run may read (all its folders) and change (its editable
+    ones), as real paths inside the granted folders."""
+
+    read: tuple[str, ...]
+    write: tuple[str, ...]
 
 
 class FilesPlugin:
@@ -271,6 +287,50 @@ class FilesPlugin:
             paths += [str(record.path)] + ([str(record.original)] if record.original else [])
         return paths
 
+    def _project_scope(self) -> _ProjectScope | None:
+        """The folders of the project this run is bound to (any workspace but general that
+        the owner set up); None: general, a workspace never set up, or no access store,
+        which keep every granted folder. A project without folders gets none (fail closed)."""
+        access = getattr(self, "access", None)
+        workspace = current_workspace()
+        if access is None or workspace is None or workspace == GENERAL_WORKSPACE_ID:
+            return None
+        mode = access.mode_for(workspace)
+        if mode is None:
+            return None
+        granted = [str(root) for root in self.allowed_roots]
+        read: list[str] = []
+        write: list[str] = []
+        for folder in access.folders_for(workspace):
+            real = os.path.realpath(folder.path)
+            if not inside_any(real, granted):
+                continue
+            read.append(real)
+            if folder_mode(mode, read_only=folder.read_only) != AccessMode.READ_ONLY:
+                write.append(real)
+        return _ProjectScope(tuple(read), tuple(write))
+
+    def _check_project_scope(self, arguments: Mapping[str, Any]) -> None:
+        """Refuses, before any card, a read outside the project's folders or a change
+        outside its editable ones (every path a change touches, its plan's or undo
+        record's included; one that can't be found refuses)."""
+        scope = self._project_scope()
+        action = arguments.get("action")
+        if scope is None:
+            return
+        if action in _READ_ACTIONS:
+            paths: list[str] | None = [str(arguments.get("path", ""))]
+            allowed = scope.read
+        elif action in _CHANGE_ACTIONS:
+            paths = self._change_paths(arguments)
+            allowed = scope.write
+        else:
+            return  # find is narrowed where it runs
+        if paths is None or not paths or any(
+                not inside_any(os.path.realpath(os.path.expanduser(path)), list(allowed))
+                for path in paths):
+            raise ToolExecutionError(OUTSIDE_PROJECT_FILES_TEXT, error_type="permission")
+
     def _check_active(self) -> None:
         revoked = self._revoked.get()
         if revoked is not None and revoked.is_set():
@@ -298,6 +358,8 @@ class FilesPlugin:
             if folders and (touched is None or any(
                     inside_any(os.path.realpath(os.path.expanduser(p)), folders) for p in touched)):
                 raise ToolExecutionError(READ_ONLY_FILES_TEXT, error_type="permission")
+        # Slice B: a project's run stays in its own folders.
+        self._check_project_scope(arguments)
         read_permit = None
         if arguments.get("action") == "read":
             read_permit = await self._approve_sensitive_read(arguments, ctx)
@@ -433,7 +495,9 @@ class FilesPlugin:
             if arguments.get("action") == "find":
                 if not str(arguments.get("query", "")).strip():
                     raise ValueError("find requires a non-empty query")
-                return Success(asyncio.run(self.finder.find(arguments)))
+                scope = self._project_scope()
+                return Success(asyncio.run(self.finder.find(
+                    arguments, within=scope.read if scope is not None else None)))
             if arguments.get("action") in {"read", "info"}:
                 checked = normalize_user_path(
                     str(arguments.get("path", "")),
