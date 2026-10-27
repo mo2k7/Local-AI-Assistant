@@ -1,0 +1,14 @@
+{
+  "staging_id": "stage-0123456789abcdef01234567",
+  "name": "pdf",
+  "description": "Use when filling or reading PDF forms.",
+  "modes": [],
+  "source": "github:anthropics/skills/skills/pdf@0123456789abcdef0123456789abcdef01234567",
+  "files": [
+    {"path": "SKILL.md", "text": "---\nname: pdf\ndescription: Use when filling or reading PDF forms.\n---\nSteps.\n", "shown": true, "note": null}
+  ],
+  "skill_md": "---\nname: pdf\ndescription: Use when filling or reading PDF forms.\n---\nSteps.\n",
+  "replaces": false,
+  "approvable": true,
+  "problem": null
+}

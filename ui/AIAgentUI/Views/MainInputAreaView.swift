@@ -19,6 +19,8 @@ struct MainInputAreaView: View {
     @ObservedObject var appState: AppState
     @ObservedObject var chatState: ChatState = .shared
     @ObservedObject var recorder: TimelineRunRecorder
+    /// Session 2: the chat's skill-mode pill.
+    @ObservedObject private var skillModes: SkillModeStore = .shared
     @Binding var isFileDropTargeted: Bool
     @Binding var showFilePicker: Bool
     /// Esc may also stop a run (false while an overlay, alert or popover owns Esc).
@@ -30,6 +32,7 @@ struct MainInputAreaView: View {
             state: agentState,
             mode: appState.executionMode,
             deepThink: appState.deepThinkEnabled,
+            skillMode: skillModes.mode(for: appState.activeSessionId),
             attachments: attachments,
             context: context,
             isInputBlocked: appState.isSessionHistoryLoading,
@@ -124,7 +127,26 @@ struct MainInputAreaView: View {
                     MainActor.assumeIsolated { done(note.title) }
                 }
             },
-            steer: steerAction
+            steer: steerAction,
+            setSkillMode: { skillModes.set($0, for: appState.activeSessionId) },
+            sendToBackground: {
+                #if os(macOS)
+                let task = chatState.currentInput
+                let mode = skillModes.mode(for: appState.activeSessionId)
+                let client = appState.ipcClientForSkillsInbox
+                chatState.currentInput = ""
+                Task { @MainActor in
+                    do {
+                        _ = try await BackgroundTaskLauncher.start(task: task, mode: mode,
+                                                                   runs: client, transport: client)
+                        await InboxModel.shared.reload()
+                    } catch {
+                        if chatState.currentInput.isEmpty { chatState.currentInput = task }
+                        appState.lastError = error.skillsInboxMessage
+                    }
+                }
+                #endif
+            }
         )
     }
 

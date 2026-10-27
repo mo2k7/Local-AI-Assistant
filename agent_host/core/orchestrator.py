@@ -20,6 +20,8 @@ from google.genai import types
 
 from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.computer_scope import ComputerTaskRequest
+from agent_host.contracts.ports.skills import SkillPromptSource
+from agent_host.contracts.types.skills import current_skill_context
 from agent_host.contracts.types.approval import (
     ApprovalRequester, PermissionClass, grant_key, approval_wait_budget,
 )
@@ -451,9 +453,9 @@ class PromptOrchestrator:
                 ).to_bytes(),
                 require_in_flight=True,
             )
-            approved = await asyncio.wait_for(
-                future, timeout=self._confirmation_timeout_seconds
-            )
+            wait_s, background_wait = self._confirmation_wait(request_id)
+            with exempt_from_prompt_timeout() if background_wait else contextlib.nullcontext():
+                approved = await asyncio.wait_for(future, timeout=wait_s)
         except asyncio.TimeoutError:
             approved = None
         finally:
@@ -677,6 +679,53 @@ class PromptOrchestrator:
     def set_computer_use_launcher(self, launcher: Any) -> None:
         """Wire the computer-use session entry point (set from main.py)."""
         self._computer_use_launcher = launcher
+
+    # Session 2: a per-request approval window (ms) for the legacy confirmation waits, e.g. 24 h
+    # for a background run's cards (owner decision). None keeps the configured window.
+    _approval_window: Callable[[str], int | None] | None = None
+
+    def set_approval_window(self, policy: Callable[[str], int | None] | None) -> None:
+        self._approval_window = policy
+
+    def _confirmation_wait(self, request_id: str) -> tuple[float, bool]:
+        """(seconds to wait, whether the wait is exempt from the prompt timeout)."""
+        window: int | None = None
+        if self._approval_window is not None:
+            try:
+                window = self._approval_window(request_id)
+            except Exception:  # fail to the default window, never to "no deadline"
+                window = None
+        if isinstance(window, int) and not isinstance(window, bool) and window > 0:
+            return window / 1000.0, True
+        return self._confirmation_timeout_seconds, False
+
+    # Skills (Session 2): set from main.py; None leaves prompts exactly as before.
+    _skill_prompt_source: SkillPromptSource | None = None
+
+    def set_skill_prompt_source(self, source: SkillPromptSource | None) -> None:
+        self._skill_prompt_source = source
+
+    async def _skill_block(self, request: Any, request_id: str) -> str:
+        """The SKILLS block for this request (off the event loop: it scans folders). A broken
+        or slow skill folder never blocks the prompt: the block is simply left out."""
+        source = self._skill_prompt_source
+        if source is None:
+            return ""
+        params = getattr(request, "params", None)
+        raw = params.get("skills") if isinstance(params, dict) else None
+        attached = tuple(name for name in raw if isinstance(name, str)) if isinstance(
+            raw, list) else ()
+        try:
+            block = await self._run_blocking(
+                label="skills.prompt_block", timeout_seconds=self._db_timeout_seconds,
+                func=source.prompt_block, args=(current_skill_context(), attached), kwargs={},
+                request_id=request_id, method=getattr(request, "method", "prompt"),
+            )
+        except Exception as exc:
+            logger.warning("Skill block left out (%s)", type(exc).__name__,
+                           extra={"request_id": request_id})
+            return ""
+        return block if isinstance(block, str) else ""
 
     # ------------------------------------------------------------------
     # Main entry point
@@ -1132,6 +1181,12 @@ class PromptOrchestrator:
             _device_context = build_device_context_block(_device_info)
             if _device_context:
                 system_instruction = f"{_device_context}\n\n{system_instruction}"
+            # Skills (Session 2): name + description of this chat's enabled skills, plus the
+            # full text of any the owner attached; bodies otherwise load on demand.
+            if self._skill_prompt_source is not None:
+                _skill_block = await self._skill_block(request, request_id)
+                if _skill_block:
+                    system_instruction = f"{_skill_block}\n\n{system_instruction}"
 
             # Modes Architecture: Route prompts and tool filters through the active handler.
             # Handlers are constructed with all context via constructor DI — no set_context().
@@ -2047,7 +2102,8 @@ class PromptOrchestrator:
                                                 "task": _cu_task_text,
                                             },
                                             "safety": [],
-                                            "timeout_seconds": self._confirmation_timeout_seconds,
+                                            "timeout_seconds": self._confirmation_wait(
+                                                request_id)[0],
                                         },
                                     ).to_bytes(),
                                     require_in_flight=True,
@@ -2072,14 +2128,15 @@ class PromptOrchestrator:
                             try:
                                 # Ruling 112: waiting for the owner to approve a
                                 # computer-use task is not prompt time.
+                                _wait_s, _background_wait = self._confirmation_wait(request_id)
                                 with (
                                     exempt_from_prompt_timeout()
-                                    if _is_computer_use
+                                    if _is_computer_use or _background_wait
                                     else contextlib.nullcontext()
                                 ):
                                     approved = await asyncio.wait_for(
                                         confirmation_future,
-                                        timeout=self._confirmation_timeout_seconds,
+                                        timeout=_wait_s,
                                     )
                             except asyncio.TimeoutError:
                                 if not _is_computer_use:
