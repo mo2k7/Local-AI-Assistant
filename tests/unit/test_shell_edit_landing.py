@@ -5,6 +5,7 @@ tells the model what happened."""
 from __future__ import annotations
 
 import shutil
+import time
 from pathlib import Path
 
 import pytest
@@ -236,6 +237,13 @@ async def test_approved_edit_runs_in_the_vm_and_lands(ph) -> None:
     assert run["vm_workspace"]["refresh"] == []
     assert (ph["proj"] / "notes.txt").read_text() == "changed in the VM\n"
     assert result["changes"].startswith("Changes to your folders: 1 landed")
+    # A rewind finds this prompt's landing by its request id, and reversing it puts it back.
+    undo = ph["plugin"].landing_undo()
+    assert undo.tokens_for({"req-1"}, 0) == [event["landed"][0]["undo_token"]]
+    assert undo.tokens_for({"req-2"}, 0) == []
+    assert undo.tokens_for({"req-1"}, int(time.time() * 1000) + 60_000) == []
+    undo.reverse(event["landed"][0]["undo_token"])
+    assert (ph["proj"] / "notes.txt").read_text() == "hello\n"
 
 
 @pytest.mark.asyncio

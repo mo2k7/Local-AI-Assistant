@@ -76,8 +76,10 @@ class WorkspaceRegistry:
         return refresh
 
     def land(self, workspace_id: str, clones: Sequence[Mapping[str, Any]],
-             changes: Sequence[Mapping[str, Any]], task_id: str) -> list[tuple[str, LandingReport]]:
-        """Lands one run's changes, per folder; the baseline moves to what landed."""
+             changes: Sequence[Mapping[str, Any]], task_id: str,
+             request_id: str = "") -> list[tuple[str, LandingReport]]:
+        """Lands one run's changes, per folder; the baseline moves to what landed. Each undo
+        record carries `request_id` (the prompt's), so a rewind finds them."""
         with self._lock:
             states = dict(self._states.get(workspace_id) or {})
         clone_of = {c.get("root"): c.get("clone") for c in clones
@@ -102,7 +104,8 @@ class WorkspaceRegistry:
                 continue
             try:
                 report = self.lander.land(real_root=Path(root), clone_root=Path(clone),
-                                          changes=items, baseline=state.baseline, task_id=task_id)
+                                          changes=items, baseline=state.baseline, task_id=task_id,
+                                          request_id=request_id)
             except (LandingError, OSError) as exc:
                 reports.append((root, LandingReport(refused=tuple(
                     Refused(c.relative, f"not landed: {exc}", False) for c in items))))

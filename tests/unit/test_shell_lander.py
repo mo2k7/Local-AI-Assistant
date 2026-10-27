@@ -343,3 +343,72 @@ def test_an_unreadable_read_only_list_lands_nothing(world) -> None:
                     workspaces_base=world["base"], undo=LandingUndo(), read_only_folders=broken)
     report = _land(world, [Change(0, "README.md", "upsert", size=8)], lander=lander)
     assert report.landed == () and (world["real"] / "README.md").read_text() == "readme\n"
+
+
+def _land_as(lander: Lander, w: dict[str, Path], relative: str, text: str, request_id: str):
+    baseline = snapshot(w["real"])
+    (w["clone"] / relative).write_text(text)
+    report = lander.land(real_root=w["real"], clone_root=w["clone"],
+                         changes=[Change(0, relative, "upsert", size=len(text))],
+                         baseline=baseline, task_id=TASK, request_id=request_id)
+    assert [item.relative for item in report.landed] == [relative]
+    return report.landed[0].undo_token
+
+
+def test_tokens_for_finds_a_runs_landings_newest_first_from_since(world) -> None:
+    # Session 1's rewind: a run's prompt ids ("<run id>", "<run id>.<n>") → its undo tokens.
+    now = [1_000.0]
+    undo = LandingUndo(clock=lambda: now[0])
+    lander = _lander(world, undo)
+    first = _land_as(lander, world, "a.txt", "a\n", "run-1")
+    now[0] = 1_005.0
+    second = _land_as(lander, world, "b.txt", "b\n", "run-1.2")
+    now[0] = 1_010.0
+    other = _land_as(lander, world, "c.txt", "c\n", "run-2")
+    assert len({first, second, other}) == 3
+    assert undo.tokens_for({"run-1", "run-1.2"}, 0) == [second, first]
+    assert undo.tokens_for({"run-1", "run-1.2"}, 1_005_000) == [second]
+    assert undo.tokens_for({"run-1"}, 1_000_000) == [first]  # at since_ms counts
+    assert undo.tokens_for({"run-1"}, 1_000_001) == []
+    assert undo.tokens_for({"run-2"}, 0) == [other]
+    assert undo.tokens_for({"nobody"}, 0) == [] and undo.tokens_for(set(), 0) == []
+    # Reversing them in that order puts the folder back; the other run's file stays.
+    for token in undo.tokens_for({"run-1", "run-1.2"}, 0):
+        undo.reverse(token)
+    assert not (world["real"] / "a.txt").exists() and not (world["real"] / "b.txt").exists()
+    assert (world["real"] / "c.txt").read_text() == "c\n"
+    assert undo.tokens_for({"run-1", "run-1.2"}, 0) == []  # a reversed record leaves the index
+    assert undo.tokens_for({"run-2"}, 0) == [other]
+
+
+def test_tokens_for_skips_a_record_that_landed_nothing(world) -> None:
+    undo = LandingUndo()
+    baseline = snapshot(world["real"])
+    (world["real"] / "README.md").write_text("the owner's edit\n")  # changed since the baseline
+    (world["clone"] / "README.md").write_text("the agent's edit\n")
+    report = _lander(world, undo).land(real_root=world["real"], clone_root=world["clone"],
+                                       changes=[Change(0, "README.md", "upsert", size=17)],
+                                       baseline=baseline, task_id=TASK, request_id="run-1")
+    assert [c.relative for c in report.conflicts] == ["README.md"] and report.landed == ()
+    assert undo.tokens_for({"run-1"}, 0) == []
+
+
+def test_tokens_for_forgets_records_the_cap_dropped(world) -> None:
+    now = [1.0]
+
+    def tick() -> float:
+        now[0] += 1
+        return now[0]
+
+    undo = LandingUndo(max_records=2, clock=tick)
+    lander = _lander(world, undo)
+    tokens = [_land_as(lander, world, f"f{i}.txt", f"{i}\n", "run-1") for i in range(3)]
+    assert undo.tokens_for({"run-1"}, 0) == [tokens[2], tokens[1]]
+    assert undo.get(tokens[0]) is None
+
+
+def test_landings_without_a_request_id_are_not_indexed(world) -> None:
+    undo = LandingUndo()
+    token = _land_as(_lander(world, undo), world, "a.txt", "a\n", "")
+    assert undo.get(token) is not None and undo.get(token).request_id == ""
+    assert undo.tokens_for({""}, 0) == []
