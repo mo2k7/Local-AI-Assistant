@@ -569,7 +569,9 @@ merged results. These are **model tools**, not UI methods: `schemas/delegate.jso
 - **Children are ordinary runs** on the Run Board. A chat lead's children carry
   `spec.lead_session` (that chat's session id); a run lead's children carry `spec.parent`
   (runs-protocol §4.1). Children get the lead's mode, model, thinking and workspace, and no more
-  access. Their approval cards go to the lead's app connection, so they show in the chat as
+  access: a chat lead's agents run bound to the workspace its prompt names (`workspace_id`, e.g. a
+  project), so that workspace's access mode applies to them; a chat prompt bound to no workspace
+  can't start agents (an agent is always bound, so it could otherwise borrow a looser mode). Their approval cards go to the lead's app connection, so they show in the chat as
   well as on the board.
 - **Guards:**
   - Depth 1: a delegated run can't delegate.

@@ -45,7 +45,8 @@ def script(model_call: ModelCall) -> dict:
 @pytest.mark.asyncio
 async def test_lead_and_workers_end_to_end(monkeypatch, tmp_path):
     async with RunHarness(monkeypatch, tmp_path, script) as h:
-        session_id = await h.prompt("lead-1", LEAD)
+        # The app names the chat's workspace (a project here); its agents run bound to it.
+        session_id = await h.prompt("lead-1", LEAD, workspace_id="proj-sites")
         await h.wait_for(lambda: h.completed("lead-1"), timeout=30)
 
         result, = h.sent_for("lead-1", "result")
@@ -57,6 +58,7 @@ async def test_lead_and_workers_end_to_end(monkeypatch, tmp_path):
         assert all(r.state is RunState.DONE for r in children)
         assert all(r.spec.mode is ExecutionMode.DIRECT and r.spec.parent is None
                    for r in children)
+        assert {r.spec.workspace_id for r in children} == {"proj-sites"}
         assert sorted(r.spec.task.split()[1] for r in children) == sorted(PARTS)
 
         cards = [m["tool"] for m in h.sent_for("lead-1", "tool_call")
@@ -89,7 +91,7 @@ def child_tries_to_delegate(model_call: ModelCall) -> dict:
 @pytest.mark.asyncio
 async def test_children_cannot_delegate_end_to_end(monkeypatch, tmp_path):
     async with RunHarness(monkeypatch, tmp_path, child_tries_to_delegate) as h:
-        await h.prompt("lead-2", "Use an agent to research hugo")
+        await h.prompt("lead-2", "Use an agent to research hugo", workspace_id="general")
         await h.wait_for(lambda: h.completed("lead-2"), timeout=30)
         result, = h.sent_for("lead-2", "result")
         assert result["result"]["content"] == (
