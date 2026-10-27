@@ -550,7 +550,7 @@ async def run_server(
 
     # --- Session 3: daily spend cap (docs/mission-protocol.md §5). Built before the run
     # manager, which asks it before every model call (RunManager(spend_gate=spend_ledger)).
-    from agent_host.composition import build_mission_control, build_spend_ledger
+    from agent_host.composition import build_mission_control, build_spend_ledger, build_usage_meter
     spend_ledger = build_spend_ledger(config.memory_root.parent / "mission", approval_clock)
 
     orchestrator = PromptOrchestrator(
@@ -682,6 +682,8 @@ async def run_server(
         orchestrator=orchestrator, permission_classifier=permission_classifier,
     )
     mission_services.register(server)
+    usage_meter = build_usage_meter(state_dir=config.memory_root.parent / "usage",  # Session 6
+                                    clock=approval_clock, server=server, ipc_bridge=ipc_bridge)
 
     # ------------------------------------------------------------------
     # Use case instances (session / memory / notes / models handlers)
@@ -996,6 +998,7 @@ async def run_server(
     # Start server
     try:
         await mission_services.start()
+        await usage_meter.start()
         await background.start()
         socket_bind_started = time.perf_counter()
         await server.start()
@@ -1059,6 +1062,7 @@ async def run_server(
         await reload_manager.stop()
         await server.stop()
         await mission_services.stop()
+        await usage_meter.stop()
         await background.stop()
         try:
             # Disconnect/finished callbacks can still own durable lifecycle work.

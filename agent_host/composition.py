@@ -394,6 +394,54 @@ def register_skills_and_background(*, server: Any, skill_service: Any, run_manag
 
 
 # ---------------------------------------------------------------------------
+# Session 6: the usage meter (docs/usage-protocol.md)
+# ---------------------------------------------------------------------------
+
+
+class UsageServices:
+    """The usage ledger as a usage (and progress) observer, its ``usage.*`` handlers and its
+    ``usage.changed`` broadcasts. ``start`` / ``stop`` install and remove the observers."""
+
+    def __init__(self, ledger: Any) -> None:
+        self.ledger = ledger
+
+    async def start(self) -> None:
+        from agent_host.contracts.types.usage import (
+            add_usage_observer, add_usage_progress_observer,
+        )
+
+        await self.ledger.start()
+        add_usage_observer(self.ledger.record)
+        add_usage_progress_observer(self.ledger.progress)
+
+    async def stop(self) -> None:
+        from agent_host.contracts.types.usage import (
+            remove_usage_observer, remove_usage_progress_observer,
+        )
+
+        remove_usage_progress_observer(self.ledger.progress)
+        remove_usage_observer(self.ledger.record)
+        await self.ledger.stop()
+
+
+def build_usage_meter(*, state_dir: Path, clock: Any, server: Any, ipc_bridge: Any) -> UsageServices:
+    """``<state>/usage/usage.json``; registers ``usage.summary`` / ``usage.chat``."""
+    from agent_host.adapters.storage.usage_store import JsonUsageStore
+    from agent_host.core.services.usage_ledger import UsageLedger
+    from agent_host.core.use_cases.manage_usage import UsageUseCases
+
+    async def publish(event: dict[str, Any]) -> None:
+        await ipc_bridge.broadcast_lifecycle("usage", "changed", event)
+
+    ledger = UsageLedger(JsonUsageStore(state_dir / "usage.json"), clock, publish=publish)
+    for method, handler in UsageUseCases(ledger).handlers().items():
+        server.register_handler(method, handler)
+    if callable(advertise := getattr(server, "advertise_feature", None)):
+        advertise("usage.live")
+    return UsageServices(ledger)
+
+
+# ---------------------------------------------------------------------------
 # Session 3: daily spend cap, task-aware layouts, mission control, best-of-N
 # ---------------------------------------------------------------------------
 

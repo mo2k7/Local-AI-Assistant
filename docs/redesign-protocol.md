@@ -250,6 +250,7 @@ Names each completed phase adds to `auth.hello.features`.
 | `run.compare` | Session 3 | Compare two runs. |
 | `run.report` | Session 3 | Markdown run reports. |
 | `bestof.*` | Session 3 | Best-of-N runs (with the run manager). |
+| `usage.live` | Session 6 | `usage.summary`, `usage.chat` and live `usage.changed` broadcasts ([usage-protocol.md](usage-protocol.md)). |
 
 ## 6. UI-only methods (D-21)
 
@@ -286,10 +287,12 @@ that constant. Listing a method family here reserves its boundary; it does not a
 - `skill.*`
 - `inbox.*`
 - `run.background`
+- `usage.*`
 
 Session 3's methods above are specified in [mission-protocol.md](mission-protocol.md); Session 2's
 (`skill.*`, `inbox.*`, `run.background`) in [skills-inbox-protocol.md](skills-inbox-protocol.md).
-The model-facing `skill` tool is a separate name: it reads skill text only.
+The model-facing `skill` tool is a separate name: it reads skill text only. Session 6's
+`usage.*` (the usage meter) is in [usage-protocol.md](usage-protocol.md).
 
 ## 7. Enums
 

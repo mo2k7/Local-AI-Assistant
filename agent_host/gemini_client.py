@@ -965,6 +965,26 @@ class GeminiClient:
             return
         report_model_usage(call)
 
+    @staticmethod
+    def _report_usage_progress(model_name: str, response: Any,
+                               seen: tuple[object, ...] | None) -> tuple[object, ...] | None:
+        """Never raises; reports only when the provider's running counts changed."""
+        metadata = getattr(response, "usage_metadata", None)
+        if metadata is None:
+            return seen
+        counts = tuple(getattr(metadata, name, None) for name in (
+            "prompt_token_count", "candidates_token_count", "thoughts_token_count",
+            "cached_content_token_count"))
+        if counts == seen or all(count is None for count in counts):
+            return seen
+        try:
+            from agent_host.contracts.types.usage import ModelCallUsage, report_model_usage_progress
+            report_model_usage_progress(ModelCallUsage.from_counters(
+                model_name, counts[0], counts[1], counts[2], cached=counts[3]))
+        except ValueError:
+            pass
+        return counts
+
     def _execute_stream(
         self,
         *,
@@ -1004,9 +1024,13 @@ class GeminiClient:
             stream = self._client.models.generate_content_stream(
                 model=model_name, contents=contents, config=config,
             )
+            progress_seen: tuple[object, ...] | None = None
             for response in stream:
                 check_cancelled()
                 last_response = response
+                # Session 6: the meter under a streaming reply moves with the provider's
+                # running counts (display only; the call's final report is what counts).
+                progress_seen = self._report_usage_progress(model_name, response, progress_seen)
                 candidates = response.candidates or []
                 if not candidates:
                     continue

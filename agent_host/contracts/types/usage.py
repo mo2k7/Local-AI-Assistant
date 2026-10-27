@@ -187,6 +187,60 @@ def remove_usage_observer(observer: UsageObserver) -> None:
         _OBSERVERS = tuple(item for item in _OBSERVERS if item != observer)
 
 
+# Session 6 (the usage meter): which chat and prompt a model call belongs to. The prompt that
+# owns the call binds it beside its usage sink; observers read it on the calling thread.
+@dataclass(frozen=True)
+class UsageAttribution:
+    session_id: str
+    request_id: str
+
+
+_USAGE_ATTRIBUTION: contextvars.ContextVar[UsageAttribution | None] = contextvars.ContextVar(
+    "usage_attribution", default=None
+)
+
+
+def bind_usage_attribution(session_id: str, request_id: str
+                           ) -> contextvars.Token[UsageAttribution | None]:
+    return _USAGE_ATTRIBUTION.set(UsageAttribution(session_id, request_id))
+
+
+def reset_usage_attribution(token: contextvars.Token[UsageAttribution | None]) -> None:
+    _USAGE_ATTRIBUTION.reset(token)
+
+
+def current_usage_attribution() -> UsageAttribution | None:
+    return _USAGE_ATTRIBUTION.get()
+
+
+# Session 6: the counts so far of a model call still streaming (cumulative, from the
+# provider's per-chunk metadata). Display only: progress never reaches a sink, the spend
+# cap or a ledger total; the call's final ``report_model_usage`` does.
+_PROGRESS_OBSERVERS: tuple[UsageObserver, ...] = ()
+
+
+def add_usage_progress_observer(observer: UsageObserver) -> None:
+    global _PROGRESS_OBSERVERS
+    with _OBSERVERS_LOCK:
+        if observer not in _PROGRESS_OBSERVERS:
+            _PROGRESS_OBSERVERS = (*_PROGRESS_OBSERVERS, observer)
+
+
+def remove_usage_progress_observer(observer: UsageObserver) -> None:
+    global _PROGRESS_OBSERVERS
+    with _OBSERVERS_LOCK:
+        _PROGRESS_OBSERVERS = tuple(item for item in _PROGRESS_OBSERVERS if item != observer)
+
+
+def report_model_usage_progress(call: ModelCallUsage) -> None:
+    """Never raises."""
+    for observer in _PROGRESS_OBSERVERS:
+        try:
+            observer(call)
+        except Exception as exc:
+            logger.warning("usage progress observer failed: %s", type(exc).__name__)
+
+
 # The model-call guard (Session 3's daily spend cap): the model client calls
 # ``check_model_call`` before every generation. Only the guard's own refusal
 # (``SpendLimitReachedError``) stops a call; a broken guard is logged and the call goes on.
