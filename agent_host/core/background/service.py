@@ -104,6 +104,7 @@ class BackgroundService:
                  audit: AuditFn | None = None) -> None:
         self._runs, self._inbox, self._store, self._clock = runs, inbox, store, clock
         self._publish, self._audit = publish, audit
+        self._running_changed: Callable[[], Awaitable[None]] | None = None
         self._tracked: dict[str, TrackedRun] = {}
         self._clients: dict[str, object] = {}
         self._denied: set[str] = set()
@@ -254,6 +255,8 @@ class BackgroundService:
             self._forget_untracked_specs()
             await self._save()
             await self._emit(changes)
+        if resumed:
+            await self._announce_running()
 
     async def _maybe_retry(self, event: RunEvent, snapshot: RunSnapshot | None
                            ) -> list[InboxChange]:
@@ -283,8 +286,18 @@ class BackgroundService:
 
     # ---- background runs --------------------------------------------------------------
 
-    def set_publisher(self, publish: Publish | None) -> None:
+    def set_publisher(self, publish: Publish | None, *,
+                      running_changed: Callable[[], Awaitable[None]] | None = None) -> None:
         self._publish = publish
+        self._running_changed = running_changed
+
+    async def _announce_running(self) -> None:
+        if self._running_changed is None:
+            return
+        try:
+            await self._running_changed()
+        except Exception as exc:  # pragma: no cover - a refresh hint only
+            logger.warning("Running hint failed (%s)", type(exc).__name__)
 
     def remember_client(self, client: object) -> None:
         """The owner's latest app connection (a retry runs its tools there)."""
@@ -303,6 +316,7 @@ class BackgroundService:
             self._clients.pop(run_id, None)
         if persist:
             await self._save()
+        await self._announce_running()
         return snapshot
 
     async def start_background(self, spec: RunSpec, client: object | None, *,

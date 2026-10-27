@@ -50,10 +50,6 @@ Production views render an honest unavailable/empty state at each one — never 
 | `Views/Onboarding/OnboardingModel.swift:273` | T12 | R5 | tasks end with a receipt — BACKEND.md R5. |
 | `Views/Onboarding/OnboardingView.swift:184` | T12 | R5 | receipts aren't built for live tasks yet — BACKEND.md R5. |
 | `Views/Onboarding/OnboardingView.swift:204` | T12 | R10 | folder access has no IPC yet — BACKEND.md R10. The step shows what the |
-| `Views/Palette/PaletteLiveCatalog.swift:18` | T03 | R7 | `, BACKEND.md R7 / R10). |
-| `Views/Palette/PaletteLiveCatalog.swift:350` | T03 | R7 | normal prompts can't pause after a step — no pause IPC (BACKEND.md R7). |
-| `Views/Palette/PaletteLiveCatalog.swift:358` | T03 | R7 | corrections while a task runs need `prompt.steer` (BACKEND.md R7). |
-| `Views/Palette/PaletteLiveCatalog.swift:758` | T03 | R7 | "Ask the Agent" becomes a correction while a task runs, which needs |
 | `Views/PlanReview/PlanReviewModel.swift:137` | T04 | R4 | BACKEND.md R4); fixtures only. |
 | `Views/PlanReview/PlanReviewPanes.swift:38` | T04 | R4 | drag changes onto a folder / rename a folder — BACKEND.md R4. |
 | `Views/PlanReview/PlanReviewPanes.swift:222` | T04 | R4 | retarget a change to another folder — BACKEND.md R4. |

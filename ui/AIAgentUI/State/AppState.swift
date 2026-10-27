@@ -2852,6 +2852,8 @@ final class AppState: ObservableObject {
     /// The running chat prompt's request id (what `prompt.steer` corrects), and the client.
     var currentPromptRequestID: String? { ipcClient.currentRequestId }
     var promptSteering: any PromptSteering { ipcClient }
+    /// Pause after this step for the running chat prompt (`prompt.pause` / `prompt.continue`).
+    var promptPausing: any PromptPausing { ipcClient }
 
     /// Handles a screen capture request from the backend.
     /// Automatically captures the screen via ScreenCaptureService and sends the result back.

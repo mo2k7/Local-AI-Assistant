@@ -13,7 +13,8 @@ let package = Package(
     targets: [
         .target(
             name: "SwiftMath",
-            resources: [.copy("mathFonts.bundle")],
+            // The MIT notice ships inside the app with the code it covers.
+            resources: [.copy("mathFonts.bundle"), .copy("SwiftMath-LICENSE.txt")],
             // The app is built in debug, and SwiftMath's asserts trap on malformed TeX the model
             // can write (e.g. a stray `}` in `\sqrt[`). Upstream ships them compiled out (release);
             // so does this copy, whatever the app's configuration.

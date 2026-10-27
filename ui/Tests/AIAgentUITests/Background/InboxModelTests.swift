@@ -35,6 +35,22 @@ import Testing
         #expect(transport.calls.filter { $0 == "inbox.list" }.count == 1)
     }
 
+    @Test func aRunningHintUpdatesTheCountAndReloadsTheRunningGroup() async {
+        // A run moved to the background from another window: no item, just the counts.
+        let transport = FakeSkillsInboxTransport()
+        let task = InboxRunningWire(runID: "run-0000000000000000000000000000000a",
+                                    title: "Tidy Downloads", state: "working", startedMs: 1,
+                                    costUSD: 0, budget: RunBudget())
+        transport.inbox = InboxListWire(items: [], openCount: 0, runningBackground: 1,
+                                        running: [task])
+        let inbox = model(transport)
+        inbox.handle(action: "running", payload: ["open_count": 0, "running_background": 1])
+        #expect(inbox.runningBackground == 1)                 // at once: the quit prompt's count
+        await inbox.waitForPendingReload()
+        #expect(transport.calls == ["inbox.list"])
+        #expect(inbox.running == [task])
+    }
+
     @Test func malformedEventsAreIgnored() async {
         let transport = FakeSkillsInboxTransport()
         let inbox = model(transport)

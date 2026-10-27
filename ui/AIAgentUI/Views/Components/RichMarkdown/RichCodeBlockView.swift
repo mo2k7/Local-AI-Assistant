@@ -86,10 +86,11 @@ struct RichDiagramView: View {
     let source: String
 
     var body: some View {
-        if let graph = MermaidFlowchart.parse(source) {
-            MermaidView(graph: graph)
-        } else {
-            RichCodeBlockView(language: "mermaid", code: source, closed: true)
+        switch MermaidDiagram.parse(source) {
+        case .flowchart(let graph)?: MermaidView(graph: graph)
+        case .sequence(let diagram)?: MermaidSequenceView(diagram: diagram)
+        case .pie(let pie)?: MermaidPieView(pie: pie)
+        case nil: RichCodeBlockView(language: "mermaid", code: source, closed: true)
         }
     }
 }

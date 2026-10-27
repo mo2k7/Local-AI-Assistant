@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from agent_host.contracts.ports.access import bind_workspace, reset_workspace
+from agent_host.contracts.ports.access import WorkspaceFolder, bind_workspace, reset_workspace
 from agent_host.contracts.types.agent_environment import AccessMode
 from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.result import Success
@@ -32,6 +32,10 @@ class Modes:
 
     def folder_for(self, workspace_id: str) -> str | None:
         return self.folder if workspace_id == "site" else None
+
+    def folders_for(self, workspace_id: str) -> list[WorkspaceFolder]:
+        folder = self.folder_for(workspace_id)
+        return [WorkspaceFolder(folder)] if folder else []
 
     def read_only_folders(self) -> list[str]:
         return [self.folder] if self.mode == AccessMode.READ_ONLY and self.folder else []

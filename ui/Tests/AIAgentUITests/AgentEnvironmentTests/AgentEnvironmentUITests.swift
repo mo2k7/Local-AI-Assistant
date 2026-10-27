@@ -149,3 +149,69 @@ func landingsAreFoundByTheRunsRequestID() throws {
     let forRun = store.landings { $0.requestID == "run-abc" || $0.requestID.hasPrefix("run-abc.") }
     #expect(forRun.map(\.runID) == ["shell-1", "shell-2"])
 }
+
+// MARK: - Workspaces with several folders
+
+private let twoFolders = #"{"workspace_id": "site", "mode": "edit", "last_non_full_mode": "edit", "enforced": true, "folder": "/Users/o/site", "folders": [{"path": "/Users/o/site", "read_only": false, "mode": "edit"}, {"path": "/Users/o/reference", "read_only": true, "mode": "read_only"}]}"#
+
+@Test @MainActor
+func aWorkspacesFoldersAreReadInOrderWithTheirEffectiveModes() throws {
+    let entry = try #require(AccessModesModel.entry(from: AccessModesModel.json(twoFolders)!))
+    #expect(entry.folders == [AccessFolder(path: "/Users/o/site", readOnly: false, mode: .edit),
+                              AccessFolder(path: "/Users/o/reference", readOnly: true, mode: .readOnly)])
+    #expect(entry.folder == "/Users/o/site")
+}
+
+@Test @MainActor
+func addingAFolderAsksTheOwnerFirstAndSendsExactlyIt() async throws {
+    let transport = FakeTransport()
+    transport.replies["access.add_folder"] = twoFolders
+    var asked = 0
+    let model = AccessModesModel(transport: transport, ownerAuth: { asked += 1 })
+    try await model.addFolder("/Users/o/reference", to: "site", readOnly: true)
+    #expect(asked == 1)
+    let call = try #require(transport.sent.last)
+    #expect(call.method == "access.add_folder")
+    #expect(call.params["workspace_id"]?.value as? String == "site")
+    #expect(call.params["folder"]?.value as? String == "/Users/o/reference")
+    #expect(call.params["read_only"]?.value as? Bool == true)
+    #expect(call.params["owner_authenticated"]?.value as? Bool == true)
+    #expect(model.entry("site").folders.count == 2)
+}
+
+@Test @MainActor
+func aDeclinedTouchIDAddsNothing() async {
+    let transport = FakeTransport()
+    struct Declined: Error {}
+    let model = AccessModesModel(transport: transport, ownerAuth: { throw Declined() })
+    await #expect(throws: Declined.self) { try await model.addFolder("/Users/o/x", to: "site") }
+    #expect(transport.sent.isEmpty)
+}
+
+@Test @MainActor
+func removingOrMarkingReadOnlyIsInstantClearingReadOnlyAsks() async throws {
+    let transport = FakeTransport()
+    transport.replies["access.list"] = #"{"modes": [\#(twoFolders)]}"#
+    transport.replies["access.remove_folder"] = twoFolders
+    transport.replies["access.set_folder"] = twoFolders
+    var asked = 0
+    let model = AccessModesModel(transport: transport, ownerAuth: { asked += 1 })
+    try await model.refresh()
+    try await model.removeFolder("/Users/o/site", from: "site")
+    try await model.setFolderReadOnly("/Users/o/site", in: "site", true)
+    #expect(asked == 0)
+    #expect(transport.sent.map(\.method) == ["access.list", "access.remove_folder", "access.set_folder"])
+    #expect(transport.sent.last?.params["owner_authenticated"] == nil)
+    try await model.setFolderReadOnly("/Users/o/reference", in: "site", false)  // reference is Read Only
+    #expect(asked == 1)
+    #expect(transport.sent.last?.params["read_only"]?.value as? Bool == false)
+    #expect(transport.sent.last?.params["owner_authenticated"]?.value as? Bool == true)
+}
+
+@Test @MainActor
+func aChangedBroadcastCarriesTheFolders() {
+    let model = AccessModesModel(transport: FakeTransport(), ownerAuth: {})
+    model.apply(changed: ["workspace_id": "site", "mode": "edit",
+                          "folders": [["path": "/Users/o/site", "read_only": true, "mode": "read_only"]]])
+    #expect(model.entry("site").folders == [AccessFolder(path: "/Users/o/site", readOnly: true, mode: .readOnly)])
+}

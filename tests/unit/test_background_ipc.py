@@ -50,7 +50,7 @@ class Env:
                                          JsonInboxStore(tmp_path / "inbox.json"), clock=_Clock())
         self.uc = BackgroundUseCases(service=self.service if with_engine else None,
                                      broadcast=broadcast)
-        self.service.set_publisher(self.uc.publish)
+        self.service.set_publisher(self.uc.publish, running_changed=self.uc.publish_running)
         self.client = _Client()
 
     async def call(self, method: str, client: _Client | None = None,
@@ -125,6 +125,28 @@ async def test_inbox_list_shows_running_background_tasks_with_spend_and_caps(env
 
 
 @pytest.mark.asyncio
+async def test_every_window_hears_when_the_running_tasks_change(env: Env) -> None:
+    # A run moved to the background creates no Inbox item, yet every window's Running group
+    # (and the quit prompt's count) must follow: a counts-only hint, like the others.
+    run = await env.runs.start(RunSpec(task="Tidy Downloads"), client=env.client)
+    await env.call("run.background", id=run)
+    assert env.events[-1] == ("inbox", "running", {"open_count": 0, "running_background": 1})
+    await env.call("run.background", id=run, on=False)
+    assert env.events[-1] == ("inbox", "running", {"open_count": 0, "running_background": 0})
+    started = await env.service.start_background(RunSpec(task="Rename photos"), env.client)
+    assert env.events[-1] == ("inbox", "running", {"open_count": 0, "running_background": 1})
+    await env.runs.finish(started, RunState.STOPPED)
+    await env.wait(lambda: env.events[-1][1] == "upsert")      # the result's own hint
+    assert env.events[-1][2]["running_background"] == 0
+    count = len(env.events)
+    # run.resume: the same run works again, so the windows hear it.
+    await env.runs.emit(started, RunEventKind.STATE, {"state": "working", "reason": ""},
+                        state=RunState.WORKING)
+    await env.wait(lambda: len(env.events) > count)
+    assert env.events[-1] == ("inbox", "running", {"open_count": 0, "running_background": 1})
+
+
+@pytest.mark.asyncio
 async def test_inbox_list_running_is_empty_after_a_restart(tmp_path: Path) -> None:
     first = Env(tmp_path)
     await first.service.start()
@@ -148,7 +170,7 @@ async def test_inbox_list_and_events_follow_runs(env: Env) -> None:
         "approval_id": "approval-1", "tool": "shell", "title": "Run command",
         "detail": "curl …", "risk": "medium", "requires_owner_auth": False,
         "expires_at_ms": 99}, state=RunState.NEEDS_YOU)
-    await env.wait(lambda: env.events)
+    await env.wait(lambda: env.events and env.events[-1][1] == "upsert")
     domain, action, payload = env.events[-1]
     assert (domain, action) == ("inbox", "upsert")
     # A refresh hint only: every connection gets it, so it carries no card content.

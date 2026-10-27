@@ -700,15 +700,19 @@ and audits `shell.bridge` (the words' digest, never the words) before answering.
   Before it shows other folders (or one run's clones to another run), every process an
   earlier call left behind is ended: `agentd-mac` answers `{"type": "sweep"}` with `swept`
   once it has killed every process of the guest user (as root, between runs only), and if
-  it can't, the machine boots fresh. A writable clone is unmounted, after a sweep, as soon
-  as its last call ends. The call starts in the mapped folder, else the guest user's home.
+  it can't, the machine boots fresh. A writable clone is unmounted, after a sweep, before
+  its last call answers. The call starts in the mapped folder, else the guest user's home.
   When the VM command ends, its hidden Mac commands are killed and its waiting calls are
   refused; no call runs for a VM command that has ended. The machine boots on the
   first call and stops after 5 idle minutes. Until macOS is installed and its one-time setup
   is done (Settings › Agent Environment › Hidden Mac), the call exits 127 saying so. Setup
-  shares only a kit (the agent, its LaunchDaemon, the secret, `install.sh`) with the guest;
-  the app marks it ready only once the agent proves it holds the secret, then removes the
-  kit.
+  shares a kit (the agent, its LaunchDaemon, the secret, `install.sh`) and the host's Xcode
+  with the guest; the app marks it ready only once the agent proves it holds the secret,
+  then removes the kit. Every call sees the host's Xcode (what `xcode-select -p` names: the
+  whole `.app`, or the Command Line Tools folder) read-only as
+  `/Volumes/My Shared Files/xcode`, with `DEVELOPER_DIR` set to its developer folder, so the
+  hidden Mac needs no Xcode of its own; setup accepts its licence and runs its first launch
+  once.
 - The helper (`runtime/AIAgentHelper`, a LaunchDaemon registered with `SMAppService.daemon`)
   serves only the app signed by the same team and the app talks only to it (code-signing
   requirements both ways). A command runs only while this app process holds Full Access: a

@@ -166,6 +166,8 @@ struct RichMarkdownView: View {
     let isStreaming: Bool
     var style: RichMarkdownStyle = .chat
     @Environment(\.openURL) private var openURL
+    /// While streaming, only the text after the last finished block is parsed again.
+    @State private var blockCache = RichMarkdownBlockCache()
 
     init(text: String, isStreaming: Bool, style: RichMarkdownStyle = .chat) {
         self.text = text
@@ -181,7 +183,7 @@ struct RichMarkdownView: View {
     }
 
     var body: some View {
-        let blocks = RichMarkdownParser.parse(text, streaming: isStreaming)
+        let blocks = blockCache.blocks(for: text, streaming: isStreaming)
         VStack(alignment: .leading, spacing: style.blockSpacing) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
                 if Self.isSelectable(blockIndex: index, blockCount: blocks.count, isStreaming: isStreaming) {

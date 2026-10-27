@@ -240,10 +240,13 @@ def register_shell(
                                         purpose_key("access"), shared_roots=roots)
         access = AccessIPCHandlers(access_store, build_owner_auth_verifier(), audit=audit,
                                    broadcast=getattr(server, "broadcast", None),
-                                   granted_roots=lambda: roots)
+                                   granted_roots=lambda: roots, blocked=lambda: blocked)
         server.register_handler("access.get", access.handle_get)
         server.register_handler("access.list", access.handle_list)
         server.register_handler("access.set", access.handle_set)
+        server.register_handler("access.add_folder", access.handle_add_folder)
+        server.register_handler("access.remove_folder", access.handle_remove_folder)
+        server.register_handler("access.set_folder", access.handle_set_folder)
         plugin.configure(access=access_store)
         files_plugin = async_plugins.get("files")
         if files_plugin is not None:
@@ -361,7 +364,7 @@ def build_background(config: Config, runs: Any, broadcast: Any, record_audit: An
     store = JsonInboxStore(Path(config.audit_log_path).parent / "inbox.json")
     service = BackgroundService(runs, Inbox(clock=clock), store, clock=clock, audit=record)
     use_cases = BackgroundUseCases(service=service, broadcast=broadcast)
-    service.set_publisher(use_cases.publish)
+    service.set_publisher(use_cases.publish, running_changed=use_cases.publish_running)
     return service, use_cases
 
 

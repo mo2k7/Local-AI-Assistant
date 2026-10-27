@@ -217,6 +217,8 @@ struct IPCSystemEvent {
     let action: String
     let payload: [String: Any]
     let seq: Int?
+    /// The envelope id: the chat prompt a request-scoped event (`steer.*`) belongs to.
+    var requestID: String? = nil
 }
 
 /// Hands a value that is only ever read on the receiving side across the
@@ -245,17 +247,21 @@ final class SystemEventRouter {
     private let runs: RunStore
     /// Chat corrections: `steer`-domain statuses (§3.4), applied synchronously like runs.
     private let corrections: ChatCorrections
+    /// Pause after this step for the chat prompt: `steer.pause` (§3.5).
+    private let pause: ChatPause
     private let recorder: TimelineRunRecorder
 
     init(computer: @escaping @MainActor (IPCSystemEvent) -> Void,
          other: @escaping @MainActor (IPCSystemEvent) async -> Void,
          runs: RunStore = .shared,
          corrections: ChatCorrections = .shared,
+         pause: ChatPause = .shared,
          recorder: TimelineRunRecorder = .shared) {
         self.computer = computer
         self.other = other
         self.runs = runs
         self.corrections = corrections
+        self.pause = pause
         self.recorder = recorder
     }
 
@@ -270,6 +276,7 @@ final class SystemEventRouter {
         WorkspaceAccessEvents.observe(event)
         ProjectEvents.observe(event)  // Session 4: project.changed reloads the window's projects
         if runs.receive(event) { return }
+        if pause.receive(event, recorder: recorder) { return }  // before corrections: both are `steer`
         if corrections.receive(event, recorder: recorder) { return }
         pending.append(event)
         guard !draining else { return }
@@ -1043,7 +1050,8 @@ final class IPCClient: ObservableObject {
     /// The agent environment's owner controls (access modes, landing undo, conflicts): UI-only
     /// RPCs, named here so nothing else can be sent through this door.
     static let agentEnvironmentMethods: Set<String> = [
-        "access.list", "access.get", "access.set", "shell.landing_undo", "shell.conflict_resolve",
+        "access.list", "access.get", "access.set", "access.add_folder", "access.remove_folder", "access.set_folder",
+        "shell.landing_undo", "shell.conflict_resolve",
     ]
 
     func sendAgentEnvironmentRPC(method: String, params: [String: AnyCodable]) async throws -> String {
@@ -1518,7 +1526,6 @@ final class IPCClient: ObservableObject {
     }
 
     private func handleSystemMessage(_ response: SystemResponse, requestId: String) {
-        _ = requestId
         guard response.system.event == "lifecycle" else { return }
         guard let domain = response.system.domain?.trimmingCharacters(in: .whitespacesAndNewlines),
               let action = response.system.action?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1532,7 +1539,8 @@ final class IPCClient: ObservableObject {
                 domain: domain,
                 action: action,
                 payload: payload,
-                seq: response.system.seq
+                seq: response.system.seq,
+                requestID: requestId.isEmpty ? nil : requestId
             )
         )
     }

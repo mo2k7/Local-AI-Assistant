@@ -42,6 +42,24 @@ enum RichMarkdownParser {
         return parser.run()
     }
 
+    /// Where the text's finished blocks end: `utf8Offset` is the start of the last top-level
+    /// blank line that has text after it, `blockCount` the blocks before it. Lists, tables,
+    /// quotes and paragraphs stop at a blank line, and fences and display math are closed by
+    /// the time the top level reaches one, so those blocks never change as more text arrives.
+    struct Boundary: Equatable, Sendable {
+        let utf8Offset: Int
+        let blockCount: Int
+    }
+
+    static func parseWithBoundary(_ text: String, streaming: Bool) -> (blocks: [RichBlock], boundary: Boundary?) {
+        let lines = text.components(separatedBy: "\n")
+        var parser = BlockParser(lines: lines, streaming: streaming)
+        let blocks = parser.run()
+        guard let (line, count) = parser.lastBoundary else { return (blocks, nil) }
+        let offset = lines[..<line].reduce(0) { $0 + $1.utf8.count + 1 }
+        return (blocks, Boundary(utf8Offset: offset, blockCount: count))
+    }
+
     // MARK: Inline
 
     static func inlines(_ text: String, streaming: Bool) -> [RichInline] {
@@ -150,6 +168,44 @@ enum RichMarkdownParser {
     }
 }
 
+// MARK: - Streaming cache
+
+/// One view's parse while an answer streams: blocks before the last finished one are kept, so
+/// an update parses only the text after them. The result always equals a full parse.
+final class RichMarkdownBlockCache {
+    private var stable = ""
+    private var stableBlocks: [RichBlock] = []
+    /// Characters the last call parsed (for tests).
+    private(set) var lastParsedCharacters = 0
+    var stableCharacters: Int { stable.count }
+
+    init() {}
+
+    func blocks(for text: String, streaming: Bool) -> [RichBlock] {
+        guard streaming else {  // the finished answer: parsed once, as a whole
+            stable = ""
+            stableBlocks = []
+            lastParsedCharacters = text.count
+            return RichMarkdownParser.parse(text, streaming: false)
+        }
+        if !text.utf8.starts(with: stable.utf8) {
+            stable = ""
+            stableBlocks = []
+        }
+        let start = text.utf8.index(text.utf8.startIndex, offsetBy: stable.utf8.count)
+        let tail = String(text[start...])
+        lastParsedCharacters = tail.count
+        let (blocks, boundary) = RichMarkdownParser.parseWithBoundary(tail, streaming: true)
+        let result = stableBlocks + blocks
+        if let boundary {
+            let end = tail.utf8.index(tail.utf8.startIndex, offsetBy: boundary.utf8Offset)
+            stable += tail[..<end]
+            stableBlocks += blocks.prefix(boundary.blockCount)
+        }
+        return result
+    }
+}
+
 // MARK: - Blocks
 
 private struct BlockParser {
@@ -158,6 +214,8 @@ private struct BlockParser {
     private var i = 0
     private var blocks: [RichBlock] = []
     private var paragraph: [String] = []
+    /// The last top-level blank line with text after it, and the block count there.
+    private(set) var lastBoundary: (line: Int, blockCount: Int)?
 
     init(lines: [String], streaming: Bool) {
         self.lines = lines
@@ -168,7 +226,12 @@ private struct BlockParser {
         while i < lines.count {
             let line = lines[i]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty { flushParagraph(); i += 1; continue }
+            if trimmed.isEmpty {
+                flushParagraph()
+                if i < lines.count - 1 { lastBoundary = (i, blocks.count) }
+                i += 1
+                continue
+            }
             if fence(trimmed) { continue }
             if displayMath(trimmed) { continue }
             if let (level, title) = heading(trimmed) {

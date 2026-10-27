@@ -27,6 +27,49 @@ print(sum(x * x for x in range(3)))
 And while it streams: $\\frac{1
 """
 
+private let diagrams = """
+```mermaid
+sequenceDiagram
+autonumber
+actor O as Owner
+participant A as Agent
+O->>A: Tidy Downloads
+A->>A: scan
+Note over O,A: Owner approves the plan
+A-->>O: Moved 12 files
+```
+
+```mermaid
+stateDiagram-v2
+[*] --> Working
+Working --> Paused : pause after this step
+Paused --> Working : continue
+Working --> [*]
+```
+
+```mermaid
+pie showData title Where the time went
+"Reading" : 42.5
+"Writing" : 30
+"Waiting" : 27.5
+```
+"""
+
+#Preview("Diagrams · Light") {
+    ScrollView { RichMarkdownView(text: diagrams, isStreaming: false).padding() }
+        .frame(width: 560, height: 760).preferredColorScheme(.light)
+}
+
+#Preview("Diagrams · Dark") {
+    ScrollView { RichMarkdownView(text: diagrams, isStreaming: false).padding() }
+        .frame(width: 560, height: 760).preferredColorScheme(.dark)
+}
+
+#Preview("Diagrams · Reduce Motion") {
+    ScrollView { RichMarkdownView(text: diagrams, isStreaming: false).padding() }
+        .frame(width: 560, height: 760).forceReducedMotion()
+}
+
 #Preview("Rich Markdown · Light") {
     RichMarkdownView(text: sample, isStreaming: true).padding().frame(width: 520).preferredColorScheme(.light)
 }

@@ -11,7 +11,7 @@ private final class FakeMachine: HiddenMacMachine, @unchecked Sendable {
     var stops = 0
     var shares: [[MacMachine.Share]] = []
     var secrets: [Data] = []
-    var runs: [(command: String, lane: Int, cwd: String, timeout: Double, runId: String)] = []
+    var runs: [(command: String, lane: Int, cwd: String, timeout: Double, runId: String, env: [String: String])] = []
     var failStart: Error?
     var runResult: (stdout: String, stderr: String, code: Int32) = ("", "", 0)
     var runDelay: UInt64 = 0
@@ -20,6 +20,30 @@ private final class FakeMachine: HiddenMacMachine, @unchecked Sendable {
     var signals: [(lane: Int, sig: LaneSignal)] = []
     /// What happened, in order: "shares:<names>", "start:<run>", "end:<run>".
     var events: [String] = []
+    /// What the machine shows now (its boot shares, then each setShares).
+    var mounted: [MacMachine.Share] = []
+    /// While held, every run waits after it starts until `release()`: overlaps are forced,
+    /// never timed.
+    private var holding = false
+    private var held: [CheckedContinuation<Void, Never>] = []
+
+    func hold() { lock.withLock { holding = true } }
+
+    func release() {
+        let waiters: [CheckedContinuation<Void, Never>] = lock.withLock {
+            holding = false
+            defer { held.removeAll() }
+            return held
+        }
+        for waiter in waiters { waiter.resume() }
+    }
+
+    func started(_ runId: String) -> Int { lock.withLock { events.filter { $0 == "start:" + runId }.count } }
+
+    /// Whether something the guest left running could still write into `clone`.
+    func leftoverCanWrite(clone: String) -> Bool {
+        lock.withLock { mounted.contains { !$0.readOnly && $0.hostURL.path == clone } }
+    }
 
     func start() async throws {
         lock.withLock { starts += 1 }
@@ -29,6 +53,7 @@ private final class FakeMachine: HiddenMacMachine, @unchecked Sendable {
     func setShares(_ value: [MacMachine.Share]) async {
         lock.withLock {
             shares.append(value)
+            mounted = value
             events.append("shares:" + value.map(\.name).joined(separator: ","))
         }
     }
@@ -40,10 +65,18 @@ private final class FakeMachine: HiddenMacMachine, @unchecked Sendable {
     func run(_ command: String, lane: Int, cwd: String, env: [String: String], timeout: Double, runId: String,
              onOutput: (@Sendable (LaneStream, Data) -> Void)?) async throws -> CommandResult {
         lock.withLock {
-            runs.append((command, lane, cwd, timeout, runId))
+            runs.append((command, lane, cwd, timeout, runId, env))
             events.append("start:" + runId)
         }
         defer { lock.withLock { events.append("end:" + runId) } }
+        await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
+            let wait = lock.withLock { () -> Bool in
+                guard holding else { return false }
+                held.append(waiter)
+                return true
+            }
+            if !wait { waiter.resume() }
+        }
         if runDelay > 0 { try await Task.sleep(nanoseconds: runDelay) }
         if let runError { throw runError }
         onOutput?(.stdout, Data(runResult.stdout.utf8))
@@ -87,10 +120,24 @@ final class HiddenMacTests {
         return secret
     }
 
-    private func hiddenMac(idle: Double = 60) -> HiddenMac {
-        HiddenMac(folder: folder, idleSeconds: idle) { [machine] _, shares in
+    private func hiddenMac(idle: Double = 60,
+                           developer: (share: MacMachine.Share, developerDir: String)? = nil) -> HiddenMac {
+        HiddenMac(folder: folder, idleSeconds: idle, developer: developer) { [machine] _, shares in
             self.made.append(shares)
+            machine.lock.withLock { machine.mounted = shares }
             return machine
+        }
+    }
+
+    /// Waits (generously) for `condition`; records an issue if it never holds.
+    private func until(_ what: String, _ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(10)
+        while !condition() {
+            guard Date() < deadline else {
+                Issue.record("never reached: \(what)")
+                return
+            }
+            try await Task.sleep(nanoseconds: 5_000_000)
         }
     }
 
@@ -160,10 +207,12 @@ final class HiddenMacTests {
 
     @Test func theMachineBootsOnceAndTwoCommandsUseTwoLanes() async throws {
         _ = try installed()
-        machine.runDelay = 150_000_000
+        machine.hold()
         let mac = hiddenMac()
         async let first = mac.run(runId: "a", argv: ["true"], cwd: nil, stdin: Data(), roots: [])
         async let second = mac.run(runId: "b", argv: ["true"], cwd: nil, stdin: Data(), roots: [])
+        try await until("both running") { machine.started("a") == 1 && machine.started("b") == 1 }
+        machine.release()
         _ = await (first, second)
         #expect(machine.starts == 1)
         #expect(Set(machine.runs.map(\.lane)) == [0, 1])
@@ -227,28 +276,32 @@ final class HiddenMacTests {
 
     @Test func stoppingTheVMCommandKillsItsHiddenMacCommand() async throws {
         _ = try installed()
-        machine.runDelay = 300_000_000
+        machine.hold()
         let mac = hiddenMac()
         async let reply = mac.run(runId: "vm-run-1", argv: ["sleep", "100"], cwd: nil, stdin: Data(), roots: [])
-        try await Task.sleep(nanoseconds: 100_000_000)
+        try await until("the command is running") { machine.started("vm-run-1") == 1 }
         await mac.stop(vmRunId: "vm-run-2")  // another run: untouched
         #expect(machine.signals.isEmpty)
         await mac.stop(vmRunId: "vm-run-1")
-        _ = await reply
         #expect(machine.signals.count == 1 && machine.signals[0].lane == 0 && machine.signals[0].sig == .kill)
+        machine.release()
+        _ = await reply
         await mac.stop(vmRunId: "vm-run-1")  // ended: nothing more to stop
         #expect(machine.signals.count == 1)
     }
 
     @Test func callsWithOtherFoldersWaitAndNothingCarriesOver() async throws {
         _ = try installed()
-        machine.runDelay = 200_000_000
+        machine.hold()
         let mac = hiddenMac()
         let a = MacMachine.readOnlyShares(forRoots: ["/r/a"])
         let b = MacMachine.readOnlyShares(forRoots: ["/r/b"])
         async let first = mac.run(runId: "A", argv: ["true"], cwd: nil, stdin: Data(), roots: ["/r/a"])
-        try await Task.sleep(nanoseconds: 50_000_000)
+        try await until("A running") { machine.started("A") == 1 }
         async let second = mac.run(runId: "B", argv: ["true"], cwd: nil, stdin: Data(), roots: ["/r/b"])
+        try await until("B waiting for the machine") { mac.waiting == 1 }
+        #expect(machine.started("B") == 0)
+        machine.release()
         let (ra, rb) = await (first, second)
         #expect(ra.code == 0 && rb.code == 0)
         #expect(made == [a])
@@ -258,16 +311,20 @@ final class HiddenMacTests {
 
     @Test func oneRunsWritableCloneIsNeverSharedWithAnotherRun() async throws {
         _ = try installed()
-        machine.runDelay = 200_000_000
+        machine.hold()
         let mac = hiddenMac()
         let clone = ["/r/site": "/caches/workspaces/req-A/0"]
         async let edit = mac.run(runId: "A", argv: ["true"], cwd: nil, stdin: Data(), roots: ["/r/site"],
                                  clones: clone)
-        try await Task.sleep(nanoseconds: 50_000_000)
+        try await until("A's first call running") { machine.started("A") == 1 }
         async let sameRun = mac.run(runId: "A", argv: ["true"], cwd: nil, stdin: Data(), roots: ["/r/site"],
                                     clones: clone)
+        try await until("A's second call running beside it") { machine.started("A") == 2 }
         async let otherRun = mac.run(runId: "B", argv: ["true"], cwd: nil, stdin: Data(), roots: ["/r/site"],
                                      clones: clone)
+        try await until("B waiting for the machine") { mac.waiting == 1 }
+        #expect(machine.started("B") == 0)
+        machine.release()
         _ = await (edit, sameRun, otherRun)
         let writable = MacMachine.shares(forRoots: ["/r/site"], clones: clone)
         #expect(made == [writable] && !writable[0].readOnly)
@@ -286,8 +343,23 @@ final class HiddenMacTests {
         let reply = await mac.run(runId: "A", argv: ["true"], cwd: nil, stdin: Data(), roots: ["/r/site"],
                                   clones: ["/r/site": "/caches/workspaces/req-A/0"])
         #expect(reply.code == 0)
-        try await Task.sleep(nanoseconds: 100_000_000)
+        // Done by the time the call answers: no waiting.
         #expect(machine.events == ["start:A", "end:A", "sweep", "shares:"])
+        #expect(machine.mounted.isEmpty)
+    }
+
+    /// Regression: the unmount ran after the last call had answered, so something that call
+    /// left running could still write into its clone after the run's changes were collected.
+    @Test func whatTheLastCallLeftRunningCantWriteItsCloneOnceItAnswers() async throws {
+        _ = try installed()
+        let mac = hiddenMac()
+        let clone = "/caches/workspaces/req-A/0"
+        _ = await mac.run(runId: "A", argv: ["sh", "-c", "(sleep 5; echo late > out) &"], cwd: nil, stdin: Data(),
+                          roots: ["/r/site"], clones: ["/r/site": clone])
+        #expect(!machine.leftoverCanWrite(clone: clone))
+        let sweep = try #require(machine.events.firstIndex(of: "sweep"))
+        let unmount = try #require(machine.events.firstIndex(of: "shares:"))
+        #expect(sweep < unmount)  // what it left behind is ended first
     }
 
     /// Regression: unmounting a clone awaited its sweep while a new call showed its own
@@ -296,10 +368,11 @@ final class HiddenMacTests {
         _ = try installed()
         machine.sweepDelay = 300_000_000
         let mac = hiddenMac()
-        _ = await mac.run(runId: "A", argv: ["true"], cwd: nil, stdin: Data(), roots: ["/r/site"],
-                          clones: ["/r/site": "/caches/workspaces/req-A/0"])
-        try await Task.sleep(nanoseconds: 50_000_000)  // A's unmount is sweeping now
+        async let edit = mac.run(runId: "A", argv: ["true"], cwd: nil, stdin: Data(), roots: ["/r/site"],
+                                 clones: ["/r/site": "/caches/workspaces/req-A/0"])
+        try await until("A's unmount sweeping") { machine.events.contains("sweep") }
         let reply = await mac.run(runId: "B", argv: ["true"], cwd: nil, stdin: Data(), roots: ["/r/b"])
+        _ = await edit
         #expect(reply.code == 0)
         let b = MacMachine.readOnlyShares(forRoots: ["/r/b"])[0].name
         #expect(machine.events == ["start:A", "end:A", "sweep", "shares:", "shares:" + b, "start:B", "end:B"])
@@ -307,14 +380,15 @@ final class HiddenMacTests {
 
     @Test func aWaitingCallWhoseRunEndsIsRefusedAndNeverMounts() async throws {
         _ = try installed()
-        machine.runDelay = 300_000_000
+        machine.hold()
         let mac = hiddenMac()
         async let other = mac.run(runId: "A", argv: ["true"], cwd: nil, stdin: Data(), roots: ["/r/a"])
-        try await Task.sleep(nanoseconds: 50_000_000)
+        try await until("A running") { machine.started("A") == 1 }
         async let edit = mac.run(runId: "B", argv: ["true"], cwd: nil, stdin: Data(), roots: ["/r/b"],
                                  clones: ["/r/b": "/caches/workspaces/req-B/0"])
-        try await Task.sleep(nanoseconds: 50_000_000)
+        try await until("B waiting for the machine") { mac.waiting == 1 }
         await mac.stop(vmRunId: "B")
+        machine.release()
         let (ra, rb) = await (other, edit)
         #expect(ra.code == 0)
         #expect(text(rb.stderr) == "mac: the command this call belongs to has ended\n")
@@ -341,6 +415,28 @@ final class HiddenMacTests {
         #expect(reply.code == 0)
         #expect(machine.stops == 1 && machine.starts == 2)  // a fresh boot has nothing left behind
         #expect(made == [MacMachine.readOnlyShares(forRoots: ["/r/a"]), MacMachine.readOnlyShares(forRoots: ["/r/b"])])
+    }
+
+    @Test func everyCallSeesTheHostsXcodeAndUsesIt() async throws {
+        _ = try installed()
+        let developer = try #require(MacMachine.developerShare(developerDir: "/Applications/Xcode.app/Contents/Developer"))
+        let mac = hiddenMac(developer: developer)
+        _ = await mac.run(runId: "A", argv: ["xcodebuild", "-version"], cwd: nil, stdin: Data(), roots: ["/r/site"])
+        #expect(made == [[developer.share] + MacMachine.readOnlyShares(forRoots: ["/r/site"])])
+        #expect(machine.runs.first?.env == ["DEVELOPER_DIR": "/Volumes/My Shared Files/xcode/Contents/Developer"])
+    }
+
+    @Test func withoutXcodeOnTheHostOnlyTheFoldersAreShared() async throws {
+        _ = try installed()
+        _ = await hiddenMac().run(runId: "A", argv: ["sw_vers"], cwd: nil, stdin: Data(), roots: ["/r/site"])
+        #expect(made == [MacMachine.readOnlyShares(forRoots: ["/r/site"])])
+        #expect(machine.runs.first?.env == [:])
+    }
+
+    @Test func theHostsDeveloperToolsAreFoundOnlyWhenTheyExist() {
+        #expect(HiddenMac.developerTools(selected: "/nonexistent/Xcode.app/Contents/Developer") == nil)
+        #expect(HiddenMac.developerTools(selected: "/etc") == nil)
+        #expect(HiddenMac.developerTools(selected: nil) == nil)
     }
 
     @Test func theStateFollowsTheFolder() throws {

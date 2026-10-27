@@ -26,6 +26,9 @@ class Modes:
     def folder_for(self, workspace_id: str) -> None:
         return None
 
+    def folders_for(self, workspace_id: str) -> list:
+        return []
+
     def read_only_folders(self) -> list[str]:
         return []
 

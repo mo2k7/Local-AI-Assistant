@@ -43,6 +43,8 @@ struct ComposerActions {
     /// background run (⌘⌥⏎) instead of in this chat.
     var setSkillMode: @MainActor (SkillMode) -> Void = { _ in }
     var sendToBackground: @MainActor () -> Void = {}
+    /// Session 1: the paused task goes on (`prompt.continue`); nil when the backend can't.
+    var continueTask: (@MainActor () -> Void)?
 }
 
 enum ComposerPalette {
@@ -77,6 +79,8 @@ struct ComposerView: View {
     var actions: ComposerActions
     /// Focus asked for from outside (`ChatState.composerFocusRequest`, T08 Q5).
     var externalFocusRequest: ComposerFocusRequest?
+    /// "Paused after step 2" while the running task waits after a step (`prompt.pause`).
+    var pausedLabel: String?
     /// Previews only: a menu to open, and spoken words to show as if listening.
     var previewMenu: ComposerMenuKind?
     var previewListening: String?
@@ -291,6 +295,10 @@ struct ComposerView: View {
                         isEnabled: true
                     ) { steer(.nextStep) }
                 }
+                if pausedLabel != nil, let go = actions.continueTask {
+                    ComposerCircleButton(icon: .play, size: 26, isActive: true,
+                                         help: ComposerCopy.continueTip) { go() }
+                }
                 ComposerStopButton { actions.stop() }
             } else {
                 ComposerSendButton(
@@ -305,8 +313,9 @@ struct ComposerView: View {
         let hints = ComposerText.hints(
             state: state, text: text, isFocused: isFocused, hasLastMessage: context.lastMessage != nil,
             menu: currentMenu, isTalking: voice.isTalking, canSteer: canSteer)
+        let left = (state.isBusy ? pausedLabel.map(ComposerText.pausedHint) : nil) ?? hints.left
         return HStack(spacing: 8) {
-            Text(verbatim: hints.left)
+            Text(verbatim: left)
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 0)

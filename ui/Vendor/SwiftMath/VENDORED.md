@@ -9,8 +9,9 @@
 
 - **SwiftMath code: MIT.** Use and modification in this proprietary app are allowed; the
   condition is that the copyright and permission notice travel with copies, so `LICENSE` stays
-  in this folder. If the app is ever distributed (the policy needs written permission for that),
-  the notice must also ship with the binary, e.g. in the app's acknowledgements.
+  in this folder and a copy (`Sources/SwiftMath/SwiftMath-LICENSE.txt`) is a package resource:
+  it ships inside the app in `SwiftMath_SwiftMath.bundle`, and the launcher's verify step
+  refuses an app bundle without it.
 - **Latin Modern Math font: GUST Font License** (LPPL 1.3c). The font ships unmodified, with
   `GUST-FONT-LICENSE.txt` beside it in the same resource bundle (so it's inside the app too). The
   license asks that modified fonts be renamed; this copy isn't modified.
@@ -24,6 +25,7 @@
 2. **One font.** Only `latinmodern-math` (the default `MTMathUILabel` uses) ships; the other 13
    upstream fonts are dropped (7.1 MB). Fonts load by name on demand.
 3. No test target, examples or images.
+4. `SwiftMath-LICENSE.txt` (a copy of `LICENSE`) is an added resource, so the notice ships in the app.
 
 Swift sources are byte-identical to the tag. `\textcolor` after another atom still traps in
 upstream code (an array index and a force-unwrap); the app never passes any `\…color` macro
