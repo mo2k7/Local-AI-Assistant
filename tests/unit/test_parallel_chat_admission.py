@@ -366,3 +366,54 @@ async def test_only_a_wedged_tail_refuses_the_follow_up_in_plain_words(monkeypat
             held.gate.set()
     assert refused["type"] == "error" and refused["error"]["data"]["reason"] == "chat_busy", refused
     assert "saving its last answer" in refused["error"]["message"], refused
+
+
+@pytest.mark.anyio
+async def test_a_follow_up_in_the_gap_after_the_holder_finished_is_admitted():
+    """Regression (runtime evidence, shell workloads at load ~90): the previous prompt's task
+    had finished but its done-callback had not yet released the chat when the follow-up
+    arrived, and the follow-up was refused within 1-3 ms as still answering. A holder whose
+    task is done can't answer again: the follow-up waits for the release, then runs."""
+    infra, _, _, _ = make(Model([]))
+    admission = infra.chat_admission
+    finished = asyncio.create_task(asyncio.sleep(0))
+    await finished
+    assert admission.claim_session("chat-a", "holder")
+    admission.bind_task("chat-a", "holder", finished)  # no answer frame: it ended anyway
+    asyncio.get_running_loop().call_soon(admission.release_session, "chat-a", "holder")
+
+    assert await infra._await_chat_handoff("chat-a", "follow-up") is None
+    assert admission.holder("chat-a") == "follow-up"
+
+
+@pytest.mark.anyio
+async def test_a_follow_up_after_the_answer_waits_for_the_chat_even_untracked(monkeypatch):
+    """The holder already sent its answer and left the task table, but still holds the chat
+    for a moment: the follow-up waits for the release instead of being refused."""
+    infra, _, _, _ = make(Model([]))
+    admission = infra.chat_admission
+    monkeypatch.setattr(infra, "_ipc_bridge_finished", lambda request_id: request_id == "holder")
+    assert admission.claim_session("chat-a", "holder")
+    asyncio.get_running_loop().call_later(0.05, admission.release_session, "chat-a", "holder")
+
+    assert await infra._await_chat_handoff("chat-a", "follow-up") is None
+    assert admission.holder("chat-a") == "follow-up"
+
+
+@pytest.mark.anyio
+async def test_a_holder_that_has_not_answered_refuses_the_second_prompt_at_once():
+    """Two prompts racing in one chat: the first is still preparing or running and has sent no
+    answer, so the second is refused at once, in plain words."""
+    infra, _, _, _ = make(Model([]))
+    admission = infra.chat_admission
+    preparing = asyncio.create_task(asyncio.sleep(30))
+    try:
+        assert admission.claim_session("chat-a", "first")  # preparing: no task bound yet
+        assert await asyncio.wait_for(infra._await_chat_handoff("chat-a", "second"), 1) \
+            == infra.CHAT_STILL_ANSWERING
+        admission.bind_task("chat-a", "first", preparing)  # now running, still no answer
+        assert await asyncio.wait_for(infra._await_chat_handoff("chat-a", "second"), 1) \
+            == infra.CHAT_STILL_ANSWERING
+        assert admission.holder("chat-a") == "first"
+    finally:
+        preparing.cancel()

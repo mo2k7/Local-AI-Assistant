@@ -14,7 +14,7 @@ from agent_host.contracts.types.runs import (
     RunBudget, RunEventKind, RunId, RunSpec, RunState, SteerHow,
 )
 from agent_host.contracts.types.usage import ModelCallUsage, bind_usage_sink, reset_usage_sink
-from agent_host.core.runs.executor import RunOutcome
+from agent_host.core.runs.executor import RESTARTED_REASON, RunOutcome
 from agent_host.core.runs.run_manager import RunHandle, RunManager
 from agent_host.core.services.usage_meter import UsageMeter
 from agent_host.core.tool_scheduler import ConcurrencyGovernor, GovernorConfig
@@ -49,8 +49,8 @@ class _Executor:
         self.tasks[run.run_id] = task
         try:
             return await task
-        except asyncio.CancelledError:
-            return RunOutcome(RunState.STOPPED, reason="Stopped by you")
+        except asyncio.CancelledError:  # like RunClient: a stop someone asked for keeps its reason
+            return RunOutcome(RunState.STOPPED, reason="" if run.stopping else RESTARTED_REASON)
 
     async def stop(self, run: RunHandle) -> None:
         if task := self.tasks.get(run.run_id):

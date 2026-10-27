@@ -8,7 +8,7 @@ import pytest
 from google.genai import types
 
 from agent_host.contracts.types.runs import RunEventKind
-from agent_host.core.runs.rewind import changes_not_undoable, undo_tokens_after
+from agent_host.core.runs.rewind import changes_not_undoable, proposed_plans_after, undo_tokens_after
 from tests.unit.runs_harness import ModelCall, RunHarness, call, text
 
 
@@ -36,8 +36,22 @@ def test_undo_tokens_after_the_checkpoint_newest_first():
     ]
     assert undo_tokens_after(history, 3) == ["t3", "t2"]
     assert undo_tokens_after(history, 1) == ["t3", "t2", "t1"]
-    assert changes_not_undoable(history, 3) == 2  # the shell command and the approved plan
+    assert changes_not_undoable(history, 3) == 1  # the shell command (plans are undone now)
     assert changes_not_undoable(history, 9) == 0
+
+
+def test_proposed_plans_after_the_checkpoint():
+    history = [
+        types.Content(role="user", parts=[types.Part.from_text(text="task")]),
+        _call("files", action="propose", ops=[]),
+        _response("files", {"ok": True, "output": {"plan_id": "plan-a", "approval_required": True}}),
+        _call("files", action="propose", ops=[]),
+        _response("files", {"ok": True, "output": {"plan_id": "plan-b", "approval_required": True}}),
+        _call("shell", action="run", command="ls"),
+        _response("shell", {"ok": True, "output": {"plan_id": "not-a-files-plan"}}),
+    ]
+    assert proposed_plans_after(history, 1) == ["plan-a", "plan-b"]
+    assert proposed_plans_after(history, 3) == ["plan-b"]
 
 
 def _files_script(tmp_path: Any) -> Any:
@@ -91,7 +105,7 @@ async def test_rewind_reports_changes_it_cannot_undo(monkeypatch, tmp_path):
         assert (tmp_path / "renamed.txt").read_text(encoding="utf-8") == "the owner edited this"
         errors = [e.payload["message"] async for e in h.run_manager.subscribe(run_id)
                   if e.kind is RunEventKind.ERROR]
-        assert errors and "couldn't be undone" in errors[-1]
+        assert errors and errors[-1] == "Can't undo notes.txt: it changed since."
 
 
 @pytest.mark.asyncio
