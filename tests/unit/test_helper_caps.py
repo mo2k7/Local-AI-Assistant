@@ -299,3 +299,17 @@ def test_collect_card_summary(result, summary):
     assert text == summary
     assert args == {"ids": ["a"], "cut_short": [r["run_id"] for r in result["results"]
                                                 if r.get("cut_short")]}
+
+
+@pytest.mark.asyncio
+async def test_per_request_totals_are_kept_for_recent_requests_only():
+    from agent_host.core.orchestration.delegation import MAX_TRACKED_REQUESTS
+    service, runs, _ = make(HelperCaps(per_helper_usd=0.01, per_request_usd=0.01))
+    service._max_live = service._max_total = 10_000
+    for i in range(MAX_TRACKED_REQUESTS + 3):
+        assert (await delegate(service, chat(f"req-{i}"), f"Part {i}"))["ok"]
+    assert len(service._granted) == MAX_TRACKED_REQUESTS == 512
+    assert "req-0" not in service._granted and f"req-{MAX_TRACKED_REQUESTS + 2}" in service._granted
+    refused = await delegate(service, chat(f"req-{MAX_TRACKED_REQUESTS + 2}"), "Again")
+    assert not refused["ok"]                       # the newest request's total still holds
+    await service.close()

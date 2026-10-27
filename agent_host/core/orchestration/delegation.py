@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final
@@ -37,6 +38,8 @@ from agent_host.core.reliability import exempt_from_prompt_timeout
 DELEGATION_TOOLS: Final = frozenset({"delegate", "collect"})
 MAX_LIVE_CHILDREN: Final = 6
 MAX_TOTAL_CHILDREN: Final = 24
+# Per-request agent budget totals kept (a request older than the last 512 has long ended).
+MAX_TRACKED_REQUESTS: Final = 512
 DEFAULT_COLLECT_S: Final = 600
 MAX_COLLECT_S: Final = 1_800
 ANSWER_CHARS: Final = 8_000
@@ -81,7 +84,8 @@ class DelegationService:
         self._answer_chars, self._total_chars = answer_chars, total_answer_chars
         self._children: dict[str, list[RunId]] = {}
         self._lead_of: dict[str, str] = {}
-        self._granted: dict[str, float] = {}          # chat request id -> caps granted ($)
+        # Chat request id -> caps granted ($), for the most recent requests only.
+        self._granted: OrderedDict[str, float] = OrderedDict()
         self._cut_short: set[str] = set()             # agents stopped at their budget
         self._watchers: set[asyncio.Task[None]] = set()
 
@@ -172,8 +176,10 @@ class DelegationService:
         self._children.setdefault(lead_key, []).append(run_id)
         self._lead_of[run_id] = lead_key
         if lead_run is None and budget.max_cost_usd is not None:
-            self._granted[caller.request_id] = (self._granted.get(caller.request_id, 0.0)
+            self._granted[caller.request_id] = (self._granted.pop(caller.request_id, 0.0)
                                                 + budget.max_cost_usd)
+            while len(self._granted) > MAX_TRACKED_REQUESTS:
+                self._granted.popitem(last=False)
         self._watch_budget(run_id)
         self._record("mission.delegate", {
             "lead": "chat" if lead_run is None else "run", "lead_run_id": lead_run,
