@@ -255,7 +255,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | ID | Requirement | Status | Evidence |
 |---|---|---|---|
 | 20.1 | 10 required protections | in progress | scope filters before ranking, encryption, revocation re-checks, temporary chats never persist (test_security_review_fixes) |
-| 20.2 | Controls: inspect provenance, correct, supersede, forget, invalidate derived, undo | tested (backend) | knowledge.* RPCs (test_knowledge_rpcs); the Swift inspector next |
+| 20.2 | Controls: inspect provenance, correct, supersede, forget, invalidate derived, undo | tested | knowledge.* (test_knowledge_rpcs) + the inspector (MemoryInspectorTests) |
 | 20.3 | Deletion propagates to derived memory, indexes, reusable results | in progress | forget invalidates dependants (test_knowledge); offering to forget the source exchange too is M10 (ADR-0012) |
 | 20.4 | Audit log never rewritten; removable payloads separated; retention limits documented | planned | ADR-0001 |
 | 20.5 | Provider retention/cache deletion limits disclosed; "local encryption ≠ on-Mac inference" | tested | Settings › Privacy "Sent to Gemini": implicit caching (no off switch), paid-key retention for misuse/legal only and no product use (Gemini API terms 2026-04-28, caching page 2026-10-23), compaction keeps results on this Mac; `privacySaysWhatGoogleCachesAndKeepsAndWhatStaysOnThisMac` |
@@ -264,10 +264,10 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 ### §21 Native UI integration
 | ID | Requirement | Status | Evidence |
 |---|---|---|---|
-| 21.1 | Memory inspector (scope/provenance, current vs superseded, correct/forget, dependencies, owner vs inferred) | in progress | backend done (knowledge.*, protocol §4); Swift view next |
+| 21.1 | Memory inspector (scope/provenance, current vs superseded, correct/forget, dependencies, owner vs inferred) | tested | Settings › Privacy › "Everything it remembers": `MemoryInspectorView` (Current / Preferences / Replaced or Forgotten, search, forget with undo, correct, make a preference, add one); MemoryInspectorTests (7); light, dark, Reduce Motion previews |
 | 21.2 | Run inspector (revision, usage actual/est, reused vs new, recovery/compaction when relevant, evidence links) | in progress | compaction: run status line + chat timeline marker (shipped); rest M10 |
 | 21.3 | Receipt: deterministic journal, complete usage, no narration model call | planned | M10 |
-| 21.4 | No implementation vocabulary in chat; plain consequences only | in progress | compaction copy is plain words ("Stored 3 finished results to keep this task light. The agent can read them back."); scan test M10 |
+| 21.4 | No implementation vocabulary in chat; plain consequences only | tested | test_plain_words (26 owner-facing backend strings); MemoryInspectorCopy / ContextCompactionCopy pinned by Swift tests |
 | 21.5 | Coalesced events; DB/token/retrieval work off main thread; streaming perf target kept | planned | Swift perf gates |
 
 ### §22 Milestones
@@ -283,7 +283,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | M7 | Semantic intermediate reuse | disabled pending evidence (implemented, tested, flag off) | e2b2f781 | test_semantic_reuse |
 | M8 | Reusable procedures | tested | e2b2f781 | test_procedures, test_artifact_tool |
 | M9 | Scheduler and concurrency | in progress | feat/memory-arch-m11: spend reservations wired; prefix scheduling not wired (available: false) | test_spend_reservations_wired (4), test_reservations (10), test_scheduler (7) |
-| M10 | UI, migration, rollout | planned | | |
+| M10 | UI, migration, rollout | in progress | feat/memory-arch-m11: inspector backend + UI, migration, Privacy disclosure; run-inspector usage and a flags pane remain | test_knowledge_rpcs, test_owner_knowledge_prompt, MemoryInspectorTests, test_plain_words |
 | M11 | Quality and cost release gate | ready, awaiting the owner's supervised run ($15 authorized) | feat/memory-arch-m11 | test_m11_budget, test_m11_budget_client, test_m11_runner_report, test_m11_dry_run; full dry run 27/27 runs |
 
 ### §23 Required test matrix
@@ -410,3 +410,6 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
   text read through, history, forget/undo with purge, correct, make_preference, remember); owner
   preferences mandatory in the prompt, owner facts by relevance; marker shapes escaped mid-line
   (found by the injection test). 893 passed across memory-arch, memory, projects and protocol suites.
+- 2026-10-27: M10 UI on feat/memory-arch-m11: the memory inspector sheet from Settings › Privacy (Swift, Theme
+  and shared controls only; 46 Swift tests passed incl. the QA source rules); plain-words scan of every
+  owner-facing backend string (26).
