@@ -98,3 +98,12 @@ func doneCarriesChangesOnlyWhenTheEditRanInTheVM() {
     #expect(changes?.first?["root"] as? String == "/Users/me/p" && changes?.first?["kind"] as? String == "upsert")
     #expect((params["vm_clones"] as? [[String: String]])?.first?["clone"] == "/c/0")
 }
+
+@Test
+func editWorkspaceCarriesItsFoldersAndWhetherItIsRequired() {
+    let request = ShellWire.vmWorkspace(["id": "t", "roots": ["/Users/me/site"], "required": true])
+    #expect(request?.roots == ["/Users/me/site"] && request?.required == true)
+    #expect(ShellWire.vmWorkspace(["id": "t", "roots": ["relative"]]) == nil)
+    #expect(ShellWire.vmWorkspace(["id": "t", "roots": [String]()]) == nil)
+    #expect(ShellWire.vmWorkspace(["id": "t"])?.required == false)
+}

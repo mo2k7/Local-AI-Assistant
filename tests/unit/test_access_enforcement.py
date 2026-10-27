@@ -1,0 +1,167 @@
+"""The three access modes in the shell (agent environment E2): Read Only refuses anything
+but confident reads; Edit Approved Files runs edits inside the workspace's folder without a
+card (in the VM, with undo) and refuses writes outside it; Full Access runs without cards
+except sudo and the Touch ID harm guards. A workspace whose owner never chose a mode keeps
+today's cards."""
+
+from __future__ import annotations
+
+import contextlib
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from agent_host.contracts.ports.access import bind_workspace, reset_workspace
+from agent_host.contracts.types.agent_environment import AccessMode
+from agent_host.contracts.types.domain import ExecutionMode
+from agent_host.contracts.types.result import Success
+from agent_host.contracts.types.tool_context import ShellToolContext
+import tests.unit.test_shell_edit_landing as landing
+
+ADDR = landing.ADDR
+ph = landing.ph  # the plugin fixture (a real ShellPlugin, a fake app)
+
+
+class Modes:
+    def __init__(self, mode: AccessMode | None, folder: str | None = None) -> None:
+        self.mode, self.folder = mode, folder
+
+    def mode_for(self, workspace_id: str) -> AccessMode | None:
+        return self.mode if workspace_id == "site" else None
+
+    def folder_for(self, workspace_id: str) -> str | None:
+        return self.folder if workspace_id == "site" else None
+
+
+async def _run(ph: dict[str, Any], command: str, modes: Modes, *, answer: str = "once",
+               workspace: str = "site") -> tuple[dict[str, Any], list[Any]]:
+    cards: list[Any] = []
+
+    async def approve(request: Any) -> str:
+        cards.append(request)
+        return answer
+
+    ph["plugin"].configure(access=modes)
+    ctx = ShellToolContext(
+        request_id="req-1", session_id="chat-1", client_address=ADDR,
+        execution_mode=ExecutionMode.DIRECT, request_approval=approve,
+        send_event=ph["app"].send_event, send_control=ph["app"].send_control,
+        client_connected=lambda: True,
+        client_capabilities=frozenset({"shell", "shell.install_protection.v1",
+                                       "shell.sudo_touch_id.v1"}),
+        timeout_exempt=contextlib.nullcontext)
+    token = bind_workspace(workspace)
+    try:
+        result = await ph["plugin"].execute({"action": "run", "command": command}, ctx=ctx)
+    finally:
+        reset_workspace(token)
+    assert isinstance(result, Success)
+    return result.value, cards
+
+
+@pytest.mark.asyncio
+async def test_read_only_refuses_writes_without_a_card(ph) -> None:
+    result, cards = await _run(ph, "sed -i s/hello/bye/ notes.txt", Modes(AccessMode.READ_ONLY))
+    assert result["ok"] is False and "Read Only" in result["refused"]
+    assert cards == [] and ph["app"].runs == []
+
+
+@pytest.mark.asyncio
+async def test_read_only_still_reads(ph) -> None:
+    result, cards = await _run(ph, "cat notes.txt", Modes(AccessMode.READ_ONLY))
+    assert cards == [] and ph["app"].runs and ph["app"].runs[0]["vm"] is True
+
+
+@pytest.mark.asyncio
+async def test_edit_inside_the_folder_needs_no_card_and_lands(ph) -> None:
+    ph["app"].edit = ("notes.txt", "edited\n")
+    result, cards = await _run(ph, "sed -i s/hello/bye/ notes.txt",
+                               Modes(AccessMode.EDIT, str(ph["proj"])))
+    run = ph["app"].runs[0]
+    assert cards == [] and run["vm"] == "edit"
+    assert run["vm_workspace"]["roots"] == [str(ph["proj"])] and run["vm_workspace"]["required"] is True
+    assert (ph["proj"] / "notes.txt").read_text() == "edited\n"
+    assert result["changes"].startswith("Changes to your folders: 1 landed")
+
+
+@pytest.mark.asyncio
+async def test_edit_refuses_writes_outside_the_folder(ph, tmp_path) -> None:
+    outside = tmp_path / "outside.txt"
+    result, cards = await _run(ph, f"cp notes.txt {outside}", Modes(AccessMode.EDIT, str(ph["proj"])))
+    assert result["ok"] is False and "outside" in result["refused"] and cards == []
+    assert not outside.exists()
+
+
+@pytest.mark.asyncio
+async def test_edit_keeps_cards_for_what_the_vm_cant_run(ph) -> None:
+    _, cards = await _run(ph, "git commit -am x", Modes(AccessMode.EDIT, str(ph["proj"])))
+    assert len(cards) == 1  # git stays on the host, carded as today
+
+
+@pytest.mark.asyncio
+async def test_full_access_runs_without_cards(ph, tmp_path) -> None:
+    outside = tmp_path / "out.txt"
+    result, cards = await _run(ph, f"cp notes.txt {outside}", Modes(AccessMode.FULL))
+    assert cards == [] and ph["app"].runs and ph["app"].runs[0].get("vm") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", [
+    "security find-generic-password -s github -w", "mail -s hi someone@example.com < notes.txt",
+])
+async def test_full_access_keeps_the_touch_id_guards(ph, command) -> None:
+    _, cards = await _run(ph, command, Modes(AccessMode.FULL), answer="deny")
+    assert len(cards) == 1 and cards[0].requires_owner_auth is True and cards[0].risk == "high"
+    assert ph["app"].runs == []
+
+
+@pytest.mark.asyncio
+async def test_no_chosen_mode_keeps_todays_cards(ph) -> None:
+    _, cards = await _run(ph, "sed -i s/hello/bye/ notes.txt", Modes(None))
+    assert len(cards) == 1
+
+
+@pytest.mark.asyncio
+async def test_another_workspaces_mode_doesnt_apply(ph) -> None:
+    _, cards = await _run(ph, "sed -i s/hello/bye/ notes.txt", Modes(AccessMode.FULL),
+                          workspace="general")
+    assert len(cards) == 1
+
+
+def test_full_access_keeps_three_guards() -> None:
+    from agent_host.adapters.tools.shell.plugin import HARM_GUARD_TITLES
+    from agent_host.contracts.types.agent_environment import HarmGuard
+
+    assert set(HARM_GUARD_TITLES) == {HarmGuard.PURCHASE, HarmGuard.SEND, HarmGuard.CREDENTIAL}
+
+
+def test_modes_follow_the_policy_table() -> None:
+    from agent_host.contracts.types.agent_environment import Capability, Verdict
+    from agent_host.core.access_policy import decide
+
+    assert decide(AccessMode.READ_ONLY, Capability.FOLDERS_WRITE).verdict != Verdict.ALLOW
+    assert decide(AccessMode.EDIT, Capability.FOLDERS_WRITE).verdict == Verdict.ALLOW
+    assert decide(AccessMode.FULL, Capability.OUTSIDE_FOLDERS).verdict == Verdict.ALLOW
+
+
+_ = Path  # typing helper kept for fixtures that pass paths
+
+
+def test_files_changes_are_refused_in_a_read_only_workspace(tmp_path) -> None:
+    import asyncio
+
+    from agent_host.adapters.tools.files.plugin import READ_ONLY_FILES_TEXT, FilesPlugin
+    from agent_host.contracts.types.errors import ToolExecutionError
+
+    plugin = FilesPlugin.__new__(FilesPlugin)
+    plugin.access = Modes(AccessMode.READ_ONLY)
+    plugin.validate = lambda arguments: arguments  # type: ignore[method-assign]
+    token = bind_workspace("site")
+    try:
+        with pytest.raises(ToolExecutionError, match="Read Only"):
+            asyncio.run(plugin.execute_scoped({"action": "create_folder", "path": str(tmp_path / "x")},
+                                              ctx=None))  # type: ignore[arg-type]
+    finally:
+        reset_workspace(token)
+    assert "Read Only" in READ_ONLY_FILES_TEXT and not (tmp_path / "x").exists()

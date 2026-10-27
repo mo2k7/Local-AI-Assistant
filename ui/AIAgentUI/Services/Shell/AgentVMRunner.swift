@@ -107,8 +107,11 @@ actor AgentVMRunner {
     func runEdit(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
                  workspace edit: VMEditRequest, onOutput: @escaping @Sendable (Data) -> Void) async -> Output? {
         guard startFailure == nil,
-              let roots = Self.eligibleRoots(cwd: cwd, allowedRoots: allowedRoots),
-              let workspace = prepareWorkspace(edit.workspaceId, roots: roots),
+              let roots = Self.eligibleRoots(cwd: cwd, allowedRoots: allowedRoots) else { return nil }
+        // Only the workspace's folders get a writable clone; the rest stay read-only.
+        let writable = edit.roots.map { wanted in roots.filter { wanted.contains($0) } } ?? roots
+        guard !writable.isEmpty,
+              let workspace = prepareWorkspace(edit.workspaceId, roots: writable),
               let machine = await machine(for: roots) else { return nil }
         do {
             for (index, clone) in workspace.clones.enumerated() {

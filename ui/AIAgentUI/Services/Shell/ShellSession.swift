@@ -45,6 +45,11 @@ struct ShellRunRequest: Sendable {
 struct VMEditRequest: Sendable, Equatable {
     let workspaceId: String
     let refresh: [String: [String]]
+    /// The folders this run may write (the workspace's folder); nil: every granted folder.
+    var roots: [String]? = nil
+    /// A card-free Edit Approved Files run: refused when the VM is unavailable, never run
+    /// on the host engine (it would have no undo).
+    var required: Bool = false
 }
 
 struct VMClone: Sendable, Equatable {
@@ -395,6 +400,10 @@ actor ShellSession {
                     result.vmClones = output.clones
                 }
                 return result
+            }
+            if r.vmEdit?.required == true {
+                return refuse("The agent's environment is unavailable, so this edit (which needs no approval only "
+                              + "because it runs there, with undo) was not run.")
             }
             // The VM declined (no VM, or the cwd isn't in a granted folder): the host run below
             // must still say the old working directory is gone (resolving it moved lastCwd).

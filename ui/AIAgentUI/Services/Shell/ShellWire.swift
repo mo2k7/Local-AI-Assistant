@@ -62,7 +62,14 @@ enum ShellWire {
             guard total <= 10_000 else { return nil }
             refresh[root, default: []] += paths
         }
-        return VMEditRequest(workspaceId: id, refresh: refresh)
+        var roots: [String]? = nil
+        if let raw = object["roots"] {
+            guard let list = raw as? [String], !list.isEmpty, list.count <= 64,
+                  list.allSatisfy({ $0.hasPrefix("/") && !$0.contains("\0") }) else { return nil }
+            roots = list
+        }
+        let required = object["required"] as? Bool ?? false
+        return VMEditRequest(workspaceId: id, refresh: refresh, roots: roots, required: required)
     }
 
     /// Host-owned A-17 policy. A missing policy must never enable an older sandbox.

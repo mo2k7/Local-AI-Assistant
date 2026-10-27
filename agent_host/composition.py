@@ -227,6 +227,25 @@ def register_shell(
     plugin.configure(client=client, allow_store=allow_store, allowed_roots=roots, home=home,
                      blocked=blocked,
                      audit=audit)
+    # Agent environment (Phase E): the owner's access mode per workspace, set only from the
+    # app (access.*), read by the shell through the AccessModes port.
+    purpose_key = getattr(getattr(memory_manager, "store", None), "purpose_key", None)
+    if callable(purpose_key):
+        from agent_host.adapters.access.ipc import AccessIPCHandlers
+        from agent_host.adapters.access.store import AccessStateStore
+
+        access_store = AccessStateStore(config.memory_root.parent / "access" / "modes.bin",
+                                        purpose_key("access"), shared_roots=roots)
+        access = AccessIPCHandlers(access_store, build_owner_auth_verifier(), audit=audit,
+                                   broadcast=getattr(server, "broadcast", None),
+                                   granted_roots=lambda: roots)
+        server.register_handler("access.get", access.handle_get)
+        server.register_handler("access.list", access.handle_list)
+        server.register_handler("access.set", access.handle_set)
+        plugin.configure(access=access_store)
+        files_plugin = async_plugins.get("files")
+        if files_plugin is not None:
+            files_plugin.access = access_store  # Read Only refuses every files change
     permission_classifier.register("shell", plugin.permission_class)
     plan_mode_allowed_tools.add("shell")
 

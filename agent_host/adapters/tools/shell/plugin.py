@@ -97,6 +97,9 @@ from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.errors import AgentError, ErrorCode
 from agent_host.contracts.types.result import Failure, Result, Success
 from agent_host.contracts.types.task_context import current_task
+from agent_host.contracts.ports.access import AccessModes, current_workspace
+from agent_host.contracts.types.agent_environment import AccessMode, HarmGuard
+from agent_host.core.access_policy import classify_command_harm
 
 logger = logging.getLogger(__name__)
 
@@ -263,6 +266,8 @@ class ShellPlugin:
         self._denied: OrderedDict[str, set[str]] = OrderedDict()
         # Clone-and-land: per-task baselines and the lander (made once wired).
         self._workspaces: WorkspaceRegistry | None = None
+        # Phase E: the owner's access mode per workspace (None: today's cards everywhere).
+        self._access: AccessModes | None = None
 
     # ------------------------------------------------------------------ plugin protocol
 
@@ -309,6 +314,7 @@ class ShellPlugin:
         audit: Any = _UNSET,
         classify_fn: Any = _UNSET,
         output_filters: Any = _UNSET,
+        access: Any = _UNSET,
     ) -> None:
         """Wire the plugin (composition root); any subset may be given."""
         if client is not self._UNSET:
@@ -327,6 +333,8 @@ class ShellPlugin:
             self._classify = classify_fn
         if output_filters is not self._UNSET:
             self._output_filters = output_filters
+        if access is not self._UNSET:
+            self._access = access
 
     def _wired(self) -> bool:
         return self._client is not None and self._home is not None and bool(self._roots)
@@ -675,13 +683,31 @@ class ShellPlugin:
             self._audit_decision(ctx, command, assessment, "plan_mode_blocked", plan, run_id=run_id)
             return _failure(PLAN_MODE_TEXT.format(why=why))
 
+        # Phase E: the owner's mode for this workspace, when they chose one.
+        workspace = current_workspace()
+        mode = self._access.mode_for(workspace) if self._access is not None else None
+        mode_refusal = self._mode_refusal(mode, plan) if mode is not None else None
+        if mode_refusal is not None:
+            self._audit_decision(ctx, command, assessment, "refused", plan, run_id=run_id)
+            return _failure(mode_refusal, refused=mode_refusal)
+        edit_eligible = (_vm_edit_enabled() and not background and not plan.git_argv
+                         and not plan.privileged_argv and not plan.extra_write_paths
+                         and not plan.allow_open and not assessment.network
+                         and plan.network_hosts is None and vm_edit_portable(plan.executed))
+
         denied = self._denied.get(str(ctx.request_id), set())
         if command in denied and not plan.card_free:
             # Ruling 76c: no second card for a command the owner just said no to.
             self._audit_decision(ctx, command, assessment, "sticky_deny", plan,
                                  run_id=run_id, background=background, timeout_s=timeout_s)
             return _failure(STICKY_DENY_TEXT)
-        decision, carded = await self._approve(plan, ctx, timeout_s=timeout_s)
+        if mode == AccessMode.EDIT and not plan.card_free and edit_eligible:
+            # Edit Approved Files: inside the folder, no card; the VM edit lands with undo.
+            decision, carded = "access_edit", False
+        elif mode == AccessMode.FULL and not plan.card_free:
+            decision, carded = await self._approve_full(plan, ctx, command, timeout_s=timeout_s)
+        else:
+            decision, carded = await self._approve(plan, ctx, timeout_s=timeout_s)
         audited = self._audit_decision(ctx, command, assessment, decision, plan,
                                        run_id=run_id, background=background,
                                        timeout_s=timeout_s)
@@ -728,18 +754,19 @@ class ShellPlugin:
         vm_mode: bool | str = vm
         vm_workspace: dict[str, Any] | None = None
         workspace_id = _workspace_id(ctx)
-        if (not vm and decision in ("once", "always", "allow_store") and _vm_edit_enabled()
-                and not background and not plan.git_argv and not plan.privileged_argv
-                and not plan.extra_write_paths and not plan.allow_open and not assessment.network
-                and proxy is None and vm_edit_portable(plan.executed)):
+        if (not vm and decision in ("once", "always", "allow_store", "access_edit")
+                and edit_eligible and proxy is None):
+            edit_roots = self._edit_roots(workspace)
             try:
-                refresh = await asyncio.to_thread(self._registry().prepare, workspace_id,
-                                                  self._vm_roots())
+                refresh = await asyncio.to_thread(self._registry().prepare, workspace_id, edit_roots)
             except (ValueError, OSError) as exc:
                 logger.info("shell: edit stays on the host engine: %s", exc)
+                if decision == "access_edit":  # card-free only with undo: never on the host
+                    return _failure(EDIT_UNAVAILABLE_TEXT, refused=EDIT_UNAVAILABLE_TEXT)
             else:
                 vm_mode = "edit"
-                vm_workspace = {"id": workspace_id, "refresh": refresh}
+                vm_workspace = {"id": workspace_id, "refresh": refresh, "roots": edit_roots,
+                                "required": decision == "access_edit"}
         try:
             with (ctx.timeout_exempt() if carded else contextlib.nullcontext()):
                 outcome = await self._client.run(
@@ -815,6 +842,49 @@ class ShellPlugin:
             )
             self._workspaces = WorkspaceRegistry(lander=lander)
         return self._workspaces
+
+    def _mode_refusal(self, mode: AccessMode, plan: _Plan) -> str | None:
+        """What the owner's mode refuses before any card (None: go on)."""
+        if mode == AccessMode.READ_ONLY and not plan.card_free:
+            return READ_ONLY_MODE_TEXT
+        if mode == AccessMode.EDIT and not plan.card_free:
+            if plan.extra_write_paths:
+                return EDIT_OUTSIDE_TEXT
+            if plan.privileged_argv:
+                return EDIT_ADMIN_TEXT
+        return None
+
+    async def _approve_full(self, plan: _Plan, ctx: Any, command: str, *,
+                            timeout_s: int) -> tuple[str, bool]:
+        """Full Access: no card, except sudo (as always) and the harm guards (purchases,
+        sending, credentials), which ask for the owner's Touch ID in every mode."""
+        if plan.privileged_argv:
+            return await self._approve(plan, ctx, timeout_s=timeout_s)
+        guard = classify_command_harm(plan.executed)
+        if guard is None:
+            return "access_full", False
+        if ctx.request_approval is None:
+            return "deny", False
+        request = ApprovalRequest(
+            tool=TOOL_NAME, title=HARM_GUARD_TITLES[guard], detail=plan.executed,
+            reasons=(HARM_GUARD_REASON, *dict.fromkeys(plan.reasons)), risk="high",
+            offers_always=False, requires_owner_auth=True,
+        )
+        with ctx.timeout_exempt():
+            decision = await ctx.request_approval(request)
+        if decision in ("timeout", "undelivered"):
+            return decision, True
+        return ("once" if decision in ("once", "always") else "deny"), True
+
+    def _edit_roots(self, workspace: str) -> list[str]:
+        """An edit run may write only its workspace's folder when it has one."""
+        roots = self._vm_roots()
+        folder = self._access.folder_for(workspace) if self._access is not None else None
+        if folder is None:
+            return roots
+        real = os.path.realpath(folder)
+        inside = [r for r in roots if real == r or real.startswith(r.rstrip("/") + "/")]
+        return [real] if inside and vm_mount_point_ok(real) else roots
 
     def _vm_roots(self) -> list[str]:
         """The granted folders the app shares with the VM, as it computes them (real paths,
@@ -1267,6 +1337,25 @@ VM_PORTABLE_PROGRAMS = frozenset({
     "false", "test", "[", "awk", "md5sum", "sha256sum", "sha1sum", "od", "uname", "id",
     "whoami", "which", "python3", "node",
 })
+READ_ONLY_MODE_TEXT = (
+    "This workspace is Read Only: the owner allows only reading here, so nothing was run. "
+    "Ask the owner to switch it to Edit Approved Files or Full Access.")
+EDIT_OUTSIDE_TEXT = (
+    "This workspace allows edits only inside its folder; this command writes outside it, so "
+    "nothing was run. Ask the owner to grant that folder or switch to Full Access.")
+EDIT_ADMIN_TEXT = (
+    "Administrator commands need Full Access; this workspace allows edits inside its folder "
+    "only, so nothing was run.")
+EDIT_UNAVAILABLE_TEXT = (
+    "The agent's environment is unavailable, and edits without approval run only there (with "
+    "undo), so nothing was run.")
+HARM_GUARD_REASON = "Full Access still asks for Touch ID before this kind of action"
+HARM_GUARD_TITLES = {
+    HarmGuard.PURCHASE: "Make a purchase", HarmGuard.SEND: "Send a message or email",
+    HarmGuard.CREDENTIAL: "Use a password or credential",
+}
+
+
 #: Clone-and-land: tools an approved edit may use in the VM (GNU/busybox behave as the task
 #: expects). git stays on the host (the VM has no git identity, and .git writes are
 #: protected anyway); anything networked is already excluded by the classifier.
