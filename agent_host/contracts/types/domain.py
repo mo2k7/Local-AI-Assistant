@@ -64,6 +64,9 @@ class SessionRecord:
     last_activity: float
     status: str = "active"
     store_version: int = 0
+    # Session 4 Projects: the project (a workspace id) this chat belongs to; None is a normal
+    # chat (Recents, general memory). See contracts/types/projects.py.
+    project_id: str | None = None
 
 
 @dataclass(frozen=True)

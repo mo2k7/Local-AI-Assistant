@@ -53,6 +53,9 @@ final class HiddenMac: HiddenMacRunning {
     nonisolated static let admitTimeout: Double = 150
 
     let folder: MacMachine.Folder
+    /// The host's Xcode (or Command Line Tools), shared read-only with every call, and its
+    /// developer folder in the guest; nil when this Mac has none.
+    let developer: (share: MacMachine.Share, developerDir: String)?
     private(set) var state: State = .notInstalled
     private let idleSeconds: Double
     private let makeMachine: @MainActor (MacMachine.Folder, [MacMachine.Share]) -> any HiddenMacMachine
@@ -79,10 +82,13 @@ final class HiddenMac: HiddenMacRunning {
     private var settingUp = false
 
     init(folder: MacMachine.Folder = .standard, idleSeconds: Double = 300,
+         developer: (share: MacMachine.Share, developerDir: String)? = HiddenMac.developerTools(
+             selected: HiddenMac.selectedDeveloperDir()),
          makeMachine: @escaping @MainActor (MacMachine.Folder, [MacMachine.Share]) -> any HiddenMacMachine = {
              MacMachine(folder: $0, shares: $1, queue: .main)
          }) {
         self.folder = folder
+        self.developer = developer
         self.idleSeconds = idleSeconds
         self.makeMachine = makeMachine
         refresh()
@@ -127,7 +133,7 @@ final class HiddenMac: HiddenMacRunning {
         } catch {
             return .refused("mac: the hidden Mac's secret can't be used: \(error)", code: 127)
         }
-        let shares = MacMachine.shares(forRoots: roots, clones: clones)
+        let shares = (developer.map { [$0.share] } ?? []) + MacMachine.shares(forRoots: roots, clones: clones)
         idleStop?.cancel()
         inFlight += 1
         defer {
@@ -170,7 +176,8 @@ final class HiddenMac: HiddenMacRunning {
         let output = Output(limit: Self.maxOutput)
         do {
             let result = try await ready.run(Self.command(argv: argv, stdin: stdin), lane: lane, cwd: guestCwd,
-                                             env: [:], timeout: Self.commandTimeout, runId: runId,
+                                             env: developer.map { ["DEVELOPER_DIR": $0.developerDir] } ?? [:],
+                                             timeout: Self.commandTimeout, runId: runId,
                                              onOutput: { output.add($0, $1) })
             return BridgeReply(stdout: output.stdout, stderr: output.stderr, code: result.exitCode)
         } catch {
@@ -361,6 +368,30 @@ final class HiddenMac: HiddenMacRunning {
     func releaseFromSetup() {
         settingUp = false
         refresh()
+    }
+
+    // MARK: The host's developer tools
+
+    /// What `xcode-select -p` names on this Mac, or nil.
+    nonisolated static func selectedDeveloperDir() -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
+        process.arguments = ["-p"]
+        let out = Pipe()
+        process.standardOutput = out
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return nil }
+        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The share for `selected` when it is a toolchain that exists on this Mac.
+    nonisolated static func developerTools(selected: String?) -> (share: MacMachine.Share, developerDir: String)? {
+        guard let selected, let tools = MacMachine.developerShare(developerDir: selected),
+              FileManager.default.fileExists(atPath: tools.share.hostURL.path) else { return nil }
+        return tools
     }
 
     // MARK: The command

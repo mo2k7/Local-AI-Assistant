@@ -31,7 +31,18 @@ enum MacSelfTest {
             return 1
         }
         defer { try? FileManager.default.removeItem(at: probe) }
-        let shares = MacMachine.readOnlyShares(forRoots: [probe.path])
+        // The host's Xcode, shared as the app shares it (xcode-select's choice).
+        let selector = Process()
+        selector.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
+        selector.arguments = ["-p"]
+        let selected = Pipe()
+        selector.standardOutput = selected
+        try? selector.run()
+        selector.waitUntilExit()
+        let developer = MacMachine.developerShare(developerDir: String(
+            decoding: selected.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines))
+        let shares = (developer.map { [$0.share] } ?? []) + MacMachine.readOnlyShares(forRoots: [probe.path])
         let machine = MacMachine(folder: folder, shares: shares)
         var failures = 0
         func check(_ name: String, _ ok: Bool, _ detail: String) {
@@ -43,7 +54,7 @@ enum MacSelfTest {
             try await machine.start()
             try await machine.connectLanes(secret: secret, timeout: 240)
             print("booted and authenticated both lanes in \(Int(Date().timeIntervalSince(started))) s")
-            let guestProbe = MacMachine.guestPath(forHostPath: probe.path, shares: shares) ?? "?"
+            let guestProbe = MacMachine.guestPath(forHostPath: probe.path, shares: Array(shares.dropFirst(developer == nil ? 0 : 1))) ?? "?"
             let version = try await machine.run("sw_vers -productVersion", lane: 0, cwd: "/", timeout: 30)
             check("macOS", version.exitCode == 0 && !version.output.isEmpty,
                   version.output.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -76,8 +87,15 @@ enum MacSelfTest {
             check("sweep ends what escaped a run", Int(before.output.trimmingCharacters(in: .whitespacesAndNewlines)) == 1
                   && Int(after.output.trimmingCharacters(in: .whitespacesAndNewlines)) == 0,
                   "before \(before.output.trimmingCharacters(in: .whitespacesAndNewlines)), after \(after.output.trimmingCharacters(in: .whitespacesAndNewlines))")
-            let xcode = try await machine.run("xcodebuild -version 2>&1 | head -1", lane: 0, cwd: "/", timeout: 60)
-            print("INFO  Xcode: \(xcode.output.trimmingCharacters(in: .whitespacesAndNewlines)) (decision O2)")
+            if let developer {
+                let xcode = try await machine.run("xcodebuild -version", lane: 0, cwd: "/",
+                                                  env: ["DEVELOPER_DIR": developer.developerDir], timeout: 120)
+                check("the host's Xcode runs in the hidden Mac (else decision O2)",
+                      xcode.exitCode == 0 && xcode.output.hasPrefix("Xcode"),
+                      xcode.output.split(separator: "\n").first.map(String.init) ?? "exit \(xcode.exitCode)")
+            } else {
+                print("INFO  no Xcode on this Mac to share")
+            }
         } catch {
             print("FAILED: \(error)")
             failures += 1

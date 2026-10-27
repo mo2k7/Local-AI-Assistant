@@ -173,13 +173,23 @@ class DelegationService:
                        parent=lead_run, model=lead.model, deep_think=lead.deep_think)
 
     def _within_lead(self, requested: RunBudget, lead_run: RunId) -> RunBudget | None:
-        """Each of the lead's caps bounds the child at what the lead has left; a requested
-        cap can only tighten it. None when the lead has used up a cap."""
+        """Each of the lead's caps bounds the child at what the lead has left after its own
+        use and what its other agents spent so far; a requested cap can only tighten it.
+        None when the lead has used up a cap. (Time runs in parallel, so only the lead's own
+        elapsed time counts against ``max_seconds``.)"""
         snap = self._runs.get(lead_run)
         caps = snap.spec.budget
-        used = {"max_tokens": snap.tokens,
+        sibling_tokens = sibling_cost = 0.0
+        for child in self._children.get(f"run:{lead_run}", ()):
+            try:
+                sibling = self._runs.get(child)
+            except RunNotFoundError:
+                continue
+            sibling_tokens += sibling.tokens
+            sibling_cost += sibling.cost_usd
+        used = {"max_tokens": snap.tokens + sibling_tokens,
                 "max_seconds": max(0, self._clock.wall_ms() - snap.started_ms) / 1000,
-                "max_cost_usd": snap.cost_usd}
+                "max_cost_usd": snap.cost_usd + sibling_cost}
         merged: dict[str, float | int | None] = {}
         for name, spent in used.items():
             cap, asked = getattr(caps, name), getattr(requested, name)
