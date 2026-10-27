@@ -216,9 +216,9 @@ actor ShellSession {
     static let modelOutputBudget = 65_536 + 196_608
 
     private let allowedRoots: [URL]
-    /// Where the sandbox lets commands write: `allowedRoots`, or a project's own editable
-    /// folders among them (`write_roots`, slice B).
-    private let writeRoots: [URL]
+    /// A project's own editable folders (`write_roots`, slice B), canonical as the app
+    /// accepted them; nil: the sandbox writes in `allowedRoots`, as before.
+    private let writeRoots: [URL]?
     private let hardDeniedWrites: [URL]
     private let home: URL
     private let basePath: String
@@ -287,7 +287,7 @@ actor ShellSession {
         self.privilegedProgram = privilegedProgram
         self.sessionId = sessionId
         self.allowedRoots = allowedRoots
-        self.writeRoots = writeRoots ?? allowedRoots
+        self.writeRoots = writeRoots
         self.hardDeniedWrites = hardDeniedWrites
         self.home = home
         self.basePath = path
@@ -822,14 +822,16 @@ actor ShellSession {
     private func profileMaker(extraWritePaths: [URL], allowNetwork: Bool,
                               allowOpen: Bool, gitCreation: URL? = nil,
                               gitConfigWrites: [URL] = [], networkProxyPort: Int? = nil) -> (String) -> String {
-        let (roots, home, temp, control) = (writeRoots, self.home, tempDir, controlDir)
+        let (roots, home, temp, control) = (writeRoots == nil ? allowedRoots : [], self.home, tempDir, controlDir)
+        let fixed = writeRoots?.map(\.path) ?? []
         let denied = hardDeniedWrites + [control]
         return { tty in
             SandboxProfile.make(writeRoots: roots, deniedWrites: SandboxProfile.defaultDeniedWrites(home: home),
                                 extraWritePaths: extraWritePaths, allowNetwork: allowNetwork, allowOpen: allowOpen,
                                 tempDirectory: temp, ttyPath: tty, hardDeniedWrites: denied,
                                 gitCreation: gitCreation, gitConfigWrites: gitConfigWrites,
-                                toolCacheRoot: ShellToolCaches.root(home: home), networkProxyPort: networkProxyPort)
+                                toolCacheRoot: ShellToolCaches.root(home: home), networkProxyPort: networkProxyPort,
+                                resolvedWriteRoots: fixed)
         }
     }
 

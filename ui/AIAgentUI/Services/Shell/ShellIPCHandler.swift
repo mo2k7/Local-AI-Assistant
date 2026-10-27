@@ -645,14 +645,21 @@ struct ShellRunPayload {
         let writeRoots: [String]?
         switch payload["write_roots"] {
         case nil: writeRoots = nil
-        // Only ever narrows: each write root is one of the allowed roots or inside one, spelled
-        // plainly (a `..` in a path that doesn't exist yet would pass a prefix check and then
-        // resolve elsewhere).
-        case let value as [String] where value.count <= 64 && value.allSatisfy({
-            isAbsolute($0) && !$0.split(separator: "/").contains { $0 == "." || $0 == ".." }
-                && ShellIPCHandler.isInside($0, roots: roots) }):
-            writeRoots = value
-        default: return refuse("invalid write_roots (each must be inside allowed_roots)")
+        // Only ever narrows: each write root is an existing folder, spelled plainly, that is
+        // one of the allowed roots or inside one; kept as its canonical path, which the
+        // sandbox then uses verbatim (never resolved again, so a swap can't widen it).
+        case let value as [String] where value.count <= 64:
+            var resolved: [String] = []
+            for path in value {
+                guard isAbsolute(path), !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }),
+                      let real = SandboxProfile.canonicalPath(path), Self.isFolder(real),
+                      ShellIPCHandler.isInside(real, roots: roots) else {
+                    return refuse("invalid write_roots (each must be an existing folder inside allowed_roots)")
+                }
+                resolved.append(real)
+            }
+            writeRoots = resolved
+        default: return refuse("invalid write_roots (each must be an existing folder inside allowed_roots)")
         }
         guard let hardDenied = ShellWire.hardDeniedWrites(payload["hard_denied_writes"])
         else { return refuse("missing or invalid backend install protection; update the backend") }
@@ -757,6 +764,11 @@ struct ShellRunPayload {
         return .success(ShellRunPayload(sessionId: sessionId, allowedRoots: roots, home: home, basePath: basePath,
                                         hardDeniedWrites: hardDenied, writeRoots: writeRoots,
                                         cwd: payload["cwd"] as? String, run: run))
+    }
+
+    static func isFolder(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
     /// M-3: the only `env_overrides` keys the backend sends: its git hardening
