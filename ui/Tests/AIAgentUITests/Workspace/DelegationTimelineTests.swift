@@ -56,6 +56,14 @@ struct DelegationTimelineTests {
         #expect(presentation.headerLabel == "Waiting for agents")
     }
 
+    @Test func theLeadsStatusAndCancelReadAsCoordination() {
+        let cancel = ToolStepPresentation.describe(ToolCall(name: "cancel", arguments: ["id": .string(child1)], status: .success))
+        #expect(cancel.verb == "Stopped agent" && cancel.runningVerb == "Stopping agent")
+        let status = ToolStepPresentation.describe(ToolCall(name: "status", arguments: [:], status: .success))
+        #expect(status.verb == "Checked agents" && status.runningVerb == "Checking agents")
+        #expect(status.target == "")
+    }
+
     @Test func onlyAStartedDelegateNamesItsChild() {
         #expect(TimelineDelegation.childRunID(delegateCall(.success)) == child1)
         #expect(TimelineDelegation.childRunID(delegateCall(.executing, runID: nil)) == nil)
