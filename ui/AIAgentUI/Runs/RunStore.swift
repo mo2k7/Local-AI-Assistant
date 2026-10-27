@@ -11,6 +11,24 @@
 import Foundation
 import Observation
 
+/// An approval of this run that waits on the owner (from its `approval` event).
+struct RunApprovalNote: Equatable, Identifiable, Sendable {
+    let approvalID: String
+    let tool: String
+    let title: String
+    let detail: String
+    let risk: String
+    let requiresOwnerAuth: Bool
+    var id: String { approvalID }
+}
+
+/// The run's own open question (today: "Budget reached" / "Daily limit reached").
+struct RunQuestion: Equatable, Sendable {
+    let questionID: String
+    let text: String
+    let choices: [String]
+}
+
 @MainActor
 @Observable
 final class RunEntry: Identifiable {
@@ -21,6 +39,12 @@ final class RunEntry: Identifiable {
     private(set) var events: [AgentRunEvent] = []
     private(set) var latestSteer: SteerStatusUpdate?
     private(set) var steers: [String: SteerStatusUpdate] = [:]
+    /// Approval cards (approval-port cards, answered on the card like the chat's).
+    private(set) var approvalCards: [ApprovalCardModel.Request] = []
+    /// Every approval of this run still waiting, cards or not (legacy confirm cards
+    /// are answered by run id through `tool.confirm`).
+    private(set) var openApprovals: [RunApprovalNote] = []
+    private(set) var openQuestion: RunQuestion?
     /// The newest notification `seq` applied (state, event or steer status).
     private(set) var lastSeq = 0
     @ObservationIgnored private var snapshotSeq: Int
@@ -41,10 +65,18 @@ final class RunEntry: Identifiable {
     func apply(state seq: Int, snapshot: RunSnapshot) {
         guard advance(to: seq) else { return }
         update(snapshot)
+        if snapshot.state != .needsYou { openQuestion = nil }
+        if snapshot.state.isTerminal { openApprovals = []; approvalCards = [] }
+    }
+
+    func addApprovalCard(_ request: ApprovalCardModel.Request) {
+        guard !approvalCards.contains(where: { $0.approvalId == request.approvalId }) else { return }
+        approvalCards.append(request)
     }
 
     func apply(_ event: AgentRunEvent) {
         guard advance(to: event.seq) else { return }
+        track(event)
         if (event.kind == .text || event.kind == .thought), let last = events.last,
            last.kind == event.kind, let previous = last.payload["delta"]?.string,
            let delta = event.payload["delta"]?.string {
@@ -56,6 +88,30 @@ final class RunEntry: Identifiable {
         events.append(event)
         if events.count > Self.maxEvents {
             events.removeFirst(events.count - Self.maxEvents)
+        }
+    }
+
+    private func track(_ event: AgentRunEvent) {
+        switch event.kind {
+        case .approval:
+            guard let id = event.payload["approval_id"]?.string else { return }
+            openApprovals.removeAll { $0.approvalID == id }
+            openApprovals.append(RunApprovalNote(
+                approvalID: id, tool: event.payload["tool"]?.string ?? "",
+                title: event.payload["title"]?.string ?? "Approval needed",
+                detail: event.payload["detail"]?.string ?? "",
+                risk: event.payload["risk"]?.string ?? "medium",
+                requiresOwnerAuth: event.payload["requires_owner_auth"]?.bool ?? false))
+        case .approvalResolved:
+            guard let id = event.payload["approval_id"]?.string else { return }
+            openApprovals.removeAll { $0.approvalID == id }
+            approvalCards.removeAll { $0.approvalId == id }
+        case .question:
+            guard let id = event.payload["question_id"]?.string else { return }
+            openQuestion = RunQuestion(questionID: id, text: event.payload["text"]?.string ?? "",
+                                       choices: event.payload["choices"]?.strings ?? [])
+        default:
+            break
         }
     }
 
@@ -126,6 +182,48 @@ final class RunStore {
 
     func apply(steer: SteerStatusUpdate) {
         entries[steer.id]?.apply(steer)
+    }
+
+    // MARK: Approvals
+
+    /// A run's prompt request id is its run id (`run-` + 32 hex digits).
+    nonisolated static func isRunRequest(_ id: String) -> Bool {
+        id.count == 36 && id.hasPrefix("run-")
+            && id.dropFirst(4).allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
+    }
+
+    /// A PENDING tool card for a run (the chat's current-request guard would drop it).
+    /// True when it was a run's: the board shows it as that run's approval card.
+    @discardableResult
+    func receiveApproval(_ call: ToolCall, requestID: String) -> Bool {
+        guard Self.isRunRequest(requestID) else { return false }
+        if let request = ApprovalCardModel.Request(toolCall: call) {
+            entries[requestID]?.addApprovalCard(request)
+        }
+        return true
+    }
+
+    // MARK: Actions (the board's buttons)
+
+    func startRun(task: String) async throws {
+        guard let client else { return }
+        let snapshot = try await client.startRun(RunSpec(task: task))
+        upsert(snapshot)
+        try await subscribe(snapshot.id)
+    }
+
+    /// Every known run, subscribed to live ones (the board on appear).
+    func subscribeAll() async throws {
+        guard let client else { return }
+        for snapshot in try await client.listRuns() {
+            upsert(snapshot)
+            if !snapshot.state.isTerminal { try await subscribe(snapshot.id) }
+        }
+    }
+
+    func subscribe(_ id: RunID) async throws {
+        guard let client else { return }
+        upsert(try await client.subscribeRun(id, fromSeq: entries[id]?.lastSeq ?? 0))
     }
 
     /// Routes a backend `domain == "run"` system event. Returns false for other domains.
