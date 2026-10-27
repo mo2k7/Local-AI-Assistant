@@ -20,7 +20,7 @@ from agent_host.adapters.tools.files.protected import live_git_hook
 from agent_host.adapters.tools.files.sensitive import sensitive_read
 from agent_host.adapters.tools.files.plan_undo import PlanUndoLedger, UndoEngine, undo_since
 from agent_host.adapters.tools.files.undo import UndoStore, fingerprint
-from agent_host.contracts.ports.file_undo import PlanUndoResult
+from agent_host.contracts.ports.file_undo import ExternalUndo, PlanUndoResult
 from agent_host.observability import get_request_context
 from agent_host.contracts.types.approval import ApprovalRequest
 from agent_host.contracts.ports.roots import BlockedSet
@@ -709,10 +709,11 @@ class FileChanges:
             raise ValueError(PROTECTED_DIRECT_REFUSAL.format(path=_display(str(destination))))
 
     def undo_since(self, *, since_ms: int, tokens: Sequence[str], proposed_plans: Sequence[str],
-                   request_ids: frozenset[str], now_ms: int) -> list[PlanUndoResult]:
+                   request_ids: frozenset[str], now_ms: int,
+                   external: Sequence[ExternalUndo] = ()) -> list[PlanUndoResult]:
         """``RewindUndoPort``: an owner's rewind undoes a task's changes, newest first."""
         return undo_since(self, since_ms=since_ms, tokens=tokens, proposed_plans=proposed_plans,
-                          request_ids=request_ids, now_ms=now_ms)
+                          request_ids=request_ids, now_ms=now_ms, external=external)
 
     def reverse(self, token: str) -> dict[str, Any]:
         pending = self.undo.records.get(token)

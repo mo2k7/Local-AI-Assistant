@@ -667,7 +667,8 @@ def _wire_delegation(run_manager: Any, *, spend: Any, clock: Any, audit_logger: 
 def build_agent_runs(*, config: Config, infra: Any, orchestrator: Any, memory_manager: Any,
                      tool_executor: Any, active_prompt_tasks: dict[str, Any], runtime: Any,
                      record_audit: Any, clock: Any, spend_gate: Any,
-                     tool_timeout_seconds: float, ipc_bridge: Any) -> tuple[Any, Any, Any]:
+                     tool_timeout_seconds: float, ipc_bridge: Any,
+                     shell_plugin: Any = None) -> tuple[Any, Any, Any]:
     """Agent runs (docs/runs-protocol.md): the RunManager, its run.* handlers and the
     disconnect handler that ends both prompts and runs. Also the shared blackboard tool."""
     import asyncio
@@ -697,16 +698,22 @@ def build_agent_runs(*, config: Config, infra: Any, orchestrator: Any, memory_ma
 
     async def undo_run_since(since_ms: int, tokens: list[str], plans: list[str],
                              prompt_ids: frozenset[str]) -> list[Any]:
-        # Rewind: the run's direct changes and approved plans since the checkpoint, undone by
-        # the files engine newest first (owner-initiated; each op re-checked, protected places
+        # Rewind: the run's direct changes, approved plans and VM landings since the
+        # checkpoint, undone newest first (owner-initiated; each re-checked, protected places
         # still need their own card).
+        from agent_host.adapters.tools.shell.landing_rewind import landing_undos
+
         changes = getattr(files_plugin, "changes", None)
         if changes is None:
             return []
+        landing_undo = getattr(shell_plugin, "landing_undo", None)
+        landings = landing_undos(landing_undo() if callable(landing_undo) else None,
+                                 request_ids=prompt_ids, since_ms=since_ms)
         return list(await runtime.run_blocking_with_timeout(
             label="files.undo_since", timeout_seconds=tool_timeout_seconds, func=changes.undo_since,
             kwargs={"since_ms": since_ms, "tokens": tokens, "proposed_plans": plans,
-                    "request_ids": prompt_ids, "now_ms": int(time.time() * 1000)},
+                    "request_ids": prompt_ids, "now_ms": int(time.time() * 1000),
+                    "external": landings},
             request_id="run.rewind", method="run.rewind",
         ))
 

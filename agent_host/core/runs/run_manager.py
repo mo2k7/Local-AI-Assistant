@@ -83,6 +83,7 @@ _PLAN_KEPT_WHY: Final = {
     "interrupted": "the agent restarted since this change", "restarted": "the agent restarted since this change",
     "not_this_run": "another task made it", "permission": "macOS didn't allow it", "disk_full": "the disk is full",
     "io": "the disk couldn't do it", "cross_volume": "it's on another disk now",
+    "read_only": "its workspace is Read Only now", "already_undone": "it was already undone",
 }
 _PLAN_KEPT_SHOWN: Final = 5
 
