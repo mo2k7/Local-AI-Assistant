@@ -221,6 +221,9 @@ public final class LinuxMachine: @unchecked Sendable {
         public var mountAtHostPaths: Bool = false
         /// The unprivileged lane user's uid.
         public var laneUID: Int = 1000
+        /// The app's run workspaces (APFS clones), shared read-write as `ws`: an edit run
+        /// binds its clone over a granted folder's path (agentd checks both ends).
+        public var workspacesFolder: URL? = nil
 
         public init(kernel: URL, initialRamdisk: URL) {
             self.kernel = kernel
@@ -252,6 +255,8 @@ public final class LinuxMachine: @unchecked Sendable {
     }
 
     public let configuration: Configuration
+    public static let workspacesTag = "ws"
+    private var workspaceShare: Share?
     private var vm: VZVirtualMachine?
     private var consoleLanes: [LaneChannel] = []
     private var lanes: [VsockLane] = []
@@ -338,9 +343,18 @@ public final class LinuxMachine: @unchecked Sendable {
         case .console: shares = configuration.sharedFolders.sorted { $0.key < $1.key }.map {
             Share(tag: $0.key, hostURL: $0.value, guestPath: "/mac/\($0.key)", readOnly: configuration.readOnlyShares)
         }
-        case .agent: shares = try configuration.resolvedShares()
+        case .agent:
+            shares = try configuration.resolvedShares()
+            if let workspaces = configuration.workspacesFolder {
+                guard !shares.contains(where: { $0.tag == Self.workspacesTag }) else {
+                    throw AgentVMError.invalidConfiguration("share tag \(Self.workspacesTag) is reserved")
+                }
+                // Never a lane mount point: only a bind source inside agentd.
+                workspaceShare = Share(tag: Self.workspacesTag, hostURL: workspaces, guestPath: "/ws",
+                                       readOnly: false)
+            }
         }
-        let config = try makeConfiguration(shares: shares)
+        let config = try makeConfiguration(shares: shares + (workspaceShare.map { [$0] } ?? []))
         let machine: VZVirtualMachine = queue.sync { VZVirtualMachine(configuration: config, queue: queue) }
         vm = machine
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
@@ -371,11 +385,12 @@ public final class LinuxMachine: @unchecked Sendable {
         try await console.waitFor("AGENT-INIT-READY", timeout: timeout)
         readySeconds = Date().timeIntervalSince(started)
         let secret = AgentdProtocol.randomBytes(AgentdProtocol.secretBytes)
-        let guestConfig: [String: Any] = [
+        var guestConfig: [String: Any] = [
             "lanes": max(1, configuration.laneCount), "lane_uid": max(1, configuration.laneUID),
             "time": Date().timeIntervalSince1970,
             "mounts": shares.map { ["tag": $0.tag, "path": $0.guestPath, "ro": $0.readOnly] as [String: Any] },
         ]
+        if workspaceShare != nil { guestConfig["workspaces_tag"] = Self.workspacesTag }
         let configLine = String(decoding: try AgentdProtocol.canonicalJSON(guestConfig), as: UTF8.self)
         console.write(AgentdProtocol.hex(secret) + "\n" + configLine + "\n")
         let deadline = started.addingTimeInterval(timeout)
@@ -474,12 +489,12 @@ public final class LinuxMachine: @unchecked Sendable {
     /// as it arrives; a timeout returns the result with `timedOut` set.
     public func run(_ command: String, lane: Int, cwd: String = "/", env: [String: String] = [:],
                     user: LaneUser = .lane, timeout: Double = 60, tickets: [Data] = [],
-                    runId: String = UUID().uuidString.lowercased(),
+                    binds: [LaneBind] = [], runId: String = UUID().uuidString.lowercased(),
                     onOutput: (@Sendable (LaneStream, Data) -> Void)? = nil) async throws -> CommandResult {
         guard vm != nil, configuration.bootMode == .agent else { throw AgentVMError.notRunning }
         guard lanes.indices.contains(lane) else { throw AgentVMError.laneOutOfRange(lane) }
         return try await lanes[lane].run(command, cwd: cwd, env: env, user: user, timeout: timeout,
-                                         tickets: tickets, runId: runId, onOutput: onOutput)
+                                         tickets: tickets, binds: binds, runId: runId, onOutput: onOutput)
     }
 
     /// INT/TERM to the lane's running command; KILL ends its namespace (agent mode).

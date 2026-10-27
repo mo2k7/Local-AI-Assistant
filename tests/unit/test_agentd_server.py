@@ -391,3 +391,45 @@ def test_privileged_runs_get_root_home_and_lane_runs_tmp() -> None:
     assert (lane["HOME"], lane["USER"]) == ("/tmp", "lane")
     assert (root["HOME"], root["USER"], root["HTTP_PROXY"]) == ("/root", "root",
                                                                 "http://127.0.0.1:3128")
+
+
+def test_runs_with_binds_sync_before_reporting_exit() -> None:
+    async def body() -> None:
+        synced: list[str] = []
+        server = agentd.AgentServer(SECRET, FakeSpawner(lambda: FakeProcess([])),
+                                    sync=lambda: synced.append("sync"))
+        client, task = await _connect(server)
+        await client.handshake()
+        await client.send(_run_msg(run_id="plain"))
+        assert (await client.recv())["type"] == "exit" and synced == []
+        await client.send(_run_msg(run_id="edit", binds=[{"source": "t/0", "path": "/w"}]))
+        assert (await client.recv())["type"] == "exit" and synced == ["sync"]
+        client.writer.close()
+        await task
+
+    _go(body)
+
+
+def test_binds_only_replace_granted_folders_from_inside_the_workspaces_share(tmp_path) -> None:
+    share = tmp_path / "ws"
+    (share / "task-1" / "0").mkdir(parents=True)
+    os.symlink(tmp_path, share / "task-1" / "escape")
+    mounts = (agentd.Mount("root0", "/Users/o/p", True),)
+    good = (proto.Bind("task-1/0", "/Users/o/p"),)
+    assert agentd.resolve_binds(good, mounts, str(share)) == {
+        "/Users/o/p": os.path.realpath(share / "task-1" / "0")}
+    for bad in [(proto.Bind("task-1/0", "/Users/o/other"),),
+                (proto.Bind("task-1/escape", "/Users/o/p"),),
+                (proto.Bind("task-1/missing", "/Users/o/p"),)]:
+        with pytest.raises(PermissionError):
+            agentd.resolve_binds(bad, mounts, str(share))
+    with pytest.raises(PermissionError):
+        agentd.resolve_binds(good, mounts, None)
+
+
+def test_guest_config_accepts_a_workspaces_share() -> None:
+    assert agentd.parse_config(_cfg(workspaces_tag="ws")).workspaces_tag == "ws"
+    with pytest.raises(ValueError):
+        agentd.parse_config(_cfg(workspaces_tag="root0"))  # clashes with a granted folder
+    with pytest.raises(ValueError):
+        agentd.parse_config(_cfg(workspaces_tag="a b"))

@@ -8,6 +8,18 @@ public enum LaneUser: String, Sendable { case lane, privileged }
 public enum LaneStream: Sendable, Equatable { case stdout, stderr }
 public enum LaneSignal: String, Sendable { case int = "INT", term = "TERM", kill = "KILL" }
 
+/// An edit run's view: the workspace clone `source` (relative to the workspaces share)
+/// stands in, read-write, for the granted folder mounted at `path`.
+public struct LaneBind: Sendable, Equatable {
+    public let source: String
+    public let path: String
+
+    public init(source: String, path: String) {
+        self.source = source
+        self.path = path
+    }
+}
+
 /// One authenticated agentd connection (vsock port 10000 + lane): one command at a time.
 /// The handshake is blocking and runs before the reader thread starts; afterwards frames
 /// arrive on that thread and writes go out on a serial queue.
@@ -170,7 +182,7 @@ final class VsockLane: @unchecked Sendable {
     }
 
     func run(_ command: String, cwd: String, env: [String: String], user: LaneUser, timeout: Double,
-             tickets: [Data], runId: String,
+             tickets: [Data], binds: [LaneBind] = [], runId: String,
              onOutput: (@Sendable (LaneStream, Data) -> Void)?) async throws -> CommandResult {
         let ticketObjects = try tickets.map { data -> Any in
             guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -182,6 +194,7 @@ final class VsockLane: @unchecked Sendable {
             "type": "run", "run_id": runId, "command": command, "cwd": cwd, "env": env,
             "user": user.rawValue, "timeout_s": timeout, "tickets": ticketObjects,
             "cgroup": [String: Any](),
+            "binds": binds.map { ["source": $0.source, "path": $0.path] },
         ])
         return try await withCheckedThrowingContinuation { continuation in
             lock.lock()

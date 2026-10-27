@@ -1,0 +1,256 @@
+"""Edit runs through the VM (clone-and-land): the workspace registry takes the baseline
+before the clone, refreshes owner changes into it, lands what the app saw change, and
+tells the model what happened."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import pytest
+
+from agent_host.adapters.tools.shell.lander import Lander, LandingUndo
+from agent_host.adapters.tools.shell.workspaces import (
+    WorkspaceRegistry, journal_entries, landing_text,
+)
+
+TASK = "task-" + "b" * 32
+
+
+@pytest.fixture()
+def env(tmp_path: Path) -> dict:
+    home = tmp_path / "home"
+    real = home / "proj"
+    base = home / "Library" / "Caches" / "com.aiagent.AIAgentApp" / "workspaces"
+    trash = home / ".Trash"
+    for path in (real, base, trash):
+        path.mkdir(parents=True)
+    (real / "a.txt").write_text("a1\n")
+    (real / "b.txt").write_text("b1\n")
+    lander = Lander(home=home, allowed_roots=[real], trash_dir=trash, workspaces_base=base,
+                    undo=LandingUndo())
+    registry = WorkspaceRegistry(lander=lander)
+    return {"home": home, "real": real, "base": base, "registry": registry}
+
+
+def _clone(env: dict) -> Path:
+    clone = env["base"] / TASK / "0"
+    clone.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(env["real"], clone)
+    return clone
+
+
+def test_baseline_before_clone_then_landing(env) -> None:
+    root = str(env["real"])
+    assert env["registry"].prepare(TASK, [root]) == []  # first run: baseline only
+    clone = _clone(env)
+    (clone / "a.txt").write_text("a2\n")
+    (clone / "c.txt").write_text("c\n")
+    reports = env["registry"].land(TASK, [{"root": root, "clone": str(clone)}], [
+        {"root": root, "relative": "a.txt", "kind": "upsert"},
+        {"root": root, "relative": "c.txt", "kind": "upsert"},
+    ], TASK)
+    assert [i.action for i in reports[0][1].landed] == ["replaced", "created"]
+    assert (env["real"] / "a.txt").read_text() == "a2\n"
+    text = landing_text(reports)
+    assert text.startswith("Changes to your folders: 2 landed, 0 not landed, 0 conflicts.")
+
+
+def test_owner_changes_are_refreshed_and_conflicts_are_not(env) -> None:
+    root = str(env["real"])
+    env["registry"].prepare(TASK, [root])
+    clone = _clone(env)
+    (env["real"] / "b.txt").write_text("owner b2\n")       # owner edits a file the agent never touched
+    (env["real"] / "a.txt").write_text("owner a2\n")       # ...and one the agent also edits
+    (clone / "a.txt").write_text("agent a2\n")
+    reports = env["registry"].land(TASK, [{"root": root, "clone": str(clone)}],
+                                   [{"root": root, "relative": "a.txt", "kind": "upsert"}], TASK)
+    assert [c.relative for c in reports[0][1].conflicts] == ["a.txt"]
+    refresh = env["registry"].prepare(TASK, [root])
+    assert refresh == [{"root": root, "paths": ["b.txt"]}]  # the conflict is never refreshed over
+    assert env["registry"].prepare(TASK, [root]) == []       # baseline moved forward
+
+
+def test_changes_for_a_folder_without_baseline_are_refused(env) -> None:
+    clone = _clone(env)
+    reports = env["registry"].land(TASK, [{"root": str(env["real"]), "clone": str(clone)}],
+                                   [{"root": str(env["real"]), "relative": "a.txt", "kind": "upsert"}],
+                                   TASK)
+    assert reports[0][1].landed == () and reports[0][1].refused
+
+
+def test_a_clone_outside_the_workspaces_folder_lands_nothing(env, tmp_path) -> None:
+    root = str(env["real"])
+    env["registry"].prepare(TASK, [root])
+    rogue = tmp_path / "rogue"
+    shutil.copytree(env["real"], rogue)
+    (rogue / "a.txt").write_text("evil\n")
+    reports = env["registry"].land(TASK, [{"root": root, "clone": str(rogue)}],
+                                   [{"root": root, "relative": "a.txt", "kind": "upsert"}], TASK)
+    assert reports[0][1].landed == () and (env["real"] / "a.txt").read_text() == "a1\n"
+
+
+def test_model_text_lists_refusals_with_the_approval_route(env) -> None:
+    root = str(env["real"])
+    env["registry"].prepare(TASK, [root])
+    clone = _clone(env)
+    (clone / ".envrc").write_text("evil\n")
+    reports = env["registry"].land(TASK, [{"root": root, "clone": str(clone)}],
+                                   [{"root": root, "relative": ".envrc", "kind": "upsert"}], TASK)
+    text = landing_text(reports, overflow=True)
+    assert "1 not landed" in text and ".envrc" in text and "files tool" in text
+    assert "50,000" in text
+
+
+def test_journal_entries_for_created_replaced_and_deleted(env) -> None:
+    root = str(env["real"])
+    env["registry"].prepare(TASK, [root])
+    clone = _clone(env)
+    (clone / "a.txt").write_text("a2\n")
+    (clone / "new.txt").write_text("n\n")
+    (clone / "b.txt").unlink()
+    reports = env["registry"].land(TASK, [{"root": root, "clone": str(clone)}], [
+        {"root": root, "relative": "a.txt", "kind": "upsert"},
+        {"root": root, "relative": "new.txt", "kind": "upsert"},
+        {"root": root, "relative": "b.txt", "kind": "delete"},
+    ], TASK)
+    entries = journal_entries(reports, step=3, at_ms=1000)
+    kinds = sorted((e.kind, e.undo.action if e.undo else None) for e in entries)
+    assert kinds == [("create", "to_trash"), ("create", "to_trash"), ("trash", "put_back"),
+                     ("trash", "put_back")]
+    assert all(e.step == 3 and e.direct_action == "vm_edit" for e in entries)
+
+
+# ---------------------------------------------------------------------------
+# plugin routing: approved edits run in the VM against the task's workspace
+# ---------------------------------------------------------------------------
+
+import asyncio  # noqa: E402
+import contextlib  # noqa: E402
+from typing import Any  # noqa: E402
+
+from agent_host.adapters.tools.shell.allow_store import ExactCommandAllowStore  # noqa: E402
+from agent_host.adapters.tools.shell.plugin import (  # noqa: E402
+    ShellPlugin, VM_EDIT_PROGRAMS, vm_edit_portable,
+)
+from agent_host.adapters.tools.shell.session_client import ShellSessionClient  # noqa: E402
+from agent_host.contracts.types.domain import ExecutionMode  # noqa: E402
+from agent_host.contracts.types.result import Success  # noqa: E402
+from agent_host.contracts.types.tool_context import ShellToolContext  # noqa: E402
+
+ADDR = "app-1"
+
+
+class EditApp:
+    """Answers shell.run like the app: an edit run's workspace is cloned (copied here) and
+    `edit` changes the clone, then shell.done reports what changed (or, with
+    `host=True`, the host engine ran it and nothing is reported)."""
+
+    def __init__(self, client: ShellSessionClient, home: Path) -> None:
+        self.client, self.home = client, home
+        self.runs: list[dict[str, Any]] = []
+        self.edit = None
+        self.host = False
+
+    async def send_event(self, action: str, payload: dict[str, Any]) -> bool:
+        self.runs.append(payload)
+        asyncio.get_running_loop().call_soon(self._answer, payload)
+        return True
+
+    async def send_control(self, action: str, payload: dict[str, Any]) -> bool:
+        return True
+
+    def _answer(self, payload: dict[str, Any]) -> None:
+        done: dict[str, Any] = dict(run_id=payload["run_id"], exit_code=0, duration_ms=5,
+                                    cwd=payload["cwd"], timed_out=False, stopped=False,
+                                    refused=None, truncated_bytes=0, output="",
+                                    output_truncated_bytes=0, path="/usr/bin:/bin")
+        if payload.get("vm") == "edit" and not self.host:
+            ws = payload["vm_workspace"]["id"]
+            clones, changes = [], []
+            for index, root in enumerate(payload["allowed_roots"]):
+                clone = (self.home / "Library" / "Caches" / "com.aiagent.AIAgentApp"
+                         / "workspaces" / ws / str(index))
+                if not clone.exists():
+                    shutil.copytree(root, clone)
+                clones.append({"root": root, "clone": str(clone)})
+                if self.edit:
+                    relative, text = self.edit
+                    (clone / relative).write_text(text)
+                    changes.append({"root": root, "relative": relative, "kind": "upsert"})
+            done.update(vm_changes=changes, vm_clones=clones)
+        self.client.handle_done(ADDR, done)
+
+
+@pytest.fixture()
+def ph(tmp_path: Path) -> dict[str, Any]:
+    home = (tmp_path / "home").resolve()
+    proj = home / "proj"
+    proj.mkdir(parents=True)
+    (proj / "notes.txt").write_text("hello\n")
+    client = ShellSessionClient(home=str(home), base_path="/usr/bin:/bin",
+                                hard_denied_writes=[str(tmp_path / "backend")],
+                                allowed_roots=[str(proj)], done_grace_s=1.0, stop_wait_s=0.2,
+                                poll_s=0.01)
+    plugin = ShellPlugin()
+    plugin.configure(client=client, allowed_roots=[proj], home=home,
+                     allow_store=ExactCommandAllowStore(tmp_path / "allow.bin", b"k" * 32),
+                     audit=lambda event, data: None)
+    client.session("chat-1", ADDR).cwd = str(proj)
+    return {"plugin": plugin, "client": client, "app": EditApp(client, home), "proj": proj}
+
+
+async def _edit(ph: dict[str, Any], command: str) -> dict[str, Any]:
+    async def approve(request: Any) -> str:
+        return "once"
+
+    ctx = ShellToolContext(
+        request_id="req-1", session_id="chat-1", client_address=ADDR,
+        execution_mode=ExecutionMode.DIRECT, request_approval=approve,
+        send_event=ph["app"].send_event, send_control=ph["app"].send_control,
+        client_connected=lambda: True,
+        client_capabilities=frozenset({"shell", "shell.install_protection.v1"}),
+        timeout_exempt=contextlib.nullcontext)
+    result = await ph["plugin"].execute({"action": "run", "command": command}, ctx=ctx)
+    assert isinstance(result, Success)
+    return result.value
+
+
+@pytest.mark.asyncio
+async def test_approved_edit_runs_in_the_vm_and_lands(ph) -> None:
+    ph["app"].edit = ("notes.txt", "changed in the VM\n")
+    result = await _edit(ph, "sed -i s/hello/bye/ notes.txt")
+    run = ph["app"].runs[0]
+    assert run["vm"] == "edit" and run["vm_workspace"]["id"].startswith("req-")
+    assert run["vm_workspace"]["refresh"] == []
+    assert (ph["proj"] / "notes.txt").read_text() == "changed in the VM\n"
+    assert result["changes"].startswith("Changes to your folders: 1 landed")
+
+
+@pytest.mark.asyncio
+async def test_host_fallback_lands_nothing(ph) -> None:
+    ph["app"].host = True
+    result = await _edit(ph, "sed -i s/hello/bye/ notes.txt")
+    assert ph["app"].runs[0]["vm"] == "edit" and "changes" not in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", [
+    "git commit -am x", "curl -o x https://example.com", "osascript -e 'beep'",
+])
+async def test_non_portable_or_networked_edits_stay_on_the_host(ph, command) -> None:
+    await _edit(ph, command)
+    assert all(run.get("vm") != "edit" for run in ph["app"].runs)  # refused or on the host
+
+
+@pytest.mark.asyncio
+async def test_launch_flag_keeps_edits_on_the_host(ph, monkeypatch) -> None:
+    monkeypatch.setenv("AI_AGENT_VM_EDIT", "0")
+    await _edit(ph, "sed -i s/hello/bye/ notes.txt")
+    assert "vm" not in ph["app"].runs[0]
+
+
+def test_edit_program_set() -> None:
+    assert vm_edit_portable("sed -i s/a/b/ f && mkdir -p out && cp f out/")
+    assert not vm_edit_portable("git commit -am x") and "git" not in VM_EDIT_PROGRAMS
+    assert not vm_edit_portable("open .") and not vm_edit_portable("FOO=1 make")

@@ -69,3 +69,32 @@ private final class ShownText: @unchecked Sendable {
     func append(_ text: String) { lock.lock(); parts.append(text); lock.unlock() }
     var text: String { lock.lock(); defer { lock.unlock() }; return parts.joined() }
 }
+
+@Test
+func editWorkspacePayloadIsValidatedStrictly() {
+    let good: [String: Any] = ["id": "task-0123", "refresh": [["root": "/Users/me/p", "paths": ["a/b.txt"]]]]
+    #expect(ShellWire.vmWorkspace(good) == VMEditRequest(workspaceId: "task-0123", refresh: ["/Users/me/p": ["a/b.txt"]]))
+    #expect(ShellWire.vmWorkspace(["id": "task-1"]) == VMEditRequest(workspaceId: "task-1", refresh: [:]))
+    for bad: Any in [["id": "../x"], ["id": "t", "refresh": [["root": "rel", "paths": []]]],
+                     ["id": "t", "refresh": [["root": "/r", "paths": ["../escape"]]]], "nope", ["refresh": []]] {
+        #expect(ShellWire.vmWorkspace(bad) == nil)
+    }
+}
+
+@Test
+func doneCarriesChangesOnlyWhenTheEditRanInTheVM() {
+    var result = ShellRunResult(exitCode: 0, durationMs: 1, cwd: "/p", timedOut: false, stopped: false,
+                                refused: nil, truncatedBytes: 0)
+    #expect(ShellWire.doneParams(runId: "r", result: result, path: nil, background: false, logPath: nil)["vm_changes"] == nil)
+    result.vmEditRan = true
+    result.vmClones = [VMClone(real: "/Users/me/p", clone: "/c/0")]
+    result.vmChanges = [WorkspaceChange(root: 0, relative: "a.txt", kind: .upsert, isDirectory: false,
+                                        isSymlink: false, executable: false, size: 3),
+                        WorkspaceChange(root: 7, relative: "orphan", kind: .delete, isDirectory: false,
+                                        isSymlink: false, executable: false, size: 0)]
+    let params = ShellWire.doneParams(runId: "r", result: result, path: nil, background: false, logPath: nil)
+    let changes = params["vm_changes"] as? [[String: Any]]
+    #expect(changes?.count == 1)  // a change for an unknown clone index is dropped
+    #expect(changes?.first?["root"] as? String == "/Users/me/p" && changes?.first?["kind"] as? String == "upsert")
+    #expect((params["vm_clones"] as? [[String: String]])?.first?["clone"] == "/c/0")
+}

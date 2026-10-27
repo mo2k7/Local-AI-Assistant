@@ -42,6 +42,7 @@ MAX_TIMEOUT_S = 24 * 3600
 MAX_COMMAND = 256 * 1024
 MAX_ENV = 256
 MAX_TICKETS = 64
+MAX_BINDS = 64
 
 _RUN_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _ENV_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
@@ -135,6 +136,20 @@ def is_int(value: Any) -> bool:
 
 
 @dataclass(frozen=True)
+class Bind:
+    """An edit run's view: the workspace clone `source` (relative to the workspaces share)
+    stands in, read-write, for the granted folder mounted at `path`."""
+
+    source: str
+    path: str
+
+
+def is_plain_relative(path: str) -> bool:
+    return bool(path) and not path.startswith("/") and "\x00" not in path and len(path) <= 1024 \
+        and all(part not in ("", ".", "..") for part in path.split("/"))
+
+
+@dataclass(frozen=True)
 class RunRequest:
     run_id: str
     command: str
@@ -145,6 +160,7 @@ class RunRequest:
     tickets: tuple[dict[str, Any], ...] = ()
     memory_max: int | None = None
     cpu_weight: int | None = None
+    binds: tuple[Bind, ...] = ()
 
 
 def parse_run(msg: dict[str, Any]) -> RunRequest:
@@ -182,6 +198,20 @@ def parse_run(msg: dict[str, Any]) -> RunRequest:
         raise ProtocolError("cgroup.memory_max must be a positive integer")
     if cpu_weight is not None and (not is_int(cpu_weight) or not 1 <= cpu_weight <= 10000):
         raise ProtocolError("cgroup.cpu_weight must be 1-10000")
+    binds_raw = msg.get("binds", []) or []
+    if not isinstance(binds_raw, list) or len(binds_raw) > MAX_BINDS:
+        raise ProtocolError("binds must be a list")
+    binds: list[Bind] = []
+    for entry in binds_raw:
+        source = entry.get("source") if isinstance(entry, dict) else None
+        path = entry.get("path") if isinstance(entry, dict) else None
+        if not isinstance(source, str) or not is_plain_relative(source):
+            raise ProtocolError("a bind source must be a plain relative path")
+        if not isinstance(path, str) or not path.startswith("/") or "\x00" in path:
+            raise ProtocolError("a bind path must be absolute")
+        binds.append(Bind(source, path))
+    if len({b.path for b in binds}) != len(binds):
+        raise ProtocolError("two binds for one path")
     return RunRequest(run_id=run_id, command=command, cwd=cwd, env=dict(env), user=user,
                       timeout_s=float(timeout), tickets=tuple(tickets),
-                      memory_max=memory_max, cpu_weight=cpu_weight)
+                      memory_max=memory_max, cpu_weight=cpu_weight, binds=tuple(binds))

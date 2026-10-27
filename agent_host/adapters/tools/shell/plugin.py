@@ -75,6 +75,10 @@ from agent_host.adapters.tools.shell.program_paths import programs_from_writable
 from agent_host.adapters.tools.shell.redact import redact
 from agent_host.adapters.tools.shell.result_parsers import parse_tool_output
 from agent_host.adapters.tools.shell.egress_proxy import EgressProxy
+from agent_host.adapters.tools.shell.lander import Lander, LandingUndo
+from agent_host.adapters.tools.shell.workspaces import (
+    WorkspaceRegistry, journal_entries, landing_text,
+)
 from agent_host.adapters.tools.shell.session_client import (
     DISCONNECTED_TEXT,
     MAX_JOBS_PER_SESSION,
@@ -92,6 +96,7 @@ from agent_host.contracts.types.computer_shell import (
 from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.errors import AgentError, ErrorCode
 from agent_host.contracts.types.result import Failure, Result, Success
+from agent_host.contracts.types.task_context import current_task
 
 logger = logging.getLogger(__name__)
 
@@ -256,6 +261,8 @@ class ShellPlugin:
         self._output_filters: Mapping[str, Callable[[str], tuple[str, int]]] | None = None
         # Ruling 76c: per prompt (request id), the exact commands the owner denied.
         self._denied: OrderedDict[str, set[str]] = OrderedDict()
+        # Clone-and-land: per-task baselines and the lander (made once wired).
+        self._workspaces: WorkspaceRegistry | None = None
 
     # ------------------------------------------------------------------ plugin protocol
 
@@ -714,6 +721,25 @@ class ShellPlugin:
         vm = (decision == "auto_read_only" and not background and not plan.git_argv
               and not plan.privileged_argv and not plan.extra_write_paths and not plan.allow_open
               and not assessment.network and proxy is None and vm_portable(plan.executed))
+        # Clone-and-land: an approved edit of Linux-portable tools inside the granted folders
+        # runs in the VM against the task's workspace clones; what changed lands through the
+        # file rules with undo. The card decision is unchanged (Phase E makes edits inside
+        # the folders card-free); only where the run happens moves.
+        vm_mode: bool | str = vm
+        vm_workspace: dict[str, Any] | None = None
+        workspace_id = _workspace_id(ctx)
+        if (not vm and decision in ("once", "always", "allow_store") and _vm_edit_enabled()
+                and not background and not plan.git_argv and not plan.privileged_argv
+                and not plan.extra_write_paths and not plan.allow_open and not assessment.network
+                and proxy is None and vm_edit_portable(plan.executed)):
+            try:
+                refresh = await asyncio.to_thread(self._registry().prepare, workspace_id,
+                                                  self._vm_roots())
+            except (ValueError, OSError) as exc:
+                logger.info("shell: edit stays on the host engine: %s", exc)
+            else:
+                vm_mode = "edit"
+                vm_workspace = {"id": workspace_id, "refresh": refresh}
         try:
             with (ctx.timeout_exempt() if carded else contextlib.nullcontext()):
                 outcome = await self._client.run(
@@ -736,7 +762,8 @@ class ShellPlugin:
                                    else {}),
                     may_change_env=not assessment.read_only,
                     egress=proxy,
-                    vm=vm,
+                    vm=vm_mode,
+                    vm_workspace=vm_workspace,
                 )
         except asyncio.CancelledError:
             # M1 / Ruling 76f: the prompt went away mid-run (owner Stop, prompt timeout,
@@ -753,8 +780,13 @@ class ShellPlugin:
                               "connection/request/byte budget. Only the approved hosts and public IPs "
                               "are reachable; there is no whole-network retry.")
         self._audit_done(command, outcome)
+        landing_note: str | None = None
+        if vm_mode == "edit" and outcome.vm_changes is not None:
+            landing_note = await self._land(workspace_id, outcome, run_id=run_id)
         result = self._result(outcome, self._assessment_filter(assessment),
                               background=background, command=command, session=session)
+        if landing_note is not None:
+            result["changes"] = landing_note
         if plan.elevated and outcome.error is None and outcome.refused is None:
             result["hint"] = (result["hint"] + "\n" + CLEAN_ENV_NOTE) if result.get("hint") \
                 else CLEAN_ENV_NOTE
@@ -767,6 +799,52 @@ class ShellPlugin:
             with ctx.timeout_exempt():
                 return await self._wait_ready(session, run_id, ready_pattern, ready_timeout, result, ctx)
         return result
+
+    # ------------------------------------------------------------------ clone-and-land
+
+    def _registry(self) -> WorkspaceRegistry:
+        assert self._home is not None
+        if self._workspaces is None:
+            home = self._home
+            blocked = self._blocked
+            lander = Lander(
+                home=home, allowed_roots=lambda: list(self._roots),
+                trash_dir=home / ".Trash", workspaces_base=workspaces_base(home),
+                undo=LandingUndo(),
+                is_blocked=(lambda path: blocked.match(str(path)) is not None) if blocked else None,
+            )
+            self._workspaces = WorkspaceRegistry(lander=lander)
+        return self._workspaces
+
+    def _vm_roots(self) -> list[str]:
+        """The granted folders the app shares with the VM, as it computes them (real paths,
+        sorted, never a guest system folder)."""
+        return sorted({os.path.realpath(r) for r in self._roots
+                       if vm_mount_point_ok(os.path.realpath(r))})
+
+    async def _land(self, workspace_id: str, outcome: RunOutcome, *, run_id: str) -> str:
+        task = current_task()
+        task_id = task.task_id if task is not None else workspace_id
+        changes = outcome.vm_changes or ()
+        try:
+            reports = await asyncio.to_thread(self._registry().land, workspace_id,
+                                              outcome.vm_clones, changes, task_id)
+        except Exception as exc:  # never lose the run's result over a landing failure
+            logger.warning("shell: landing failed: %s", exc)
+            return "Changes to your folders: none landed (the landing failed; nothing was changed)."
+        if task is not None and task.recorder is not None:
+            entries = journal_entries(reports, step=task.recorder.current_step(task.task_id))
+            if entries:
+                task.recorder.record_file_ops(task.task_id, entries)
+        if self._audit is not None:
+            with contextlib.suppress(Exception):
+                self._audit("shell.vm_landing", {
+                    "run_id": run_id,
+                    "landed": sum(len(r.landed) for _, r in reports),
+                    "refused": sum(len(r.refused) for _, r in reports),
+                    "conflicts": sum(len(r.conflicts) for _, r in reports),
+                })
+        return landing_text(reports, overflow=outcome.vm_changes_overflow)
 
     # ------------------------------------------------------------------ planning
 
@@ -1189,11 +1267,55 @@ VM_PORTABLE_PROGRAMS = frozenset({
     "false", "test", "[", "awk", "md5sum", "sha256sum", "sha1sum", "od", "uname", "id",
     "whoami", "which", "python3", "node",
 })
+#: Clone-and-land: tools an approved edit may use in the VM (GNU/busybox behave as the task
+#: expects). git stays on the host (the VM has no git identity, and .git writes are
+#: protected anyway); anything networked is already excluded by the classifier.
+VM_EDIT_PROGRAMS = (VM_PORTABLE_PROGRAMS - {"git"}) | frozenset({
+    "sed", "mkdir", "touch", "cp", "mv", "rm", "rmdir", "tee", "make", "patch", "tar", "gzip",
+    "gunzip", "zcat", "bash", "sh", "chmod", "ln", "xargs", "sort", "split", "truncate",
+})
 _VM_SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", "|&"}
+_GUEST_SYSTEM_TOPS = frozenset({"bin", "sbin", "etc", "dev", "proc", "sys", "lib", "usr", "tmp",
+                                "root", "var", "run"})
+
+
+def vm_mount_point_ok(path: str) -> bool:
+    """The app's LaneProtocol.isValidMountPoint: never over the guest's own system folders."""
+    if not path.startswith("/") or len(path) < 2 or any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
+        return False
+    return path.strip("/").split("/")[0] not in _GUEST_SYSTEM_TOPS
+
+
+def _vm_edit_enabled() -> bool:
+    """Launch flag AI_AGENT_VM_EDIT=0 keeps every edit on the host engine (A-17: launch env)."""
+    return os.environ.get("AI_AGENT_VM_EDIT", "1").strip().lower() not in {"0", "false", "no"}
+
+
+def _workspace_id(ctx: Any) -> str:
+    """One workspace per task; the request id when no task is bound."""
+    task = current_task()
+    if task is not None:
+        return task.task_id
+    raw = str(getattr(ctx, "request_id", "") or "request")
+    return "req-" + re.sub(r"[^A-Za-z0-9._-]", "-", raw)[:100]
+
+
+def workspaces_base(home: Path) -> Path:
+    """The app's workspace clones (ClonedWorkspace.defaultBase)."""
+    return home / "Library" / "Caches" / "com.aiagent.AIAgentApp" / "workspaces"
+
+
+def vm_edit_portable(command: str) -> bool:
+    """True when every program the command runs is in VM_EDIT_PROGRAMS."""
+    return _programs_within(command, VM_EDIT_PROGRAMS)
 
 
 def vm_portable(command: str) -> bool:
     """True when every program the command runs is in VM_PORTABLE_PROGRAMS."""
+    return _programs_within(command, VM_PORTABLE_PROGRAMS)
+
+
+def _programs_within(command: str, allowed: frozenset[str]) -> bool:
     import shlex
     lexer = shlex.shlex(command.replace("\n", ";"), posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
@@ -1211,4 +1333,4 @@ def vm_portable(command: str) -> bool:
                 return False  # environment assignments: keep the host's semantics
             programs.append(word.rsplit("/", 1)[-1])
             at_start = False
-    return bool(programs) and all(p in VM_PORTABLE_PROGRAMS for p in programs)
+    return bool(programs) and all(p in allowed for p in programs)

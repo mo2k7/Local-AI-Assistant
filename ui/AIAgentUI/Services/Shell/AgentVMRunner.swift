@@ -23,7 +23,14 @@ actor AgentVMRunner {
         var signal: Int32? = nil
         /// Set when the run ended abnormally (the agent's environment stopped mid-run).
         var notice: String? = nil
+        /// An edit run's changes in its workspace clones, as the host saw them.
+        var changes: [WorkspaceChange] = []
+        var changesOverflow: Bool = false
+        var clones: [VMClone] = []
     }
+
+    /// Workspaces kept at once; the least recently used is discarded past this.
+    static let maxWorkspaces = 8
 
     /// The guest image (`Image`, `agent-rootfs.cpio.gz`), built by
     /// runtime/AgentVM/scripts/build-guest-image.sh.
@@ -37,6 +44,7 @@ actor AgentVMRunner {
     private var lanesByRun: [String: Int] = [:]
     private var stoppedRuns: Set<String> = []
     private var startFailure: String?
+    private var workspaces: [String: (roots: [String], workspace: ClonedWorkspace, used: Date)] = [:]
 
     /// The resolved roots to mount when `cwd` lies inside one of them, else nil.
     nonisolated static func eligibleRoots(cwd: String, allowedRoots: [URL]) -> [String]? {
@@ -92,6 +100,79 @@ actor AgentVMRunner {
         return output
     }
 
+    /// An edit run (clone-and-land): the granted folders are this workspace's APFS clones,
+    /// read-write at the real paths; the backend lands what changed. Returns nil before
+    /// anything ran when the VM or a clone isn't available (another volume, a clone that
+    /// can't be made): the host engine runs it instead, as before clone-and-land.
+    func runEdit(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
+                 workspace edit: VMEditRequest, onOutput: @escaping @Sendable (Data) -> Void) async -> Output? {
+        guard startFailure == nil,
+              let roots = Self.eligibleRoots(cwd: cwd, allowedRoots: allowedRoots),
+              let workspace = prepareWorkspace(edit.workspaceId, roots: roots),
+              let machine = await machine(for: roots) else { return nil }
+        do {
+            for (index, clone) in workspace.clones.enumerated() {
+                if let paths = edit.refresh[clone.real], !paths.isEmpty {
+                    try workspace.refresh(relativePaths: paths, root: index)
+                }
+            }
+        } catch {
+            return nil  // a clone we can't bring up to date must not run the command
+        }
+        let binds = workspace.clones.indices.map {
+            LaneBind(source: "\(edit.workspaceId)/\($0)", path: workspace.clones[$0].real)
+        }
+        let collector = WorkspaceChangeCollector(roots: workspace.clones.enumerated().map {
+            .init(index: $0.offset, clone: $0.element.clone, real: $0.element.real)
+        })
+        collector.start()
+        let lane = await machine.acquireLane()
+        lanesByRun[runId] = lane
+        let streamed = StreamFlag()
+        var output: Output
+        do {
+            let result = try await machine.run(command, lane: lane, cwd: cwd, timeout: timeout, binds: binds,
+                                               runId: runId, onOutput: { _, data in
+                                                   streamed.set()
+                                                   onOutput(data)
+                                               })
+            output = Self.output(from: result, stopped: stoppedRuns.contains(runId))
+        } catch {
+            // Never rerun an edit on the host: it may have written its clone already.
+            output = Output(exitCode: nil, output: "", timedOut: false, stopped: stoppedRuns.contains(runId),
+                            notice: "The agent's environment stopped during this command.")
+        }
+        lanesByRun[runId] = nil
+        stoppedRuns.remove(runId)
+        await machine.releaseLane(lane)
+        let (changes, overflow) = collector.finish()
+        output.changes = changes
+        output.changesOverflow = overflow
+        output.clones = workspace.clones.map { VMClone(real: $0.real, clone: $0.clone) }
+        return output
+    }
+
+    /// The workspace for `id` over exactly these roots (made on first use; recreated when the
+    /// roots changed), or nil when a folder can't be cloned.
+    private func prepareWorkspace(_ id: String, roots: [String]) -> ClonedWorkspace? {
+        if let entry = workspaces[id], entry.roots == roots {
+            workspaces[id]?.used = Date()
+            return entry.workspace
+        }
+        workspaces[id]?.workspace.discard()
+        workspaces[id] = nil
+        guard let workspace = try? ClonedWorkspace(id: id, roots: roots.map { URL(fileURLWithPath: $0) }) else {
+            return nil
+        }
+        workspaces[id] = (roots, workspace, Date())
+        while workspaces.count > Self.maxWorkspaces,
+              let oldest = workspaces.min(by: { $0.value.used < $1.value.used })?.key {
+            workspaces[oldest]?.workspace.discard()
+            workspaces[oldest] = nil
+        }
+        return workspace
+    }
+
     /// Owner Stop: INT to the run's process group, then KILL after the grace period.
     func stop(runId: String) {
         guard let lane = lanesByRun[runId], let machine else { return }
@@ -127,6 +208,7 @@ actor AgentVMRunner {
         config.laneCount = 4
         config.laneUID = Int(getuid())
         config.shares = Self.shares(for: roots)
+        if (try? ClonedWorkspace.preparedBase()) != nil { config.workspacesFolder = ClonedWorkspace.defaultBase }
         let next = LinuxMachine(config)
         do {
             try await next.start()

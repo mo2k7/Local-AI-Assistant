@@ -41,6 +41,12 @@ enum SelfTest {
         defer { try? fm.removeItem(at: work) }
         try? "selftest notes\n".write(to: work.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
         let workPath = LaneProtocol.realPath(work.path)
+        // Clone-and-land: a workspaces folder holding an APFS clone of `work` for edit runs.
+        let workspaces = fm.temporaryDirectory.appendingPathComponent("agentvm-ws-\(UUID().uuidString)")
+        try? fm.createDirectory(at: workspaces.appendingPathComponent("ws-1"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: workspaces) }
+        let clonePath = workspaces.appendingPathComponent("ws-1/0").path
+        let cloned = clonefile(work.path, clonePath, UInt32(CLONE_NOFOLLOW)) == 0
 
         var config = LinuxMachine.Configuration(kernel: assets.appendingPathComponent("Image"),
                                                 initialRamdisk: assets.appendingPathComponent("agent-rootfs.cpio.gz"))
@@ -49,6 +55,7 @@ enum SelfTest {
         config.laneCount = 4
         config.laneUID = Int(getuid())
         config.shares = [.init(tag: "work", hostURL: work, guestPath: workPath, readOnly: true)]
+        config.workspacesFolder = workspaces
         let machine = LinuxMachine(config)
         do {
             try await machine.start(timeout: 30)
@@ -64,6 +71,12 @@ enum SelfTest {
         } catch {
             report.check("core checks ran", false, String(describing: error))
         }
+        do {
+            report.check("workspace clone made", cloned)
+            try await editChecks(machine, report: report, workPath: workPath, clonePath: clonePath)
+        } catch {
+            report.check("edit checks ran", false, String(describing: error))
+        }
         if flags.contains("--verbose") || !report.failures.isEmpty {
             print("--- boot console ---\n\(machine.bootLog.suffix(4000))\n---")
             for (name, at) in machine.bootPhases { print(String(format: "  %6.3f s  %@", at, name)) }
@@ -75,6 +88,33 @@ enum SelfTest {
         }
         print("SELFTEST FAIL: \(report.failures.joined(separator: ", "))")
         return 1
+    }
+
+    /// Clone-and-land, VM side: an edit run writes its workspace clone at the granted
+    /// folder's own path, never the real folder; other runs still see the real one read-only;
+    /// a bind can't stand in for anything but a granted folder or come from outside the share.
+    static func editChecks(_ machine: LinuxMachine, report: Report, workPath: String,
+                           clonePath: String) async throws {
+        let bind = [LaneBind(source: "ws-1/0", path: workPath)]
+        let edit = try await machine.run("echo agent > new.txt && sed -i s/notes/NOTES/ notes.txt && cat notes.txt",
+                                         lane: 0, cwd: workPath, binds: bind)
+        report.check("edit run writes its clone", edit.exitCode == 0 && trimmed(edit) == "selftest NOTES",
+                     trimmed(edit))
+        let inClone = (try? String(contentsOfFile: clonePath + "/new.txt", encoding: .utf8)) ?? ""
+        let realNotes = (try? String(contentsOfFile: workPath + "/notes.txt", encoding: .utf8)) ?? ""
+        report.check("the write reached the host clone before exit", inClone == "agent\n", inClone.debugDescription)
+        report.check("the real folder is untouched", realNotes == "selftest notes\n"
+                     && !FileManager.default.fileExists(atPath: workPath + "/new.txt"), realNotes.debugDescription)
+        let plain = try await machine.run("test -e new.txt; echo $?; cat notes.txt", lane: 1, cwd: workPath)
+        report.check("other runs still see the real folder", trimmed(plain) == "1\nselftest notes", trimmed(plain))
+        let elsewhere = try await machine.run("true", lane: 2, binds: [LaneBind(source: "ws-1/0", path: "/srv/x")])
+        report.check("a bind only stands in for a granted folder", elsewhere.exitCode != 0, trimmed(elsewhere))
+        do {
+            _ = try await machine.run("true", lane: 3, binds: [LaneBind(source: "../escape", path: workPath)])
+            report.check("a bind from outside the workspaces share is refused", false, "it ran")
+        } catch AgentVMError.agentRefused(let code, _) {
+            report.check("a bind from outside the workspaces share is refused", code == "bad_request", code)
+        }
     }
 
     static func coreChecks(_ machine: LinuxMachine, report: Report, workPath: String) async throws {

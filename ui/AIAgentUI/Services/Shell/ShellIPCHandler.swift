@@ -694,7 +694,17 @@ struct ShellRunPayload {
         run.networkProxyPort = proxyPort
         run.gitArgv = gitArgv
         run.sharedTextRule = true      // Ruling 82a: the backend carded it under the same rule
-        run.vm = payload["vm"] as? Bool == true
+        switch payload["vm"] {
+        case nil: break
+        case let flag as Bool: run.vm = flag
+        case let mode as String where mode == "edit":
+            guard let edit = ShellWire.vmWorkspace(payload["vm_workspace"]) else {
+                return refuse("invalid vm_workspace")
+            }
+            run.vm = true
+            run.vmEdit = edit
+        default: return refuse("invalid vm")
+        }
         return .success(ShellRunPayload(sessionId: sessionId, allowedRoots: roots, home: home, basePath: basePath,
                                         hardDeniedWrites: hardDenied,
                                         cwd: payload["cwd"] as? String, run: run))

@@ -242,8 +242,8 @@ def _default_trash() -> Path:
 def _trash_folder(trash_dir: Path, task_id: str) -> Path:
     """`<Trash>/AI Agent changes/<task>`: real folders owned by this user, never a link."""
     folder = trash_dir
-    for name in ("AI Agent changes", task_id):
-        folder = folder / name
+    for name in ("", "AI Agent changes", task_id):  # "": the Trash itself, made if missing
+        folder = folder / name if name else folder
         try:
             os.mkdir(folder, 0o700)
         except FileExistsError:

@@ -121,6 +121,16 @@ class CollectedOutput:
         return self.head + self.tail
 
 
+_MAX_VM_CHANGES = 50_000
+
+
+def _dict_list(value: Any, limit: int) -> tuple[Mapping[str, Any], ...] | None:
+    """A JSON list of objects (bounded), else None."""
+    if not isinstance(value, list):
+        return None
+    return tuple(item for item in value[:limit] if isinstance(item, dict))
+
+
 @dataclass(frozen=True)
 class RunOutcome:
     """How one run ended, from the app's ``shell.done`` (or the backend's own failure)."""
@@ -151,6 +161,11 @@ class RunOutcome:
     # it (``exit_code`` is then the job's own, ``output`` the end of its log).
     background_exited: bool = False
     signal: int | None = None  # Ruling 76g: the signal that ended a timed-out/stopped run
+    # Clone-and-land: set (possibly empty) only when a ``vm: "edit"`` run executed in the
+    # VM; None means the host engine ran it and there is nothing to land.
+    vm_changes: tuple[Mapping[str, Any], ...] | None = None
+    vm_clones: tuple[Mapping[str, Any], ...] = ()
+    vm_changes_overflow: bool = False
 
 
 @dataclass
@@ -350,7 +365,8 @@ class ShellSessionClient:
         git_argv: Sequence[str] = (),
         env_overrides: Mapping[str, str] | None = None,
         may_change_env: bool = True,
-        vm: bool = False,
+        vm: bool | str = False,
+        vm_workspace: Mapping[str, Any] | None = None,
         run_id: str | None = None,
         log_read_job_id: str | None = None,
         egress: ProxyHandle | None = None,
@@ -393,7 +409,12 @@ class ShellSessionClient:
         }
         if log_read_job_id is not None:
             payload["log_read_job_id"] = log_read_job_id
-        if vm:
+        if vm == "edit" and vm_workspace is not None:
+            # Clone-and-land: an approved edit may run in the VM against its workspace's
+            # clones; shell.done.vm_changes then says what to land.
+            payload["vm"] = "edit"
+            payload["vm_workspace"] = dict(vm_workspace)
+        elif vm is True:
             # Agent environment: a card-free read-only run may use the agent's Linux VM.
             payload["vm"] = True
         if egress is not None:
@@ -512,6 +533,9 @@ class ShellSessionClient:
             git_quarantined=max(0, _int(params.get("git_quarantined"), 0) or 0),
             background_exited=_flag(params.get("background_exited")),
             signal=_int(params.get("signal")),
+            vm_changes=_dict_list(params.get("vm_changes"), _MAX_VM_CHANGES),
+            vm_clones=_dict_list(params.get("vm_clones"), 64) or (),
+            vm_changes_overflow=_flag(params.get("vm_changes_overflow")),
         )
 
     def _record(

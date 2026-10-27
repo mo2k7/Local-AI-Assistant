@@ -35,6 +35,21 @@ struct ShellRunRequest: Sendable {
     /// Wire `vm` (agent environment): the backend proved this run read-only and card-free,
     /// so it may run in the agent's Linux VM with the granted folders mounted read-only.
     var vm = false
+    /// Wire `vm: "edit"` + `vm_workspace` (clone-and-land): the run may write the granted
+    /// folders through its workspace clones in the VM; the backend lands what changed.
+    var vmEdit: VMEditRequest? = nil
+}
+
+/// An edit run's workspace: its id (one set of clones per id) and the files the owner
+/// changed since the backend's baseline, per real folder, to refresh into the clone first.
+struct VMEditRequest: Sendable, Equatable {
+    let workspaceId: String
+    let refresh: [String: [String]]
+}
+
+struct VMClone: Sendable, Equatable {
+    let real: String
+    let clone: String
 }
 
 struct ShellRunResult: Sendable, Equatable {
@@ -78,6 +93,13 @@ struct ShellRunResult: Sendable, Equatable {
     var backgroundExited: Bool = false
     /// Ruling 82f: where a background run's output goes (set for every background run).
     var logPath: String? = nil
+    /// Clone-and-land: the run executed in the VM against its workspace clones; these are
+    /// the changes the host saw (sent as `shell.done.vm_changes` for the backend to land).
+    var vmEditRan: Bool = false
+    var vmChanges: [WorkspaceChange] = []
+    var vmChangesOverflow: Bool = false
+    /// Each workspace folder: (real folder, its clone), in clone order (`WorkspaceChange.root`).
+    var vmClones: [VMClone] = []
     var logDevice: Int64? = nil
     var logInode: UInt64? = nil
 }
@@ -352,12 +374,27 @@ actor ShellSession {
             defer { activeRunId = nil; vmRunId = nil }
             let timeout = r.timeout.isFinite ? min(max(r.timeout, 0.1), Self.maxTimeout) : Self.maxTimeout
             let sink = VMRunOutput(cap: outputCap, forward: onOutput)
-            if let output = await AgentVMRunner.shared.run(runId: r.runId, command: r.command, cwd: cwd,
-                                                           allowedRoots: allowedRoots, timeout: timeout,
-                                                           onOutput: { sink.ingest($0) }) {
+            let output: AgentVMRunner.Output?
+            if let edit = r.vmEdit {
+                output = await AgentVMRunner.shared.runEdit(runId: r.runId, command: r.command, cwd: cwd,
+                                                            allowedRoots: allowedRoots, timeout: timeout,
+                                                            workspace: edit, onOutput: { sink.ingest($0) })
+            } else {
+                output = await AgentVMRunner.shared.run(runId: r.runId, command: r.command, cwd: cwd,
+                                                        allowedRoots: allowedRoots, timeout: timeout,
+                                                        onOutput: { sink.ingest($0) })
+            }
+            if let output {
                 let notice = [pendingNotice, cwdNotice, output.notice].compactMap { $0 }.first
                 pendingNotice = nil
-                return vmResult(output, sink: sink, cwd: cwd, notice: notice, started: started)
+                var result = vmResult(output, sink: sink, cwd: cwd, notice: notice, started: started)
+                if r.vmEdit != nil {
+                    result.vmEditRan = true
+                    result.vmChanges = output.changes
+                    result.vmChangesOverflow = output.changesOverflow
+                    result.vmClones = output.clones
+                }
+                return result
             }
             // The VM declined (no VM, or the cwd isn't in a granted folder): the host run below
             // must still say the old working directory is gone (resolving it moved lastCwd).

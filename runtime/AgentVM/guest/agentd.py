@@ -35,7 +35,7 @@ import struct
 import sys
 import time
 import traceback
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, NoReturn, Protocol
 
@@ -109,13 +109,15 @@ class AgentServer:
     """Authenticates lane connections and runs their commands (one at a time per lane)."""
 
     def __init__(self, secret: bytes, spawner: Spawner, *, kill_grace_s: float = 2.0,
-                 extra_env: Mapping[str, str] | None = None) -> None:
+                 extra_env: Mapping[str, str] | None = None,
+                 sync: Callable[[], None] = os.sync) -> None:
         if len(secret) != proto.SECRET_BYTES:
             raise ValueError("the secret must be 32 bytes")
         self.secret = secret
         self.spawner = spawner
         self.kill_grace_s = kill_grace_s
         self.extra_env = dict(extra_env or {})
+        self.sync = sync
         self.lanes: dict[int, _Connection] = {}
 
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
@@ -242,6 +244,10 @@ class _Connection:
             raise
         finally:
             self._proc = self._run_id = None
+        if run.binds:
+            # An edit run wrote a workspace clone: every write reaches the host before the
+            # app looks at what changed.
+            self.server.sync()
         await self._send({"type": "exit", "run_id": run.run_id, "code": code, "signal": sig,
                           "timed_out": timed_out})
 
@@ -304,6 +310,7 @@ class GuestConfig:
     lane_uid: int
     time: float
     mounts: tuple[Mount, ...]
+    workspaces_tag: str | None = None  # read-write share of the run workspaces (binds only)
 
 
 def is_valid_mount_point(path: str) -> bool:
@@ -344,7 +351,12 @@ def parse_config(text: str) -> GuestConfig:
         mounts.append(Mount(tag, path, ro))
     if len({m.tag for m in mounts}) != len(mounts) or len({m.path for m in mounts}) != len(mounts):
         raise ValueError("duplicate share tag or mount point")
-    return GuestConfig(lanes=lanes, lane_uid=uid, time=float(now), mounts=tuple(mounts))
+    workspaces = raw.get("workspaces_tag")
+    if workspaces is not None and (not isinstance(workspaces, str) or not _TAG.fullmatch(workspaces)
+                                   or workspaces in {m.tag for m in mounts}):
+        raise ValueError("invalid workspaces tag")
+    return GuestConfig(lanes=lanes, lane_uid=uid, time=float(now), mounts=tuple(mounts),
+                       workspaces_tag=workspaces)
 
 
 # ---------------------------------------------------------------------------------------
@@ -437,6 +449,10 @@ def prepare_guest(cfg: GuestConfig) -> str | None:
         flags = MS_NOSUID | MS_NODEV | (MS_RDONLY if mount.read_only else 0)
         _mount(mount.tag, source, "virtiofs", flags)
         _makedirs_traversable(ENV_ROOT, mount.path)
+    if cfg.workspaces_tag is not None:
+        source = f"{SHARES_DIR}/{cfg.workspaces_tag}"
+        os.makedirs(source, mode=0o700, exist_ok=True)
+        _mount(cfg.workspaces_tag, source, "virtiofs", MS_NOSUID | MS_NODEV)
     _write(LANES_PATH, f"{cfg.lanes}\n")
     try:
         root = "/sys/fs/cgroup"
@@ -509,7 +525,30 @@ def _read_only_bind(path: str) -> None:
     _mount(None, path, None, MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV)
 
 
-def _setup_lane_namespace(lane: int, mounts: tuple[Mount, ...]) -> None:
+def resolve_binds(binds: tuple[proto.Bind, ...], mounts: tuple[Mount, ...],
+                  workspaces: str | None) -> dict[str, str]:
+    """{mount path: workspace clone folder} for an edit run. A bind may only stand in for a
+    configured granted folder, and its source must resolve inside the workspaces share."""
+    if not binds:
+        return {}
+    if workspaces is None:
+        raise PermissionError("this VM has no workspaces share")
+    paths = {m.path for m in mounts}
+    base = os.path.realpath(workspaces)
+    out: dict[str, str] = {}
+    for bind in binds:
+        if bind.path not in paths:
+            raise PermissionError(f"{bind.path} is not a granted folder")
+        source = os.path.realpath(os.path.join(base, bind.source))
+        if not source.startswith(base + "/") or not os.path.isdir(source) \
+                or os.path.islink(os.path.join(base, bind.source)):
+            raise PermissionError("a bind source must be a workspace folder")
+        out[bind.path] = source
+    return out
+
+
+def _setup_lane_namespace(lane: int, mounts: tuple[Mount, ...],
+                          binds: Mapping[str, str] | None = None) -> None:
     """Inside the run's fresh mount namespace (as its PID 1): build the lane's root on the
     environment overlay, then pivot into it and detach agentd's root for good."""
     import stat
@@ -539,10 +578,11 @@ def _setup_lane_namespace(lane: int, mounts: tuple[Mount, ...]) -> None:
                          ("stdin", "/proc/self/fd/0"), ("stdout", "/proc/self/fd/1"),
                          ("stderr", "/proc/self/fd/2")):
         os.symlink(target, f"{dev}/{link}")
-    for mount in mounts:  # the owner's folders, at their own paths
+    for mount in mounts:  # the owner's folders, at their own paths (an edit run: its clone)
         target = root + mount.path
-        _mount(f"{SHARES_DIR}/{mount.tag}", target, None, MS_BIND | MS_REC)
-        if mount.read_only:
+        clone = (binds or {}).get(mount.path)
+        _mount(clone or f"{SHARES_DIR}/{mount.tag}", target, None, MS_BIND | MS_REC)
+        if mount.read_only and clone is None:
             _mount(None, target, None, MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV)
     libc = _libc()
     _check(libc.syscall(SYS_PIVOT_ROOT, root.encode(), (root + OLD_ROOT).encode()),
@@ -586,12 +626,13 @@ def _child_command(run: proto.RunRequest, env: dict[str, str], uid: int, out_w: 
 
 
 def _child_init(run: proto.RunRequest, lane: int, env: dict[str, str], uid: int,
-                mounts: tuple[Mount, ...], out_w: int, err_w: int, status_w: int) -> NoReturn:
+                mounts: tuple[Mount, ...], binds: Mapping[str, str], out_w: int, err_w: int,
+                status_w: int) -> NoReturn:
     """PID 1 of the run's namespaces: sets them up, starts the command, forwards INT/TERM
     to its process group and reports its status. Its exit ends the whole namespace."""
     line = b"x 126\n"
     try:
-        _setup_lane_namespace(lane, mounts)
+        _setup_lane_namespace(lane, mounts, binds)
         child = os.fork()
         if child == 0:
             os.close(status_w)
@@ -620,8 +661,8 @@ def _child_init(run: proto.RunRequest, lane: int, env: dict[str, str], uid: int,
 
 
 def _child_holder(run: proto.RunRequest, lane: int, env: dict[str, str], uid: int,
-                  mounts: tuple[Mount, ...], cgroup: str | None, out_w: int, err_w: int,
-                  status_w: int, pid_w: int) -> NoReturn:
+                  mounts: tuple[Mount, ...], binds: Mapping[str, str], cgroup: str | None,
+                  out_w: int, err_w: int, status_w: int, pid_w: int) -> NoReturn:
     """Forked from agentd: joins the run's cgroup, unshares the namespaces and forks their
     PID 1, whose pid it reports to agentd before waiting for it."""
     code = 127
@@ -638,7 +679,7 @@ def _child_holder(run: proto.RunRequest, lane: int, env: dict[str, str], uid: in
         init = os.fork()
         if init == 0:
             os.close(pid_w)
-            _child_init(run, lane, env, uid, mounts, out_w, err_w, status_w)
+            _child_init(run, lane, env, uid, mounts, binds, out_w, err_w, status_w)
         os.write(pid_w, struct.pack(">i", init))
         for fd in (pid_w, out_w, err_w, status_w):
             os.close(fd)
@@ -737,9 +778,10 @@ async def _remove_cgroup(path: str) -> None:
 
 class LinuxSpawner:
     def __init__(self, *, lane_uid: int, reaper: ChildReaper, cgroup_root: str | None,
-                 mounts: tuple[Mount, ...]) -> None:
+                 mounts: tuple[Mount, ...], workspaces: str | None = None) -> None:
         self.lane_uid, self.reaper, self.cgroup_root = lane_uid, reaper, cgroup_root
         self.mounts = mounts
+        self.workspaces = workspaces
         self._serial = 0
 
     def _cgroup_for(self, lane: int, run: proto.RunRequest) -> str | None:
@@ -762,6 +804,7 @@ class LinuxSpawner:
     async def start(self, run: proto.RunRequest, lane: int,
                     env: dict[str, str]) -> LinuxProcess:
         loop = asyncio.get_running_loop()
+        binds = resolve_binds(run.binds, self.mounts, self.workspaces)  # refuses before forking
         cgroup = self._cgroup_for(lane, run)
         out_r, out_w = os.pipe()
         err_r, err_w = os.pipe()
@@ -771,7 +814,7 @@ class LinuxSpawner:
         if holder == 0:
             for fd in (out_r, err_r, status_r, pid_r):
                 os.close(fd)
-            _child_holder(run, lane, env, self.lane_uid, self.mounts, cgroup, out_w, err_w,
+            _child_holder(run, lane, env, self.lane_uid, self.mounts, binds, cgroup, out_w, err_w,
                           status_w, pid_w)
         holder_status = self.reaper.register(holder)
         for fd in (out_w, err_w, status_w, pid_w):
@@ -836,8 +879,9 @@ def main() -> None:
     with open(SECRET_PATH, encoding="ascii") as handle:
         secret = bytes.fromhex(handle.read().strip())
     reaper = ChildReaper()
+    workspaces = f"{SHARES_DIR}/{cfg.workspaces_tag}" if cfg.workspaces_tag else None
     spawner = LinuxSpawner(lane_uid=cfg.lane_uid, reaper=reaper, cgroup_root=cgroup_root,
-                           mounts=cfg.mounts)
+                           mounts=cfg.mounts, workspaces=workspaces)
     server = AgentServer(secret, spawner)
 
     async def run() -> None:
