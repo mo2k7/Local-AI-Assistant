@@ -276,7 +276,7 @@ struct ComposerView: View {
 
             Spacer(minLength: 0)
 
-            if hasDraft && isEditable {
+            if ComposerSteering.canSendToBackground(busy: state.isBusy, editable: isEditable, hasDraft: hasDraft) {
                 ComposerCircleButton(
                     icon: .clock, size: 26, isActive: false, help: ComposerCopy.backgroundTip
                 ) { sendToBackground() }
@@ -455,7 +455,8 @@ struct ComposerView: View {
 
     /// Session 2: hand the draft to a background run; the chat stays free.
     private func sendToBackground() {
-        guard isEditable, hasDraft else { return }
+        guard ComposerSteering.canSendToBackground(busy: state.isBusy, editable: isEditable,
+                                                   hasDraft: hasDraft) else { return }
         explicitMenu = nil
         actions.sendToBackground()
         flash(.ok(ComposerCopy.backgroundSent))

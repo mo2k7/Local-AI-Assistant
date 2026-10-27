@@ -136,6 +136,14 @@ private func liveRecorder(_ row: UUID) -> TimelineRunRecorder {
         #expect(ComposerSteering.action(for: .commandPeriod, busy: false, canSteer: true, hasDraft: true) == .none)
     }
 
+    @Test func runInBackgroundIsForAnIdleComposerOnly() {
+        // While a task runs the field holds a correction; ⌘⌥⏎ must not turn it into a new task.
+        #expect(ComposerSteering.canSendToBackground(busy: false, editable: true, hasDraft: true))
+        #expect(!ComposerSteering.canSendToBackground(busy: true, editable: true, hasDraft: true))
+        #expect(!ComposerSteering.canSendToBackground(busy: false, editable: false, hasDraft: true))
+        #expect(!ComposerSteering.canSendToBackground(busy: false, editable: true, hasDraft: false))
+    }
+
     @Test func placeholderAndHintsInviteACorrection() {
         #expect(ComposerText.placeholder(state: .running, mode: .direct, canSteer: true) == "Add a correction…")
         #expect(ComposerText.placeholder(state: .waiting, mode: .direct, canSteer: true) == "Reply, or tell it what to change…")

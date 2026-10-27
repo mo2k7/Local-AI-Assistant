@@ -391,6 +391,12 @@ enum ComposerSteering {
         default: return .none
         }
     }
+
+    /// Run in Background (⌘⌥⏎, Session 2) takes the draft as a new task, so only from an idle
+    /// composer: while a task runs the field holds a correction.
+    static func canSendToBackground(busy: Bool, editable: Bool, hasDraft: Bool) -> Bool {
+        !busy && editable && hasDraft
+    }
 }
 
 enum ComposerText {

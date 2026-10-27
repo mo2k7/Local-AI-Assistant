@@ -12,7 +12,7 @@ private func snapshot(_ state: RunState, lastSeq: Int = 0) -> RunSnapshot {
 }
 
 @MainActor
-private final class FakeRunsClient: RunsClient {
+private final class ResumeFakeRunsClient: RunsClient {
     var calls: [String] = []
     var subscribedFrom: [Int] = []
     var reply: RunState = .queued
@@ -67,7 +67,7 @@ private final class FakeRunsClient: RunsClient {
 @Suite struct RunResumeTests {
     @Test func resumeReopensAndFollowsTheRunAgain() async throws {
         let store = RunStore()
-        let client = FakeRunsClient()
+        let client = ResumeFakeRunsClient()
         store.client = client
         store.upsert(snapshot(.stopped, lastSeq: 5))
         store.apply(event: AgentRunEvent(id: runID, seq: 5, kind: .status,
@@ -80,7 +80,7 @@ private final class FakeRunsClient: RunsClient {
 
     @Test func rewindingAnEndedRunFollowsItAgain() async throws {
         let store = RunStore()
-        let client = FakeRunsClient()
+        let client = ResumeFakeRunsClient()
         store.client = client
         store.upsert(snapshot(.done, lastSeq: 9))
         let undone = try await store.rewind(runID, checkpoint: "ckpt-0001")
@@ -90,7 +90,7 @@ private final class FakeRunsClient: RunsClient {
 
     @Test func rewindingALiveRunKeepsItsSubscription() async throws {
         let store = RunStore()
-        let client = FakeRunsClient()
+        let client = ResumeFakeRunsClient()
         client.reply = .working
         store.client = client
         store.upsert(snapshot(.working, lastSeq: 3))
