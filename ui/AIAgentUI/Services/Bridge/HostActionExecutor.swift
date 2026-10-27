@@ -75,12 +75,21 @@ final class HostActionExecutor {
     private let effects: Effects
     private let viewCopies: URL
     private let hostCommands: (any HostCommandRunning)?
+    private let hiddenMac: (any HiddenMacRunning)?
+    /// An edit run's workspace clones (none for other runs): the hidden Mac writes there.
+    private let editClones: @MainActor (String) async -> [VMClone]
 
     init(effects: Effects = .live, viewCopies: URL = HostActionExecutor.defaultViewCopies,
-         hostCommands: (any HostCommandRunning)? = FullAccessHelper.shared) {
+         hostCommands: (any HostCommandRunning)? = FullAccessHelper.shared,
+         hiddenMac: (any HiddenMacRunning)? = HiddenMac.shared,
+         editClones: @escaping @MainActor (String) async -> [VMClone] = {
+             await AgentVMRunner.shared.editClones(forRun: $0)
+         }) {
         self.effects = effects
         self.viewCopies = viewCopies
         self.hostCommands = hostCommands
+        self.hiddenMac = hiddenMac
+        self.editClones = editClones
     }
 
     /// A host command (Full Access), as the owner or as root, through the helper.
@@ -91,17 +100,38 @@ final class HostActionExecutor {
         return await hostCommands.run(runId: runId, argv: argv, asRoot: asRoot, cwd: cwd, stdin: stdin)
     }
 
+    /// The run's folders the backend also allows the hidden Mac to see (by real path).
+    nonisolated static func visibleRoots(_ roots: [String], allowed: [String]) -> [String] {
+        let allowedReal = Set(allowed.map(LaneProtocol.realPath))
+        return roots.filter { allowedReal.contains(LaneProtocol.realPath($0)) }
+    }
+
     nonisolated static var defaultViewCopies: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Caches/com.aiagent.AIAgentApp/view-copies", isDirectory: true)
     }
 
     /// Runs one allowed call. `roots` are the run's granted folders (nil: the run is gone).
+    /// `shareRoots`: the folders the backend lets the hidden Mac see (`hidden_mac` only).
     func execute(route: String, argv: [String], open plan: OpenPlan?, stdin: Data, runId: String,
-                 roots: [String]?, services: ServiceRelay?, cwd: String? = nil) async -> BridgeReply {
+                 roots: [String]?, services: ServiceRelay?, cwd: String? = nil,
+                 shareRoots: [String] = []) async -> BridgeReply {
         switch route {
         case "hidden_mac":
-            return .refused("mac: the hidden Mac this mode runs commands in isn't set up yet", code: 127)
+            // Below Full Access: the command runs in the hidden Mac, the run's folders read-only.
+            guard let roots else { return .refused("mac: the command this call belongs to has ended") }
+            guard let hiddenMac else {
+                return .refused("mac: the hidden Mac isn't available in this build of the app", code: 127)
+            }
+            let visible = Self.visibleRoots(roots, allowed: shareRoots)
+            // An edit run's clones of those folders: writable there, landed with its edits.
+            let byReal = Dictionary(visible.map { (LaneProtocol.realPath($0), $0) }, uniquingKeysWith: { a, _ in a })
+            var clones: [String: String] = [:]
+            for clone in await editClones(runId) {
+                if let root = byReal[LaneProtocol.realPath(clone.real)] { clones[root] = clone.clone }
+            }
+            return await hiddenMac.run(runId: runId, argv: argv, cwd: cwd, stdin: stdin, roots: visible,
+                                       clones: clones)
         case "host_root":
             // `mac sudo …`: the words after sudo run as root (the helper never runs sudo itself).
             guard argv.first == "sudo", argv.count >= 2, !argv[1].hasPrefix("-") else {

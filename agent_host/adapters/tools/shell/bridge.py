@@ -21,8 +21,9 @@ from pathlib import Path
 from typing import Any
 
 from agent_host.contracts.ports.access import AccessModes
+from agent_host.contracts.ports.roots import BlockedSet, fold_path
 from agent_host.contracts.types.agent_environment import (
-    AccessMode, BridgeTicket, PathFacts, Verdict,
+    AccessMode, BridgeRoute, BridgeTicket, PathFacts, Verdict,
 )
 from agent_host.contracts.types.approval import ApprovalRequest
 from agent_host.core.mac_bridge import TicketBook, TicketRejected, argv_digest, route
@@ -43,9 +44,11 @@ class BridgeService:
     def __init__(self, *, tickets: TicketBook, roots: Callable[[], Sequence[Path]],
                  access: Callable[[], AccessModes | None],
                  is_read_only: Callable[[Sequence[str]], bool],
-                 audit: Callable[[str, dict[str, Any]], None] | None = None) -> None:
+                 audit: Callable[[str, dict[str, Any]], None] | None = None,
+                 blocked: Callable[[], BlockedSet | None] = lambda: None) -> None:
         self.tickets = tickets
         self._roots = roots
+        self._blocked = blocked
         self._access = access
         self._is_read_only = is_read_only
         self._audit = audit
@@ -99,6 +102,25 @@ class BridgeService:
         inside = any(real == g or real.startswith(g.rstrip("/") + "/") for g in granted)
         return real if inside and os.path.isdir(real) else None
 
+    def share_roots(self) -> list[str]:
+        """The granted folders the hidden Mac may see (read-only). Its guest paths are beyond
+        the shell's checks, so a folder that is, or holds, an always-blocked location (keys,
+        ~/Library, the agent's own install and stores) is never shared; no blocked set, none."""
+        blocked = self._blocked()
+        if blocked is None:
+            return []
+        shared: set[str] = set()
+        for root in self._roots():
+            real = os.path.realpath(root)
+            folded = fold_path(real).rstrip("/") or "/"
+            if blocked.match(real) is not None or blocked.match(str(root)) is not None:
+                continue
+            if any(entry.key == folded or entry.key.startswith(folded.rstrip("/") + "/")
+                   for entry in blocked.entries):
+                continue
+            shared.add(real)
+        return sorted(shared)
+
     async def redeem(self, params: Mapping[str, Any]) -> dict[str, Any]:
         """The decision for one ``mac`` call (``{ok, reason}`` or ``{ok, route, open, cwd}``).
         ``cwd`` is the only folder a host command may start in (None: the owner's home)."""
@@ -139,7 +161,8 @@ class BridgeService:
             self._log(run_id, argv, "refused", decision.decision.reason)
             return {"ok": False, "reason": decision.decision.reason}
         host = decision.route.value in ("host", "host_root") and decision.open_plan is None
-        cwd = self.host_cwd(params.get("cwd")) if host else None
+        hidden = decision.route is BridgeRoute.HIDDEN_MAC
+        cwd = self.host_cwd(params.get("cwd")) if host or hidden else None
         if verdict in (Verdict.ASK, Verdict.TOUCH_ID):
             where = (f"in {cwd}" if cwd else "in your home folder") if host else None
             if not await self._ask(run.ctx, argv, owner_auth=verdict is Verdict.TOUCH_ID, where=where):
@@ -153,9 +176,12 @@ class BridgeService:
                 return {"ok": False, "reason": reason}
         self._log(run_id, argv, "allowed", decision.decision.reason, route=decision.route.value)
         plan = decision.open_plan
-        return {"ok": True, "route": decision.route.value,
-                "open": {"kind": plan.kind.value, "target": plan.target} if plan else None,
-                "cwd": cwd}
+        answer: dict[str, Any] = {
+            "ok": True, "route": decision.route.value,
+            "open": {"kind": plan.kind.value, "target": plan.target} if plan else None, "cwd": cwd}
+        if hidden:
+            answer["share_roots"] = self.share_roots()
+        return answer
 
     async def _ask(self, ctx: Any, argv: Sequence[str], *, owner_auth: bool,
                    where: str | None = None) -> bool:

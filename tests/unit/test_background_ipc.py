@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -12,7 +13,7 @@ import pytest
 import pytest_asyncio
 
 from agent_host.adapters.background.inbox_store import JsonInboxStore
-from agent_host.contracts.types.runs import RunEventKind, RunId, RunSpec, RunState
+from agent_host.contracts.types.runs import RunBudget, RunEventKind, RunId, RunSpec, RunState
 from agent_host.core.background.inbox import Inbox
 from agent_host.core.background.service import BackgroundService
 from agent_host.core.use_cases.manage_background import BACKGROUND_METHODS, BackgroundUseCases
@@ -92,6 +93,51 @@ async def test_run_background_flags_run_and_tracks_it(env: Env) -> None:
     off = await env.call("run.background", id=run, on=False)
     assert off["run"]["background"] is False
     assert (await env.call("inbox.list"))["running_background"] == 0
+
+
+@pytest.mark.asyncio
+async def test_inbox_list_shows_running_background_tasks_with_spend_and_caps(env: Env) -> None:
+    capped = await env.service.start_background(
+        RunSpec(task="Compare laptop prices\nthree shops", budget=RunBudget(max_cost_usd=0.5)),
+        env.client)
+    waiting = await env.service.start_background(
+        RunSpec(task="Rename photos", budget=RunBudget(max_tokens=9_000)), env.client)
+    finished = await env.service.start_background(RunSpec(task="Tidy Downloads"), env.client)
+    foreground = await env.runs.start(RunSpec(task="A chat task"), client=env.client)
+    env.runs.runs[capped] = replace(env.runs.runs[capped], cost_usd=0.12, started_ms=2_000)
+    env.runs.runs[waiting] = replace(env.runs.runs[waiting], state=RunState.NEEDS_YOU,
+                                     cost_usd=0.03, started_ms=3_000)
+    await env.runs.finish(finished, RunState.DONE)
+    await env.wait(lambda: any(i.run_id == finished for i in env.service.items()))
+
+    listed = await env.call("inbox.list")
+
+    assert listed["running"] == [   # newest first; finished and foreground runs never listed
+        {"run_id": waiting, "title": "Rename photos", "state": "needs_you",
+         "started_ms": 3_000, "cost_usd": 0.03,
+         "budget": {"max_tokens": 9_000, "max_seconds": None, "max_cost_usd": None}},
+        {"run_id": capped, "title": "Compare laptop prices", "state": "working",
+         "started_ms": 2_000, "cost_usd": 0.12,
+         "budget": {"max_tokens": None, "max_seconds": None, "max_cost_usd": 0.5}},
+    ]
+    assert listed["running_background"] == 2
+    assert foreground not in {task["run_id"] for task in listed["running"]}
+
+
+@pytest.mark.asyncio
+async def test_inbox_list_running_is_empty_after_a_restart(tmp_path: Path) -> None:
+    first = Env(tmp_path)
+    await first.service.start()
+    await first.service.start_background(RunSpec(task="Long job"), first.client)
+    await first.service.stop()
+    second = Env(tmp_path)          # a new process: the old run's id is dead
+    await second.service.start()
+    try:
+        listed = await second.call("inbox.list")
+        assert listed["running"] == [] and listed["running_background"] == 0
+        assert [i["result"]["outcome"] for i in listed["items"]] == ["stopped"]
+    finally:
+        await second.service.stop()
 
 
 @pytest.mark.asyncio

@@ -44,6 +44,8 @@ actor AgentVMRunner {
     /// The backend governor's latest limit (`shell.governor`), applied to every VM started.
     private(set) var governorLimit: Double?
     private var lanesByRun: [String: Int] = [:]
+    /// Each running edit run's workspace clones (the hidden Mac's `mac` calls write there).
+    private var editClonesByRun: [String: [VMClone]] = [:]
     private var stoppedRuns: Set<String> = []
     private var startFailure: String?
     private var workspaces: [String: (roots: [String], workspace: ClonedWorkspace, used: Date)] = [:]
@@ -175,6 +177,7 @@ actor AgentVMRunner {
         collector.start()
         let lane = await machine.acquireLane()
         lanesByRun[runId] = lane
+        editClonesByRun[runId] = workspace.clones.map { VMClone(real: $0.real, clone: $0.clone) }
         let streamed = StreamFlag()
         var output: Output
         do {
@@ -192,6 +195,7 @@ actor AgentVMRunner {
                             notice: "The agent's environment stopped during this command.")
         }
         lanesByRun[runId] = nil
+        editClonesByRun[runId] = nil
         stoppedRuns.remove(runId)
         await machine.releaseLane(lane)
         await MacBridgeService.shared.runEnded(runId)  // its Mac commands end with it
@@ -201,6 +205,9 @@ actor AgentVMRunner {
         output.clones = workspace.clones.map { VMClone(real: $0.real, clone: $0.clone) }
         return output
     }
+
+    /// A running edit run's workspace clones; none for any other run.
+    func editClones(forRun runId: String) -> [VMClone] { editClonesByRun[runId] ?? [] }
 
     /// The workspace for `id` over exactly these roots (made on first use; recreated when the
     /// roots changed), or nil when a folder can't be cloned.

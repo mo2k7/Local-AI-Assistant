@@ -9,6 +9,8 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [
         .library(name: "HelperCore", targets: ["HelperCore"]),
+        // The hidden Mac's guest agent drops to its user with the same fork-and-drop.
+        .library(name: "HelperSpawn", targets: ["HelperSpawn"]),
         .executable(name: "AIAgentHelper", targets: ["AIAgentHelper"]),
     ],
     targets: [
