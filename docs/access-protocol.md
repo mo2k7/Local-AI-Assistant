@@ -87,8 +87,7 @@ the files tool, no writable folder for the shell (`write_roots: []`), nothing sh
 hidden Mac. `general`, and a workspace the owner never set up, keep today's view of every
 granted folder (with today's cards).
 
-Not yet narrowed: reads on the host. Until the VM shell replaces it (Phase J), the Mac shell
-can still read other granted folders.
+Not yet narrowed: reads on the host (Phase J). Until the VM shell replaces it, the Mac shell can still read other granted folders.
 
 ## Storage
 

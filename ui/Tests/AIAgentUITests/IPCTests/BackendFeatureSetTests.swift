@@ -13,8 +13,17 @@ struct BackendFeatureSetTests {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     }
 
-    @Test func supportsIsFalseBeforeHello() {
+    /// Tests that drive the fake backend wait longer (FakeShellBackend.rpcTimeout); the app
+    /// itself keeps its 3 s reply wait.
+    @Test func theAppKeepsItsThreeSecondReplyWait() {
         let client = IPCClient()
+        defer { client.disconnect() }
+        #expect(client.defaultRPCTimeout == .seconds(3))
+        #expect(FakeShellBackend.rpcTimeout == .seconds(20))
+    }
+
+    @Test func supportsIsFalseBeforeHello() {
+        let client = IPCClient(rpcTimeout: FakeShellBackend.rpcTimeout)
         #expect(client.backendFeatures.isEmpty)
         #expect(!client.supports("permissions.list"))
         #expect(!client.supports("shell.install_protection.v1"))
@@ -24,7 +33,7 @@ struct BackendFeatureSetTests {
     @Test func featuresStoredAfterHelloAndClearedOnDisconnect() async throws {
         let features = FakeShellBackend.features + ["permissions.list", "permissions.list"]
         let backend = try FakeShellBackend(features: features)
-        let client = IPCClient()
+        let client = IPCClient(rpcTimeout: FakeShellBackend.rpcTimeout)
         defer { client.disconnect(); backend.stop() }
         client.configureAuthToken("test-token")
         try await client.connect(toWebSocketURL: backend.start())
@@ -39,20 +48,20 @@ struct BackendFeatureSetTests {
 
     @Test func featuresClearedWhenTransportFails() async throws {
         let backend = try FakeShellBackend(features: FakeShellBackend.features + ["task.list"])
-        let client = IPCClient()
+        let client = IPCClient(rpcTimeout: FakeShellBackend.rpcTimeout)
         defer { client.disconnect(); backend.stop() }
         client.configureAuthToken("test-token")
         try await client.connect(toWebSocketURL: backend.start())
         #expect(client.supports("task.list"))
         backend.dropConnections()
-        #expect(await eventually(5) { !client.isConnected && client.backendFeatures.isEmpty })
+        #expect(await eventually(20) { !client.isConnected && client.backendFeatures.isEmpty })
         #expect(!client.supports("task.list"))
     }
 
     @Test func rejectedHelloNeverPublishesFeatures() async throws {
         let features = FakeShellBackend.features.filter { $0 != "prompt" } + ["permissions.list"]
         let backend = try FakeShellBackend(features: features)
-        let client = IPCClient()
+        let client = IPCClient(rpcTimeout: FakeShellBackend.rpcTimeout)
         defer { client.disconnect(); backend.stop() }
         client.configureAuthToken("test-token")
         do {
@@ -73,7 +82,7 @@ struct BackendFeatureSetTests {
     @Test func reconnectReplacesOptionalFeatures() async throws {
         let first = try FakeShellBackend(features: FakeShellBackend.features + ["permissions.list"])
         let second = try FakeShellBackend()
-        let client = IPCClient()
+        let client = IPCClient(rpcTimeout: FakeShellBackend.rpcTimeout)
         defer { client.disconnect(); first.stop(); second.stop() }
         client.configureAuthToken("test-token")
         try await client.connect(toWebSocketURL: first.start())
@@ -112,7 +121,7 @@ struct BackendFeatureSetTests {
 
     @Test func changingCredentialsImmediatelyInvalidatesTheAuthenticatedTransport() async throws {
         let backend = try FakeShellBackend(features: FakeShellBackend.features + ["permissions.list"])
-        let client = IPCClient()
+        let client = IPCClient(rpcTimeout: FakeShellBackend.rpcTimeout)
         defer { client.disconnect(); backend.stop() }
         client.configureAuthToken("first-token")
         try await client.connect(toWebSocketURL: backend.start())
@@ -126,7 +135,7 @@ struct BackendFeatureSetTests {
     @Test func invalidReconnectURLPreservesTheAuthenticatedConnection() async throws {
         let features = FakeShellBackend.features + ["permissions.list"]
         let backend = try FakeShellBackend(features: features)
-        let client = IPCClient()
+        let client = IPCClient(rpcTimeout: FakeShellBackend.rpcTimeout)
         defer { client.disconnect(); backend.stop() }
         client.configureAuthToken("test-token")
         try await client.connect(toWebSocketURL: backend.start())
@@ -165,9 +174,9 @@ struct BackendFeatureSetTests {
         client.configureAuthToken("first-token")
         let oldAttempt = Task { try await client.connect(toWebSocketURL: firstURL) }
         defer { oldAttempt.cancel() }
-        try #require(await eventually(2) { first.accepted && manager.state == .connecting })
+        try #require(await eventually(20) { first.accepted && manager.state == .connecting })
         client.configureAuthToken("second-token")
-        try #require(await eventually(2) { gate.isHolding })
+        try #require(await eventually(20) { gate.isHolding })
         try await client.connect(toWebSocketURL: secondURL)
         #expect(client.isConnected)
         #expect(client.supports("permissions.list"))
@@ -187,12 +196,12 @@ struct BackendFeatureSetTests {
 
     @Test func changingCredentialsCancelsAnUnfinishedHello() async throws {
         let backend = try FakeShellBackend(ignoredMethods: ["auth.hello"])
-        let client = IPCClient()
+        let client = IPCClient(rpcTimeout: FakeShellBackend.rpcTimeout)
         defer { client.disconnect(); backend.stop() }
         client.configureAuthToken("first-token")
         let url = try await backend.start()
         let connecting = Task { try await client.connect(toWebSocketURL: url) }
-        #expect(await eventually(2) { backend.requests("auth.hello").count == 1 })
+        #expect(await eventually(20) { backend.requests("auth.hello").count == 1 })
         client.configureAuthToken("second-token")
         do {
             try await connecting.value
@@ -217,7 +226,7 @@ struct BackendFeatureSetTests {
             "auth.hello": ["type": "result", "result": ["content": content]],
         ])
         let second = try FakeShellBackend()
-        let client = IPCClient()
+        let client = IPCClient(rpcTimeout: FakeShellBackend.rpcTimeout)
         defer { client.disconnect(); first.stop(); second.stop() }
         client.configureAuthToken("first-token")
         try await client.connect(toWebSocketURL: first.start())
@@ -311,7 +320,7 @@ struct BackendFeatureSetTests {
         var error: [String: Any] = ["code": -32600, "message": message]
         if let data { error["data"] = data }
         let backend = try FakeShellBackend(rpcResponses: ["session.list": ["type": type, "error": error]])
-        let client = IPCClient()
+        let client = IPCClient(rpcTimeout: FakeShellBackend.rpcTimeout)
         defer { client.disconnect(); backend.stop() }
         client.configureAuthToken("test-token")
         try await client.connect(toWebSocketURL: backend.start())

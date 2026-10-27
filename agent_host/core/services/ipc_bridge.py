@@ -10,6 +10,7 @@ import asyncio
 import itertools
 import json
 import logging
+import re
 import uuid
 import weakref
 from collections.abc import Awaitable, Callable, Mapping
@@ -29,6 +30,11 @@ from agent_host.core.reliability import (
 )
 
 from agent_host.core.services.blocking_workers import BlockingWorkers
+
+# The envelope's own "type" comes before any content (jsonrpc, id, type, ...).
+_TERMINAL_FRAME = re.compile(rb'"type":\s*"(?:result|error)"')
+_TERMINAL_SCAN_BYTES = 512
+_TERMINAL_KEPT = 4096
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +62,9 @@ class IPCBridge:
         self._task_locks: dict[str, asyncio.Lock] = {}
         self._task_users: dict[str, int] = {}
         self._task_idle: dict[str, asyncio.Event] = {}
+        # Requests whose answer (result or error) went out, newest kept (parallel chats:
+        # a follow-up waits for such a prompt's saving tail instead of being refused).
+        self._terminal_sent: dict[str, None] = {}
         self._delivery_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
             weakref.WeakValueDictionary()
         )
@@ -131,6 +140,14 @@ class IPCBridge:
             return False
         sessions[request_id] = session_id
         return True
+
+    def session_for_request(self, request_id: str) -> str | None:
+        """The chat a live request belongs to (Projects: a tool's scope is its chat's). Only the
+        request's current, live owner counts: never a finished task's or another task's binding."""
+        owner = self._active_tasks.get(request_id)
+        if not self._request_owned_by(request_id, owner):
+            return None
+        return self._request_sessions.get(owner, {}).get(request_id) if owner is not None else None
 
     def tighten_session_retention(self, session_id: str) -> int:
         """Latch active turns private after the owner's validated OFF request.
@@ -346,6 +363,10 @@ class IPCBridge:
             return False
         try:
             await client.send(prepared_payload)
+            if _TERMINAL_FRAME.search(payload[:_TERMINAL_SCAN_BYTES]):
+                self._terminal_sent[request_id] = None
+                while len(self._terminal_sent) > _TERMINAL_KEPT:
+                    del self._terminal_sent[next(iter(self._terminal_sent))]
             if self._outbox is not None and message_id:
                 await self._storage_workers.run(self._outbox.mark_sent, message_id)
             return True
@@ -361,6 +382,10 @@ class IPCBridge:
                 extra={"request_id": request_id},
             )
             return False
+
+    def terminal_sent(self, request_id: str) -> bool:
+        """The request's answer (its result or error frame) reached the client."""
+        return request_id in self._terminal_sent
 
     @staticmethod
     def _delivery_is_valid(check: Callable[[], bool] | None) -> bool:
@@ -503,6 +528,8 @@ class IPCBridge:
             "last_activity": getattr(session, "last_activity"),
             "status": getattr(session, "status"),
             "store_version": getattr(session, "store_version", 0),
+            # Projects (Session 4): the project this chat belongs to (None = a normal chat).
+            "project_id": getattr(session, "project_id", None),
         }
 
     # ------------------------------------------------------------------

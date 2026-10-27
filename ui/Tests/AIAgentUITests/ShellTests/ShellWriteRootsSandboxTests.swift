@@ -80,12 +80,27 @@ struct ShellWriteRootsSandboxTests {
         await s.terminate()
     }
 
+    @Test func aWriteRootSwappedForALinkAfterItWasAcceptedGrantsNothingElse() async throws {
+        // The run accepted site's canonical path; then site is replaced by a link to another
+        // project's folder. The sandbox uses the accepted path verbatim, so neither spelling
+        // reaches the other folder.
+        let f = try Folders(); defer { f.fx.cleanup() }
+        let s = f.session(writeRoots: [f.site])
+        let moved = f.fx.home.appendingPathComponent("site-moved")
+        try FileManager.default.moveItem(at: f.site, to: moved)
+        try FileManager.default.createSymbolicLink(at: f.site, withDestinationURL: f.other)
+        let (_, out) = await s.exec("echo x > '\(f.site.path)/via-link.txt'; echo y > '\(f.other.path)/direct.txt'; true")
+        #expect(!f.exists(f.other, "via-link.txt") && !f.exists(f.other, "direct.txt"))
+        #expect(out.components(separatedBy: "Operation not permitted").count - 1 == 2, "\(out)")
+        await s.terminate()
+    }
+
     // MARK: The payload
 
-    private func payload(_ writeRoots: Any?) -> [String: Any] {
+    private func payload(_ writeRoots: Any?, allowed: [String]) -> [String: Any] {
         var payload: [String: Any] = [
             "run_id": "r1", "session_id": "chat-1", "command": "true", "timeout_s": 5, "background": false,
-            "base_path": ShellFixture.path, "allowed_roots": ["/Users/o/site", "/Users/o/ref"],
+            "base_path": ShellFixture.path, "allowed_roots": allowed,
             "home": "/Users/o", "hard_denied_writes": ["/Users/o/backend"],
         ]
         if let writeRoots { payload["write_roots"] = writeRoots }
@@ -93,21 +108,32 @@ struct ShellWriteRootsSandboxTests {
     }
 
     @Test func writeRootsOnlyEverNarrowTheAllowedRoots() throws {
+        let f = try Folders(); defer { f.fx.cleanup() }
+        let src = f.site.appendingPathComponent("src", isDirectory: true)
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        let link = f.site.appendingPathComponent("to-other")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: f.other)
+        let outside = f.fx.outside.path
+        let allowed = [f.site.path, f.ref.path]
         func parsed(_ value: Any?) -> [String]?? {
-            guard case .success(let p) = ShellRunPayload.parse(payload(value)) else { return .none }
+            guard case .success(let p) = ShellRunPayload.parse(payload(value, allowed: allowed)) else { return .none }
             return .some(p.writeRoots)
         }
         #expect(parsed(nil) == .some(nil))                                  // absent: allowed_roots
         #expect(parsed([String]()) == .some([]))                            // nothing writable
-        #expect(parsed(["/Users/o/site"]) == .some(["/Users/o/site"]))
-        #expect(parsed(["/Users/o/site/src"]) == .some(["/Users/o/site/src"]))
-        #expect(parsed(["/Users/o/other"]) == .none)                        // not granted
-        #expect(parsed(["/Users/o"]) == .none)                              // holds the roots
-        #expect(parsed(["/Users/o/site/../other"]) == .none)              // resolves outside
-        #expect(parsed(["/Users/o/site/./src"]) == .none)
+        #expect(parsed([f.site.path]) == .some([f.site.path]))
+        #expect(parsed([src.path]) == .some([src.path]))
+        #expect(parsed([f.other.path]) == .none)                            // granted? not here
+        #expect(parsed([link.path]) == .none)                               // resolves to other
+        #expect(parsed([outside]) == .none)
+        #expect(parsed([f.fx.home.path]) == .none)                          // holds the roots
+        #expect(parsed(["\(f.site.path)/missing"]) == .none)               // not a folder (yet)
+        #expect(parsed([f.site.appendingPathComponent("notes.txt").path]) == .none)  // a file
+        #expect(parsed(["\(f.site.path)/../other"]) == .none)
+        #expect(parsed(["\(f.site.path)/./src"]) == .none)
         #expect(parsed(["relative"]) == .none)
-        #expect(parsed("/Users/o/site") == .none)
-        #expect(parsed(Array(repeating: "/Users/o/site", count: 65)) == .none)
+        #expect(parsed(f.site.path) == .none)
+        #expect(parsed(Array(repeating: f.site.path, count: 65)) == .none)
     }
 
     // MARK: End to end through the app's shell bridge

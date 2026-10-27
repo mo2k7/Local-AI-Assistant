@@ -70,7 +70,15 @@ struct SteerChip: Equatable, Sendable {
 @MainActor
 @Observable
 final class SteeringController {
-    var draft: String = ""
+    var draft: String = "" {
+        // Session 6: typing warms the model connection, and a draft for a new run (no steer
+        // target) is prepared for memory search, so Send starts at once.
+        didSet {
+            guard draft != oldValue else { return }
+            if !draft.isEmpty { ModelWarmup.shared.ownerIsTyping() }
+            if target == nil { SpeculativePrep.shared.draftChanged(draft) }
+        }
+    }
     private(set) var target: SteerTargetInfo?
     private(set) var lastError: String?
     private(set) var isSending = false

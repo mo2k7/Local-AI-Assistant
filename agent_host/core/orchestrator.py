@@ -834,6 +834,36 @@ class PromptOrchestrator:
     def set_skill_prompt_source(self, source: SkillPromptSource | None) -> None:
         self._skill_prompt_source = source
 
+    def set_project_store(self, store: Any | None) -> None:
+        """Projects (Session 4): where a project's owner-written instructions come from."""
+        self._project_store = store
+
+    async def _project_block(self, request: Any, session_id: str | None, client: Any = None) -> str:
+        """The PROJECT INSTRUCTIONS block for this prompt, or "" (no project, none set, a slow or
+        broken store: the prompt goes on without it). Only the local owner's prompt may name a
+        project by workspace_id; anyone else gets only its chat's own (signed) project."""
+        from agent_host.core.projects.instructions import project_for_prompt, project_instructions_block
+        store = getattr(self, "_project_store", None)
+        if store is None:
+            return ""
+        params = getattr(request, "params", None)
+        workspace_id = params.get("workspace_id") if isinstance(params, dict) else None
+        if not getattr(client, "is_local_owner", False):
+            workspace_id = None
+        session_project: str | None = None
+        if session_id and self._memory_manager is not None:
+            try:
+                session = await asyncio.to_thread(self._memory_manager.get_session, session_id)
+                session_project = getattr(session, "project_id", None)
+            except Exception:  # noqa: BLE001 - a broken session row never blocks the prompt
+                session_project = None
+        project_id = project_for_prompt(workspace_id, session_project)
+        try:
+            return await asyncio.to_thread(project_instructions_block, store, project_id)
+        except Exception:  # noqa: BLE001
+            logger.warning("Project instructions unavailable for this prompt")
+            return ""
+
     async def _skill_block(self, request: Any, request_id: str) -> str:
         """The SKILLS block for this request (off the event loop: it scans folders). A broken
         or slow skill folder never blocks the prompt: the block is simply left out."""
@@ -886,9 +916,13 @@ class PromptOrchestrator:
             browse_profile=browse_profile,
         )
         from agent_host.core.services.usage_meter import UsageMeter
-        from agent_host.contracts.types.usage import bind_usage_sink, reset_usage_sink
+        from agent_host.contracts.types.usage import (
+            bind_usage_attribution, bind_usage_sink, reset_usage_attribution, reset_usage_sink,
+        )
         usage_meter = UsageMeter(key=request_id, mode=execution_mode.value, deep_think=deep_think)
         usage_token = bind_usage_sink(usage_meter)
+        # Session 6: the usage ledger counts this prompt's model calls toward its chat.
+        attribution_token = bind_usage_attribution(session_id, str(request_id))
         approval_budget_context = approval_wait_budget()
         approval_budget_context.__enter__()
 
@@ -1316,6 +1350,11 @@ class PromptOrchestrator:
                 _skill_block = await self._skill_block(request, request_id)
                 if _skill_block:
                     system_instruction = f"{_skill_block}\n\n{system_instruction}"
+            # Projects (Session 4): the project's owner-written instructions, for every chat and
+            # agent run in it (never memory, never permissions).
+            _project_block = await self._project_block(request, session_id, client)
+            if _project_block:
+                system_instruction = f"{_project_block}\n\n{system_instruction}"
 
             # Modes Architecture: Route prompts and tool filters through the active handler.
             # Handlers are constructed with all context via constructor DI — no set_context().
@@ -3382,5 +3421,6 @@ class PromptOrchestrator:
                 logger.warning("Memory request cleanup failed: request_id=%s", request_id)
             usage_meter.freeze()
             approval_budget_context.__exit__(None, None, None)
+            reset_usage_attribution(attribution_token)
             reset_usage_sink(usage_token)
             reset_request_context(context_tokens)

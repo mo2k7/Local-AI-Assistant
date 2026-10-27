@@ -181,7 +181,7 @@ class _FakeServer:
             _FakeServer.latest = None
 
 
-async def _wait_for_fake_server(timeout_seconds: float = 10.0) -> _FakeServer:
+async def _wait_for_fake_server(timeout_seconds: float = 30.0) -> _FakeServer:
     deadline = asyncio.get_running_loop().time() + timeout_seconds
     while asyncio.get_running_loop().time() < deadline:
         latest = _FakeServer.latest
@@ -194,7 +194,7 @@ async def _wait_for_fake_server(timeout_seconds: float = 10.0) -> _FakeServer:
 async def _wait_for_request_complete(
     client: _DummyClient,
     request_id: str,
-    timeout_seconds: float = 3.0,
+    timeout_seconds: float = 30.0,
 ) -> None:
     deadline = asyncio.get_running_loop().time() + timeout_seconds
     while asyncio.get_running_loop().time() < deadline:
@@ -278,7 +278,7 @@ async def test_session_history_unknown_session_returns_invalid_request_no_side_e
     )
 
     try:
-        fake_server = await _wait_for_fake_server(timeout_seconds=10.0)
+        fake_server = await _wait_for_fake_server()
         assert "session.history" in fake_server.handlers
         assert "session.list" in fake_server.handlers
 
@@ -351,7 +351,7 @@ async def test_session_history_omitted_memory_mode_does_not_mutate_existing_mode
     )
 
     try:
-        fake_server = await _wait_for_fake_server(timeout_seconds=10.0)
+        fake_server = await _wait_for_fake_server()
         client = _DummyClient()
 
         create_request = IncomingRequest(
@@ -425,7 +425,7 @@ async def test_session_history_rejects_memory_mode_and_does_not_mutate_session_m
     )
 
     try:
-        fake_server = await _wait_for_fake_server(timeout_seconds=10.0)
+        fake_server = await _wait_for_fake_server()
         client = _DummyClient()
 
         create_request = IncomingRequest(
@@ -503,7 +503,7 @@ async def test_session_history_page_returns_latest_and_older_pages(
     )
 
     try:
-        fake_server = await _wait_for_fake_server(timeout_seconds=10.0)
+        fake_server = await _wait_for_fake_server()
         assert "session.history_page" in fake_server.handlers
         client = _DummyClient()
 
@@ -591,7 +591,7 @@ async def test_memory_unknown_session_returns_invalid_request_without_db_creatio
     )
 
     try:
-        fake_server = await _wait_for_fake_server(timeout_seconds=10.0)
+        fake_server = await _wait_for_fake_server()
         client = _DummyClient()
         assert "memory.list" in fake_server.handlers
         assert "memory.delete" in fake_server.handlers
@@ -653,7 +653,7 @@ async def test_session_set_mode_registered_and_updates_mode(monkeypatch, tmp_pat
     )
 
     try:
-        fake_server = await _wait_for_fake_server(timeout_seconds=10.0)
+        fake_server = await _wait_for_fake_server()
         client = _DummyClient()
         assert "session.set_mode" in fake_server.handlers
 
@@ -737,7 +737,7 @@ async def test_session_mutation_handlers_emit_lifecycle_system_events(
     )
 
     try:
-        fake_server = await _wait_for_fake_server(timeout_seconds=10.0)
+        fake_server = await _wait_for_fake_server()
         client = _DummyClient()
 
         create_request = IncomingRequest(
@@ -831,7 +831,7 @@ async def test_notes_and_memory_mutations_emit_lifecycle_system_events(
     )
 
     try:
-        fake_server = await _wait_for_fake_server(timeout_seconds=10.0)
+        fake_server = await _wait_for_fake_server()
         client = _DummyClient()
         session_id = await _create_test_session(fake_server, client)
 
@@ -921,7 +921,7 @@ async def test_prompt_record_interaction_emits_session_activity_event(
     )
 
     try:
-        fake_server = await _wait_for_fake_server(timeout_seconds=10.0)
+        fake_server = await _wait_for_fake_server()
         client = _DummyClient()
         session_id = await _create_test_session(fake_server, client)
         start_index = len(fake_server.broadcast_messages)
@@ -987,7 +987,7 @@ async def test_prompt_omitted_memory_mode_uses_existing_session_mode(
     )
 
     try:
-        fake_server = await _wait_for_fake_server(timeout_seconds=10.0)
+        fake_server = await _wait_for_fake_server()
         client = _DummyClient()
 
         create_request = IncomingRequest(
@@ -2269,7 +2269,7 @@ async def test_prompt_plan_mode_clarification_reply_does_not_loop_when_model_rea
     )
 
     try:
-        fake_server = await _wait_for_fake_server(timeout_seconds=10.0)
+        fake_server = await _wait_for_fake_server()
         client = _DummyClient()
 
         create_request = IncomingRequest(

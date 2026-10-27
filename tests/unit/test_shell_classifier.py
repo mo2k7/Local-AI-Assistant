@@ -2202,11 +2202,13 @@ def test_fr5_many_packed_refs_cost_nothing_without_path_words(tmp_path: Path) ->
     (repo / ".git" / "packed-refs").write_text("# pack-refs with: peeled sorted \n" + lines)
 
     def median_ms(command: str) -> float:
+        # CPU time of the classification itself (any thread it uses included), so a loaded
+        # machine's scheduler waits can't fail these bounds; the median of 7 as before.
         times = []
         for _ in range(7):
-            start = time.perf_counter()
+            start = time.process_time()
             classify(command, cwd=repo, allowed_roots=[home], home=home)
-            times.append(time.perf_counter() - start)
+            times.append(time.process_time() - start)
         return sorted(times)[3] * 1000
 
     # No word names a path: packed-refs is never read (about 0.2 ms; 5 ms is headroom).

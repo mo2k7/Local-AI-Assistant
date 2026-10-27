@@ -26,8 +26,12 @@ func accessModesRefreshAndLooseningAsksTheOwnerFirst() async throws {
     #expect(model.entry("general").mode == .edit && !model.entry("general").enforced)
     transport.replies["access.list"] = #"{"modes": [{"workspace_id": "general", "mode": "edit", "last_non_full_mode": "edit", "enforced": false, "folder": null}, {"workspace_id": "site", "mode": "read_only", "last_non_full_mode": "read_only", "enforced": true, "folder": "/Users/o/site"}]}"#
     try await model.refresh()
+    // A one-folder view (before several folders): that folder, with the workspace's mode.
     #expect(model.modes["site"] == AccessModeEntry(workspaceID: "site", mode: .readOnly, lastNonFull: .readOnly,
-                                                   enforced: true, folder: "/Users/o/site"))
+                                                   enforced: true, folder: "/Users/o/site",
+                                                   folders: [AccessFolder(path: "/Users/o/site", readOnly: false,
+                                                                          mode: .readOnly)]))
+    #expect(model.modes["general"]?.folders == [])
     transport.replies["access.set"] = #"{"workspace_id": "site", "mode": "full", "last_non_full_mode": "read_only", "enforced": true, "folder": "/Users/o/site"}"#
     try await model.set(.full, workspaceID: "site", folder: nil)
     #expect(asked == 1 && transport.sent.last?.params["owner_authenticated"] != nil)  // loosening

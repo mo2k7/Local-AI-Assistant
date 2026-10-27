@@ -405,13 +405,19 @@ async def test_cancel_without_request_id_cancels_all_client_prompts(
 ) -> None:
     """Cancel without target id should cancel every active prompt for that client."""
 
+    # The model call is in flight until the test has checked the cancel: a fixed 1.2 s call let
+    # a loaded machine finish both prompts before the cancel arrived.
+    model_calls: list[int] = []
+    let_model_finish = threading.Event()
+
     class _SlowGeminiClient:
         def __init__(self, **_kwargs: object) -> None:
             pass
 
         def send_prompt_with_tools(self, **_kwargs: object) -> dict[str, str]:
             assert not park_before_start, "A cancelled unstarted prompt must never call the model"
-            time.sleep(1.2)
+            model_calls.append(1)
+            let_model_finish.wait(60)
             return {"text": "slow response"}
 
     parked_tasks = []
@@ -437,11 +443,12 @@ async def test_cancel_without_request_id_cancels_all_client_prompts(
         monkeypatch.setattr(asyncio, "create_task", defer_prompt)
 
     async with _running_server(monkeypatch, tmp_path, _SlowGeminiClient) as (reader, writer, _):
-        session_id = await _create_session_via_socket(reader, writer)
         prompt_ids = ("req-cancel-all-a", "req-cancel-all-b")
         cancel_id = "req-cancel-all"
 
+        # Two chats answering at once (one prompt per chat, Session 6).
         for prompt_id in prompt_ids:
+            session_id = await _create_session_via_socket(reader, writer)
             await _send_request(
                 writer,
                 {
@@ -463,7 +470,11 @@ async def test_cancel_without_request_id_cancels_all_client_prompts(
                 await asyncio.sleep(0.01)
             assert len(parked_tasks) == 2, "Both requests must be registered before cancellation"
         else:
-            await asyncio.sleep(0.05)
+            # Both prompts are really active (inside their model call), not just sent.
+            started = asyncio.get_running_loop().time() + 20
+            while len(model_calls) < 2 and asyncio.get_running_loop().time() < started:
+                await asyncio.sleep(0.01)
+            assert len(model_calls) == 2, "Both prompts must be running before cancellation"
         await _send_request(
             writer,
             {
@@ -480,7 +491,7 @@ async def test_cancel_without_request_id_cancels_all_client_prompts(
         cancellation_counts = {request_id: 0 for request_id in prompt_ids}
         completion_counts = {request_id: 0 for request_id in prompt_ids}
 
-        deadline = asyncio.get_running_loop().time() + 8.0
+        deadline = asyncio.get_running_loop().time() + 30.0
         while asyncio.get_running_loop().time() < deadline:
             remaining = deadline - asyncio.get_running_loop().time()
             line = await asyncio.wait_for(reader.readline(), timeout=max(0.05, remaining))
@@ -522,6 +533,7 @@ async def test_cancel_without_request_id_cancels_all_client_prompts(
         )
         assert cancellation_counts == dict.fromkeys(prompt_ids, 1)
         assert completion_counts == dict.fromkeys(prompt_ids, 1)
+        let_model_finish.set()
 
 
 @pytest.mark.anyio
@@ -846,7 +858,14 @@ async def test_invalid_utf8_payload_returns_parse_error(monkeypatch, tmp_path: P
 
 @pytest.mark.anyio
 async def test_rapid_repeated_sends_complete_all_requests(monkeypatch, tmp_path: Path) -> None:
-    """Burst overflow is explicitly busy; bounded retries eventually complete every prompt."""
+    """Burst overflow is explicitly busy; bounded retries eventually complete every prompt.
+
+    Twelve chats at once from one connection: the owner's chats are admitted on the
+    governor (its limit plus the owner reserve); the rest are refused busy."""
+    from agent_host.core.tool_scheduler import GovernorConfig
+
+    governor = GovernorConfig()
+    admitted = int(governor.baseline + governor.owner_reserve)
     release = threading.Event()
     provider_calls: list[str] = []
 
@@ -864,24 +883,25 @@ async def test_rapid_repeated_sends_complete_all_requests(monkeypatch, tmp_path:
 
     try:
         async with _running_server(monkeypatch, tmp_path, _FastGeminiClient) as (reader, writer, _):
-            session_id = await _create_session_via_socket(reader, writer)
-            request_ids = {f"req-rapid-{index}" for index in range(12)}
+            request_ids = {f"req-rapid-{index:02d}" for index in range(12)}
+            sessions = {request_id: await _create_session_via_socket(reader, writer)
+                        for request_id in sorted(request_ids)}
 
             async def send(request_id: str) -> None:
                 await _send_request(writer, {
                     "jsonrpc": "2.0", "id": request_id, "method": "prompt",
                     "params": {"prompt": request_id, "model": "gemini-3-flash-preview",
-                               "session_id": session_id},
+                               "session_id": sessions[request_id]},
                 })
 
             for request_id in sorted(request_ids):
                 await send(request_id)
 
-            # Hold the model until the real per-client admission limit refuses
-            # the other ten. Busy is a complete refusal: it cannot reach model.
+            # Hold the model until the governor's owner admission refuses the
+            # rest. Busy is a complete refusal: it cannot reach model.
             busy: set[str] = set()
             async with asyncio.timeout(2):
-                while len(busy) < len(request_ids) - 2:
+                while len(busy) < len(request_ids) - admitted:
                     line = await reader.readline()
                     assert line
                     message = json.loads(line.decode("utf-8"))
@@ -895,11 +915,11 @@ async def test_rapid_repeated_sends_complete_all_requests(monkeypatch, tmp_path:
                     else:
                         assert message.get("type") != "result", "Model must still be gated"
                         assert message.get("status") != "complete", "No fabricated completion"
-            assert len(busy) == 10
-            assert len(provider_calls) <= 2
+            assert len(busy) == len(request_ids) - admitted
+            assert len(provider_calls) <= admitted
             release.set()
             accepted, refused = await _read_prompt_outcomes(reader, request_ids - busy)
-            assert not refused and len(accepted) == 2
+            assert not refused and len(accepted) == admitted
 
             for request_id in sorted(busy):
                 # Completion can reach the wire before its final persistence

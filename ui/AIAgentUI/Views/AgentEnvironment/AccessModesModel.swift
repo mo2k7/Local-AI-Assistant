@@ -181,7 +181,11 @@ final class AccessModesModel {
         guard let workspace = view["workspace_id"] as? String, !workspace.isEmpty,
               let raw = view["mode"] as? String, let mode = AgentAccessMode(rawValue: raw) else { return nil }
         let last = (view["last_non_full_mode"] as? String).flatMap(AgentAccessMode.init(rawValue:)) ?? .edit
-        let folders = folders(from: view["folders"] as? [[String: Any]] ?? [])
+        var folders = folders(from: view["folders"] as? [[String: Any]] ?? [])
+        if view["folders"] == nil, let only = view["folder"] as? String, only.hasPrefix("/") {
+            // A view from before several folders: its one folder, editable as the workspace.
+            folders = [AccessFolder(path: only, readOnly: false, mode: mode)]
+        }
         return AccessModeEntry(workspaceID: workspace, mode: mode, lastNonFull: last,
                                enforced: view["enforced"] as? Bool ?? false,
                                folder: folders.first?.path ?? view["folder"] as? String, folders: folders)

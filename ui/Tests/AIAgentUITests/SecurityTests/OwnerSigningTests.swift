@@ -113,7 +113,9 @@ private struct TestOwnerFactory: OwnerKeyFactory {
         let params = ["allow": AnyCodable(true)]
         let request = try OwnerAuthRequest(method: "tool.confirm", params: params)
         #expect(await service.authorize(request, reason: OwnerAuthCopy.reasonApprove) == .signed)
-        let proof = try #require(vault.take(method: request.method, params: params))
+        // The service runs on the frozen `now`; the vault must be read on the same clock (the
+        // real one let the proof "expire" when a loaded machine stalled this test).
+        let proof = try #require(vault.take(method: request.method, params: params, now: now))
         let payload = try OwnerAuthCanonical.payload(method: request.method, paramsSHA256: request.paramsSHA256, nonce: proof.nonce, issuedAtMs: proof.issuedAtMs)
         let publicKey = try P256.Signing.PublicKey(derRepresentation: key.publicKeySPKI)
         #expect(publicKey.isValidSignature(try P256.Signing.ECDSASignature(derRepresentation: proof.signatureDER), for: payload))
