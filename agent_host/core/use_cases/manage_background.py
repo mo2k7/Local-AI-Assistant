@@ -93,6 +93,7 @@ class BackgroundUseCases:
                                            "Background tasks need the run engine.").to_bytes())
             return
         service.remember_client(client)
+        await service.ready()  # the Inbox answers once it restored the saved state
         try:
             payload = await work(service)
         except _BadParams as exc:
