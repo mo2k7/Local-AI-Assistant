@@ -51,6 +51,8 @@ These rules override the merge steps in your session prompt wherever they differ
    If anything goes red, fix forward right away: fix in your worktree, then fast-forward again. Never release the lock with `main` red.
 5. **Release the lock:** `rm -rf "$LOCK"`.
 
+**Never hold the lock on a hung check.** Run every verification under the lock with a hard time limit: `timeout 1800 poetry run pytest …` (a full suite takes about 11 minutes), and `timeout 1200` for the Swift steps. If a check times out, release the lock, investigate on your branch, and come back. On 2026-10-27 a check of main hung for 6 hours in a busy-wait (`WorkspaceService.settle()`) while every session waited behind it, until the owner had the lock cleared.
+
 The main checkout has uncommitted files that aren't yours (for example `docs/backend-plan/*`). Never commit, stash or revert them. A fast-forward that would touch them fails safely; ask the owner if that happens.
 
 ## 4. Don't step on each other at run time
