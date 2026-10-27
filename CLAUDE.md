@@ -107,6 +107,20 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   allowlist fed data only. Best-of-N variants run in Plan mode (write-free); choosing stops the rest first
   and the winner acts under normal cards. `run.layout`/`mission.changed` carry ids, enums and numbers only.
 
+- Skills, background tasks, Inbox (Session 2; `docs/skills-inbox-protocol.md`): skill text is
+  untrusted guidance — it never grants a permission or approves a card. Only name + description
+  of the chat's visible skills reach the prompt; bodies and files come from the read-only `skill`
+  tool, every component opened `O_NOFOLLOW`, no links or hard links, and the bytes must match the
+  approved scan. **Every skill (global and project) is approved per content hash**; app imports
+  are approved at install, any edit needs a new review, and a file that can't be shown blocks
+  approval. Imports are checked in memory (zip caps, no `extractall`) or fetched through the SSRF
+  proxy from GitHub hosts only at one commit; nothing is written before the owner confirms.
+  `skill.*`, `inbox.*`, `run.background` answer only the local owner connection (UI-only); `inbox`
+  broadcasts are hints without content. A background run's cards wait 24 h (owner decision,
+  CONFLICTS C36), not charged to the prompt budget; auto-retry happens once, background only,
+  never after a Stop, denial/expiry or used-up budget, with the error fenced as data (C37).
+  State: `skills-state.json` and `inbox.json` in the always-blocked state folder.
+
 ## Code Style
 
 - Python 3.13, `ruff` line-length 100, target `py313`.
@@ -161,6 +175,7 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
 - Three execution modes (`Direct` / `Plan` / `Teacher`) live in `adapters/modes/`; Plan Mode has a clarification → discovery → plan → approval → apply state machine — don't short-circuit it.
 - `files apply` uses trash-based deletion (never hard delete) and keeps an expiring undo — preserve this safety net.
 - Poetry, not pip — don't add `requirements.txt`.
+- Skills live in `~/.aiagent/skills/<name>/SKILL.md` (global) and `<granted folder>/.aiagent/skills/` (project); a hand-copied or edited skill shows Needs Review until approved in the Skills window (⌘⇧K). `main.py` has a 1,500-line guard (`test_architecture_rules`): wire new features through `composition.py` helpers.
 - Computer use is the **live loop** (`agent_host/computer_use/live_session.py` and the Swift `ComputerUse/Live/`). Every step goes through perceive, plan on the owner's selected model only, `actions.validate_action`, `Guard.check`, a fresh-perceive pre-check (same app/host, targets and verdict), audit-before-act, act, and post-check. Tasks start from chat and the owner approves the task first (`tool.confirm`). `computer.start` is a backend-internal/test entry that the app's gate refuses.
   - **Guard cards** (8 categories) are approved only by a provably real click on the overlay. Touch ID or the login password is also required for shell, credential, purchase, delete, permission and settings (`owner_auth`). Denials are sticky; they are keyed on the target, the physical click point and the landing element. Never route an act around the guard or the pre-check.
   - **Shell:** `run_shell` runs in the computer-use session's own sandboxed `ShellSession` (the chat shell's engine, `ComputerUseShell`), TCC-disclaimed, process group killed on timeout, Stop and session end; 60 s cap or the act's expiry. The backend classifies each command with the chat shell's classifier; any right beyond the default sandbox (network, exact outside-root write paths, `open`) is shown in full on the SHELL card (one path per line, at most 8; Allow arms only after the details are read to the end, Ruling 75b) and approved with Touch ID for that one elevated run (Ruling 28: fixed base env, never carried exports); sudo and refused commands never run; only a plain `git init <dir>`/`git clone <url> <dir>` may create a `.git`, and only one simple git command with a safe setting may write an existing repository's `.git/config` — both run as argv without a shell (Rulings 77f/77g); no other run gets a grant to any repository auto-run file. The app's `ShellApprovalLatch` must hold the exact command bytes plus exactly those rights. The model sees only `ShellRunResult.modelOutput`, redacted again by the backend and capped at 4000 chars; the audit gets the exit status/signal, duration and output size only (protocol C19).

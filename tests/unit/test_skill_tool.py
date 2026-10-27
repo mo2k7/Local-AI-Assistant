@@ -216,3 +216,48 @@ async def test_skill_ipc_is_registered_on_the_real_server(harness) -> None:
         assert skill["name"] == "deploy" and skill["status"] == "enabled"
     finally:
         await _stop(run_task)
+
+
+@pytest.mark.anyio
+async def test_a_background_run_reports_in_the_inbox(harness) -> None:
+    """Session 2 acceptance on the real server: run.start → run.background → the result
+    reaches inbox.list."""
+    import json as _json
+
+    run_task, server, client, _ = await _start(harness)
+    client.is_local_owner = True
+
+    async def call(request_id: str, method: str, **params: object) -> dict:
+        await server.handlers[method](IncomingRequest(id=request_id, method=method,
+                                                      params=params), client)
+        await _wait_until(lambda: any(m.get("id") == request_id for m in client.sent),
+                          what=method)
+        reply = next(m for m in client.sent if m.get("id") == request_id)
+        assert reply.get("type") == "result", reply
+        return _json.loads(reply["result"]["content"])
+
+    try:
+        started = await call("req-start", "run.start", task="Ship the build",
+                             skill_mode="code")
+        run_id = started["run"]["id"]
+        moved = await call("req-bg", "run.background", id=run_id)
+        assert moved["run"]["background"] is True
+
+        async def inbox() -> dict:
+            return await call(f"req-list-{len(client.sent)}", "inbox.list")
+
+        deadline = asyncio.get_running_loop().time() + 10
+        while True:
+            listed = await inbox()
+            results = [i for i in listed["items"] if i["run_id"] == run_id]
+            if results:
+                break
+            assert asyncio.get_running_loop().time() < deadline, listed
+            await asyncio.sleep(0.05)
+        [item] = results
+        assert item["kind"] == "result" and item["background"] is True
+        assert item["result"]["outcome"] == "done"
+        # The run's own skill_mode reaches its prompt once Session 1's executor forwards it
+        # (feat/runs-steering f07c861); the prompt-param contract is pinned above.
+    finally:
+        await _stop(run_task)
