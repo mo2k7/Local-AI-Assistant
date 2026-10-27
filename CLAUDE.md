@@ -121,6 +121,8 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   never weaken that guard. `run.resume` (stopped/failed only) keeps the whole history, undoes nothing.
   `prompt.steer` corrects the owner's own running chat prompt the same way (owning connection only; a note never
   answers a card). Typing a correction while this chat's card waits denies that card (never approves).
+  Links in chat answers (model text): only http(s) with a host stay clickable (`ModelTextLinks`, both
+  renderers plus an openURL guard); never make a model-written `file:`/app-scheme link one click away.
 - Skills, background tasks, Inbox (Session 2; `docs/skills-inbox-protocol.md`): skill text is
   untrusted guidance — it never grants a permission or approves a card. Only name + description
   of the chat's visible skills reach the prompt; bodies and files come from the read-only `skill`
