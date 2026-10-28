@@ -14,8 +14,9 @@ import SwiftUI
 
 enum HelperControl: Equatable, Sendable { case steer, pause, resume, stop }
 
-/// The lead chat's Stop with helpers still going: asks "Also stop its N helpers?" with Stop All
-/// as the default (stopped with the chat, audited), Stop Only the Chat, or Keep Going.
+/// The lead chat's Stop is instant and one click: the chat stops at once. Only when its helpers
+/// are still going does "Also stop its N helpers?" follow, deciding them alone: Stop Helpers
+/// (the default; stopped with the chat, audited) or Keep Them Running.
 @MainActor
 @Observable
 final class ChatHelperStop {
@@ -40,24 +41,17 @@ final class ChatHelperStop {
     var title: String { HelperControls.stopChatTitle(pending?.count ?? 0) }
 
     func request(helpers: [String]) async {
-        guard !helpers.isEmpty else { await cancelChat(); return }
-        pending = helpers
+        if !helpers.isEmpty { pending = helpers }   // the question shows while the chat stops
+        await cancelChat()
     }
 
-    func stopAll() async {
+    func stopHelpers() async {
         guard let helpers = pending else { return }
         pending = nil
         stopHelpers(helpers, true)
-        await cancelChat()
     }
 
-    func stopChatOnly() async {
-        guard pending != nil else { return }
-        pending = nil
-        await cancelChat()
-    }
-
-    func keepGoing() { pending = nil }
+    func keepRunning() { pending = nil }
 }
 
 extension View {
@@ -73,15 +67,14 @@ private struct ChatHelperStopDialog: ViewModifier {
     func body(content: Content) -> some View {
         content.confirmationDialog(
             Text(verbatim: gate.title),
-            isPresented: Binding(get: { gate.pending != nil }, set: { if !$0 { gate.keepGoing() } }),
+            isPresented: Binding(get: { gate.pending != nil }, set: { if !$0 { gate.keepRunning() } }),
             titleVisibility: .visible
         ) {
-            Button("Stop All", role: .destructive) { Task { await gate.stopAll() } }
+            Button("Stop Helpers", role: .destructive) { Task { await gate.stopHelpers() } }
                 .keyboardShortcut(.defaultAction)
-            Button("Stop Only the Chat") { Task { await gate.stopChatOnly() } }
-            Button("Keep Going", role: .cancel) { gate.keepGoing() }
+            Button("Keep Them Running", role: .cancel) { gate.keepRunning() }
         } message: {
-            Text("Otherwise they keep working on their own, on the Run Board.")
+            Text("The chat is stopped. Its helpers keep working on their own, on the Run Board, unless you stop them too.")
         }
     }
 }

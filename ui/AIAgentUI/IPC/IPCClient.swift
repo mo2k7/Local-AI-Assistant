@@ -1218,26 +1218,31 @@ final class IPCClient: ObservableObject {
     }
 
     /// Cancels one prompt, on screen or not (Stop on a chat that is working in the background).
+    ///
+    /// Session 6 (Stop is instant): the prompt ends here, in this call, the way a cancelled
+    /// reply would end it; the backend's own reply waits on its durable outbox and is not
+    /// waited for. Whatever the backend still sends for it is dropped, and the backend aborts
+    /// the model's HTTP request when the cancel arrives.
     func cancel(requestId: String) async {
-        guard isConnected else { return }
         guard var track = prompts[requestId], track.isInFlight, !track.cancellationPending else { return }
         let foreground = requestId == currentRequestId
         track.cancellationPending = true
         prompts[requestId] = track
         if foreground {
-            isCancellationPending = true
+            forget(requestId)
+            currentRequestId = nil
             isStreaming = false
+            isCancellationPending = false
+            onPromptEnded?(requestId)
+            onCancelled?()
+            emitStatusChange(.idle, nil)
+        } else {
+            finishInBackground(requestId, .cancelled)
         }
-        do {
-            try await socketManager.sendCancel(targetRequestId: requestId)
-        } catch {
-            if var current = prompts[requestId] {
-                current.cancellationPending = false
-                prompts[requestId] = current
-            }
-            if requestId == currentRequestId { isCancellationPending = false }
-            if foreground { handleError(error.localizedDescription) }
-        }
+        guard isConnected else { return }
+        // The prompt is already over on screen; a cancel that can't be sent changes nothing
+        // here (a connection that dropped ends every prompt anyway).
+        try? await socketManager.sendCancel(targetRequestId: requestId)
     }
 
     /// Makes `requestId` the foreground prompt (its chat is now on screen) and replays what

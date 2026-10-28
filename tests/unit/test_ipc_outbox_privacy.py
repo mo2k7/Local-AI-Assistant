@@ -66,19 +66,16 @@ def test_noncritical_streams_cannot_evict_pending_critical_acks(tmp_path):
     assert [record["message_id"] for record in pending] == [critical.message_id]
 
 
-def test_restart_keeps_ack_tracking_without_recovering_content(tmp_path):
+def test_restart_releases_an_earlier_runs_tracking_without_recovering_content(tmp_path):
+    # No live connection can acknowledge what an earlier process sent, and nothing replays it.
     path = tmp_path / "reliability/ipc_outbox.jsonl"
     outbox = queue(path)
     _, record = prepare(outbox, result={"content": CONTENT})
     restarted = queue(path)
-    pending = restarted.pending_critical(older_than_seconds=0)
-    assert len(pending) == 1
-    assert pending[0]["message_id"] == record.message_id
-    assert pending[0]["request_id"] == "request-1"
-    assert pending[0]["sequence"] == record.sequence
-    assert pending[0]["payload"] == {"type": "result"}
-    assert restarted.ack(record.message_id)
-    assert queue(path).pending_critical(older_than_seconds=0) == []
+    assert restarted.pending_critical(older_than_seconds=0) == []
+    assert not restarted.ack(record.message_id)
+    assert MetadataOutboxJournal(path).load() == ()
+    assert CONTENT not in path.read_text()
 
 
 def test_legacy_journal_is_scrubbed_on_load(tmp_path):
@@ -93,12 +90,12 @@ def test_legacy_journal_is_scrubbed_on_load(tmp_path):
         )
         rows.append({"event": "queued", "message_id": record.message_id, "record": asdict(record)})
     path.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
-    outbox = queue(path)
-    pending = outbox.pending_critical(older_than_seconds=0)
-    assert [record["message_id"] for record in pending] == ["message-1"]
-    assert pending[0]["payload"] == {"type": "result"}
+    entries = MetadataOutboxJournal(path).load()  # the journal scrubs on load
+    assert [(entry.message_id, entry.message_type) for entry in entries] == [("message-1", "result")]
     assert CONTENT not in path.read_text()
     assert FAILURE not in path.read_text()
+    assert queue(path).pending_critical(older_than_seconds=0) == []  # an earlier run's: released
+    assert CONTENT not in path.read_text() and FAILURE not in path.read_text()
 
 
 @pytest.mark.parametrize("unsafe", ["file_link", "parent_link", "hardlink", "fifo"])
@@ -170,19 +167,6 @@ def test_failed_commit_preserves_pending_acks_and_complete_previous_file(tmp_pat
     assert sorted(p.name for p in path.parent.iterdir()) == [path.name]
 
 
-def test_outbox_capacity_fails_without_discarding_unacked_messages(tmp_path):
-    from agent_host.core.reliability import TransportError
-
-    path = tmp_path / "reliability/ipc_outbox.jsonl"
-    outbox = queue(path, max_pending=1)
-    _, first = prepare(outbox, result={"content": CONTENT})
-    with pytest.raises(TransportError, match="capacity"):
-        prepare(outbox, result={"content": CONTENT})
-    assert [row["message_id"] for row in queue(path).pending_critical(older_than_seconds=0)] == [
-        first.message_id,
-    ]
-
-
 @pytest.mark.parametrize("ephemeral_first", [False, True])
 def test_durable_snapshots_never_capture_neighboring_ephemeral_acks(
     tmp_path, monkeypatch, ephemeral_first,
@@ -229,22 +213,21 @@ def test_durable_snapshots_never_capture_neighboring_ephemeral_acks(
 
 
 def test_ephemeral_critical_ack_counts_toward_capacity_without_disk_retention(tmp_path):
-    from agent_host.core.reliability import TransportError
-
     path = tmp_path / "reliability/ipc_outbox.jsonl"
     outbox = queue(path, max_pending=1)
     _, first = outbox.prepare_payload(
         request_id="ephemeral-request", client_address="fixture-client",
         payload_bytes=json.dumps({"type": "result", "content": CONTENT}).encode(), durable=False,
     )
-    with pytest.raises(TransportError, match="capacity"):
-        prepare(outbox, result={"content": CONTENT})
     pending = outbox.pending_critical(older_than_seconds=0)
     assert [record["message_id"] for record in pending] == [first.message_id]
     assert pending[0]["durable"] is False
     assert not path.exists()
-    assert outbox.ack(first.message_id)
-    assert not path.exists()
+    _, second = prepare(outbox, result={"content": CONTENT})  # full: the oldest goes, no refusal
+    assert [record["message_id"] for record in outbox.pending_critical(older_than_seconds=0)] == [
+        second.message_id]
+    assert not outbox.ack(first.message_id)
+    assert "ephemeral-request" not in path.read_text() and CONTENT not in path.read_text()
 
 
 def test_oversized_outbox_refused_without_reading_or_overwriting_content(tmp_path):
@@ -349,9 +332,8 @@ def test_directory_sync_failure_can_leave_only_a_complete_new_snapshot(tmp_path,
         patch.setattr("agent_host.memory.outbox_journal.os.fsync", fail_directory_sync)
         with pytest.raises(AdapterError):
             prepare(outbox, result={"content": CONTENT})
-    pending = queue(path).pending_critical(older_than_seconds=0)
-    assert len(pending) == 1
-    assert pending[0]["payload"] == {"type": "result"}
+    entries = MetadataOutboxJournal(path).load()  # a complete new snapshot, metadata only
+    assert [entry.message_type for entry in entries] == ["result"]
     assert CONTENT not in path.read_text()
 
 
@@ -368,3 +350,63 @@ def test_journal_persists_only_declared_metadata_even_for_an_extended_record(tmp
     journal.save((ExtendedEntry("message-1", "request-1", "result", 1, 1000.0),))
     assert CONTENT not in path.read_text()
     assert '"payload"' not in path.read_text()
+
+
+# ---- 2026-10-27: the outbox filled and refused every result (owner's stuck "Writing…") ----------
+# The app never acknowledges deliveries and nothing replays them, so pending acknowledgements only
+# grew: across restarts the journal reached 2000 and every result, error and tool call after that
+# was refused with "Outbox acknowledgement capacity exceeded", for good.
+
+
+def _deliver(outbox, request_id, kind="result", **body):
+    return outbox.prepare_payload(
+        request_id=request_id, client_address="fixture-client",
+        payload_bytes=json.dumps({"jsonrpc": "2.0", "id": request_id, "type": kind,
+                                  **body}).encode(),
+    )
+
+
+def test_a_full_journal_left_by_earlier_runs_never_blocks_the_next_prompt(tmp_path):
+    from agent_host.contracts.ports.outbox_journal import OutboxEntry
+
+    path = tmp_path / "reliability/ipc_outbox.jsonl"
+    # What today's earlier runs left: 2000 deliveries the app never acknowledged.
+    MetadataOutboxJournal(path).save(tuple(
+        OutboxEntry(message_id=f"old-{index}", request_id=f"req-old-{index // 4}",
+                    message_type="result", sequence=index % 4 + 1, created_at=1.0, attempts=1)
+        for index in range(2000)))
+    assert len(MetadataOutboxJournal(path).load()) == 2000
+    restarted = queue(path)  # the next launch
+    assert restarted.pending_critical(older_than_seconds=0) == []  # no live client can ack them
+    wire, record = _deliver(restarted, "req-new", result={"content": CONTENT})
+    assert json.loads(wire)["result"]["content"] == CONTENT
+    assert [entry.message_id for entry in MetadataOutboxJournal(path).load()] == [record.message_id]
+    assert CONTENT not in path.read_text()
+
+
+def test_a_finished_request_releases_the_deliveries_nobody_acknowledged(tmp_path):
+    path = tmp_path / "reliability/ipc_outbox.jsonl"
+    outbox = queue(path)
+    for prompt in range(2500):  # more prompts than the queue holds, none ever acknowledged
+        request = f"req-{prompt}"
+        _deliver(outbox, request, "tool_call", tool={"name": "files", "status": "success"})
+        _deliver(outbox, request, result={"content": CONTENT})
+        _deliver(outbox, request, "status", status="complete")
+        outbox.release_request(request)  # the prompt ended
+    assert outbox.pending_critical(older_than_seconds=0) == []
+    assert MetadataOutboxJournal(path).load() == ()
+
+
+def test_a_full_queue_still_delivers_and_drops_its_oldest_entry(tmp_path, caplog):
+    path = tmp_path / "reliability/ipc_outbox.jsonl"
+    outbox = queue(path, max_pending=2)
+    _, first = _deliver(outbox, "req-a", result={"content": CONTENT})
+    _, second = _deliver(outbox, "req-b", result={"content": CONTENT})
+    with caplog.at_level("WARNING"):
+        wire, third = _deliver(outbox, "req-c", result={"content": CONTENT})  # never refused
+    assert json.loads(wire)["result"]["content"] == CONTENT
+    assert [row["message_id"] for row in outbox.pending_critical(older_than_seconds=0)] == [
+        second.message_id, third.message_id]
+    assert "Outbox full" in caplog.text and CONTENT not in caplog.text
+    assert {entry.message_id for entry in MetadataOutboxJournal(path).load()} == {
+        second.message_id, third.message_id}
