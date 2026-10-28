@@ -2813,15 +2813,15 @@ final class AppState: ObservableObject {
         }
     }
     
-    /// The owner's Stop on the chat (Session 3, mission-protocol §10): a reply that started helpers
-    /// still going asks first whether to stop them too; otherwise it stops at once.
-    /// `askFirst: false` (a surface that can't show the question) applies its default, Stop All.
+    /// The owner's Stop on the chat (Session 3, mission-protocol §10): it stops at once; a reply
+    /// whose helpers are still going then asks whether to stop them too.
+    /// `askFirst: false` (a surface that can't show the question) applies its default, Stop Helpers.
     func stopChat(askFirst: Bool = true) async {
         let calls = resolveStreamingRow()?.laneCalls ?? []
         let helpers = DelegatedAgentLinks.stop == nil
             ? [] : HelperControls.liveHelpers(in: calls, store: RunStore.shared)
         await ChatHelperStop.shared.request(helpers: helpers)
-        if !askFirst { await ChatHelperStop.shared.stopAll() }
+        if !askFirst { await ChatHelperStop.shared.stopHelpers() }
     }
 
     /// Cancels the current operation
