@@ -39,21 +39,11 @@ def _chat(memory: MemoryManager, title: str, project: str | None, text: str) -> 
 # ---- 1. the request's live owner -----------------------------------------------------------
 
 
-class _Journal:
-    """An in-memory outbox journal."""
-
-    def load(self):
-        return ()
-
-    def save(self, entries):
-        return None
-
-
 @pytest.mark.asyncio
 async def test_a_request_maps_to_its_chat_only_while_its_owner_runs() -> None:
     active: dict[str, asyncio.Task] = {}
     bridge = IPCBridge(server=None, active_tasks=active, cancelled_requests=set(),
-                       outbox=reliability.OutboundMessageQueue(_Journal()))
+                       outbox=reliability.OutboundMessageQueue())
     bound, release = asyncio.Event(), asyncio.Event()
 
     async def owner() -> None:
