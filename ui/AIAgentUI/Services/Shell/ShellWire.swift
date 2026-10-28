@@ -66,11 +66,17 @@ enum ShellWire {
         guard let object = raw as? [String: Any], let id = object["id"] as? String,
               ClonedWorkspace.isValidID(id) else { return nil }
         var refresh: [String: [String]] = [:]
+        var fresh: Set<String> = []
         var total = 0
         for entry in (object["refresh"] as? [Any]) ?? [] {
             guard let item = entry as? [String: Any], let root = item["root"] as? String, root.hasPrefix("/"),
                   !root.contains("\0"), let paths = item["paths"] as? [String],
                   paths.allSatisfy(ClonedWorkspace.isPlainRelative) else { return nil }
+            switch item["fresh"] {
+            case nil: break
+            case let flag as Bool: if flag { fresh.insert(root) }  // a baseline taken just now
+            default: return nil
+            }
             total += paths.count
             guard total <= 10_000 else { return nil }
             refresh[root, default: []] += paths
@@ -82,7 +88,7 @@ enum ShellWire {
             roots = list
         }
         let required = object["required"] as? Bool ?? false
-        return VMEditRequest(workspaceId: id, refresh: refresh, roots: roots, required: required)
+        return VMEditRequest(workspaceId: id, refresh: refresh, roots: roots, required: required, fresh: fresh)
     }
 
     /// Host-owned A-17 policy. A missing policy must never enable an older sandbox.

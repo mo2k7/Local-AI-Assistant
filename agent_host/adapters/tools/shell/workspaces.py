@@ -46,8 +46,12 @@ class WorkspaceRegistry:
 
     def prepare(self, workspace_id: str, roots: Sequence[str]) -> list[dict[str, Any]]:
         """Baselines for new folders; for known ones, the owner's changes to refresh into
-        the clone (``[{"root", "paths"}]``). Raises ValueError for a folder too large to
-        track (the caller then keeps the run on the host engine)."""
+        the clone (``[{"root", "paths"}]``). A new baseline is ``{"root", "paths": [],
+        "fresh": true}``: the app clones that folder anew, never reusing a clone made against
+        an older state (one kept from before the backend restarted, or from before this
+        workspace fell out of the registry's memory), whose edits would otherwise land over
+        the owner's newer files with no conflict seen. Raises ValueError for a folder too
+        large to track (the caller then keeps the run on the host engine)."""
         with self._lock:
             states = self._states.setdefault(workspace_id, {})
             self._states.move_to_end(workspace_id)
@@ -60,6 +64,7 @@ class WorkspaceRegistry:
                 state = states.get(root)
                 if state is None:
                     states[root] = _RootState(baseline=current)
+                    refresh.append({"root": root, "paths": [], "fresh": True})
                     continue
                 changed = sorted(rel for rel in set(current) | set(state.baseline)
                                  if current.get(rel) != state.baseline.get(rel)
