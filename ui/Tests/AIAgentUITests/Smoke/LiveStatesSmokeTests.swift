@@ -86,13 +86,9 @@ struct SmokeSurface: Sendable, CustomStringConvertible {
 struct LiveStatesSmokeTests {
     nonisolated static let surfaces: [SmokeSurface] = [
         SmokeSurface(name: "Run Board", destination: .board("ledger-app"),
-                     labels: ["Fix failing", "Steer", "Stop"],
-                     knownIdle: "Session 4: the Run Board relayouts ~250×/s idle (80% main thread): LiveDot's "
-                         + "repeating pulse inside AgentRunCard's whole-card 1 s TimelineView"),
+                     labels: ["Fix failing", "Steer", "Stop"]),
         SmokeSurface(name: "Inbox", destination: .inbox, labels: ["Approve moving 48 files"]),
-        SmokeSurface(name: "Mission Control", destination: .mission, labels: ["need you", "Fix failing invoice tests"],
-                     knownIdle: "Session 4: Mission Control redraws continuously idle (~65% main thread): "
-                         + "LiveDot's repeating pulse on every live row"),
+        SmokeSurface(name: "Mission Control", destination: .mission, labels: ["need you", "Fix failing invoice tests"]),
     ]
 
     static let minInk = 0.01            // a window of empty panes measures 0.000
