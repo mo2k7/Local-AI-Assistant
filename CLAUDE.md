@@ -207,6 +207,18 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   (memory only under a lock, async flush) priced by `core/mission/pricing.py` (cached input at each
   row's dated cached rate; unknown models at the highest full rate); it stores counts only, never
   prompt text, titles or request ids. `usage.*`, `model.warm` and `prompt.prepare` are UI-only.
+- Chat history and delivery (Session 2, 2026-10-27; owner decision: never lose what he typed):
+  every ending of a chat prompt keeps the owner's message. A failure (timeout, spend cap, rate
+  limit, API error, malformed reply, any exception) saves a fixed host note as the reply
+  ("Couldn't answer: …", never model or exception text, outcome=failed); a Stop saves the partial
+  answer that reached his screen or "Stopped before answering." (outcome=stopped). The save runs
+  in the prompt's cleanup, after his reply and before the request's lease closes (≤ 2 s wait).
+  Memory extraction and the recovery backfill never remember those replies; later context shows
+  a marker instead. A delivery failure never skips the save. A chat whose history can't load says
+  so in the chat with Retry (`SessionHistoryFailedView`), never a blank. The outbox tracks no acks
+  and keeps no journal (`ipc.ack` is a compatibility no-op). Backend-state landings run the soak
+  gate (`tests/unit/test_soak_gate.py`: ~490 prompts and runs over 3 backend lives, every
+  persisted store bounded, nothing stale).
 
 ## Code Style
 
