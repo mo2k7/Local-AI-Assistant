@@ -1520,17 +1520,22 @@ def build_reliability(config: Any) -> tuple[Any, Any, Any, Any, Any, Any, Any]:
     reliability_root = config.memory_root / "reliability"
     active_request_store = ActiveRequestStore(reliability_root / "active_requests.json")
     request_lifecycle = RequestLifecycleTracker(active_request_store)
-    from agent_host.memory.outbox_journal import MetadataOutboxJournal
+    from agent_host.memory.outbox_journal import remove_retired_outbox_journal
 
-    outbound_queue = OutboundMessageQueue(MetadataOutboxJournal(
-        reliability_root / "ipc_outbox.jsonl", shared_roots=(config.memory_root,),
-    ))
+    # The outbox keeps no journal now; the first start removes the old one (never a backup).
+    try:
+        if remove_retired_outbox_journal(reliability_root):
+            logging.getLogger(__name__).info("Removed the retired outbox journal")
+    except (OSError, ValueError) as exc:
+        logging.getLogger(__name__).warning(
+            "Couldn't remove the retired outbox journal (%s); it is no longer used",
+            type(exc).__name__)
+    outbound_queue = OutboundMessageQueue()
     tool_circuit_breaker = ToolCircuitBreaker()
     tool_idempotency_store = ToolIdempotencyStore()
     operation_journal = OperationJournal(reliability_root / "operation_journal.jsonl")
     runtime_self_check = RuntimeSelfCheck(
         lifecycle=request_lifecycle,
-        outbox=outbound_queue,
         active_store=active_request_store,
         circuit_breaker=tool_circuit_breaker,
     )
@@ -1707,7 +1712,8 @@ def build_ipc_meta_handlers(*, reload_manager: Any, ipc_bridge: Any,
         await client.send(version_msg.to_bytes())
 
     async def handle_ipc_ack(request: IncomingRequest, client: ClientConnection) -> None:
-        """Record frontend acknowledgement for an outbound message."""
+        """Answer an older client's acknowledgement. Nothing tracks acks any more (2026-10-27),
+        so this changes nothing and always says so."""
         message_id = request.params.get("message_id")
         if not isinstance(message_id, str) or not message_id.strip():
             await client.send(
@@ -1717,11 +1723,10 @@ def build_ipc_meta_handlers(*, reload_manager: Any, ipc_bridge: Any,
                 ).to_bytes()
             )
             return
-        acked = await ipc_bridge.ack_message_async(message_id.strip())
         await client.send(
             ResultMessage.create(
                 request.id,
-                json.dumps({"acked": acked, "message_id": message_id.strip()}),
+                json.dumps({"acked": False, "message_id": message_id.strip()}),
             ).to_bytes()
         )
 

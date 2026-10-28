@@ -10,11 +10,11 @@ from agent_host.core.reliability import RuntimeSelfCheck
 
 
 @pytest.mark.asyncio
-async def test_self_check_keeps_loop_available_while_outbox_waits():
+async def test_self_check_keeps_loop_available_while_the_active_store_waits():
     entered, release = threading.Event(), threading.Event()
     loop_thread = threading.get_ident()
 
-    def pending(**_):
+    def list_active():
         assert threading.get_ident() != loop_thread
         entered.set()
         release.wait(2)
@@ -22,8 +22,7 @@ async def test_self_check_keeps_loop_available_while_outbox_waits():
 
     check = RuntimeSelfCheck(
         lifecycle=None,
-        outbox=SimpleNamespace(pending_critical=pending),
-        active_store=SimpleNamespace(list_active=lambda: []),
+        active_store=SimpleNamespace(list_active=list_active),
         circuit_breaker=SimpleNamespace(snapshot=lambda: {}),
     )
     task = asyncio.create_task(check.run_once_async())

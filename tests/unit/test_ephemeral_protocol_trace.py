@@ -9,7 +9,6 @@ import pytest
 from agent_host.core.reliability import OutboundMessageQueue
 from agent_host.core.services.ipc_bridge import IPCBridge
 from agent_host.ipc.server import IPCServer, _TRACE_PARSE_MAX_BYTES
-from agent_host.memory.outbox_journal import MetadataOutboxJournal
 
 
 @pytest.fixture
@@ -78,9 +77,8 @@ def test_trace_does_not_save_unparseable_or_nonobject_frame_content(traced_serve
     assert "payload" not in entry
 
 
-def test_trace_omits_temporary_final_result_from_outbox(traced_server, tmp_path):
-    journal = tmp_path / "reliability/outbox.jsonl"
-    outbox = OutboundMessageQueue(MetadataOutboxJournal(journal))
+def test_trace_omits_temporary_final_result_from_outbox(traced_server):
+    outbox = OutboundMessageQueue()
     wire, _ = outbox.prepare_payload(
         request_id="request", client_address="owner", durable=False,
         payload_bytes=json.dumps({"id": "request", "type": "result", "result": {
@@ -90,7 +88,6 @@ def test_trace_omits_temporary_final_result_from_outbox(traced_server, tmp_path)
     assert json.loads(wire)["meta"]["ephemeral"] is True
     traced_server._trace_message("out", "owner", wire)
     assert read_trace(traced_server)["type"] == "result"
-    assert not journal.exists()
 
 
 @pytest.mark.asyncio

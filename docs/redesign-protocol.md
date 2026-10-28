@@ -157,22 +157,19 @@ A prompt, run start or model call refused by the daily spend cap:
 - Request-scoped event payloads contain only ids, enums and counts (A-18). Paths, model text,
   quotes, diffs and plan operations travel in RPC results. Each phase owns its payload schema;
   the generic helpers validate the JSON shape, domains, action and sequence.
-- When the outbox is enabled, request messages retain their existing wire `meta` fields.
-  The plaintext `ipc_outbox.jsonl` holds only critical ACK metadata (ids, message type,
-  sequence, timestamp and attempt count). Payloads and raw transport errors are not persisted,
-  and noncritical streams/events produce no durable records. Legacy content is scrubbed by
-  atomic metadata replacement at startup. There is no payload replay consumer; a future
-  replay implementation must use the `outbox` purpose key. This file is ACK bookkeeping,
-  separate from the append-only audit log. It is bounded to 2,000 pending critical records;
-  capacity or unsafe/oversized storage fails closed rather than discarding pending ACKs.
-- With the outbox enabled, `meta.ephemeral` identifies a message that must not be durably
-  tracked. Answer `stream` chunks and provider `thought` summaries always carry
-  `ephemeral: true`, even for a retained conversation. When the owner has made a request
-  private, its owner-bound deliveries use the ephemeral policy. A critical ephemeral result,
-  error, tool call or terminal status may still require an ACK: its type and ACK metadata
-  are held in bounded memory until acknowledgement, never in the journal or a restart
-  replay. Outbox `queued_at` is a Unix-seconds number; it is not an epoch-millisecond
-  `*_ms` field.
+- With the outbox enabled, each request message carries wire `meta`: `message_id`,
+  `request_id`, a per-request `sequence` (from 1), `queued_at` and `ephemeral`. The outbox
+  persists nothing and tracks no acknowledgements (owner decision, 2026-10-27): the app never
+  sent `ipc.ack` and there is no replay, so the former ACK journal `ipc_outbox.jsonl` only
+  filled to its cap across restarts and then refused every final result. The first start of
+  this version deletes that file (never a backup beside it). `ipc.ack` is still answered for
+  older clients, always `{"acked": false, ...}`, and changes nothing. Payloads and raw
+  transport errors are never persisted; a future replay must use the `outbox` purpose key.
+- `meta.ephemeral` identifies a message whose content must not be retained by any store
+  (for example the protocol trace). Answer `stream` chunks and provider `thought` summaries
+  always carry `ephemeral: true`, even for a retained conversation. When the owner has made a
+  request private, its owner-bound deliveries use the ephemeral policy. Outbox `queued_at` is
+  a Unix-seconds number; it is not an epoch-millisecond `*_ms` field.
 - `thought.text` is a provider-supplied summary and, like streamed answer text, is untrusted
   presentation content. It is distinct from the host's trusted status and approvals; it
   cannot authorize an action. These messages use the existing prompt/stream transport and
@@ -201,14 +198,13 @@ no event producer or feature flag.
 The following examples show a fresh outbox for each request. `message_id` and `queued_at`
 are illustrative generated values. The last example is a prompt result whose `content` is
 plain answer text; redesign RPC results use the JSON-encoded content described in §0. The
-content is sent to the client, and the in-memory ACK entry retains its message type and
-metadata only.
+content is sent to the client and kept nowhere else.
 
 <!-- example: envelope.stream -->
 ```json
 {"jsonrpc": "2.0", "id": "req-stream", "type": "stream", "delta": "Hello", "done": false,
  "meta": {"message_id": "00000000-0000-4000-8000-000000000001", "request_id": "req-stream",
-          "sequence": 1, "ack_required": false, "queued_at": 1700000000.0, "ephemeral": true}}
+          "sequence": 1, "queued_at": 1700000000.0, "ephemeral": true}}
 ```
 
 <!-- example: envelope.thought -->
@@ -216,14 +212,14 @@ metadata only.
 {"jsonrpc": "2.0", "id": "req-thought", "type": "thought",
  "thought": {"text": "Checking the requirements.", "done": false},
  "meta": {"message_id": "00000000-0000-4000-8000-000000000001", "request_id": "req-thought",
-          "sequence": 1, "ack_required": false, "queued_at": 1700000000.0, "ephemeral": true}}
+          "sequence": 1, "queued_at": 1700000000.0, "ephemeral": true}}
 ```
 
 <!-- example: envelope.ephemeral_result -->
 ```json
 {"jsonrpc": "2.0", "id": "req-private", "type": "result", "result": {"content": "Completed."},
  "meta": {"message_id": "00000000-0000-4000-8000-000000000001", "request_id": "req-private",
-          "sequence": 1, "ack_required": true, "queued_at": 1700000000.0, "ephemeral": true}}
+          "sequence": 1, "queued_at": 1700000000.0, "ephemeral": true}}
 ```
 
 | Domain | Action | Scope | Phase | Payload |
