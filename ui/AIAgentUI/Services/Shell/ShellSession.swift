@@ -68,6 +68,8 @@ struct VMEditRequest: Sendable, Equatable {
     /// A card-free Edit Approved Files run: refused when the VM is unavailable, never run
     /// on the host engine (it would have no undo).
     var required: Bool = false
+    /// The folders whose baseline the backend took just now (`refresh[].fresh`).
+    var fresh: Set<String> = []
 }
 
 struct VMClone: Sendable, Equatable {

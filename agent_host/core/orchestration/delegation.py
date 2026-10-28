@@ -157,6 +157,11 @@ class DelegationService:
             # bound to one, so it could get more access than its lead.
             return _fail("This chat isn't in a workspace, so it can't start agents. "
                          "Do the work yourself.")
+        caps = self._caps() if self._caps is not None else None
+        if lead_run is None and caps is not None and caps.agents_off:
+            # A $0 agent budget is the owner's choice: no helpers, before anything is spent.
+            return _fail("Helper agents are turned off by the owner's budget. Do this work "
+                         "yourself.")
         children = self._children.get(lead_key, [])
         live = sum(1 for child in children if not self._ended(child))
         if live >= self._max_live:

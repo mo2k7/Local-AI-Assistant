@@ -164,6 +164,41 @@ func editorDescribesBudgetsThatAreOff() async throws {
             == "Each agent up to $0.50, no total per request.")
 }
 
+/// The owner typed 0 in both and it stayed at $0.10: $0 is the strictest setting (no helper
+/// agents), never ignored and never clamped. A negative value says why, inline.
+@Test @MainActor
+func zeroTurnsAgentsOffAndANegativeBudgetSaysWhy() {
+    #expect(HelperCapsEditor.problem(perHelper: 0, perRequest: 0) == nil)
+    #expect(HelperCapsEditor.problem(perHelper: nil, perRequest: 0) == nil)
+    #expect(HelperCapsEditor.problem(perHelper: -1, perRequest: 2)
+            == "A budget can't be below $0. Use 0 to turn helper agents off.")
+    let off = "Agents off: chats won't start helper agents. Set an amount above $0 to allow them."
+    #expect(HelperCapsEditor.summary(HelperCaps(perHelperUSD: 0, perRequestUSD: 0)) == off)
+    #expect(HelperCapsEditor.summary(HelperCaps(perHelperUSD: 0.5, perRequestUSD: 0)) == off)
+    let zero = HelperCaps(perHelperUSD: 0, perRequestUSD: 0)
+    #expect(!zero.loosens(HelperCaps(perHelperUSD: 0.1, perRequestUSD: 0.1)))   // $0 tightens
+    #expect(defaults.loosens(zero))                                             // raising from $0 asks
+}
+
+@Test @MainActor
+func savingZeroSendsZeroWithoutTouchIDAndSaysAgentsOff() async throws {
+    let transport = BudgetTransport()
+    transport.replies["spend.helper_caps"] = capsReply(0.1, 0.1)
+    transport.replies["spend.set_helper_caps"] = capsReply(0, 0)
+    let editor = HelperCapsEditor(client: MissionClient(transport: transport, ownerAuth: { transport.log.append("auth") }))
+    await editor.load()
+    editor.draftPerHelper = 0
+    editor.draftPerRequest = 0
+    #expect(editor.canSave)
+    await editor.save()
+    #expect(!transport.log.contains("auth"))
+    #expect(transport.calls.last?.params["per_helper_usd"] as? Double == 0)
+    #expect(editor.caps == HelperCaps(perHelperUSD: 0, perRequestUSD: 0))
+    #expect(editor.message == "Agents off: chats won't start helper agents. Set an amount above $0 to allow them.")
+    editor.draftPerHelper = -1
+    #expect(!editor.canSave && editor.problem == "A budget can't be below $0. Use 0 to turn helper agents off.")
+}
+
 @Test @MainActor
 func editorWithoutTheBackendDoesNothing() async {
     let editor = HelperCapsEditor(client: nil)

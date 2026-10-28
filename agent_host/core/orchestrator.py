@@ -12,7 +12,6 @@ import contextlib
 import hashlib
 import json
 import logging
-import threading
 import time
 from typing import Any, Callable, Optional
 
@@ -20,6 +19,7 @@ from google.genai import types
 
 from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.computer_scope import ComputerTaskRequest
+from agent_host.contracts.ports.llm_provider import AbortableCancellation
 from agent_host.contracts.ports.skills import SkillPromptSource
 from agent_host.contracts.types.skills import current_skill_context
 from agent_host.contracts.types.task_context import current_task
@@ -970,7 +970,35 @@ class PromptOrchestrator:
             if self._task_journal is not None and receipt_task is not None:
                 self._task_journal.note_terminal_error(receipt_task.task_id, code)
 
-        provider_cancel = threading.Event()
+        # A failed delivery never loses the turn: its error is held until the turn is saved,
+        # then raised (2026-10-27: a full outbox refused every result, and the owner's turns
+        # from 17:50 to 20:38 never reached history). Cancellation is never held.
+        held_delivery_errors: list[Exception] = []
+
+        async def _send_final(payload: bytes) -> None:
+            try:
+                await self._ipc_bridge.send_request_message(
+                    client=client, request_id=request_id, payload=payload, require_in_flight=True)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - raised once the turn is saved
+                held_delivery_errors.append(exc)
+
+        async def _send_failure(code: Any, message: str) -> None:
+            try:
+                await self._ipc_bridge.send_request_error(
+                    client=client, request_id=request_id, code=code, message=message,
+                    require_in_flight=True)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - raised once the turn is saved
+                held_delivery_errors.append(exc)
+
+        def _raise_held_delivery_error() -> None:
+            if held_delivery_errors:
+                raise held_delivery_errors[0]
+
+        provider_cancel = AbortableCancellation()
         chat_steering = getattr(self, "_chat_steering", None)
         opened_chat_steering = False
 
@@ -1243,12 +1271,7 @@ class PromptOrchestrator:
                                     streamer = self._server.create_streaming_handler(client, request_id)
                                     await streamer.stream_words(clarification_text)
                                 await _sync_delivery_retention()
-                                await self._ipc_bridge.send_request_message(
-                                    client=client,
-                                    request_id=request_id,
-                                    payload=_final_result(clarification_text),
-                                    require_in_flight=True,
-                                )
+                                await _send_final(_final_result(clarification_text))
                                 if self._ipc_bridge.is_request_in_flight(request_id):
                                     await self._run_blocking(
                                         label="db.record_interaction",
@@ -1267,6 +1290,7 @@ class PromptOrchestrator:
                                         request_id=request_id,
                                         method=request.method,
                                     )
+                                _raise_held_delivery_error()
                                 await self._ipc_bridge.send_request_message(
                                     client=client,
                                     request_id=request_id,
@@ -1343,12 +1367,7 @@ class PromptOrchestrator:
                             streamer = self._server.create_streaming_handler(client, request_id)
                             await streamer.stream_words(clarification_text)
                         await _sync_delivery_retention()
-                        await self._ipc_bridge.send_request_message(
-                            client=client,
-                            request_id=request_id,
-                            payload=_final_result(clarification_text),
-                            require_in_flight=True,
-                        )
+                        await _send_final(_final_result(clarification_text))
                         if self._ipc_bridge.is_request_in_flight(request_id):
                             await self._run_blocking(
                                 label="db.record_interaction",
@@ -1367,6 +1386,7 @@ class PromptOrchestrator:
                                 request_id=request_id,
                                 method=request.method,
                             )
+                        _raise_held_delivery_error()
                         await self._ipc_bridge.send_request_message(
                             client=client,
                             request_id=request_id,
@@ -1570,7 +1590,7 @@ class PromptOrchestrator:
                     if pinned_block := run_hooks.pinned_block():
                         turn_system_instruction = f"{system_instruction}\n\n{pinned_block}"
 
-                provider_cancel = threading.Event()
+                provider_cancel = AbortableCancellation()
                 delivery = AnswerDeliveryBuffer()
                 thought_chars = 0
                 stream_started = False
@@ -1710,6 +1730,11 @@ class PromptOrchestrator:
                     # ⌘. while the model thinks: drop this answer, ask again with the note.
                     provider_cancel.set()
                     continue
+                except asyncio.CancelledError:
+                    # Session 6 (Stop is instant): the provider call stops now and its HTTP
+                    # request is aborted, rather than running on, billed, to its end.
+                    provider_cancel.set()
+                    raise
 
                 provider_cancel.set()
                 await _sync_delivery_retention()
@@ -1968,14 +1993,9 @@ class PromptOrchestrator:
                             if prior_tool_call_payload:
                                 result_tool_calls = [prior_tool_call_payload]
                         await _sync_delivery_retention()
-                        await self._ipc_bridge.send_request_message(
-                            client=client,
-                            request_id=request_id,
-                            payload=_final_result(text,
+                        await _send_final(_final_result(text,
                                 result_tool_calls,
-                            ),
-                            require_in_flight=True,
-                        )
+                            ))
                         final_assistant_response = text
                     else:
                         # Plan Mode proposal nudge: if the model returned no actionable
@@ -2032,13 +2052,7 @@ class PromptOrchestrator:
                             failure_text = (
                                 "Teacher mode could not produce a valid teaching response in this turn."
                             )
-                            await self._ipc_bridge.send_request_error(
-                                client=client,
-                                request_id=request_id,
-                                code=ErrorMessage.INTERNAL_ERROR,
-                                message=failure_text,
-                                require_in_flight=True,
-                            )
+                            await _send_failure(ErrorMessage.INTERNAL_ERROR, failure_text)
                             if self._ipc_bridge.is_request_in_flight(request_id):
                                 await self._run_blocking(
                                     label="db.record_interaction",
@@ -2057,6 +2071,7 @@ class PromptOrchestrator:
                                     request_id=request_id,
                                     method=request.method,
                                 )
+                            _raise_held_delivery_error()
                             return
                         else:
                             fallback_text = (
@@ -2072,12 +2087,7 @@ class PromptOrchestrator:
                             streamer = self._server.create_streaming_handler(client, request_id)
                             await streamer.stream_words(fallback_text)
                         await _sync_delivery_retention()
-                        await self._ipc_bridge.send_request_message(
-                            client=client,
-                            request_id=request_id,
-                            payload=_final_result(fallback_text),
-                            require_in_flight=True,
-                        )
+                        await _send_final(_final_result(fallback_text))
                         final_assistant_response = fallback_text
                     break
 
@@ -2104,13 +2114,7 @@ class PromptOrchestrator:
                             ).to_bytes(),
                             require_in_flight=True,
                         )
-                    await self._ipc_bridge.send_request_error(
-                        client=client,
-                        request_id=request_id,
-                        code=ErrorMessage.INVALID_REQUEST,
-                        message=rejection,
-                        require_in_flight=True,
-                    )
+                    await _send_failure(ErrorMessage.INVALID_REQUEST, rejection)
                     if self._ipc_bridge.is_request_in_flight(request_id):
                         await self._run_blocking(
                             label="db.record_interaction",
@@ -2129,6 +2133,7 @@ class PromptOrchestrator:
                             request_id=request_id,
                             method=request.method,
                         )
+                    _raise_held_delivery_error()
                     return
 
                 all_tool_calls = _all_tool_calls(parser_instance, response, tool_call)
@@ -3326,14 +3331,9 @@ class PromptOrchestrator:
                 if plan_mode_result_override is not None:
                     await mode_handler.post_generation_hook(response_text=plan_mode_result_override)
                     await _sync_delivery_retention()
-                    await self._ipc_bridge.send_request_message(
-                        client=client,
-                        request_id=request_id,
-                        payload=_final_result(plan_mode_result_override,
+                    await _send_final(_final_result(plan_mode_result_override,
                             [tool_call_payload] if tool_call_payload else None,
-                        ),
-                        require_in_flight=True,
-                    )
+                        ))
                     final_assistant_response = plan_mode_result_override
                     break
                 if not step_interrupted and (
@@ -3341,14 +3341,9 @@ class PromptOrchestrator:
                         or (tool_call.name == "files" and tool_call.arguments.get("action") == "apply")):
                     await mode_handler.post_generation_hook(response_text=execution_content)
                     await _sync_delivery_retention()
-                    await self._ipc_bridge.send_request_message(
-                        client=client,
-                        request_id=request_id,
-                        payload=_final_result(execution_content,
+                    await _send_final(_final_result(execution_content,
                             [tool_call_payload] if tool_call_payload else None,
-                        ),
-                        require_in_flight=True,
-                    )
+                        ))
                     final_assistant_response = execution_content
                     break
 
@@ -3396,14 +3391,9 @@ class PromptOrchestrator:
                     final_assistant_response = _decorate_mode_result(final_assistant_response)
                     await mode_handler.post_generation_hook(response_text=final_assistant_response)
                     await _sync_delivery_retention()
-                    await self._ipc_bridge.send_request_message(
-                        client=client,
-                        request_id=request_id,
-                        payload=_final_result(final_assistant_response,
+                    await _send_final(_final_result(final_assistant_response,
                             [tool_call_payload] if tool_call_payload else None,
-                        ),
-                        require_in_flight=True,
-                    )
+                        ))
                 elif chain_depth >= self._max_tool_chain_depth:
                     final_assistant_response = (
                         f"I reached the maximum tool-chain depth ({self._max_tool_chain_depth}) "
@@ -3412,12 +3402,7 @@ class PromptOrchestrator:
                     final_assistant_response = _decorate_mode_result(final_assistant_response)
                     await mode_handler.post_generation_hook(response_text=final_assistant_response)
                     await _sync_delivery_retention()
-                    await self._ipc_bridge.send_request_message(
-                        client=client,
-                        request_id=request_id,
-                        payload=_final_result(final_assistant_response),
-                        require_in_flight=True,
-                    )
+                    await _send_final(_final_result(final_assistant_response))
 
             if final_assistant_response is not None and self._ipc_bridge.is_request_in_flight(request_id):
                 await self._run_blocking(
@@ -3451,6 +3436,7 @@ class PromptOrchestrator:
                         session=self._ipc_bridge.session_payload(updated_session),
                     )
 
+            _raise_held_delivery_error()
             # Send complete status
             _end_chat_steering()
             await self._ipc_bridge.send_request_message(

@@ -114,7 +114,8 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   (who stopped it), the lead's reason is audited by digest only (`mission.helper_stop`), and the owner's
   `mission.helpers_continue` ends a waiting `collect` early. Every `tool_call` message carries `call_id`.
   A chat's agents have budgets by default ($0.50 each, $2.00 per chat request; `spend.set_helper_caps`,
-  raising or clearing needs owner auth); an agent at its budget is stopped, never continued unasked,
+  raising or clearing needs owner auth; $0 turns helper agents off: `delegate` is refused before anything
+  starts, and the value is never clamped); an agent at its budget is stopped, never continued unasked,
   and collected as `cut_short`. Reports and compare survive restarts through `mission/runs.json`
   (ids, enums and numbers only, ≤ 2,000 runs) plus the run's own prompts in the encrypted store.
 - Agent environment (Session 5; `docs/superpowers/specs/2026-10-26-agent-environment-design.md`, wire in

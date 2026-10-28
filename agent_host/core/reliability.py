@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import contextvars
 import json
+import logging
 import threading
 import time
 import uuid
@@ -18,6 +19,7 @@ from typing import Any, Callable, Mapping, TypeVar
 from agent_host.contracts.ports.outbox_journal import OutboxEntry, OutboxJournal
 from agent_host.contracts.types.task_context import current_task as current_receipt_task
 
+logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
 
@@ -431,8 +433,11 @@ class OutboundMessageQueue:
 
     A-18 forbids persisting content. The injected journal owns private metadata
     storage and legacy migration; this core policy never accesses its files.
-    There is no payload replay consumer. A full queue refuses new critical
-    deliveries instead of silently discarding unacknowledged messages.
+    There is no payload replay consumer, so an unacknowledged delivery is bookkeeping only and
+    never blocks a live one (2026-10-27: the app sends no acks; the journal filled to its cap
+    across restarts and every result was refused): a new process releases what an earlier one
+    left, a finished request releases its own, and a full queue drops its oldest entry (logged)
+    instead of refusing the delivery.
     """
 
     _CRITICAL_TYPES = {"result", "error", "tool_call"}
@@ -447,18 +452,13 @@ class OutboundMessageQueue:
         self._pending: dict[str, OutboundMessageRecord] = {}
         self._sequences: dict[str, int] = {}
         self._released_requests: set[str] = set()
+        # Loading also scrubs any legacy content from the journal. No live connection can
+        # acknowledge what an earlier process sent and nothing replays it: release it all.
         entries = journal.load()
-        if len(entries) > max_pending:
-            raise TransportError("Outbox acknowledgement capacity exceeded")
-        for entry in entries:
-            self._pending[entry.message_id] = OutboundMessageRecord(
-                message_id=entry.message_id, request_id=entry.request_id, client_address="",
-                sequence=entry.sequence, payload={"type": entry.message_type}, ack_required=True,
-                created_at=entry.created_at, attempts=entry.attempts,
-            )
-            self._sequences[entry.request_id] = max(
-                self._sequences.get(entry.request_id, 0), entry.sequence,
-            )
+        if entries:
+            logger.info("Outbox: released %d unacknowledged deliveries from an earlier run",
+                        len(entries))
+            journal.save(())
 
     @staticmethod
     def _snapshot(pending: Mapping[str, OutboundMessageRecord]) -> tuple[OutboxEntry, ...]:
@@ -527,15 +527,22 @@ class OutboundMessageQueue:
                 durable=durable,
             )
             if record.ack_required:
-                if len(self._pending) >= self._max_pending:
-                    raise TransportError("Outbox acknowledgement capacity exceeded")
                 pending = dict(self._pending)
+                dropped: list[OutboundMessageRecord] = []
+                if len(pending) >= self._max_pending:
+                    # Never refuse a live delivery for bookkeeping: drop the oldest entries.
+                    dropped = sorted(pending.values(), key=lambda old: old.created_at)[
+                        : len(pending) - self._max_pending + 1]
+                    for old in dropped:
+                        pending.pop(old.message_id)
+                    logger.warning("Outbox full: dropped %d oldest unacknowledged deliveries",
+                                   len(dropped))
                 pending[message_id] = OutboundMessageRecord(
                     message_id=message_id, request_id=request_id, client_address="",
                     sequence=sequence, payload={"type": payload["type"]}, ack_required=True,
                     created_at=record.created_at, durable=durable,
                 )
-                if durable:
+                if durable or any(old.durable for old in dropped):
                     self._journal.save(self._snapshot(pending))
                 self._pending = pending
         return (json.dumps(payload, sort_keys=True).encode("utf-8") + b"\n", record)
@@ -567,9 +574,17 @@ class OutboundMessageQueue:
             return True
 
     def release_request(self, request_id: str) -> None:
-        """Retire a finished sender after its final delivery and critical ACKs."""
+        """Retire a finished sender after its final delivery: its unacknowledged entries go
+        too (nothing replays them), so pending stays bounded by the requests still live."""
         with self._lock:
             self._released_requests.add(request_id)
+            ended = [record for record in self._pending.values() if record.request_id == request_id]
+            if ended:
+                pending = {message_id: record for message_id, record in self._pending.items()
+                           if record.request_id != request_id}
+                if any(record.durable for record in ended):
+                    self._journal.save(self._snapshot(pending))
+                self._pending = pending
             self._forget_released_sequence(request_id)
 
     def _forget_released_sequence(self, request_id: str) -> None:
