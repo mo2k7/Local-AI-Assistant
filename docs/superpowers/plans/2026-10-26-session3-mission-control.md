@@ -482,3 +482,25 @@ Tests: `test_mission_rows_carry_parent_and_lead_session`, `test_lead_report_incl
 - **Fallback.** `run.report` and `run.compare` use the live snapshot and facts first, then the archive plus the reader.
 
 Tests: `test_report_survives_a_backend_restart_with_exact_answer_and_steps`, `test_report_for_a_run_older_than_the_facts_window`, `test_compare_across_restart`, `test_archive_holds_no_text`.
+
+## Status (2026-10-27, paused by the owner)
+
+Landed on main this evening:
+- adb922f6: helper controls (Stop, Steer and Pause on helper cards, "Looks stuck", collect's Continue
+  Without the Rest and Stop All, the lead's Stop asking about helpers). The lead's `agent_status` /
+  `stop_agent` tools; `call_id` on every tool_call.
+- 8f366c4d: TimelineLiveTimer ticks once a second (its tenth-of-a-second tick laid out every
+  running step ~25,000 times a second). The chat's Stop cancels at once; the helper question comes after.
+- ca4706d0: a $0 agent budget turns helper agents off (never ignored or clamped).
+
+Ready, waiting for the merge lock (owner's pause):
+- feat/agent-mail (3a59e39c), the next landing. It holds:
+  - team messaging (fenced, capped, audited; security review done in-session, team state bounded to
+    64 teams);
+  - the run-index fixes: restored runs indexed at start (75a5143d); runs working at shutdown
+    indexed as stopped/interrupted (3a59e39c).
+  - Python 1707 passed, Swift 78 passed (filtered).
+  - At landing: remove the strict xfail on `test_a_run_working_at_shutdown_is_indexed_as_stopped`
+    (Session 2's soak gate) and tighten it to `interrupted: true`.
+- feat/mission-control (b5b40029): Best-of-N with real edits, merged with Session 5's B+C. Lands right after
+  messaging. Python 1038 passed, Swift 97 passed.
