@@ -13,6 +13,7 @@ LoadState = Literal["ok", "missing", "damaged", "unsupported"]
 class ReceiptLoad:
     state: LoadState
     record: ReceiptRecord | None = None
+    saved: bool = True             # False: a live task whose newest state isn't on disk yet
 
 
 @dataclass(frozen=True)

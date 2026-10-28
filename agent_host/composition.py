@@ -158,6 +158,19 @@ def build_task_journal(*, config: Config, memory_manager: Any, ipc_bridge: Any,
     return journal
 
 
+def register_task_methods(*, server: Any, journal: Any, clock: Any) -> None:
+    """Receipts R2: ``task.list`` / ``task.receipt`` (UI-only, the Mac's own app), each
+    advertised under its method name (backend-plan 03 §3 feature keys)."""
+    from agent_host.core.use_cases.manage_tasks import TASK_METHODS, TaskUseCases
+
+    use_cases = TaskUseCases(journal=journal, retention=journal.retention, clock=clock)
+    for method, handler in use_cases.handlers().items():
+        server.register_handler(method, handler)
+    if callable(advertise := getattr(server, "advertise_feature", None)):
+        for method in TASK_METHODS:
+            advertise(method)
+
+
 def build_approval_wiring(
     ipc_bridge: Any, pending_tool_confirmations: dict, *, timeout_s: float,
     clock: Any = None, audit: Any = None, timeout_exempt: Any = None, audit_record: Any = None,

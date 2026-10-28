@@ -475,7 +475,9 @@ async def run_server(
     # Prompt orchestrator
     # ------------------------------------------------------------------
     from agent_host.core.orchestrator import PromptOrchestrator
-    from agent_host.composition import build_approval_wiring, build_task_journal, register_shell
+    from agent_host.composition import (
+        build_approval_wiring, build_task_journal, register_shell, register_task_methods,
+    )
 
     async def record_approval_audit(event: str, data: dict[str, Any]) -> None:
         await runtime.run_blocking_with_timeout(
@@ -497,6 +499,7 @@ async def run_server(
         advertise_feature("system.approval_events")
         advertise_feature("result.usage")
         advertise_feature("system.task_events")  # Phase 2: task.started / updated / finished
+    register_task_methods(server=server, journal=task_journal, clock=approval_clock)
 
     from agent_host.adapters.runtime.resource_sampler import MacResourceSampler
 

@@ -87,6 +87,10 @@ class TaskJournal:
         self._damaged_files: set[str] = set()
 
     @property
+    def retention(self) -> ReceiptRetentionPolicy:
+        return self._retention
+
+    @property
     def store_state(self) -> Literal['loading', 'ok', 'damaged', 'unavailable']:
         return self._state
 
@@ -757,7 +761,7 @@ class TaskJournal:
         with self._lock:
             live = self._live.get(task_id)
             if live:
-                return ReceiptLoad('ok', live.record)
+                return ReceiptLoad('ok', live.record, saved=live.saved)
         await self.wait_ready()
         return await asyncio.to_thread(self._store.load, task_id) if self._store else ReceiptLoad('missing')
 
