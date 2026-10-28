@@ -436,3 +436,26 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 
 - 2026-10-27 (evening): helpers usage roll-up (owner-visible), ADR-0006 embedding generations + promotion gate, embeddings held and reported under the cap (closing a CLAUDE.md gap; security review caught forgotten-memory re-embedding, fixed), `request_usage_wire` for Session 1's receipts. Branch `feat/memory-arch-helpers`; queued 6th for the lock.
 - 2026-10-27 (night): landed dd28ae0d (helpers roll-up, embedding generations + gate, embeddings under the cap, new-chat usage fix, durable-runs lifecycle + conversation leak, retention, manifests capped, Google 429s). Then feat/prompt-size: per-call input halved (trivial 18.9K -> 9.5K, tool chains 90-98% repeated prefix, long chat 27K -> 14.1K); landing note 4. Open: the owner decision on the second "audit the draft" call.
+## PAUSED by the owner, 2026-10-27 23:45: exactly what's left
+
+State: `feat/prompt-size` (worktree `~/Developer/ai-agent-prompt-size`) is committed, with main merged
+at 23:25. It is verified on targeted runs (unit, regression and golden: 9441 passed; ruff and mypy
+clean) but NOT landed. The lock was not taken. The landing script is `/tmp/s7/land4.sh` (Python-only
+scope: ruff, mypy, pytest -n 3; no Swift).
+
+1. Land feat/prompt-size. Queue (integrator, 23:44): Session 2, Session 6, Session 3, then Session 7,
+   then Session 1's R1a. Merge main first, then take the lock, run `/tmp/s7/land4.sh`, fast-forward,
+   release, ping the next session, then the integrator.
+2. Option (a), chosen by the owner: the second "audit the draft" model call
+   (`core/services/response_delivery.needs_live_web_audit`) runs only on explicit time-sensitive intent
+   (latest/current/today/news/prices/weather/stocks/search/look up/URLs, best/recommend); ambiguous
+   prompts get ONE call. RED tests are needed for three things: an ambiguous prompt makes exactly 1 model
+   call (decide and document whether "Suggest …" counts as recommend), each freshness trigger still
+   audits, and context-local prompts still skip. Update `tests/unit/test_response_delivery.py`, which
+   pins the old "ambiguous keeps audit" behaviour. Land it with prompt-size if green before the slot,
+   else right after.
+3. Then whatever isn't owner-gated: the rest of the honest-labels audit of this doc (about 25 rows
+   still "in progress" or "planned" that may understate what's built), and trimming the tool
+   declarations' own descriptions (other sessions' schemas: coordinate first).
+Owner-gated: M11's live run; promoting gemini-embedding-2 (a paid evaluation); prefix scheduling
+(needs live evidence).
