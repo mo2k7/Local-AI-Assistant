@@ -94,12 +94,35 @@ private func settings(_ pane: SettingsPane) -> SmokeScreenFixture {
         capabilities: .inMemory, deepLink: .constant(nil), initialPane: pane))
 }
 
+@MainActor
+private func palette(_ state: PalettePreviewState, busy: Bool) -> SmokeScreenFixture {
+    // The palette over the panel with its preview card beside it (T03 1b), live (not the
+    // previews' static snapshot), on the prototype's demo catalog.
+    let cardSpace = PaletteMetrics.cardGap + PaletteMetrics.cardWidth
+    return SmokeScreenFixture(
+        PaletteOverlay(model: state.model(busy: busy), catalog: PaletteFixtures.catalog(busy: busy),
+                       previewPresentation: .inline(.right))
+            .frame(width: PalettePreviewPanel.panelSize.width, height: PalettePreviewPanel.panelSize.height)
+            .background(Theme.panelBackground)
+            .padding(.trailing, cardSpace)
+            .padding(24))
+}
+
 @Suite("Every screen in live states (batch 2)", .serialized)
 @MainActor
 struct LiveScreensSmokeTests {
     nonisolated static let screens: [SmokeScreen] = [
         SmokeScreen(name: "Chat timeline with helpers", size: CGSize(width: 620, height: 520),
                     labels: ["Read the Q3 filings"], make: { delegationTimeline() }),
+        SmokeScreen(name: "Palette · idle", size: CGSize(width: 860, height: 740),
+                    labels: ["Summarize This Page", "Read My Screen"], minReadable: 8,
+                    make: { palette(.default, busy: false) }),
+        SmokeScreen(name: "Palette · while a task runs", size: CGSize(width: 860, height: 740),
+                    labels: ["Stop Task", "Pause After This Step"], minReadable: 8,
+                    make: { palette(.default, busy: true) }),
+        SmokeScreen(name: "Palette · a sentence", size: CGSize(width: 860, height: 740),
+                    labels: ["tax return"], minReadable: 4,
+                    make: { palette(.sentence, busy: false) }),
     ] + SettingsPane.allCases.map { pane in
         SmokeScreen(name: "Settings · \(pane.rawValue)", size: CGSize(width: 980, height: 660),
                     labels: [pane.title], minReadable: 8, make: { settings(pane) })
@@ -132,13 +155,15 @@ struct LiveScreensSmokeTests {
         let calm = {
             #expect(idle.layouts <= LiveStatesSmokeTests.idleLayoutLimit,
                     "\(screen.name) (\(scheme)) laid out \(idle.layouts)× in 2 s idle (layout loop)")
-            #expect(idle.cpuMs <= LiveStatesSmokeTests.idleCPULimitMs,
-                    "\(screen.name) (\(scheme)) used \(Int(idle.cpuMs)) ms of main-thread CPU in 2 s idle")
+            if LiveStatesSmokeTests.timing {  // main-thread CPU only when run alone (as batch 1)
+                #expect(idle.cpuMs <= LiveStatesSmokeTests.idleCPULimitMs,
+                        "\(screen.name) (\(scheme)) used \(Int(idle.cpuMs)) ms of main-thread CPU in 2 s idle")
+            }
         }
         if let known = screen.knownIdle { withKnownIssue(Comment(rawValue: known)) { calm() } } else { calm() }
 
-        // (c) Within budget while its live data updates.
-        guard let tick = fixture.tick else { return }
+        // (c) Within budget while its live data updates (timed only when run alone).
+        guard let tick = fixture.tick, LiveStatesSmokeTests.timing else { return }
         var frames: [Double] = []
         for _ in 0..<120 {
             let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
