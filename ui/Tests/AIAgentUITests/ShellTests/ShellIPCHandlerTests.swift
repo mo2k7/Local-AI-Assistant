@@ -72,8 +72,11 @@ final class ShellBridgeHarness {
         backend.sendShell("run", payload)
     }
 
-    /// Waits for the run's `shell.done` and returns its params.
-    func done(_ runId: String, within seconds: Double = 20) async throws -> [String: Any] {
+    /// Waits for the run's `shell.done` and returns its params. 60 s: a real sandboxed run
+    /// under the full suite's load (80+) took longer than 20 (Session 2's landing check:
+    /// changedWriteRootsStartAFreshSession, theBridgeHandsTheSandboxTheRunsWriteRoots); the
+    /// wait only lasts that long when a run really never answers.
+    func done(_ runId: String, within seconds: Double = 60) async throws -> [String: Any] {
         let arrived = await eventually(seconds) { self.backend.dones(runId: runId).count >= 1 }
         try #require(arrived, "no shell.done for \(runId)")
         return backend.dones(runId: runId)[0].params
