@@ -65,32 +65,6 @@ struct ComposerTextView: NSViewRepresentable {
         let textView = ComposerNSTextView(frame: NSRect(x: 0, y: 0, width: 1,
                                                       height: ComposerTextMetrics.minTextHeight))
         textView.delegate = context.coordinator
-        Self.configure(textView)
-        textView.setAccessibilityLabel(placeholder)
-        // Session 6: the process's one-time text setup runs now, not on the first key typed.
-        ComposerTextWarmup.schedule()
-
-        let scrollView = ComposerScrollView()
-        scrollView.documentView = textView
-        scrollView.hasVerticalScroller = false
-        scrollView.hasHorizontalScroller = false
-        scrollView.autohidesScrollers = true
-        scrollView.borderType = .noBorder
-        scrollView.drawsBackground = false
-        scrollView.scrollerStyle = .overlay
-
-        context.coordinator.textView = textView
-        context.coordinator.scrollView = scrollView
-        scrollView.geometryDidChange = { [weak coordinator = context.coordinator] in
-            coordinator?.scheduleMeasurement()
-        }
-        update(textView, coordinator: context.coordinator)
-        return scrollView
-    }
-
-    /// The composer's text behaviour (also used by `ComposerTextWarmup`, so the warm-up
-    /// exercises exactly what typing will).
-    static func configure(_ textView: NSTextView) {
         textView.isRichText = false
         textView.importsGraphics = false
         textView.allowsUndo = true
@@ -111,7 +85,25 @@ struct ComposerTextView: NSViewRepresentable {
         textView.isAutomaticTextReplacementEnabled = true
         textView.isAutomaticLinkDetectionEnabled = false
         textView.isAutomaticDataDetectionEnabled = false
-        applyTypingAttributes(to: textView)
+        textView.setAccessibilityLabel(placeholder)
+        Self.applyTypingAttributes(to: textView)
+
+        let scrollView = ComposerScrollView()
+        scrollView.documentView = textView
+        scrollView.hasVerticalScroller = false
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = false
+        scrollView.scrollerStyle = .overlay
+
+        context.coordinator.textView = textView
+        context.coordinator.scrollView = scrollView
+        scrollView.geometryDidChange = { [weak coordinator = context.coordinator] in
+            coordinator?.scheduleMeasurement()
+        }
+        update(textView, coordinator: context.coordinator)
+        return scrollView
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
@@ -323,39 +315,6 @@ final class ComposerNSTextView: NSTextView {
     }
 }
 
-
-/// Session 6 · The first key typed into a fresh window used to cost 20–50 ms of the process's
-/// one-time text setup (spell checking and text replacement starting, the composer font's
-/// glyphs). The app pays it once, right after the first composer appears and before anyone
-/// types: an offscreen text view configured exactly like the composer takes one character and
-/// gives it back. Typing is untouched; nothing is shown or stored.
-@MainActor
-enum ComposerTextWarmup {
-    private(set) static var isWarm = false
-    private static var isScheduled = false
-
-    /// After the current layout pass (never inside a key press).
-    static func schedule() {
-        guard !isWarm, !isScheduled else { return }
-        isScheduled = true
-        DispatchQueue.main.async { warmNow() }
-    }
-
-    static func warmNow() {
-        guard !isWarm else { return }
-        isWarm = true
-        let textView = ComposerNSTextView(frame: NSRect(x: 0, y: 0, width: 240,
-                                                      height: ComposerTextMetrics.minTextHeight))
-        ComposerTextView.configure(textView)
-        textView.insertText("a", replacementRange: NSRange(location: NSNotFound, length: 0))
-        if let layout = textView.layoutManager, let container = textView.textContainer {
-            layout.ensureLayout(for: container)
-        }
-        _ = NSSpellChecker.shared.checkSpelling(of: "warm up", startingAt: 0)
-        textView.string = ""
-    }
-}
-
 #else
 
 struct ComposerTextView: View {
@@ -382,4 +341,5 @@ struct ComposerTextView: View {
             .onChange(of: focusRequest) { _, _ in focused = true }
     }
 }
+
 #endif
