@@ -49,9 +49,9 @@ enum RichMarkdownExport {
             return "\\\(command){\(latex(inlines))}"
         case .paragraph(let inlines):
             return latex(inlines)
-        case .bullet(let items):
+        case .bullet(let items, _):
             return environment("itemize", items.map { "\\item " + latex($0) })
-        case .numbered(_, let items):
+        case .numbered(_, let items, _):
             return environment("enumerate", items.map { "\\item " + latex($0) })
         case .quote(let inlines):
             return environment("quote", [latex(inlines)])
