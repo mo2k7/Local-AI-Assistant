@@ -33,6 +33,8 @@ final class FakeShellBackend: @unchecked Sendable {
     private let lock = NSLock()
     private var connections: [NWConnection] = []
     private var requests: [Request] = []
+    /// Tests waiting for a run's `shell.done` (`awaitDone`), resumed from `queue`.
+    private var doneWaiters: [String: [(id: UUID, resume: CheckedContinuation<Bool, Never>)]] = [:]
     private var eventCounter = 0
     private let backendFeatures: [String]
     /// Optional wire replies for IPC compatibility tests. The fake supplies the
@@ -80,6 +82,11 @@ final class FakeShellBackend: @unchecked Sendable {
     func stop() {
         lock.withLock { connections }.forEach { $0.cancel() }
         listener.cancel()
+        let waiting = lock.withLock { () -> [CheckedContinuation<Bool, Never>] in
+            defer { doneWaiters.removeAll() }
+            return doneWaiters.values.flatMap { $0.map { $0.resume } }
+        }
+        waiting.forEach { $0.resume(returning: false) }
     }
 
     /// Drops every client connection (the app sees the backend go away).
@@ -103,6 +110,34 @@ final class FakeShellBackend: @unchecked Sendable {
 
     func dones(runId: String) -> [Request] {
         requests("shell.done").filter { $0.params["run_id"] as? String == runId }
+    }
+
+    /// An explicit gate on a run's first `shell.done`: true as soon as this fake receives it
+    /// (resumed from the fake's own queue, so no poll has to win a turn on a busy main actor),
+    /// false after `seconds` or when the fake stops.
+    func awaitDone(runId: String, within seconds: Double) async -> Bool {
+        let id = UUID()
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let arrived = lock.withLock { () -> Bool in
+                if requests.contains(where: { $0.method == "shell.done" && $0.params["run_id"] as? String == runId }) {
+                    return true
+                }
+                doneWaiters[runId, default: []].append((id, continuation))
+                return false
+            }
+            if arrived {
+                continuation.resume(returning: true)
+                return
+            }
+            queue.asyncAfter(deadline: .now() + seconds) { [weak self] in
+                guard let self else { return }
+                let expired = self.lock.withLock { () -> CheckedContinuation<Bool, Never>? in
+                    guard let index = self.doneWaiters[runId]?.firstIndex(where: { $0.id == id }) else { return nil }
+                    return self.doneWaiters[runId]?.remove(at: index).resume
+                }
+                expired?.resume(returning: false)
+            }
+        }
     }
 
     func streamedText(runId: String) -> String {
@@ -140,7 +175,13 @@ final class FakeShellBackend: @unchecked Sendable {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let id = object["id"] as? String, let method = object["method"] as? String else { return }
         let params = object["params"] as? [String: Any] ?? [:]
-        lock.withLock { requests.append(Request(method: method, params: params)) }
+        let doneFor = method == "shell.done" ? params["run_id"] as? String : nil
+        let waiting = lock.withLock { () -> [CheckedContinuation<Bool, Never>] in
+            requests.append(Request(method: method, params: params))
+            guard let doneFor else { return [] }
+            return doneWaiters.removeValue(forKey: doneFor)?.map { $0.resume } ?? []
+        }
+        waiting.forEach { $0.resume(returning: true) }
         if ignoredMethods.contains(method) { return }
         if var response = rpcResponses[method] {
             response["jsonrpc"] = "2.0"
