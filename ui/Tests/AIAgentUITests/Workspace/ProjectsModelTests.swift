@@ -10,6 +10,8 @@ final class FakeProjectsClient: ProjectsClient {
     var versions: [String: [ProjectInstructionsWire]] = [:]
     var chats: [String: String?] = [:]
     var failNext = false
+    /// session.delete fails for these ids (the backend is unreachable, or the chat is gone).
+    var failDelete: Set<String> = []
     private(set) var calls: [String] = []
     private var clock = 100
 
@@ -72,6 +74,7 @@ final class FakeProjectsClient: ProjectsClient {
     }
     func deleteChat(sessionID: String) async throws {
         try check("session.delete \(sessionID)")
+        if failDelete.contains(sessionID) { throw Down() }
         chats.removeValue(forKey: sessionID)
     }
 }
