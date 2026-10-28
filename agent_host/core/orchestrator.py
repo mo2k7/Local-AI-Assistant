@@ -12,7 +12,6 @@ import contextlib
 import hashlib
 import json
 import logging
-import threading
 import time
 from typing import Any, Callable, Optional
 
@@ -20,6 +19,7 @@ from google.genai import types
 
 from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.computer_scope import ComputerTaskRequest
+from agent_host.contracts.ports.llm_provider import AbortableCancellation
 from agent_host.contracts.ports.skills import SkillPromptSource
 from agent_host.contracts.types.skills import current_skill_context
 from agent_host.contracts.types.approval import (
@@ -959,7 +959,7 @@ class PromptOrchestrator:
             return ResultMessage.create(request_id, content, tool_calls,
                                         usage=usage_meter.freeze().to_wire()).to_bytes()
 
-        provider_cancel = threading.Event()
+        provider_cancel = AbortableCancellation()
         chat_steering = getattr(self, "_chat_steering", None)
         opened_chat_steering = False
 
@@ -1547,7 +1547,7 @@ class PromptOrchestrator:
                     if pinned_block := run_hooks.pinned_block():
                         turn_system_instruction = f"{system_instruction}\n\n{pinned_block}"
 
-                provider_cancel = threading.Event()
+                provider_cancel = AbortableCancellation()
                 delivery = AnswerDeliveryBuffer()
                 thought_chars = 0
                 stream_started = False
@@ -1687,6 +1687,11 @@ class PromptOrchestrator:
                     # ⌘. while the model thinks: drop this answer, ask again with the note.
                     provider_cancel.set()
                     continue
+                except asyncio.CancelledError:
+                    # Session 6 (Stop is instant): the provider call stops now and its HTTP
+                    # request is aborted, rather than running on, billed, to its end.
+                    provider_cancel.set()
+                    raise
 
                 provider_cancel.set()
                 await _sync_delivery_retention()

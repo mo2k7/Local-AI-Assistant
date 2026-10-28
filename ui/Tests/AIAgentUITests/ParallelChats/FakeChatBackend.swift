@@ -21,7 +21,7 @@ final class FakeChatBackend: @unchecked Sendable {
     private var connections: [NWConnection] = []
     private var requests: [Request] = []
     /// `result.content` (a JSON string) per RPC method; anything else gets `"ok"`.
-    private let rpcContent: [String: String]
+    private var rpcContent: [String: String]
 
     init(rpcContent: [String: String] = [:]) throws {
         self.rpcContent = rpcContent
@@ -53,6 +53,11 @@ final class FakeChatBackend: @unchecked Sendable {
     func stop() {
         lock.withLock { connections }.forEach { $0.cancel() }
         listener.cancel()
+    }
+
+    /// Changes an RPC's reply from now on (a chat changed elsewhere, say).
+    func setRPC(_ method: String, _ content: String) {
+        lock.withLock { rpcContent[method] = content }
     }
 
     func dropConnections() {
@@ -130,7 +135,7 @@ final class FakeChatBackend: @unchecked Sendable {
                                         "rotation_token": NSNull()]
             content = String(decoding: (try? JSONSerialization.data(withJSONObject: hello)) ?? Data(), as: UTF8.self)
         } else {
-            content = rpcContent[method] ?? "ok"
+            content = lock.withLock { rpcContent[method] } ?? "ok"
         }
         let reply: [String: Any] = ["jsonrpc": "2.0", "id": id, "type": "result", "result": ["content": content]]
         guard let bytes = try? JSONSerialization.data(withJSONObject: reply) else { return }
