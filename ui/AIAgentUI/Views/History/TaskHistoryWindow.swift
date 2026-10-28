@@ -4,8 +4,8 @@
 //
 //  T10 · The receipt window (Receipt.anatomy.md `isWin`): a 52 pt title bar, the Task
 //  History sidebar (250 pt) and the detail column. `ReceiptView(placement: .window)` puts
-//  a receipt in the detail; `TaskHistoryView` is the production window today, which has
-//  no receipts to show yet (STUB(T10): BACKEND.md R5) and says so.
+//  a receipt in the detail; `LiveTaskHistoryView` is the production window: the backend's
+//  tasks (`task.list`, BACKEND.md R5), or the honest empty state when it has none to list.
 //
 
 import SwiftUI
@@ -190,10 +190,9 @@ struct TaskHistoryRow: View {
 
 // MARK: - Production window
 
-/// The Task History window as it ships today: no receipts exist yet, so it shows an
-/// honest empty state. STUB(T10): BACKEND.md R5 (`task.list`, `task.receipt`).
+/// The Task History window without a receipt open: its rows, or the honest empty state.
 struct TaskHistoryView: View {
-    var items: [TaskHistoryItem] = TaskHistorySource.live
+    var items: [TaskHistoryItem] = []
     var clock: ReceiptClock = .live
     var actions = ReceiptActions()
     var drawsWindowControls = false
@@ -201,8 +200,30 @@ struct TaskHistoryView: View {
     var body: some View {
         TaskHistoryWindow(items: items, selectedID: nil, clock: clock, actions: actions,
                           drawsWindowControls: drawsWindowControls) {
-            TaskHistoryEmptyState()
+            if items.isEmpty { TaskHistoryEmptyState() } else { TaskHistorySelectPrompt() }
         }
+    }
+}
+
+/// The production window: the backend's tasks (`task.list`); picking one opens its receipt.
+struct LiveTaskHistoryView: View {
+    @ObservedObject var store: TaskHistoryStore
+    var actions: ReceiptActions
+
+    var body: some View {
+        TaskHistoryView(items: store.items, actions: actions)
+            .task { await store.refresh() }
+    }
+}
+
+struct TaskHistorySelectPrompt: View {
+    static let text = "Select a task to see its receipt."
+
+    var body: some View {
+        Text(Self.text)
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(Theme.fg2)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

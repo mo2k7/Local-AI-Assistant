@@ -59,7 +59,7 @@ struct ReceiptBuilderTests {
     /// folder, no note, and a plural-named folder becoming the noun.
     @Test func genericGrammarWithDifferentCounts() {
         func op(_ kind: FileOperation.Kind, _ src: String, _ dest: String, _ status: FileOperation.Status = .done) -> FileOperation {
-            FileOperation(id: UUID(), kind: kind, source: src, destination: dest, inode: 1, mtime: Date(timeIntervalSince1970: 0), status: status, note: nil)
+            FileOperation(id: UUID(), kind: kind, source: src, destination: dest, status: status, note: nil)
         }
         let one = ReceiptFacts(operations: [op(.move, "~/Desktop/a.txt", "~/Archive/2026/a.txt")], plannedChangeCount: 1)
         #expect(builder.sentence(for: one) == "Moved 1 file into 1 folder.")

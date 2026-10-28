@@ -8,12 +8,11 @@
 //    timeline (`TimelineReceiptSlot`) and, when the panel is hidden, posted once as a
 //    notification (`ReceiptNotifier`, which never requests permission).
 //  - The receipt's actions are wired to the app's existing paths (`actions(for:)`).
-//  - Undo goes through `Journal` → `UnavailableUndoBackend` until BACKEND.md R5 (C9):
-//    Swift never moves a file back.
+//  - The backend's receipt (`task.receipt`, BACKEND.md R5) arrives when its task finishes
+//    (`TaskEventRouter` → `fetchFinished`); a failed fetch shows nothing made up.
+//  - Undo goes through `Journal` → `UnavailableUndoBackend` until `files.undo` (C9): Swift
+//    never moves a file back.
 //  - Export writes only the file the owner picks in a save panel.
-//
-//  The live backend sends no receipt yet (BACKEND.md R5), so in production nothing here has
-//  data to show; every path is wired for when it does.
 //
 
 import Foundation
@@ -33,6 +32,14 @@ final class ReceiptCenter: ObservableObject {
     @Published private(set) var receiptForRun: [UUID: UUID] = [:]
     private var order: [UUID] = []
     private static let capacity = 32
+    /// The run row each task started under (`task.started`), so its receipt lands on its own run.
+    private var runRowForTask: [UUID: UUID] = [:]
+
+    /// The backend's tasks (seams for tests).
+    var service: @MainActor () -> (any TaskListing)? = { AppState.shared.taskService }
+    var deliverFinished: @MainActor (TaskReceipt) -> Void = { receipt in
+        AppState.shared.runEventStream?.yield(.finished(receipt))
+    }
 
     /// The app's journal (read model; undo is the backend's, C9).
     let journal = Journal(undoBackend: UnavailableUndoBackend())
@@ -51,10 +58,48 @@ final class ReceiptCenter: ObservableObject {
 
     // MARK: Events
 
+    /// A task started under the run row the owner just sent (`task.started`).
+    func noteTaskStarted(taskID: UUID, runRowID: UUID?) {
+        guard let runRowID else { return }
+        runRowForTask[taskID] = runRowID
+        if runRowForTask.count > Self.capacity * 4 { runRowForTask = [taskID: runRowID] }
+    }
+
+    /// A task finished: fetch the backend's receipt and hand it to the run's event stream (it
+    /// comes back through `RunEvent.finished` → `taskFinished`). Nothing on failure.
+    func fetchFinished(taskID: UUID) async {
+        guard let receipt = await fetch(taskID) else { return }
+        deliverFinished(receipt)
+    }
+
+    /// Fetches the receipt again (an amended task, or after an undo) and keeps it.
+    func refresh(_ taskID: UUID) async {
+        guard let receipt = await fetch(taskID) else { return }
+        store(receipt)
+    }
+
+    /// Opens a task's receipt in the window, fetching it when it isn't here yet.
+    func openReceipt(taskID: UUID) async {
+        var found = receipts[taskID]
+        if found == nil, let fetched = await fetch(taskID) {
+            store(fetched)
+            found = fetched
+        }
+        guard let found else { return }
+        AppNavigation.shared.openReceiptWindow(found)
+    }
+
+    private func fetch(_ taskID: UUID) async -> TaskReceipt? {
+        guard let service = service(),
+              let wire = try? await service.taskReceipt(taskID: WireID.hex(taskID, prefix: "task-"), checkUndo: false)
+        else { return nil }
+        return ReceiptWireMapper.receipt(wire, builder: ReceiptBuilder())
+    }
+
     /// A task finished with a journal-built receipt (`RunEvent.finished`).
     func taskFinished(_ receipt: TaskReceipt) {
         store(receipt)
-        if let run = currentRunRowID() { receiptForRun[run] = receipt.id }
+        if let run = runRowForTask.removeValue(forKey: receipt.id) ?? currentRunRowID() { receiptForRun[run] = receipt.id }
         #if os(macOS)
         let notifier = notifier
         Task { @MainActor in await notifier.taskFinished(receipt) }
@@ -92,11 +137,12 @@ final class ReceiptCenter: ObservableObject {
         actions.undoCompleted = { [weak self] updated in self?.store(updated) }
         if placement == .window {
             actions.selectWindowTab = { tab in Self.selectWindowTab(tab) }
+            actions.selectHistoryItem = { id in Task { await ReceiptCenter.shared.openReceipt(taskID: id) } }
         } else {
             actions.openWindow = { AppNavigation.shared.openReceiptWindow(receipt) }
         }
-        // `selectHistoryItem` needs BACKEND.md R5 `task.receipt`; `dismiss` is the notification
-        // card's, which the app doesn't show (the system notification covers a hidden panel).
+        // `dismiss` is the notification card's, which the app doesn't show (the system
+        // notification covers a hidden panel).
         return actions
     }
 
@@ -135,7 +181,12 @@ final class ReceiptCenter: ObservableObject {
         case .note:
             NotesPanelController.shared.show()
         case .file, .folder:
-            // Reveal only (read-only): nothing is opened, run or moved.
+            // Reveal only (read-only): nothing is opened, run or moved. The backend's path for
+            // the change when it gave one (absolute and still there), else its folder.
+            if case .path(let path, _)? = item.ref, path.hasPrefix("/"), FileManager.default.fileExists(atPath: path) {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                return
+            }
             let path = (item.location as NSString).expandingTildeInPath
             guard path.hasPrefix("/") else { return }
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])

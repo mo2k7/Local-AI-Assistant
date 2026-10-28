@@ -39,6 +39,16 @@ _DISCOVERY_BATCH_SIZE = 64
 _Result = TypeVar("_Result")
 
 
+# The only fields each `task` event may carry (the outbox is plaintext: never display text).
+TASK_EVENT_FIELDS: dict[str, frozenset[str]] = {
+    'started': frozenset({'parent_task_id', 'plan_id', 'request_id', 'session_id', 'origin',
+                          'mode', 'deep_think', 'started_at_ms'}),
+    'updated': frozenset({'counts', 'amended'}),
+    'finished': frozenset({'outcome', 'ending', 'counts', 'ended_at_ms', 'stopped_at_step',
+                           'problem_codes', 'saved', 'usage'}),
+}
+
+
 @dataclass
 class _LiveTask:
     record: ReceiptRecord
@@ -508,13 +518,7 @@ class TaskJournal:
             return False
         # The outbox is plaintext: task-family events never accept display text.
         if domain == 'task':
-            allowed = {
-                'started': {'parent_task_id', 'plan_id', 'request_id', 'session_id', 'origin',
-                            'mode', 'deep_think', 'started_at_ms'},
-                'updated': {'counts', 'amended'},
-                'finished': {'outcome', 'ending', 'counts', 'ended_at_ms', 'stopped_at_step',
-                             'problem_codes', 'saved', 'usage'},
-            }
+            allowed = TASK_EVENT_FIELDS
             if action not in allowed or set(payload) - allowed[action]:
                 return False
             counts = payload.get('counts')

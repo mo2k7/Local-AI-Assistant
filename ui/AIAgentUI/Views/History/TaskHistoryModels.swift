@@ -3,9 +3,8 @@
 //  AIAgentUI
 //
 //  T10 · Task History sidebar rows. A row is a finished task the backend reported (one
-//  receipt). Production has no task list yet: STUB(T10): BACKEND.md R5 `task.list`, so
-//  the live window shows an honest empty state. Fixture rows exist only in DEBUG for
-//  Previews and tests.
+//  receipt, from `task.list` through `TaskHistoryStore`); with none the window shows an
+//  honest empty state. Fixture rows exist only in DEBUG for Previews and tests.
 //
 
 import Foundation
@@ -80,12 +79,6 @@ enum TaskHistoryGrouping {
         guard !q.isEmpty else { return items }
         return items.filter { $0.title.localizedCaseInsensitiveContains(q) }
     }
-}
-
-enum TaskHistorySource {
-    /// Production rows. STUB(T10): BACKEND.md R5 — there is no `task.list` IPC yet, so
-    /// there are no finished tasks to list. Never fill this with fixtures.
-    static let live: [TaskHistoryItem] = []
 }
 
 #if DEBUG

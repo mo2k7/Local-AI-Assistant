@@ -98,6 +98,7 @@ struct PrivacySettingsPane: View {
     @ObservedObject var appState: AppState
     let actions: SettingsActions
 
+    @State private var receiptRetention: ReceiptRetention?
     @State private var memories: MemoryItemsModel
     @State private var showMemories = false
     @State private var showInspector = false
@@ -239,9 +240,23 @@ struct PrivacySettingsPane: View {
                 }
             }
             SettingsRowDivider()
-            // STUB(T11): receipts and their retention don't exist in the backend — BACKEND.md R5, R12.
-            SettingsFormRow(label: "Keep task receipts", sub: "Undo needs the receipt") {
-                SettingsUnavailableCaption()
+            // STUB(T11): changing the retention needs privacy.set — BACKEND.md R12.
+            SettingsFormRow(label: "Keep task receipts",
+                            sub: receiptRetention == nil ? "Undo needs the receipt"
+                                : "Undo needs the receipt, for 24 hours after a change") {
+                if let receiptRetention {
+                    Text(verbatim: receiptRetention.label)
+                        .font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.fg2)
+                        .accessibilityIdentifier("settings.receiptRetention")
+                } else {
+                    SettingsUnavailableCaption()
+                }
+            }
+            .task {
+                guard ReceiptFeatures.taskList(),
+                      let page = try? await appState.taskService.taskList(sessionID: nil, beforeMs: nil, limit: 1)
+                else { return }
+                receiptRetention = ReceiptRetention(rawValue: page.retention)
             }
             SettingsRowDivider()
             // Read-only status (C11): no toggle, no delete. STUB(T11): live status — BACKEND.md R12 `audit.status`.

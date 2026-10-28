@@ -43,6 +43,9 @@ struct ReceiptFacts: Hashable, Sendable {
     /// Fixed, app-owned phrase for a saved note ("the sorting rules"), e.g. from a task
     /// template. Never model output. Nil → "Saved 1 note."
     var savedNoteSubject: String?
+    /// The host's counts, when the backend listed fewer operations than it counted: the
+    /// sentence's numbers then come from these (noun "file(s)").
+    var countsOverride: ReceiptCounts?
 
     init(operations: [FileOperation],
          plannedChangeCount: Int,
@@ -50,7 +53,8 @@ struct ReceiptFacts: Hashable, Sendable {
          stoppedAtStep: Int? = nil,
          undoneAt: Date? = nil,
          createdNoteCount: Int = 0,
-         savedNoteSubject: String? = nil) {
+         savedNoteSubject: String? = nil,
+         countsOverride: ReceiptCounts? = nil) {
         self.operations = operations
         self.plannedChangeCount = plannedChangeCount
         self.failure = failure
@@ -58,6 +62,7 @@ struct ReceiptFacts: Hashable, Sendable {
         self.undoneAt = undoneAt
         self.createdNoteCount = createdNoteCount
         self.savedNoteSubject = savedNoteSubject
+        self.countsOverride = countsOverride
     }
 }
 
@@ -91,11 +96,12 @@ struct ReceiptBuilder: Sendable {
                  created: [CreatedItem] = [],
                  usage: Usage,
                  startedAt: Date,
-                 endedAt: Date?) -> TaskReceipt {
+                 endedAt: Date?,
+                 outcome given: TaskOutcome? = nil) -> TaskReceipt {
         TaskReceipt(id: id,
                     title: title,
-                    outcome: outcome(for: facts),
-                    sentence: sentence(for: facts),
+                    outcome: given ?? outcome(for: facts),
+                    sentence: sentence(for: facts, outcome: given),
                     problems: problems,
                     operations: facts.operations,
                     commands: commands,
@@ -122,17 +128,26 @@ struct ReceiptBuilder: Sendable {
 
     // MARK: Sentence
 
-    func sentence(for facts: ReceiptFacts) -> String {
+    /// `outcome`: the host's, when it has one (it wins over the one computed from the facts).
+    func sentence(for facts: ReceiptFacts, outcome given: TaskOutcome? = nil) -> String {
         let performed = facts.operations.filter { [.done, .cantUndo, .undone].contains($0.status) }
-        switch outcome(for: facts) {
+        switch given ?? outcome(for: facts) {
         case .succeeded:
-            return join([changesSentence(performed, withFolders: true), savedSentence(facts)])
+            return join([changesSentence(performed, withFolders: true, facts: facts), savedSentence(facts)])
         case .partlySucceeded:
-            let problems = clauseList([
-                countClause("skipped", facts.operations.filter { $0.status == .skipped || $0.status == .locked }),
-                countClause("kept", facts.operations.filter { $0.status == .kept }),
-            ])
-            return join([changesSentence(performed, withFolders: true), problems.map { capitalized($0) + "." }])
+            let problems: String?
+            if let counts = facts.countsOverride {
+                problems = clauseList([
+                    counts.skipped + counts.locked > 0 ? "skipped " + Self.files(counts.skipped + counts.locked) : nil,
+                    counts.kept > 0 ? "kept " + Self.files(counts.kept) : nil,
+                ])
+            } else {
+                problems = clauseList([
+                    countClause("skipped", facts.operations.filter { $0.status == .skipped || $0.status == .locked }),
+                    countClause("kept", facts.operations.filter { $0.status == .kept }),
+                ])
+            }
+            return join([changesSentence(performed, withFolders: true, facts: facts), problems.map { capitalized($0) + "." }])
         case .failed:
             return failedSentence(facts, performed: performed)
         case .stoppedByYou:
@@ -150,12 +165,12 @@ struct ReceiptBuilder: Sendable {
         case nil: what = "failed"
         }
         let first: String
-        if let changes = clauseList(changeClauses(performed, withFolders: false)) {
+        if let changes = clauseList(clauses(performed, withFolders: false, facts: facts)) {
             first = capitalized(changes) + ", then " + what + "."
         } else {
             first = capitalized(what) + "."
         }
-        let others = facts.plannedChangeCount - performed.count
+        let others = facts.plannedChangeCount - performedCount(performed, facts)
         let second: String? = others > 0
             ? (others == 1 ? "The other file wasn’t touched." : "The other \(others) files weren’t touched.")
             : nil
@@ -164,8 +179,8 @@ struct ReceiptBuilder: Sendable {
 
     private func stoppedSentence(_ facts: ReceiptFacts, performed: [FileOperation]) -> String {
         let first = facts.stoppedAtStep.map { "You stopped at step \($0)." } ?? "You stopped this task."
-        let others = facts.plannedChangeCount - performed.count
-        guard let changes = clauseList(changeClauses(performed, withFolders: false)) else {
+        let others = facts.plannedChangeCount - performedCount(performed, facts)
+        guard let changes = clauseList(clauses(performed, withFolders: false, facts: facts)) else {
             return join([first, "Nothing was changed."])
         }
         let tail = others > 0 ? (others == 1 ? "; the other one wasn’t touched" : "; the other \(others) weren’t touched") : ""
@@ -176,20 +191,26 @@ struct ReceiptBuilder: Sendable {
         let first = facts.undoneAt.map { "You undid this task \(when($0))." } ?? "You undid this task."
         let total = performed.count
         let reversed = performed.filter { $0.status == .undone }.count
-        let moved = performed.filter { $0.status == .cantUndo }.count
+        let kept = performed.filter { $0.status == .cantUndo }
         var second = total == 1
             ? "\(reversed) of 1 change is reversed"
             : "\(reversed) of \(total) changes are reversed"
-        if moved > 0 {
-            second += moved == 1 ? "; 1 file had moved since" : "; \(moved) files had moved since"
+        if !kept.isEmpty {
+            // Honest copy: only a change that moved afterwards "had moved since"; an expired or
+            // occupied one simply couldn't be undone.
+            if kept.allSatisfy({ $0.undo?.reason == nil || $0.undo?.reason == .changed }) {
+                second += kept.count == 1 ? "; 1 file had moved since" : "; \(kept.count) files had moved since"
+            } else {
+                second += "; \(kept.count) couldn\u{2019}t be undone"
+            }
         }
         let note: String? = facts.createdNoteCount == 0 ? nil
             : facts.createdNoteCount == 1 ? "The note stays." : "The notes stay."
         return join([first, second + ".", note])
     }
 
-    private func changesSentence(_ performed: [FileOperation], withFolders: Bool) -> String {
-        guard let list = clauseList(changeClauses(performed, withFolders: withFolders)) else {
+    private func changesSentence(_ performed: [FileOperation], withFolders: Bool, facts: ReceiptFacts) -> String {
+        guard let list = clauseList(clauses(performed, withFolders: withFolders, facts: facts)) else {
             return "Nothing was changed."
         }
         return capitalized(list) + "."
@@ -204,6 +225,28 @@ struct ReceiptBuilder: Sendable {
     }
 
     // MARK: Clauses
+
+    /// The change clauses: from the host's counts when the operations list was truncated.
+    private func clauses(_ performed: [FileOperation], withFolders: Bool, facts: ReceiptFacts) -> [String] {
+        guard let counts = facts.countsOverride else { return changeClauses(performed, withFolders: withFolders) }
+        var clauses: [String] = []
+        if counts.moved > 0 {
+            var clause = "moved " + Self.files(counts.moved)
+            if withFolders, counts.folders > 0 { clause += " into \(counts.folders) " + (counts.folders == 1 ? "folder" : "folders") }
+            clauses.append(clause)
+        }
+        if counts.renamed > 0 { clauses.append("renamed \(counts.renamed)") }
+        if counts.copied > 0 { clauses.append("copied " + Self.files(counts.copied)) }
+        if counts.created > 0 { clauses.append("created " + Self.files(counts.created)) }
+        if counts.trashed > 0 { clauses.append("moved " + Self.files(counts.trashed) + " to the Trash") }
+        return clauses
+    }
+
+    private func performedCount(_ performed: [FileOperation], _ facts: ReceiptFacts) -> Int {
+        facts.countsOverride?.performed ?? performed.count
+    }
+
+    static func files(_ count: Int) -> String { count == 1 ? "1 file" : "\(count) files" }
 
     /// moved … into {f} folders · renamed {r} · copied … · created … · moved … to the Trash
     func changeClauses(_ performed: [FileOperation], withFolders: Bool) -> [String] {
