@@ -611,6 +611,10 @@ final class AppState: ObservableObject {
     /// Whether message history is currently loading for the active session
     @Published private(set) var isSessionHistoryLoading: Bool = false
 
+    /// The chat whose history couldn't load (2026-10-27: a failed or skipped load left a blank
+    /// chat that read as empty). The chat shows it with Retry; a successful load clears it.
+    @Published private(set) var historyLoadFailure: HistoryLoadFailure?
+
     /// Whether a prompt submission is currently being prepared/sent
     @Published private(set) var isSendingPrompt: Bool = false
     
@@ -2360,6 +2364,32 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Retry from a chat whose history couldn't load: reconnects first if the agent isn't
+    /// connected (a connect loads the open chat itself), then loads it if it's still missing.
+    func retryHistoryLoad() async {
+        let sessionId = activeSessionId
+        guard !sessionId.isEmpty, !isSessionHistoryLoading else { return }
+        if !isConnected { await reconnect() }
+        guard isConnected, activeSessionId == sessionId,
+              historyLoadFailure?.sessionId == sessionId || messageRows.isEmpty else { return }
+        await loadSessionMessages(for: sessionId)
+    }
+
+    /// Shows a chat a screen opened (the window's chat surface): switches to it, or, if it is
+    /// already the open chat but its history didn't load, loads it again (never a silent blank).
+    /// An open chat whose history loaded (empty or not) is left alone: no reload, no flicker.
+    /// Not connected: nothing to do yet, a connect loads the open chat.
+    func showChat(_ sessionId: String) async {
+        if activeSessionId == sessionId {
+            guard isConnected, historyLoadFailure?.sessionId == sessionId, messageRows.isEmpty,
+                  !isSessionHistoryLoading else { return }
+            await loadSessionMessages(for: sessionId)
+            return
+        }
+        guard let item = sessions.first(where: { $0.sessionId == sessionId }) else { return }
+        await switchSession(item)
+    }
+
     /// Opens or resumes a document-specific chat session permanently linked to the URL.
     /// Returns the activeSessionId *before* the switch so the caller can pop back later.
     func pushDocumentSession(for url: URL) async -> String {
@@ -3750,7 +3780,12 @@ final class AppState: ObservableObject {
             return
         }
         #endif
-        guard isConnected else { return }
+        guard isConnected else {
+            // Never a silent blank: the chat says its history couldn't load, with Retry.
+            historyLoadFailure = HistoryLoadFailure(sessionId: sessionId,
+                                                    detail: HistoryLoadFailure.notConnected)
+            return
+        }
         let loadToken = UUID()
         pendingHistoryLoadToken = loadToken
         isSessionHistoryLoading = true
@@ -3789,6 +3824,7 @@ final class AppState: ObservableObject {
             streamingMessageId = nil
             streamingMessageIndex = nil
             lastError = nil
+            historyLoadFailure = nil
         } catch {
             guard pendingHistoryLoadToken == loadToken, activeSessionId == sessionId else {
                 return
@@ -3805,6 +3841,8 @@ final class AppState: ObservableObject {
 
             let lower = error.localizedDescription.lowercased()
             if lower.contains("unknown session") || lower.contains("missing session_id") {
+                historyLoadFailure = HistoryLoadFailure(sessionId: sessionId,
+                                                        detail: HistoryLoadFailure.notFound)
                 await refreshSessionsInternal(allowAutoCreate: false)
                 return
             }
@@ -3812,6 +3850,8 @@ final class AppState: ObservableObject {
             let message = "Failed to load chat history: \(error.localizedDescription)"
             lastError = message
             status = .error(message: message)
+            historyLoadFailure = HistoryLoadFailure(sessionId: sessionId,
+                                                    detail: String(error.localizedDescription.prefix(240)))
         }
     }
 

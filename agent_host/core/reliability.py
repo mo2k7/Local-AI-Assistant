@@ -6,7 +6,6 @@ import asyncio
 import contextlib
 import contextvars
 import json
-import logging
 import threading
 import time
 import uuid
@@ -16,10 +15,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Mapping, TypeVar
 
-from agent_host.contracts.ports.outbox_journal import OutboxEntry, OutboxJournal
 from agent_host.contracts.types.task_context import current_task as current_receipt_task
 
-logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
 
@@ -420,71 +417,25 @@ class OutboundMessageRecord:
     client_address: str
     sequence: int
     payload: dict[str, Any]
-    ack_required: bool
     created_at: float
-    attempts: int = 0
-    acked_at: float | None = None
-    last_error: str = ""
     durable: bool = True
 
 
 class OutboundMessageQueue:
-    """Critical ACK tracking. Full wire payloads exist only for the current send.
+    """Stamps each outbound frame with its delivery metadata. Nothing outlives the send.
 
-    A-18 forbids persisting content. The injected journal owns private metadata
-    storage and legacy migration; this core policy never accesses its files.
-    There is no payload replay consumer, so an unacknowledged delivery is bookkeeping only and
-    never blocks a live one (2026-10-27: the app sends no acks; the journal filled to its cap
-    across restarts and every result was refused): a new process releases what an earlier one
-    left, a finished request releases its own, and a full queue drops its oldest entry (logged)
-    instead of refusing the delivery.
+    The payload exists only for the current send (A-18). There is no acknowledgement tracking
+    and no journal (owner decision, 2026-10-27): the app never sent ``ipc.ack`` and nothing
+    replayed a delivery, so the old ack journal was bookkeeping that filled to its cap across
+    restarts and then refused every final result. Only each live request's sequence counter is
+    kept, and a finished request releases it.
     """
 
-    _CRITICAL_TYPES = {"result", "error", "tool_call"}
     _VOLATILE_TYPES = {"stream", "thought"}
 
-    def __init__(self, journal: OutboxJournal, *, max_pending: int = 2000) -> None:
-        if isinstance(max_pending, bool) or not isinstance(max_pending, int) or max_pending < 1:
-            raise ValueError("Outbox capacity must be a positive integer")
-        self._journal = journal
-        self._max_pending = max_pending
-        self._lock = threading.RLock()
-        self._pending: dict[str, OutboundMessageRecord] = {}
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
         self._sequences: dict[str, int] = {}
-        self._released_requests: set[str] = set()
-        # Loading also scrubs any legacy content from the journal. No live connection can
-        # acknowledge what an earlier process sent and nothing replays it: release it all.
-        entries = journal.load()
-        if entries:
-            logger.info("Outbox: released %d unacknowledged deliveries from an earlier run",
-                        len(entries))
-            journal.save(())
-
-    @staticmethod
-    def _snapshot(pending: Mapping[str, OutboundMessageRecord]) -> tuple[OutboxEntry, ...]:
-        return tuple(OutboxEntry(
-            message_id=record.message_id, request_id=record.request_id,
-            message_type=record.payload["type"], sequence=record.sequence,
-            created_at=record.created_at, attempts=record.attempts,
-        ) for record in pending.values() if record.durable)
-
-    def _next_sequence(self, request_id: str) -> int:
-        current = self._sequences.get(request_id, 0) + 1
-        self._sequences[request_id] = current
-        return current
-
-    @staticmethod
-    def _ack_required(payload: Mapping[str, Any]) -> bool:
-        message_type = str(payload.get("type", "")).strip()
-        if message_type in OutboundMessageQueue._CRITICAL_TYPES:
-            return True
-        if message_type == "status":
-            status = str(payload.get("status", ""))
-            return status in {"complete", "error"}
-        if message_type == "system":
-            system = payload.get("system")
-            return isinstance(system, dict) and system.get("action") == "screen_capture_requested"
-        return False
 
     def prepare_payload(
         self,
@@ -500,108 +451,37 @@ class OutboundMessageQueue:
             raise TransportError(f"Outbound payload is not valid JSON: {exc}") from exc
         if not isinstance(payload, dict):
             raise TransportError("Outbound payload must be a JSON object")
-        # Live text and provider summaries are presentation, not a replay log.
+        # Live text and provider summaries are presentation, never retained anywhere.
         # This rule is enforced here even when a caller forgets its transport policy.
         durable = durable and str(payload.get("type", "")) not in self._VOLATILE_TYPES
         with self._lock:
-            sequence = self._next_sequence(request_id)
-            message_id = str(uuid.uuid4())
-            metadata = dict(payload.get("meta") or {})
-            metadata.update({
-                "message_id": message_id,
-                "request_id": request_id,
-                "sequence": sequence,
-                "ack_required": self._ack_required(payload),
-                "queued_at": time.time(),
-                "ephemeral": not durable,
-            })
-            payload["meta"] = metadata
-            record = OutboundMessageRecord(
-                message_id=message_id,
-                request_id=request_id,
-                client_address=client_address,
-                sequence=sequence,
-                payload=payload,
-                ack_required=bool(metadata["ack_required"]),
-                created_at=float(metadata["queued_at"]),
-                durable=durable,
-            )
-            if record.ack_required:
-                pending = dict(self._pending)
-                dropped: list[OutboundMessageRecord] = []
-                if len(pending) >= self._max_pending:
-                    # Never refuse a live delivery for bookkeeping: drop the oldest entries.
-                    dropped = sorted(pending.values(), key=lambda old: old.created_at)[
-                        : len(pending) - self._max_pending + 1]
-                    for old in dropped:
-                        pending.pop(old.message_id)
-                    logger.warning("Outbox full: dropped %d oldest unacknowledged deliveries",
-                                   len(dropped))
-                pending[message_id] = OutboundMessageRecord(
-                    message_id=message_id, request_id=request_id, client_address="",
-                    sequence=sequence, payload={"type": payload["type"]}, ack_required=True,
-                    created_at=record.created_at, durable=durable,
-                )
-                if durable or any(old.durable for old in dropped):
-                    self._journal.save(self._snapshot(pending))
-                self._pending = pending
+            sequence = self._sequences.get(request_id, 0) + 1
+            self._sequences[request_id] = sequence
+        message_id = str(uuid.uuid4())
+        metadata = dict(payload.get("meta") or {})
+        metadata.update({
+            "message_id": message_id,
+            "request_id": request_id,
+            "sequence": sequence,
+            "queued_at": time.time(),
+            "ephemeral": not durable,
+        })
+        payload["meta"] = metadata
+        record = OutboundMessageRecord(
+            message_id=message_id,
+            request_id=request_id,
+            client_address=client_address,
+            sequence=sequence,
+            payload=payload,
+            created_at=float(metadata["queued_at"]),
+            durable=durable,
+        )
         return (json.dumps(payload, sort_keys=True).encode("utf-8") + b"\n", record)
 
-    def mark_sent(self, message_id: str) -> None:
-        with self._lock:
-            record = self._pending.get(message_id)
-            if record is not None:
-                record.attempts += 1
-
-    def mark_failed(self, message_id: str, error: str) -> None:
-        with self._lock:
-            record = self._pending.get(message_id)
-            if record is not None:
-                record.attempts += 1
-                record.last_error = "transport_failed"  # Never retain raw exception content.
-
-    def ack(self, message_id: str) -> bool:
-        with self._lock:
-            record = self._pending.get(message_id)
-            if record is None:
-                return False
-            pending = dict(self._pending)
-            pending.pop(message_id)
-            if record.durable:
-                self._journal.save(self._snapshot(pending))
-            self._pending = pending
-            self._forget_released_sequence(record.request_id)
-            return True
-
     def release_request(self, request_id: str) -> None:
-        """Retire a finished sender after its final delivery: its unacknowledged entries go
-        too (nothing replays them), so pending stays bounded by the requests still live."""
+        """Retire a finished sender after its final delivery."""
         with self._lock:
-            self._released_requests.add(request_id)
-            ended = [record for record in self._pending.values() if record.request_id == request_id]
-            if ended:
-                pending = {message_id: record for message_id, record in self._pending.items()
-                           if record.request_id != request_id}
-                if any(record.durable for record in ended):
-                    self._journal.save(self._snapshot(pending))
-                self._pending = pending
-            self._forget_released_sequence(request_id)
-
-    def _forget_released_sequence(self, request_id: str) -> None:
-        if request_id in self._released_requests and not any(
-            record.request_id == request_id for record in self._pending.values()
-        ):
             self._sequences.pop(request_id, None)
-            self._released_requests.discard(request_id)
-
-    def pending_critical(self, *, older_than_seconds: float = 10.0) -> list[dict[str, Any]]:
-        cutoff = time.time() - older_than_seconds
-        with self._lock:
-            return [
-                asdict(record)
-                for record in self._pending.values()
-                if record.ack_required and record.created_at <= cutoff
-            ]
 
 
 @dataclass
@@ -687,12 +567,23 @@ class ToolIdempotencyStore:
 
 
 class OperationJournal:
-    """Append-only journal for destructive filesystem operations."""
+    """Journal of destructive filesystem operations, newest records only.
 
-    def __init__(self, path: Path) -> None:
+    Appended per operation; once it holds twice ``max_records`` lines it is rewritten with the
+    newest ``max_records`` (atomically), so it never grows past that (soak gate, 2026-10-27: it
+    had no limit, two lines per file change for as long as the agent was used).
+    """
+
+    def __init__(self, path: Path, *, max_records: int = 5000) -> None:
         self._path = path
         self._lock = threading.RLock()
+        self._max_records = max(1, int(max_records))
         self._path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with self._path.open("rb") as fh:
+                self._lines = sum(1 for _ in fh)
+        except FileNotFoundError:
+            self._lines = 0
 
     def record(self, event: Mapping[str, Any]) -> None:
         payload = {"event_id": str(uuid.uuid4()), "timestamp": time.time(), **dict(event)}
@@ -702,6 +593,16 @@ class OperationJournal:
         with self._lock:
             with self._path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(payload, sort_keys=True, default=str) + "\n")
+            self._lines += 1
+            if self._lines >= 2 * self._max_records:
+                self._trim()
+
+    def _trim(self) -> None:
+        newest = self._path.read_text(encoding="utf-8").splitlines()[-self._max_records:]
+        tmp_path = self._path.with_suffix(self._path.suffix + ".tmp")
+        tmp_path.write_text("".join(line + "\n" for line in newest), encoding="utf-8")
+        tmp_path.replace(self._path)
+        self._lines = len(newest)
 
     def position(self) -> int:
         """The journal's size in bytes (where a task's events begin); 0 when missing."""
@@ -743,12 +644,10 @@ class RuntimeSelfCheck:
         self,
         *,
         lifecycle: RequestLifecycleTracker,
-        outbox: OutboundMessageQueue,
         active_store: ActiveRequestStore,
         circuit_breaker: ToolCircuitBreaker,
     ) -> None:
         self._lifecycle = lifecycle
-        self._outbox = outbox
         self._active_store = active_store
         self._circuit_breaker = circuit_breaker
         self._workers = BoundedBlockingWorkers(capacity=1)
@@ -759,12 +658,10 @@ class RuntimeSelfCheck:
 
     def run_once(self) -> dict[str, Any]:
         active = self._active_store.list_active()
-        pending_acks = self._outbox.pending_critical(older_than_seconds=10.0)
         circuits = self._circuit_breaker.snapshot()
         return {
             "ok": True,
             "active_requests": len(active),
-            "pending_critical_acks": len(pending_acks),
             "open_tool_circuits": [
                 name for name, state in circuits.items() if state.get("opened_at")
             ],

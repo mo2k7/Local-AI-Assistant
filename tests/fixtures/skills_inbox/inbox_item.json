@@ -11,5 +11,5 @@
   "approval": null,
   "result": {"outcome": "done", "state": "done", "task_id": "task-7f1c",
              "sentence": "Compared prices at 4 stores.", "error": null, "retry_of": null,
-             "retried_by": null, "cost_usd": 0.004127}
+             "retried_by": null, "cost_usd": 0.004127, "note": null}
 }

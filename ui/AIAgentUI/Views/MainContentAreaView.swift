@@ -41,6 +41,12 @@ struct MainContentAreaView: View {
         Group {
             if appState.isSessionHistoryLoading {
                 SessionHistoryLoadingView()
+            } else if let failure = appState.historyLoadFailure,
+                      failure.sessionId == appState.activeSessionId, chatState.messageRows.isEmpty {
+                SessionHistoryFailedView(detail: failure.detail) {
+                    Task { @MainActor in await appState.retryHistoryLoad() }
+                }
+                .transition(.opacity)
             } else if chatState.messageRows.isEmpty {
                 WelcomeView(
                     executionMode: appState.executionMode,

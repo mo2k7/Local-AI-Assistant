@@ -70,7 +70,8 @@ def test_inbox_merges_questions_approvals_results(inbox) -> None:
     assert result.workspace_id == "proj" and result.background is True
     assert result.result == {"outcome": "succeeded", "state": "done", "task_id": "task-1",
                              "sentence": "Compared 4 prices.", "error": None,
-                             "retry_of": None, "retried_by": None, "cost_usd": 0.25}
+                             "retry_of": None, "retried_by": None, "cost_usd": 0.25,
+                             "note": None}
     assert list(result.to_wire()) == ["id", "kind", "run_id", "workspace_id", "title",
                                       "created_ms", "updated_ms", "background", "question",
                                       "approval", "result"]

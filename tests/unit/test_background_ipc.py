@@ -81,7 +81,7 @@ async def env(tmp_path: Path):
 
 
 def test_methods_are_the_documented_set() -> None:
-    assert BACKGROUND_METHODS == ("run.background", "inbox.list", "inbox.act")
+    assert BACKGROUND_METHODS == ("run.background", "inbox.list", "inbox.act", "inbox.quit")
 
 
 @pytest.mark.asyncio
@@ -115,10 +115,12 @@ async def test_inbox_list_shows_running_background_tasks_with_spend_and_caps(env
     assert listed["running"] == [   # newest first; finished and foreground runs never listed
         {"run_id": waiting, "title": "Rename photos", "state": "needs_you",
          "started_ms": 3_000, "cost_usd": 0.03,
-         "budget": {"max_tokens": 9_000, "max_seconds": None, "max_cost_usd": None}},
+         "budget": {"max_tokens": 9_000, "max_seconds": None, "max_cost_usd": None},
+         "note": None},
         {"run_id": capped, "title": "Compare laptop prices", "state": "working",
          "started_ms": 2_000, "cost_usd": 0.12,
-         "budget": {"max_tokens": None, "max_seconds": None, "max_cost_usd": 0.5}},
+         "budget": {"max_tokens": None, "max_seconds": None, "max_cost_usd": 0.5},
+         "note": None},
     ]
     assert listed["running_background"] == 2
     assert foreground not in {task["run_id"] for task in listed["running"]}
@@ -292,7 +294,8 @@ async def test_inbox_list_while_the_inbox_restores_waits_for_the_saved_results(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("method", ["run.background", "inbox.list", "inbox.act"])
+@pytest.mark.parametrize("method", ["run.background", "inbox.list", "inbox.act",
+                                    "inbox.quit"])
 async def test_only_the_local_owner(env: Env, method: str) -> None:
     reply = await env.call(method, client=_Client("phone", owner=False), id="x", action="dismiss")
     assert reply["reason"] == "owner_auth_required"
@@ -340,3 +343,83 @@ async def test_build_background_wires_a_working_inbox(tmp_path: Path) -> None:
         assert set(uc.handlers()) == set(BACKGROUND_METHODS)
     finally:
         await service.stop()
+
+
+# ---- Resume and the owner's Quit (integrator for the owner, 2026-10-27) ----------------------
+
+
+@pytest.mark.asyncio
+async def test_inbox_quit_marks_the_running_tasks_on_disk_before_it_answers(
+        env: Env, tmp_path: Path) -> None:
+    working = await env.service.start_background(RunSpec(task="Sort the screenshots"),
+                                                 env.client)
+    done = await env.service.start_background(RunSpec(task="Rename the scans"), env.client)
+    await env.runs.finish(done, RunState.DONE)  # its ending may not be handled yet
+    reply = await env.call("inbox.quit")
+    assert reply == {"ok": True, "marked": 1}
+    on_disk = JsonInboxStore(tmp_path / "inbox.json").load()
+    assert {t.run_id: t.quit_by_owner for t in on_disk.tracked} == {working: True, done: False}
+
+
+@pytest.mark.asyncio
+async def test_after_a_restart_the_inbox_lists_the_resumed_task_and_resume_works(
+        tmp_path: Path) -> None:
+    old = Env(tmp_path)
+    await old.service.start()
+    restarted = await old.service.start_background(RunSpec(task="Index the photo library"),
+                                                   old.client)
+    quit_one = await old.service.start_background(RunSpec(task="Compress the videos"),
+                                                  old.client)
+    old.service._tracked[quit_one] = replace(old.service._tracked[quit_one], quit_by_owner=True)
+    await old.service.stop()
+
+    env = Env(tmp_path)
+    for run in (restarted, quit_one):
+        env.runs.restore(old.runs.get(run))
+    await env.service.start()
+    try:
+        listed = await env.call("inbox.list")
+        assert [(r["run_id"], r["note"]) for r in listed["running"]] == [
+            (restarted, "Resumed after the agent restarted.")]
+        [item] = listed["items"]
+        assert item["run_id"] == quit_one and item["result"]["resumable"] is True
+        assert item["result"]["note"] == "Not resumed on its own: you quit the app."
+        reply = await env.call("inbox.act", id=item["id"], action="resume")
+        assert reply == {"ok": True, "run_id": quit_one}
+        assert env.runs.resumed == [restarted, quit_one]
+        listed = await env.call("inbox.list")
+        assert listed["items"] == [] and listed["running_background"] == 2
+        refused = await env.call("inbox.act", id=item["id"], action="resume")
+        assert refused["reason"] == "expired"  # its row left the Inbox
+    finally:
+        await env.service.stop()
+
+
+@pytest.mark.asyncio
+async def test_the_composed_inbox_reads_the_daily_cap_before_resuming(tmp_path: Path) -> None:
+    from agent_host.composition import build_background
+    from agent_host.config import Config
+
+    config = Config(gemini_api_key="k", schemas_dir=Path(__file__).resolve().parents[2] / "schemas",
+                    audit_log_path=tmp_path / "audit" / "audit.log",
+                    memory_root=tmp_path / "memory", allowed_roots=[tmp_path])
+    old_runs = FakeRunManager()
+    old, _ = build_background(config, old_runs, None, None, _Clock())
+    await old.start()
+    run = await old.start_background(RunSpec(task="Index the photo library"), _Client())
+    await old.stop()
+    for allowed, resumed in ((False, []), (True, [run])):
+        runs = FakeRunManager()
+        runs.restore(old_runs.get(run))
+        cap = SimpleNamespace(check=lambda allowed=allowed: SimpleNamespace(allowed=allowed))
+        service, _ = build_background(config, runs, None, None, _Clock(), spend_gate=cap)
+        await service.start()
+        try:
+            assert runs.resumed == resumed
+        finally:
+            await service.stop()
+        if not allowed:  # the next launch tries again: nothing resumed it yet
+            store = JsonInboxStore(tmp_path / "audit" / "inbox.json")
+            snapshot = store.load()
+            store.save(replace(snapshot, items=(), tracked=tuple(
+                replace(t, running=True) for t in snapshot.tracked)))

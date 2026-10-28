@@ -306,25 +306,25 @@ async def test_resolution_emission_also_has_independent_deadline():
 
 
 @pytest.mark.asyncio
-async def test_real_bridge_blocked_outbox_cannot_extend_card_or_send_late():
+async def test_real_bridge_blocked_delivery_save_cannot_extend_card_or_send_late():
     import threading
     from agent_host.core.reliability import OutboundMessageQueue
     from agent_host.core.services.ipc_bridge import IPCBridge
     entered, release = threading.Event(), threading.Event()
     sent = []
-    class Journal:
-        def load(self): return ()
-        def save(self, entries):
-            if entries:
-                entered.set()
-                # Held until the test releases it (a loaded machine needs more than 2 s).
-                assert release.wait(30), 'Test must release its blocked durability worker'
+    class Lifecycle:  # the request lifecycle store: a disk write before each delivery
+        def state(self, request_id): return None
+        def transition(self, request_id, state, *args, **kwargs):
+            entered.set()
+            # Held until the test releases it (a loaded machine needs more than 2 s).
+            assert release.wait(30), 'Test must release its blocked durability worker'
     class RealClient:
         address = 'deadline-client'
         async def send(self, payload): sent.append(json.loads(payload))
     pending, active = {}, {}
-    outbox = OutboundMessageQueue(Journal())
-    bridge = IPCBridge(server=None, active_tasks=active, cancelled_requests=set(), outbox=outbox)
+    outbox = OutboundMessageQueue()
+    bridge = IPCBridge(server=None, active_tasks=active, cancelled_requests=set(), outbox=outbox,
+                       lifecycle=Lifecycle())
     port = IPCApprovalPort(bridge, pending, {}, timeout_s=.02)
     async def run():
         active['r'] = asyncio.current_task()
@@ -346,7 +346,7 @@ async def test_real_bridge_blocked_outbox_cannot_extend_card_or_send_late():
         await asyncio.wait_for(asyncio.gather(*tuple(port._deliveries), return_exceptions=True), 10)
         await bridge.release_request_state('r')
         await asyncio.sleep(0)
-        assert sent == [] and not outbox._pending and not outbox._sequences
+        assert sent == [] and not outbox._sequences
         assert not port._deliveries
     finally:
         release.set()

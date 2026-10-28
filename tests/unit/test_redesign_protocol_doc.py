@@ -91,30 +91,16 @@ def test_envelope_examples_match_helpers():
 
 
 @pytest.mark.parametrize(
-    "name,message,durable,ack_required",
+    "name,message,durable",
     [
-        ("envelope.stream", StreamChunk.chunk("req-stream", "Hello"), True, False),
+        ("envelope.stream", StreamChunk.chunk("req-stream", "Hello"), True),
         ("envelope.thought", ThoughtSummary.chunk("req-thought", "Checking the requirements."),
-         True, False),
-        ("envelope.ephemeral_result", ResultMessage.create("req-private", "Completed."),
-         False, True),
+         True),
+        ("envelope.ephemeral_result", ResultMessage.create("req-private", "Completed."), False),
     ],
 )
-def test_volatile_wire_examples_match_real_delivery_without_journal_writes(
-    name, message, durable, ack_required,
-):
-    class RecordingJournal:
-        def __init__(self):
-            self.writes = []
-
-        def load(self):
-            return ()
-
-        def save(self, entries):
-            self.writes.append(entries)
-
-    journal = RecordingJournal()
-    queue = OutboundMessageQueue(journal)
+def test_volatile_wire_examples_match_real_delivery(name, message, durable):
+    queue = OutboundMessageQueue()
     payload, record = queue.prepare_payload(
         request_id=message.id, client_address="fixture", payload_bytes=message.to_bytes(),
         durable=durable,
@@ -132,18 +118,6 @@ def test_volatile_wire_examples_match_real_delivery_without_journal_writes(
     actual["meta"]["queued_at"] = example["meta"]["queued_at"]
     assert actual == example
     assert record.durable is False
-    assert record.ack_required is ack_required
-    assert journal.writes == []
-
-    pending = queue.pending_critical(older_than_seconds=0)
-    if ack_required:
-        assert len(pending) == 1 and pending[0]["payload"] == {"type": "result"}
-        assert "Completed." not in json.dumps(pending)
-        assert queue.ack(record.message_id)
-        assert queue.pending_critical(older_than_seconds=0) == []
-        assert journal.writes == []
-    else:
-        assert pending == []
 
 
 def test_owner_auth_example_verifies_under_asserted_mode():
