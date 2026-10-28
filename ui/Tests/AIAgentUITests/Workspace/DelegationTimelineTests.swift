@@ -57,9 +57,9 @@ struct DelegationTimelineTests {
     }
 
     @Test func theLeadsStatusAndCancelReadAsCoordination() {
-        let cancel = ToolStepPresentation.describe(ToolCall(name: "cancel", arguments: ["id": .string(child1)], status: .success))
+        let cancel = ToolStepPresentation.describe(ToolCall(name: "stop_agent", arguments: ["id": .string(child1)], status: .success))
         #expect(cancel.verb == "Stopped agent" && cancel.runningVerb == "Stopping agent")
-        let status = ToolStepPresentation.describe(ToolCall(name: "status", arguments: [:], status: .success))
+        let status = ToolStepPresentation.describe(ToolCall(name: "agent_status", arguments: [:], status: .success))
         #expect(status.verb == "Checked agents" && status.runningVerb == "Checking agents")
         #expect(status.target == "")
     }

@@ -681,14 +681,14 @@ merged results. These are **model tools**, not UI methods: `schemas/delegate.jso
   every child ends or `timeout_s` passes. A child still `working` or `needs_you` (an approval card
   is waiting) is reported as such. Answers are capped at 8,000 characters each and 32,000 in all.
   A child's answer is agent-written text: the lead treats it like any tool output.
-- **`status`** `{ids?}` reads the caller's own children without waiting: each one's `state`,
+- **`agent_status`** `{ids?}` reads the caller's own children without waiting: each one's `state`,
   `step`, `steps` taken, `tokens`, `cost_usd`, `cap_usd`, `approvals_waiting` and `elapsed_s`.
-- **`cancel`** `{id, reason}` stops one of the caller's own children (any other id is refused, the
+- **`stop_agent`** `{id, reason}` stops one of the caller's own children (any other id is refused, the
   same scoping as `collect`). The run's reason is the fixed "Stopped by its lead agent"; the lead's
   own reason (1–300 characters, model text) never reaches the app or the run: the step reads
   "Stopped an agent", and the stop is audited as `mission.helper_stop {by: "lead", lead, run_id,
   reason_digest, reason_chars}`. A child already ended isn't stopped again.
-- `status` and `cancel` need no permission card (they reach only the caller's own agents).
+- `agent_status` and `stop_agent` need no permission card (they reach only the caller's own agents); their names never collide with an IPC method such as `cancel`.
 - **The owner** stops a helper with `run.stop` (runs-protocol; reason "Stopped by you"), steers or
   pauses it the same way, and can end a waiting `collect` early with `mission.helpers_continue`.
   `collect`'s `cut_short` is `"budget"` or `"owner"`; its card adds "N stopped when you went on
