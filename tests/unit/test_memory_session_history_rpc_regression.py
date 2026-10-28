@@ -120,6 +120,12 @@ class _DummyStreamer:
         return None
 
 
+def _first_result(client):
+    """The first result message: a prompt's task.finished (receipts) may still arrive after
+    its "complete", so the reply isn't always client.sent[0]."""
+    return next((m for m in client.sent if m.get("type") == "result"), {})
+
+
 class _DummyClient:
     _counter = 0
 
@@ -309,7 +315,7 @@ async def test_session_history_unknown_session_returns_invalid_request_no_side_e
 
         assert len(client.sent) == 1
         assert client.sent[0].get("type") == "result"
-        sessions = json.loads(client.sent[0].get("result", {}).get("content", "[]"))
+        sessions = json.loads(_first_result(client).get("result", {}).get("content", "[]"))
         assert all(row.get("session_id") != "new-history-session" for row in sessions)
         assert not (tmp_path / "memory" / "sessions" / "new-history-session.db").exists()
     finally:
@@ -382,7 +388,7 @@ async def test_session_history_omitted_memory_mode_does_not_mutate_existing_mode
             params={"limit": 20},
         )
         await fake_server.handlers["session.list"](list_request, client)
-        sessions = json.loads(client.sent[0].get("result", {}).get("content", "[]"))
+        sessions = json.loads(_first_result(client).get("result", {}).get("content", "[]"))
         matching = [row for row in sessions if row.get("session_id") == session_id]
         assert matching
         assert matching[0].get("memory_mode") == "off"
@@ -460,7 +466,7 @@ async def test_session_history_rejects_memory_mode_and_does_not_mutate_session_m
             params={"limit": 20},
         )
         await fake_server.handlers["session.list"](list_request, client)
-        sessions = json.loads(client.sent[0].get("result", {}).get("content", "[]"))
+        sessions = json.loads(_first_result(client).get("result", {}).get("content", "[]"))
         matching = [row for row in sessions if row.get("session_id") == session_id]
         assert matching
         assert matching[0].get("memory_mode") == "off"
@@ -1022,7 +1028,7 @@ async def test_prompt_omitted_memory_mode_uses_existing_session_mode(
             params={"limit": 20},
         )
         await fake_server.handlers["session.list"](list_request, client)
-        sessions = json.loads(client.sent[0].get("result", {}).get("content", "[]"))
+        sessions = json.loads(_first_result(client).get("result", {}).get("content", "[]"))
         matching = [row for row in sessions if row.get("session_id") == session_id]
         assert matching
         assert matching[0].get("memory_mode") == "off"
@@ -2684,7 +2690,7 @@ async def test_session_list_limit_zero_returns_all_saved_sessions(
         await fake_server.handlers["session.list"](list_request, client)
 
         assert client.sent and client.sent[0].get("type") == "result"
-        sessions = json.loads(client.sent[0].get("result", {}).get("content", "[]"))
+        sessions = json.loads(_first_result(client).get("result", {}).get("content", "[]"))
         returned_ids = {str(row.get("session_id")) for row in sessions}
         assert set(created_session_ids).issubset(returned_ids)
     finally:
