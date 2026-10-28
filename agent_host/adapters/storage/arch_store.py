@@ -359,6 +359,15 @@ class ArchStore:
             (evidence_id, EvidenceKind.CONTINUATION.value))
         return cursor.rowcount
 
+    def discard_derived(self, evidence_id: str, kind: EvidenceKind) -> None:
+        """Delete a derived record outright (a dropped context manifest): it is telemetry
+        about a prompt, not owner evidence, so it leaves no tombstone row."""
+        if kind not in (EvidenceKind.CONTEXT_MANIFEST,):
+            raise ValueError("only derived records are discarded this way")
+        with self._write() as conn:
+            conn.execute("DELETE FROM evidence WHERE evidence_id=? AND kind=?",
+                         (evidence_id, kind.value))
+
     def discard_continuation(self, evidence_id: str) -> None:
         """A saved conversation no checkpoint will ever reference (its commit failed)."""
         with self._write() as conn:
@@ -723,6 +732,10 @@ def store_maintenance(store: ArchStore, *, now_ms: int) -> dict[str, int]:
         removed["evidence"] = conn.execute(
             f"DELETE FROM evidence WHERE kind IN ({placeholders}) AND created_ms < ?",
             (*AGED_EVIDENCE_KINDS, now_ms - AGED_EVIDENCE_MS)).rowcount
+        # Tombstones of dropped context manifests (an older build forgot instead of deleting).
+        removed["evidence"] += conn.execute(
+            "DELETE FROM evidence WHERE kind=? AND payload IS NULL",
+            (EvidenceKind.CONTEXT_MANIFEST.value,)).rowcount
         removed["usage_calls"] = conn.execute(
             "DELETE FROM usage_calls WHERE at_ms < ?", (now_ms - USAGE_JOURNAL_MS,)).rowcount
     removed["runs"] = store.purge_ended_runs(ended_before_ms=now_ms - ENDED_RUN_MS)

@@ -120,3 +120,25 @@ def test_the_sweep_runs_in_the_background_and_stops_with_the_services(store, clo
 
     assert asyncio.run(scenario()) is None
     assert store.ref(old.evidence_id) is None
+
+
+def test_context_manifests_are_capped_and_dropped_ones_leave_no_row(store, clock):
+    """Session 2's soak (200 prompts) grew arch.db ~15 KB a prompt through manifests: the log
+    keeps the newest MAX_KEPT (the inspector and receipts read recent prompts) and a dropped
+    one is deleted, not tombstoned; the sweep clears tombstones an older build left."""
+    from agent_host.adapters.storage.arch_store import store_maintenance
+    from agent_host.core.knowledge import manifests
+    from agent_host.core.knowledge.manifests import ManifestLog
+    from agent_host.memory.context_compose import PromptComposer
+
+    log = ManifestLog(store, store)
+    _text, manifest = PromptComposer().compose(prompt="hello there", recent_turns=())
+    for n in range(manifests.MAX_KEPT + 40):
+        log.write(f"req-{n}", "chat-1", manifest)
+    assert _count(store, EvidenceKind.CONTEXT_MANIFEST) <= manifests.MAX_KEPT
+    assert log.get_any_scope(f"req-{manifests.MAX_KEPT + 39}") is not None   # the newest kept
+    assert log.get_any_scope("req-0") is None
+    stale = store.put(scope="general", kind=EvidenceKind.CONTEXT_MANIFEST, data=b"{}")
+    store.forget(stale.evidence_id)                       # an older build's tombstone
+    store_maintenance(store, now_ms=clock["ms"])
+    assert store.ref(stale.evidence_id) is None
