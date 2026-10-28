@@ -131,3 +131,41 @@ def rank_candidates(
 
     ranked.sort(key=lambda item: item.score, reverse=True)
     return ranked[:max_hits]
+
+
+def rank_lexical(
+    *,
+    query: str,
+    query_session_id: str,
+    candidates: Iterable[Candidate],
+    max_hits: int = 8,
+) -> list[MemoryHit]:
+    """Session 7 (ADR-0006): ranking without embeddings (down, slow, or another generation's
+    vectors). Only a memory sharing at least one word with the request is a hit; the caller
+    has already applied scope, memory-mode and governance filters, as for ``rank_candidates``."""
+    query_tokens = set(tokenize(query))
+    ranked: list[MemoryHit] = []
+    for candidate in candidates:
+        shared = query_tokens & set(candidate.token_set)
+        if not shared:
+            continue
+        lexical = jaccard_similarity(query_tokens, candidate.token_set)
+        coverage = len(shared) / len(query_tokens)
+        same_session_boost = 0.08 if candidate.record.session_id == query_session_id else 0.0
+        suspicious_penalty = (
+            0.2 if "prompt_injection_suspected" in candidate.record.policy_flags else 0.0
+        )
+        score = 0.35 * coverage + 0.25 * lexical + 0.30 * candidate.record.confidence
+        score = max(0.0, score + same_session_boost - suspicious_penalty)
+        ranked.append(MemoryHit(
+            memory_id=candidate.record.memory_id,
+            session_id=candidate.record.session_id,
+            kind=MemoryKind(candidate.record.kind),
+            content=candidate.record.content,
+            confidence=candidate.record.confidence,
+            score=score,
+            trust_flags=candidate.record.trust_flags,
+            policy_flags=candidate.record.policy_flags,
+        ))
+    ranked.sort(key=lambda item: item.score, reverse=True)
+    return ranked[:max_hits]

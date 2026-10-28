@@ -154,6 +154,44 @@ class GeminiServerError(GeminiAPIError):
     pass
 
 
+# Google's 429 RESOURCE_EXHAUSTED isn't always a brief rate limit (owner-reported 2026-10-27:
+# "Rate limit: ... retry explicitly" was really the AI Studio project's monthly spending cap).
+# These two are not transient: never retried, and worded apart from the app's own daily cap.
+PROVIDER_SPEND_CAP_MESSAGE = (
+    "Google stopped this request: your AI Studio project reached its monthly spending cap. "
+    "Raise it at ai.studio/spend, then send again.")
+PROVIDER_QUOTA_MESSAGE = (
+    "Google stopped this request: this project's quota for the model is used up for now (a "
+    "daily or plan limit, not a brief rate limit). Check your plan in AI Studio, or choose "
+    "another model.")
+
+
+class GeminiSpendCapError(GeminiAPIError):
+    """The AI Studio project reached its monthly spending cap (429 naming the spend cap)."""
+
+    reason = "provider_spend_cap"
+
+    def __init__(self, message: str = PROVIDER_SPEND_CAP_MESSAGE,
+                 status_code: Optional[int] = 429):
+        super().__init__(message, status_code)
+
+
+def provider_stop_error_data(error: Exception) -> dict[str, str]:
+    """``error.data`` for a prompt Google stopped (spending cap or used-up quota): the reason
+    only. The app shows its own fixed link for it, never one from the message."""
+    return {"reason": str(getattr(error, "reason", "provider_stop"))}
+
+
+class GeminiQuotaExhaustedError(GeminiAPIError):
+    """A per-day or plan quota is used up (429 naming a daily quota or billing, not per-minute)."""
+
+    reason = "provider_quota"
+
+    def __init__(self, message: str = PROVIDER_QUOTA_MESSAGE,
+                 status_code: Optional[int] = 429):
+        super().__init__(message, status_code)
+
+
 # ---------------------------------------------------------------------------
 # Schema validator errors (canonical: schema_validator.py)
 # ---------------------------------------------------------------------------

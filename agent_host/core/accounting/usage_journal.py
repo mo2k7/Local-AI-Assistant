@@ -210,6 +210,13 @@ class UsageJournal:
     def summary(self, **filters: Any) -> JournalSummary:
         return summarize(self._store.entries(limit=100_000, **filters))
 
+    async def request_usage(self, request_id: str, *, session_id: str) -> dict[str, Any]:
+        """One prompt's usage (Session 1's receipt, its Usage tab), pending calls included."""
+        await self.flush()
+        entries = await asyncio.to_thread(self._store.entries, session_id=session_id,
+                                          limit=100_000)
+        return request_usage_wire(request_id, entries)
+
 
 def summarize(entries: list[UsageEntry]) -> JournalSummary:
     actual = estimate = ZERO
@@ -248,6 +255,13 @@ def run_usage_wire(run_id: str, entries: list[UsageEntry]) -> dict[str, Any]:
             "unpriced_calls": unpriced,
             "models": [{"model": name, "calls": calls, "usd": format(usd, "f")}
                        for name, (calls, usd) in ranked[:8]]}
+
+
+def request_usage_wire(request_id: str, entries: list[UsageEntry]) -> dict[str, Any]:
+    """``run_usage_wire``'s shape for one prompt (``request_id`` instead of ``run_id``)."""
+    wire = run_usage_wire("", [entry for entry in entries if entry.request_id == request_id])
+    del wire["run_id"]
+    return {"request_id": request_id, **wire}
 
 
 def _text(value: object) -> str | None:

@@ -932,6 +932,8 @@ class MemoryArchServices:
         self.usage_journal: Any = None
         self.knowledge: Any = None
         self.migration: Any = None           # the background L3 adoption of existing memories
+        self.reembed: Any = None             # ADR-0006: the background re-embedding pass
+        self.maintenance: Any = None         # arch.db retention sweeps (start, then every 6 h)
         self.cache_ratio: dict[str, float] = {}      # measured cached share per model
         self.finished_steps: list[int] = []          # model calls of finished runs (forecast)
 
@@ -948,6 +950,14 @@ class MemoryArchServices:
         if migration is not None:              # resumable: whatever is left runs next start
             migration.cancel()
             await asyncio.gather(migration, return_exceptions=True)
+        reembed, self.reembed = self.reembed, None
+        if reembed is not None:                # resumable too: stale rows stay stale until done
+            reembed.cancel()
+            await asyncio.gather(reembed, return_exceptions=True)
+        maintenance, self.maintenance = self.maintenance, None
+        if maintenance is not None:
+            maintenance.cancel()
+            await asyncio.gather(maintenance, return_exceptions=True)
         if self.durable is not None:
             try:
                 await self.durable.flush()
@@ -1247,9 +1257,13 @@ def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any,
                         gemini=gemini)
     if store is not None and runs is not None and services.flags.enabled("durable_runs"):
         _wire_durable_runs(services, store=store, runs=runs, gemini=gemini)
+    if store is not None and callable(getattr(store, "purge_ended_runs", None)):
+        _wire_store_maintenance(services, store)
     services.runs = runs
     if store is not None and hasattr(memory, "set_recall_governor"):
         _wire_knowledge(services, store=store, memory=memory)
+    if callable(getattr(getattr(memory, "store", None), "stale_semantic_ids", None)):
+        _wire_reembedding(services, memory)
     ledger: Any = getattr(usage, "ledger", None)
     if store is not None and callable(getattr(ledger, "attach_journal", None)):
         # M1 (ADR-0003): ONE usage ledger, two views. Session 6's totals and this per-call
@@ -1259,6 +1273,11 @@ def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any,
 
         services.usage_journal = UsageJournal(store, DEFAULT_CATALOG)
         ledger.attach_journal(services.usage_journal)
+    # A chat's usage includes its delegated agents (Session 3's lead + workers), rolled up.
+    if callable(getattr(ledger, "set_helper_sources", None)) and \
+            callable(getattr(runs, "lead_session_of", None)):
+        ledger.set_helper_sources(lead_of=runs.lead_session_of,
+                                  helpers_of=runs.helper_sessions_of)
 
     def fresh_window(session_id: str) -> bool:
         """Compact Now on an idle chat: its next window starts after its latest exchange."""
@@ -1295,6 +1314,32 @@ def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any,
     return services
 
 
+def _wire_reembedding(services: MemoryArchServices, memory: Any, *, batch: int = 32,
+                      busy_s: float = 20.0, idle_s: float = 300.0) -> None:
+    """ADR-0006: rows another embedding generation made are re-embedded here, off the prompt
+    path, ``batch`` at a time through the held and reported request path (the daily limit and
+    the meter see each call); a pass that finds nothing, or fails, waits ``idle_s``."""
+    import asyncio
+
+    from agent_host.memory.generations import rebuild_stale_vectors
+
+    async def loop() -> None:
+        pause = busy_s
+        while True:
+            await asyncio.sleep(pause)
+            try:
+                settled = await asyncio.to_thread(rebuild_stale_vectors, memory, max_rows=batch)
+            except Exception as exc:     # down, at the limit, or a store error: later
+                logger.info("re-embedding paused: %s", type(exc).__name__)
+                settled = 0
+            pause = busy_s if settled else idle_s
+
+    try:
+        services.reembed = asyncio.get_running_loop().create_task(loop())
+    except RuntimeError:                 # no loop (tests building the services directly)
+        services.reembed = None
+
+
 def _wire_knowledge(services: MemoryArchServices, *, store: Any, memory: Any) -> None:
     """M3: L3 over the existing memory store (recall governance, adoption, the move rule), and
     the one-time migration of what the store already holds, in the background."""
@@ -1320,6 +1365,35 @@ def _wire_knowledge(services: MemoryArchServices, *, store: Any, memory: Any) ->
         services.migration = None
 
 
+def _wire_store_maintenance(services: MemoryArchServices, store: Any, *,
+                            first_s: float = 30.0, every_s: float = 6 * 3600.0) -> None:
+    """arch.db retention (the integrator's store audit): aged captured tables and archived tool
+    results, usage journal rows past 13 months and long-ended runs, swept off the loop shortly
+    after start and then every few hours. A failed sweep just waits for the next one."""
+    import asyncio
+    import time
+
+    from agent_host.adapters.storage.arch_store import store_maintenance
+
+    async def loop() -> None:
+        pause = first_s
+        while True:
+            await asyncio.sleep(pause)
+            pause = every_s
+            try:
+                removed = await asyncio.to_thread(store_maintenance, store,
+                                                  now_ms=time.time_ns() // 1_000_000)
+                if any(removed.values()):
+                    logger.info("arch store retention: %s", removed)
+            except Exception as exc:
+                logger.warning("arch store retention skipped: %s", type(exc).__name__)
+
+    try:
+        services.maintenance = asyncio.get_running_loop().create_task(loop())
+    except RuntimeError:                 # no loop (tests building the services directly)
+        services.maintenance = None
+
+
 def _wire_durable_runs(services: MemoryArchServices, *, store: Any, runs: Any,
                        gemini: Any) -> None:
     """Session 7, M2 (ADR-0010): every run checkpoint is kept in L2 with its exact native
@@ -1342,8 +1416,14 @@ def _wire_durable_runs(services: MemoryArchServices, *, store: Any, runs: Any,
         # no receipt): the resumed run is told its outcome is unknown.
         unknown = journal.mark_unknown_after_restart(record.run_id)
         records.append(_replace(record, pending_calls=(*record.pending_calls, *unknown)))
-    for run_id in runs.restore(records):
-        durable.mark_restored(run_id)
+    restored = set(runs.restore(records))
+    for record in records:                    # every record read is released (Session 1's audit)
+        if record.run_id in restored:
+            durable.mark_restored(record.run_id)
+        else:
+            logger.info("a run couldn't come back after the restart (%s)",
+                        record.note or "its saved state couldn't be used")
+            durable.mark_lost(record.run_id)
     runs.set_durability(durable)
     services.durable = durable
 
