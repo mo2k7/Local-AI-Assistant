@@ -391,7 +391,9 @@ private func uiRoot() -> URL {
     // The band draws it for bare and floating cards (the inline card says it in its headline).
     let source = try String(contentsOf: uiRoot().appendingPathComponent("AIAgentUI/Views/Approval/ApprovalCard.swift"),
                             encoding: .utf8)
-    #expect(source.contains("style != .inline && presentation.showsStandIn(timer)"))
+    // (Without a deadline nothing counts down, so the band reads no clock for it.)
+    #expect(source.contains("style != .inline && presentation.request.deadline == nil"))
+    #expect(source.contains("&& presentation.showsStandIn(still)"))
 }
 
 /// Q-QA-1: three buttons on the 268 pt card go compact (no icons, titles may shrink) so no

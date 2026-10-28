@@ -119,7 +119,8 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   Capped (2,000 chars; 8/min and 40 per sender; 20 per pair; 100 unread), audited by digest and length,
   hinted to the app by ids only; the owner reads every message with `mission.agent_messages`.
   A chat's agents have budgets by default ($0.50 each, $2.00 per chat request; `spend.set_helper_caps`,
-  raising or clearing needs owner auth); an agent at its budget is stopped, never continued unasked,
+  raising or clearing needs owner auth; $0 turns helper agents off: `delegate` is refused before anything
+  starts, and the value is never clamped); an agent at its budget is stopped, never continued unasked,
   and collected as `cut_short`. Reports and compare survive restarts through `mission/runs.json`
   (ids, enums and numbers only, ≤ 2,000 runs) plus the run's own prompts in the encrypted store.
 - Agent environment (Session 5; `docs/superpowers/specs/2026-10-26-agent-environment-design.md`, wire in
