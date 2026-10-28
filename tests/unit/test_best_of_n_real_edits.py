@@ -99,8 +99,12 @@ async def test_two_versions_edit_their_own_copies_and_only_the_chosen_one_lands(
     assert not registry.is_held(held_workspace_id(a))
     assert not registry.is_held(held_workspace_id(b))
     assert [action for action, _ in sent] == ["landed"]
-    # The landing is undoable like any other: the original comes back from the Trash.
+    # The landing is filed under the winner's prompt (Session 5's request_id), so rewinding the
+    # winning run finds it like any of its own changes.
     token, = chosen.landing.undo_tokens
+    assert registry.lander.undo.tokens_for({a}, 0) == [token]
+    assert registry.lander.undo.tokens_for({b}, 0) == []
+    # The landing is undoable like any other: the original comes back from the Trash.
     registry.lander.undo.reverse(token)
     assert (ph["proj"] / "notes.txt").read_text() == "hello\n"
 

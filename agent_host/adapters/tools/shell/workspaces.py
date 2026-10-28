@@ -331,7 +331,8 @@ class WorkspaceRegistry:
                 ) -> list[tuple[str, LandingReport]]:
         """Land everything the held workspace recorded, through ``land``, and end the hold.
         A folder whose clone is gone or was replaced lands nothing. ``request_id`` is the
-        winner's prompt; it reaches ``land`` once LandingUndo indexes by request (Session 5)."""
+        winner's prompt: its undo records are filed under it, so rewinding the winning run
+        finds the landing (Session 5's ``LandingUndo.tokens_for``)."""
         with self._lock:
             held = self._held.get(workspace_id)
             states = dict(self._states.get(workspace_id) or {})
@@ -353,7 +354,8 @@ class WorkspaceRegistry:
                     Refused(rel, HELD_CLONE_GONE, False) for rel in touched))))
                 continue
             landed_now = self.land(workspace_id, [{"root": root, "clone": clone}], changes,
-                                   task_id, expected_content=None if expected is None
+                                   task_id, request_id or "",
+                                   expected_content=None if expected is None
                                    else dict(expected.get(root) or {}),
                                    clone_identity=held.identity.get(root))
             reports += landed_now
