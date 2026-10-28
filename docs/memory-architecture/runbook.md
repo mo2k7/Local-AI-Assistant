@@ -95,3 +95,79 @@ Restore the key, or recover as above.
   a Session 7 schema change. The recent-window change (fixed 20-message epochs) is behaviour only.
 - **Schema:** `arch.db` records its schema version. A newer schema opened by an older build is
   refused (store unavailable, section 3), never rewritten. Data is never destroyed by a rollback.
+
+## 7. Owner-supervised M11 run
+
+The owner authorized a live quality and cost benchmark of **at most $15**, on one condition (his
+words): "let me setup the api key and it needs to be done in my supervision". Nobody else starts
+it. Nothing here runs live unless the owner is at the terminal and types `RUN`.
+
+**1. Check it offline first (no key, no network, no spend):**
+
+```bash
+poetry run python -m tests.benchmarks.m11 --dry-run --trials 1
+```
+
+It prints the plan, runs every case on the real backend with recorded mock responses behind the
+same budget wrapper a live run uses, and writes `report.md` and `report.json` to a
+`m11-dry-run-<time>` folder under the system temp folder. The report is marked DRY RUN and its
+costs are simulated.
+
+**2. The live run (owner present):**
+
+1. The owner puts the key in the environment (`export GOOGLE_API_KEY=…`) or in the install's
+   `.env` (the only place the backend reads it from; never a parent folder).
+2. From the repository root:
+   ```bash
+   poetry run python -m tests.benchmarks.m11            # defaults: gemini-3.6-flash, 2 trials, A,B,C
+   ```
+   Options: `--model`, `--trials`, `--arms A,B,C`, `--cases id,id`, `--cap` (at most 15),
+   `--out`.
+3. It prints the plan first: model, arms, cases, trials, the PriceCatalog estimate (about $3.25
+   per trial for all nine cases on gemini-3.6-flash, so about $6.50 for the default two trials),
+   the worst case if every call used its whole output window, and the cap.
+4. It asks: `Type RUN to spend up to $15.00 on live Gemini calls (anything else cancels)`.
+   Anything else cancels with nothing sent. It refuses outright without an interactive terminal,
+   without a key, or with a cap above $15.
+5. The report goes to `docs/memory-architecture/m11-results/live-<time>/`.
+
+**What protects the $15 (in code, not by convention):**
+
+- `HardBudget` (`core/evaluation/budget.py`) holds the cap, which can never exceed the authorized
+  $15. Before any model call it reserves that call's worst case: every input token uncached at
+  the model's highest input rate, plus the request's whole output window (thinking included) at
+  the highest output rate. The call starts only if spent + every in-flight reservation + this
+  worst case fit under the cap. Concurrent calls can't jointly overshoot.
+- `BudgetedClient` (`adapters/llm/budget_client.py`) wraps every google-genai client the benchmark
+  backend creates (generate, stream, async generate, embeddings). Free reads (`models.list`,
+  `get`, `count_tokens`) pass through. Anything else on the client is refused, so an unreviewed
+  path can't spend.
+- After each call the reservation is settled to the real cost (usage priced by the one
+  PriceCatalog). A failed call, or a stream stopped before its usage arrived, is charged its full
+  worst case, because it may have been billed. Such calls are kept out of the C-vs-B comparison.
+  Embeddings report no usage and are charged a size-based estimate.
+- At the first refused call the run stops (no retries). The report records what never ran and
+  why.
+
+**Isolation:** each (trial, arm) runs its own in-process backend under a fresh temporary folder:
+- a throwaway `HOME` and every store under it;
+- inherited `AI_AGENT_*` settings scrubbed;
+- an in-memory master key, so the owner's Keychain is never touched;
+- a temporary Trash;
+- one granted folder per case.
+
+Every case is read-only, and no approval is ever given. A case that asks for a card fails with
+that reason. The owner's app, memory and audit log are never touched.
+
+**What the report shows** (spec §24):
+- the arms side by side: A naive, B ordinary caching, C complete, including semantic reuse;
+- per task family: passes, cost per completed task, failed-task spend, latency p50/p95, and
+  input/cached/output tokens;
+- paired C-vs-B cost ratios with their range, only where quality held in every B and C trial;
+- cold vs warm workloads;
+- the task classes qualified to turn semantic optimizations on;
+- labelled modeled projections for 1k/5k/10k tasks with their assumptions;
+- limitations (one model configuration, never "all models").
+
+Turning `semantic_reuse` on in the app afterwards is a separate, owner-approved change, only for
+the qualified classes.

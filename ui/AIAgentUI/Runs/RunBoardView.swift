@@ -205,7 +205,8 @@ private struct RunCardView: View {
     }
 
     private func meta(_ run: RunSnapshot) -> some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
+        // Counted from the run's start: a schedule from `.now` restarts, and fires, on every rebuild.
+        TimelineView(.periodic(from: Date(timeIntervalSince1970: Double(run.startedMs) / 1000), by: 1)) { context in
             let end = run.endedMs.map { Date(timeIntervalSince1970: Double($0) / 1000) } ?? context.date
             let seconds = max(0, Int(end.timeIntervalSince(Date(timeIntervalSince1970: Double(run.startedMs) / 1000))))
             Text(verbatim: "\(seconds / 60)m \(seconds % 60)s \u{00B7} \(run.tokens.formatted()) tokens \u{00B7} \(run.costUSD.formatted(.currency(code: "USD").precision(.fractionLength(2...4))))")

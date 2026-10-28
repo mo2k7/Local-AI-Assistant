@@ -29,7 +29,7 @@ UI_ONLY_METHODS: tuple[str, ...] = (
     # Session 6 (docs/usage-protocol.md)
     "usage.*", "model.warm", "prompt.prepare",
     # Session 7 (docs/memory-architecture/protocol.md)
-    "context.*", "arch.*",
+    "context.*", "arch.*", "knowledge.*",
 )
 _D21_REQUIRED = frozenset({
     "permissions.*", "rules.*", "folders.*", "task.*", "files.undo", "files.plan_update",

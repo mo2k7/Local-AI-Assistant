@@ -420,20 +420,22 @@ class UsageServices:
 
     async def start(self) -> None:
         from agent_host.contracts.types.usage import (
-            add_usage_observer, add_usage_progress_observer,
+            add_attempt_observer, add_usage_observer, add_usage_progress_observer,
         )
 
         await self.ledger.start()
         add_usage_observer(self.ledger.record)
         add_usage_progress_observer(self.ledger.progress)
+        add_attempt_observer(self.ledger.attempt)   # Session 7 (M1): possibly charged calls
 
     async def stop(self) -> None:
         from agent_host.contracts.types.usage import (
-            remove_usage_observer, remove_usage_progress_observer,
+            remove_attempt_observer, remove_usage_observer, remove_usage_progress_observer,
         )
 
         remove_usage_progress_observer(self.ledger.progress)
         remove_usage_observer(self.ledger.record)
+        remove_attempt_observer(self.ledger.attempt)
         await self.ledger.stop()
 
 
@@ -521,6 +523,46 @@ def build_usage_meter(*, state_dir: Path, clock: Any, server: Any, ipc_bridge: A
 # ---------------------------------------------------------------------------
 
 
+def expected_call_cost(model: str, contents: Any, config: Any) -> Any:
+    """M9: what one model call is expected to cost (Decimal USD), from the one catalog: its text
+    at about 4 characters per token at the model's input rate, plus its output limit (at most
+    2,048 tokens when unset or larger) at the output rate. A model the catalog doesn't know uses
+    the highest rates in force. An estimate for holding room under the daily limit, never a
+    price: the ledger records the real cost."""
+    from datetime import date
+    from decimal import Decimal
+
+    from agent_host.adapters.llm.budget_client import _text_of
+    from agent_host.core.accounting.price_catalog import DEFAULT_CATALOG
+
+    text = _text_of(contents)
+    if config is not None:
+        text += _text_of(getattr(config, "system_instruction", None))
+        text += _text_of(getattr(config, "tools", None))
+    limit = getattr(config, "max_output_tokens", None) if config is not None else None
+    output = min(limit, 2_048) if isinstance(limit, int) and limit > 0 else 2_048
+    card, _ = DEFAULT_CATALOG.rate_for("gemini", model, on=date.today())
+    if card is None:
+        card = DEFAULT_CATALOG.fallback_rates("gemini", model, on=date.today())
+    return (Decimal(len(text) // 4 + 1) * card.input_per_m
+            + Decimal(output) * card.output_per_m) / Decimal(1_000_000)
+
+
+def build_call_reserver(spend: Any) -> tuple[Any, Any]:
+    """M9 (spec §18.10): the daily limit's reservation book over Session 3's spend ledger, and
+    the reserver the Gemini client holds around every call. No limit, nothing reserved."""
+    from agent_host.core.accounting.reservations import ReservationBook
+
+    book = ReservationBook(limit_usd=lambda: spend.status().limit_usd,
+                           spent_usd=lambda: spend.status().spent_usd,
+                           day=lambda: spend.status().day)
+
+    def reserver(model: str, contents: Any, config: Any) -> Any:
+        return book.hold(expected_call_cost(model, contents, config))
+
+    return reserver, book
+
+
 def build_spend_ledger(state_dir: Path, clock: Any) -> Any:
     """The daily spend ledger (``<state>/mission/spend.json``). Built before the run manager,
     which asks it before every model call (``spend_gate``)."""
@@ -543,6 +585,7 @@ class MissionServices:
         self.archive, self.history = archive, history
         self.layouts, self.mission, self.facts, self.best_of = layouts, mission, facts, best_of
         self.delegation = delegation
+        self.reservations: Any = None        # Session 7 (M9): the daily limit's open holds
         self._pump: Any = None
 
     def register(self, server: Any) -> None:
@@ -559,6 +602,11 @@ class MissionServices:
         await self.spend.start()
         add_usage_observer(self.spend.record)
         install_model_call_guard(self.spend.guard)
+        # Session 7 (M9): concurrent calls hold their expected cost under the same limit.
+        from agent_host.contracts.types.usage import install_model_call_reserver
+
+        reserver, self.reservations = build_call_reserver(self.spend)
+        install_model_call_reserver(reserver)
         if self.helper_caps is not None:
             await asyncio.to_thread(self.helper_caps.load)
         if self.archive is not None:
@@ -598,6 +646,9 @@ class MissionServices:
         if self.mission is not None:
             await self.mission.close()
         install_model_call_guard(None)
+        from agent_host.contracts.types.usage import install_model_call_reserver
+
+        install_model_call_reserver(None)
         remove_usage_observer(self.spend.record)
         await self.spend.stop()
 
@@ -659,7 +710,8 @@ def build_mission_control(*, spend: Any, state_dir: Path, server: Any, ipc_bridg
                                   helper_caps=helper_caps)
     uc = MissionUseCases(spend=spend, owner_auth=owner_auth, audit=audit_logger, clock=clock,
                          runs=run_manager, layouts=layouts, mission=mission, facts=facts,
-                         best_of=best_of, helper_caps=helper_caps, history=history)
+                         best_of=best_of, helper_caps=helper_caps, history=history,
+                         delegation=delegation)
     return MissionServices(spend=spend, handlers=uc.handlers(), runs=run_manager,
                            layout_store=layout_store, layouts=layouts, mission=mission,
                            facts=facts, best_of=best_of, delegation=delegation,
@@ -692,13 +744,19 @@ def _wire_delegation(run_manager: Any, *, spend: Any, clock: Any, audit_logger: 
         permission_classifier.register("delegate", lambda _request: PermissionClass(
             required=False, note="Starting an agent needs no permission: each agent asks "
                                  "before its own changes. Call delegate now."))
+        # Reading or stopping only the caller's own agents changes nothing outside them.
+        for name in ("agent_status", "stop_agent"):
+            permission_classifier.register(name, lambda _request, name=name: PermissionClass(
+                required=False, note=f"{name} reaches only the agents you started and needs "
+                                     f"no permission. Call {name} now."))
     return delegation
 
 
 def build_agent_runs(*, config: Config, infra: Any, orchestrator: Any, memory_manager: Any,
                      tool_executor: Any, active_prompt_tasks: dict[str, Any], runtime: Any,
                      record_audit: Any, clock: Any, spend_gate: Any,
-                     tool_timeout_seconds: float, ipc_bridge: Any) -> tuple[Any, Any, Any]:
+                     tool_timeout_seconds: float, ipc_bridge: Any,
+                     shell_plugin: Any = None) -> tuple[Any, Any, Any]:
     """Agent runs (docs/runs-protocol.md): the RunManager, its run.* handlers and the
     disconnect handler that ends both prompts and runs. Also the shared blackboard tool."""
     import asyncio
@@ -728,16 +786,22 @@ def build_agent_runs(*, config: Config, infra: Any, orchestrator: Any, memory_ma
 
     async def undo_run_since(since_ms: int, tokens: list[str], plans: list[str],
                              prompt_ids: frozenset[str]) -> list[Any]:
-        # Rewind: the run's direct changes and approved plans since the checkpoint, undone by
-        # the files engine newest first (owner-initiated; each op re-checked, protected places
+        # Rewind: the run's direct changes, approved plans and VM landings since the
+        # checkpoint, undone newest first (owner-initiated; each re-checked, protected places
         # still need their own card).
+        from agent_host.adapters.tools.shell.landing_rewind import landing_undos
+
         changes = getattr(files_plugin, "changes", None)
         if changes is None:
             return []
+        landing_undo = getattr(shell_plugin, "landing_undo", None)
+        landings = landing_undos(landing_undo() if callable(landing_undo) else None,
+                                 request_ids=prompt_ids, since_ms=since_ms)
         return list(await runtime.run_blocking_with_timeout(
             label="files.undo_since", timeout_seconds=tool_timeout_seconds, func=changes.undo_since,
             kwargs={"since_ms": since_ms, "tokens": tokens, "proposed_plans": plans,
-                    "request_ids": prompt_ids, "now_ms": int(time.time() * 1000)},
+                    "request_ids": prompt_ids, "now_ms": int(time.time() * 1000),
+                    "external": landings},
             request_id="run.rewind", method="run.rewind",
         ))
 
@@ -831,6 +895,9 @@ class MemoryArchServices:
         self.forced: set[str] = set()                # request or run ids: compact next step
         self.skips: dict[str, str] = {}              # why an asked-for compaction stored nothing
         self.runs: Any = None
+        self.usage_journal: Any = None
+        self.knowledge: Any = None
+        self.migration: Any = None           # the background L3 adoption of existing memories
         self.cache_ratio: dict[str, float] = {}      # measured cached share per model
         self.finished_steps: list[int] = []          # model calls of finished runs (forecast)
 
@@ -843,6 +910,10 @@ class MemoryArchServices:
         if pump is not None:
             pump.cancel()
             await asyncio.gather(pump, return_exceptions=True)
+        migration, self.migration = self.migration, None
+        if migration is not None:              # resumable: whatever is left runs next start
+            migration.cancel()
+            await asyncio.gather(migration, return_exceptions=True)
         if self.durable is not None:
             try:
                 await self.durable.flush()
@@ -1027,9 +1098,95 @@ class MemoryArchServices:
         return result.history, result.decision
 
 
+def govern_recall(memory: Any, knowledge: Any) -> None:
+    """M3 (ADR-0012): L3 governs the existing long-term memory. Recall leaves out what the owner
+    forgot or superseded (or a revoked scope), from the next prompt on (cached per scope until a
+    knowledge write); each new memory is adopted with its provenance; a chat moved into or out of
+    a project takes what it taught along (Session 4's move listener)."""
+    import threading
+
+    cache: dict[str, tuple[int, frozenset[str]]] = {}
+    lock = threading.Lock()
+
+    def excluded(scope: str, _session_id: str) -> frozenset[str]:
+        revision = knowledge.revision
+        with lock:
+            hit = cache.get(scope)
+            if hit is not None and hit[0] == revision:
+                return hit[1]
+        ids = knowledge.inactive_legacy_ids(scope=scope)
+        with lock:
+            cache[scope] = (revision, ids)
+        return ids
+
+    def adopt(session_id: str, records: list[Any]) -> None:
+        scope = memory.scope_of_session(session_id).wire
+        for record in records:
+            _adopt_one(knowledge, record, scope)
+
+    from agent_host.contracts.types.memory_arch import RecordKind
+    from agent_host.core.context.retrieval import RetrievalService
+
+    records: dict[tuple[str, str], tuple[int, list[Any]]] = {}
+    kinds = (RecordKind.OWNER_PREFERENCE, RecordKind.PROJECT_FACT, RecordKind.PROJECT_DECISION)
+
+    def active(scope: str, session_id: str) -> list[Any]:
+        revision = knowledge.revision
+        with lock:
+            hit = records.get((scope, session_id))
+            if hit is not None and hit[0] == revision:
+                return hit[1]
+        found = knowledge.active_for(scope=scope, session_id=session_id, kinds=kinds)
+        with lock:
+            records[(scope, session_id)] = (revision, found)
+            while len(records) > 256:
+                records.pop(next(iter(records)))
+        return found
+
+    def owner_knowledge(scope: str, session_id: str, prompt: str) -> list[tuple[str, str, str]]:
+        found = active(scope, session_id)
+        items = [(r.record_id, "owner_preference", text) for r, text in found
+                 if r.kind == RecordKind.OWNER_PREFERENCE][:30]
+        facts = RetrievalService(knowledge=lambda **_kw: [
+            (r, text) for r, text in found if r.kind != RecordKind.OWNER_PREFERENCE])
+        result = facts.retrieve(query=prompt, scope=scope, session_id=session_id,
+                                budget_tokens=1_000)
+        items += [(item.record_id, "owner_fact", item.text) for item in result.items]
+        return items
+
+    memory.set_recall_governor(excluded)
+    memory.set_memory_saved_listener(adopt)
+    memory.set_session_move_listener(knowledge.on_session_moved)
+    memory.set_knowledge_source(owner_knowledge)
+
+
+def _adopt_one(knowledge: Any, record: Any, scope: str) -> bool:
+    if knowledge.is_adopted(record.memory_id, scope=scope):
+        return False
+    knowledge.adopt_legacy(
+        memory_id=record.memory_id, scope=scope,
+        legacy_kind=str(getattr(record.kind, "value", record.kind)),
+        session_id=record.session_id, message_id=record.source_message_id,
+        trust_flags=record.trust_flags, created_ms=int(record.created_at * 1000),
+        fact_key=record.fact_key)
+    return True
+
+
+def adopt_legacy_memories(memory: Any, knowledge: Any) -> int:
+    """The M3 migration: a governance sidecar for every existing memory, with exactly its
+    recorded provenance. Idempotent and resumable (each one is checked first); returns how many
+    were new."""
+    adopted = 0
+    for session in memory.store.list_sessions(limit=None):
+        scope = memory.scope_of_session(session.session_id).wire
+        for record in memory.store.list_session_memories(session.session_id, limit=10_000):
+            adopted += int(_adopt_one(knowledge, record, scope))
+    return adopted
+
+
 def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any, gemini: Any,
-                              server: Any, tools: Any = None, runs: Any = None
-                              ) -> MemoryArchServices:
+                              server: Any, tools: Any = None, runs: Any = None,
+                              usage: Any = None) -> MemoryArchServices:
     """Open ``<memory_root>/arch.db`` (key: the memory master key's ``memory-arch`` purpose
     key, Keychain-backed), wire the orchestrator, the ``artifact`` tool, the executor hooks
     (effect journal, table capture) and the UI-only ``context.*`` / ``arch.*`` RPCs. A store that
@@ -1049,6 +1206,7 @@ def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any,
     composer = getattr(memory, "_composer", None)
     if composer is not None:
         composer.structured = services.flags.enabled("structured_context")
+        composer.discourse = services.flags.enabled("discourse_state")
     orchestrator.set_memory_arch(services)
     if store is not None and tools is not None:
         _wire_artifacts(services, store=store, memory=memory, tools=tools, runs=runs,
@@ -1056,6 +1214,17 @@ def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any,
     if store is not None and runs is not None and services.flags.enabled("durable_runs"):
         _wire_durable_runs(services, store=store, runs=runs, gemini=gemini)
     services.runs = runs
+    if store is not None and hasattr(memory, "set_recall_governor"):
+        _wire_knowledge(services, store=store, memory=memory)
+    ledger: Any = getattr(usage, "ledger", None)
+    if store is not None and callable(getattr(ledger, "attach_journal", None)):
+        # M1 (ADR-0003): ONE usage ledger, two views. Session 6's totals and this per-call
+        # journal (encrypted in arch.db) come from the same reports and the same catalog.
+        from agent_host.core.accounting.price_catalog import DEFAULT_CATALOG
+        from agent_host.core.accounting.usage_journal import UsageJournal
+
+        services.usage_journal = UsageJournal(store, DEFAULT_CATALOG)
+        ledger.attach_journal(services.usage_journal)
 
     def fresh_window(session_id: str) -> bool:
         """Compact Now on an idle chat: its next window starts after its latest exchange."""
@@ -1081,10 +1250,40 @@ def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any,
         manifests=services.manifests, flags=services.flags,
         on_flag=lambda name, value: _apply_flag(memory, name, value),
         compact_running=services.request_compaction if store is not None else None,
-        fresh_window=fresh_window if store is not None else None)
+        fresh_window=fresh_window if store is not None else None,
+        knowledge=services.knowledge, session_title=lambda session_id: str(
+            getattr(memory.get_session(session_id), "title", "") or ""),
+        projects=lambda: [(str(p.project_id), p.name) for p in getattr(
+            getattr(orchestrator, "_project_store", None), "list_projects", lambda: [])()],
+        usage_journal=services.usage_journal)
     for name, handler in use_cases.handlers().items():
         server.register_handler(name, handler)
     return services
+
+
+def _wire_knowledge(services: MemoryArchServices, *, store: Any, memory: Any) -> None:
+    """M3: L3 over the existing memory store (recall governance, adoption, the move rule), and
+    the one-time migration of what the store already holds, in the background."""
+    import asyncio
+
+    from agent_host.core.knowledge.knowledge import KnowledgeService
+
+    services.knowledge = KnowledgeService(store, store, legacy=memory)
+    govern_recall(memory, services.knowledge)
+
+    async def migrate() -> None:
+        try:
+            adopted = await asyncio.to_thread(adopt_legacy_memories, memory, services.knowledge)
+            if adopted:
+                logger.info("memory governance: adopted %d existing memories", adopted)
+        except Exception:
+            logger.warning("memory governance migration paused; it resumes next start",
+                           exc_info=True)
+
+    try:
+        services.migration = asyncio.get_running_loop().create_task(migrate())
+    except RuntimeError:          # no loop (tests building the services directly)
+        services.migration = None
 
 
 def _wire_durable_runs(services: MemoryArchServices, *, store: Any, runs: Any,
@@ -1132,6 +1331,8 @@ def _apply_flag(memory: Any, name: str, value: bool) -> None:
     composer = getattr(memory, "_composer", None)
     if name == "structured_context" and composer is not None:
         composer.structured = value
+    if name == "discourse_state" and composer is not None:
+        composer.discourse = value
 
 
 def persist_allowed_for(memory: Any) -> Any:
@@ -1197,7 +1398,7 @@ def _wire_artifacts(services: MemoryArchServices, *, store: Any, memory: Any, to
     from agent_host.core.execution.plan_service import PlanService
     from agent_host.core.execution.procedures import ProcedureRegistry
     from agent_host.core.execution.semantic_results import SemanticResultService
-    from agent_host.core.execution.tool_hooks import ToolHooks
+    from agent_host.core.execution.tool_hooks import ToolHooks, files_reader
     from agent_host.observability import get_request_context
 
     flags = services.flags
@@ -1261,7 +1462,8 @@ def _wire_artifacts(services: MemoryArchServices, *, store: Any, memory: Any, to
         journal=EffectJournal(store, request_id=request_id), artifacts=artifacts,
         scope_for=scope_for, request_id=request_id,
         capture_enabled=lambda: flags.enabled("artifact_capture"),
-        resolve_path=resolve_path, persist_allowed=persist_allowed))
+        resolve_path=resolve_path, persist_allowed=persist_allowed,
+        continue_read=files_reader(tools)))
 
     def render_note(session_id: str, artifact_id: str, fmt: str) -> str | None:
         session_scope = getattr(memory, "scope_of_session", None)

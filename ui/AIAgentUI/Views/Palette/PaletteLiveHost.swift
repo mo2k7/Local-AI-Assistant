@@ -198,7 +198,8 @@ enum PaletteLiveSource {
             },
             stop: {
                 recorder?.noteStopRequested()
-                Task { await appState.cancel() }
+                // The palette can't show the helpers question: its default, Stop All, applies.
+                Task { await appState.stopChat(askFirst: false) }
             },
             setMode: { appState.setExecutionMode($0) },
             setDeepThink: { appState.setDeepThinkEnabled($0) },

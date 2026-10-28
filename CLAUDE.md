@@ -11,6 +11,7 @@ poetry install                           # deps into in-project .venv (Python 3.
 poetry run playwright install webkit      # browser for browse_web JS rendering
 poetry env use python3.13 && poetry install   # recreate .venv if it breaks (see Environment)
 poetry run pytest                        # run tests (coverage auto-enabled)
+poetry run pytest -n 3                   # same suite on 3 workers (pytest-xdist); never more than 3 (16 GB RAM)
 poetry run pytest tests/unit/test_X.py   # single file
 poetry run ruff check .                  # lint
 poetry run mypy agent_host               # type-check (tests/ and ui/ excluded)
@@ -109,6 +110,9 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   Lead + workers: the model tools `delegate`/`collect` start child runs (depth 1, ≤6 live and ≤24 per lead, not in
   Plan mode, spend cap applies, a child's caps never exceed what a run lead has left) with the lead's mode, model and
   workspace and no broader access; `collect` reads only the caller's own children (mission-protocol §10).
+  `agent_status`/`stop_agent` read or stop only the caller's own children too; a stop's run reason is fixed host text
+  (who stopped it), the lead's reason is audited by digest only (`mission.helper_stop`), and the owner's
+  `mission.helpers_continue` ends a waiting `collect` early. Every `tool_call` message carries `call_id`.
   A chat's agents have budgets by default ($0.50 each, $2.00 per chat request; `spend.set_helper_caps`,
   raising or clearing needs owner auth); an agent at its budget is stopped, never continued unasked,
   and collected as `cut_short`. Reports and compare survive restarts through `mission/runs.json`
@@ -155,8 +159,10 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   audited by SHA-256 only. Rewind undoes `files` direct changes by their `undo_token` and approved plans op by op
   through `files/plan_undo.py` (Phase 2's FileUndoPort subset: each op fingerprinted when it ran and re-checked at
   undo time, moved back by the engine's one move primitive with an identity check, never replacing, never
-  hard-deleting, protected places still needing their own card; never model-visible), newest first; it reports
-  what it can't undo (shell commands, changed items, a restart since). The Run board allows a plain Allow only for `request_permission`
+  hard-deleting, protected places still needing their own card; never model-visible) and a run's VM landings by
+  Session 5's `LandingUndo.tokens_for` + `reverse` (`shell/landing_rewind.py`; every step re-checked fd-relative,
+  all or nothing), all in one newest-first order; it reports what it can't undo (shell commands, changed items,
+  a Read Only or revoked folder, a restart since). The Run board allows a plain Allow only for `request_permission`
   (as the chat does); approval-port cards keep owner auth, computer-use tasks their own panel. Code-block Run
   starts a run after the owner confirms the exact command (fenced as data). The blackboard lives in the
   blocked memory root. Each start of a run's prompt has its own request id (`<run id>.<n>` after a rewind of an

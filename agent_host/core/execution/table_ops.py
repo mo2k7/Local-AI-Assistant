@@ -15,6 +15,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
@@ -145,6 +146,65 @@ def from_csv(text: str, *, complete: bool = True) -> Table:
     notes = (f"{ragged} row(s) had a different number of fields than the header",) if ragged \
         else ()
     return Table(tuple(names), tuple(rows), complete, notes)
+
+
+_MD_RULE = re.compile(r"^\|(?:\s*:?-{3,}:?\s*\|)+$")
+_MD_SPLIT = re.compile(r"(?<!\\)\|")
+
+
+def is_markdown_table(text: str) -> bool:
+    """A pipe table as the files tool writes a sheet: ``| a | b |`` then ``| --- | --- |``."""
+    lines = text.lstrip("\n").split("\n", 2)
+    return (len(lines) >= 2 and _md_cells(lines[0]) is not None
+            and bool(_MD_RULE.match(lines[1].strip())))
+
+
+def _md_cells(line: str) -> list[str] | None:
+    line = line.strip()
+    if len(line) < 2 or not line.startswith("|") or not line.endswith("|"):
+        return None
+    return [cell.strip().replace("\\|", "|") for cell in _MD_SPLIT.split(line[1:-1])]
+
+
+def from_markdown(text: str, *, complete: bool = True,
+                  columns: Sequence[str] | None = None) -> Table:
+    """One pipe table. With ``columns`` (a later page of the same sheet) its first line is a
+    row, not a header. Only the rule right after the first line is skipped, as written."""
+    raw_rows: list[list[str]] = []
+    ragged = 0
+    for index, line in enumerate(text.lstrip("\n").split("\n")):
+        if not line.strip() or (index == 1 and _MD_RULE.match(line.strip())):
+            continue
+        cells = _md_cells(line)
+        if cells is None:
+            ragged += 1
+            continue
+        raw_rows.append(cells)
+    if columns is None:
+        if not raw_rows:
+            return Table((), (), complete)
+        header, raw_rows = raw_rows[0], raw_rows[1:]
+        names = _unique([h or f"column_{i + 1}" for i, h in enumerate(header)])
+    else:
+        names = list(columns)
+    if len(raw_rows) > MAX_ROWS:
+        raise TableError(f"tables are limited to {MAX_ROWS} rows")
+    rows = []
+    for raw in raw_rows:
+        if len(raw) != len(names):
+            ragged += 1
+        rows.append({name: (raw[i] if i < len(raw) else None) for i, name in enumerate(names)})
+    notes = (f"{ragged} row(s) had a different number of fields than the header",) if ragged \
+        else ()
+    return Table(tuple(names), tuple(rows), complete, notes)
+
+
+def from_text(text: str, *, complete: bool = True,
+              columns: Sequence[str] | None = None) -> Table:
+    """CSV/TSV text or a pipe table (a sheet as the files tool reads it)."""
+    if columns is not None or is_markdown_table(text):
+        return from_markdown(text, complete=complete, columns=columns)
+    return from_csv(text, complete=complete)
 
 
 def _unique(names: Sequence[str]) -> list[str]:
