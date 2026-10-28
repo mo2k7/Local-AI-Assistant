@@ -100,6 +100,8 @@ struct MainPanelView: View {
                     allowsEscapeToStop: allowsEscapeToStop
                 )
             }
+            // Session 3: Stop on a reply whose helpers are still going asks about them too.
+            .chatHelperStopDialog()
             .overlay(alignment: .topTrailing) {
                 if isContextPopoverOpen {
                     ZStack(alignment: .topTrailing) {

@@ -324,9 +324,11 @@ class RunManager:
         self._pump()
         return run.id
 
-    async def stop(self, run_id: RunId) -> RunSnapshot:
+    async def stop(self, run_id: RunId, *, reason: str = "Stopped by you") -> RunSnapshot:
+        """``reason`` is fixed host text saying who stopped it (Session 3: a lead agent's
+        ``cancel``, the owner's "Continue without the rest"); never model or task text."""
         run = self._get(run_id)
-        await self._stop(run, "Stopped by you")
+        await self._stop(run, reason)
         return self._snapshot(run)
 
     def list(self) -> list[RunSnapshot]:

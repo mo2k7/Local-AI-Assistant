@@ -62,23 +62,39 @@ private struct LiveWindow {
         HiddenTestWindow.orderIn(window)
     }
 
-    /// Display cycles as AppKit runs them (the run loop turns between them).
-    func cycles(_ count: Int) async -> (layouts: Int, cpuMs: Double) {
+    /// Display cycles as AppKit runs them (the run loop turns between them). Returns the layout
+    /// passes per second of wall time: the loop ran about 400 a second, while a settled board
+    /// lays out only when a card's 1 s elapsed time ticks. Per second, because the parallel
+    /// suite shares the main thread and stretches the same cycles over several seconds.
+    func cycles(_ count: Int) async -> Double {
         let before = host.layouts
-        let cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        let start = ContinuousClock.now
         for _ in 0..<count {
             host.layoutSubtreeIfNeeded()
             host.displayIfNeeded()
             await Task.yield()
             try? await Task.sleep(for: .milliseconds(8))
         }
-        return (host.layouts - before, Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpu) / 1_000_000)
+        let elapsed = (ContinuousClock.now - start).components
+        let seconds = max(Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18, 0.5)
+        return Double(host.layouts - before) / seconds
     }
 
-    /// Settles, then measures ~0.6 s of nothing happening.
-    func idle() async -> (layouts: Int, cpuMs: Double) {
-        _ = await cycles(30)
+    /// Lets the window's appear animations finish (the inspector presenting, cards inserting: up
+    /// to 3 s, until a quarter second passes almost without layout), then measures ~0.6 s of
+    /// nothing happening. A loop never quiets down, so it still shows in the measurement.
+    func idle() async -> Double {
+        for _ in 0..<12 where await cycles(30) >= 10 {}
         return await cycles(60)
+    }
+
+    /// Every live dot in the window: a layer-backed pulse, never a SwiftUI animation.
+    func pulsingDots() -> [PulsingDotView] {
+        func walk(_ view: NSView) -> [PulsingDotView] {
+            if let dot = view as? PulsingDotView { return [dot] }
+            return view.subviews.flatMap(walk)
+        }
+        return walk(host)
     }
 }
 
@@ -94,8 +110,8 @@ struct WorkspaceLiveWindowTests {
     func theRunBoardWithLiveCardsAndAPendingApprovalStopsLayingOut(dark: Bool, width: CGFloat) async {
         let live = LiveWindow(destination: .board(Workspace.generalID), dark: dark, width: width)
         defer { live.window.close() }
-        let idle = await live.idle()
-        #expect(idle.layouts <= 4, "\(dark ? "dark" : "light") \(Int(width)) pt: layout passes while idle: \(idle.layouts)")
+        let perSecond = await live.idle()
+        #expect(perSecond < 25, "\(dark ? "dark" : "light") \(Int(width)) pt: layout passes per second while idle: \(perSecond)")
     }
 
     @Test func movingFromTheBoardToTheInboxSettlesToo() async {
@@ -103,17 +119,20 @@ struct WorkspaceLiveWindowTests {
         defer { live.window.close() }
         _ = await live.idle()
         live.env.navigation.destination = .inbox
-        let idle = await live.idle()
-        #expect(idle.layouts <= 4, "layout passes while idle on the Inbox: \(idle.layouts)")
+        let perSecond = await live.idle()
+        #expect(perSecond < 25, "layout passes per second while idle on the Inbox: \(perSecond)")
     }
 
     @Test func missionControlWithSevenLiveRowsIsQuietWhileIdle() async {
         let live = LiveWindow(destination: .mission, working: 7)
         defer { live.window.close() }
-        let idle = await live.idle()
-        #expect(idle.layouts <= 4, "layout passes while idle: \(idle.layouts)")
-        // 60 cycles take about 600 ms of wall time; idle pulses must cost the main thread almost nothing.
-        #expect(idle.cpuMs < 120, "main-thread CPU while idle: \(idle.cpuMs) ms")
+        let perSecond = await live.idle()
+        #expect(perSecond < 25, "layout passes per second while idle: \(perSecond)")
+        // Each live row's dot pulses on its own layer (the render server animates it), so idle
+        // rows cost the main thread nothing; a SwiftUI pulse redrew all seven every frame.
+        let dots = live.pulsingDots()
+        #expect(dots.count >= 7, "layer-backed live dots: \(dots.count)")
+        #expect(dots.allSatisfy { $0.layer?.animation(forKey: PulsingDotView.pulseKey) != nil })
     }
 
     /// Source rule: nothing inside a TimelineView's content repeats on its own (a repeating symbol

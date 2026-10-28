@@ -68,6 +68,8 @@ from agent_host.contracts.types.ipc_messages import (
     ThoughtSummary,
     ToolCallNotification,
     ToolCallStatus,
+    bind_tool_call_id,
+    new_tool_call_id,
 )
 from agent_host.contracts.types.domain import MemoryMode, NOTE_TOOL_NAMES
 from agent_host.observability import (
@@ -622,6 +624,7 @@ class PromptOrchestrator:
             return {"tool": "shell", **dict(result.value)}
 
         async def run_one(call: Any, index: int) -> tuple[dict[str, Any], str]:
+            bind_tool_call_id(new_tool_call_id())
             try:
                 self._validator.validate_tool_call(call.name, call.arguments)
             except (SchemaNotFoundError, ValidationFailedError) as exc:
@@ -781,10 +784,11 @@ class PromptOrchestrator:
 
         arguments = dict(tool_call.arguments or {})
         if show_tool_call_card:
+            shown = {"id": arguments.get("id")} if tool_call.name == "stop_agent" else arguments
             await self._ipc_bridge.send_request_message(
                 client=client, request_id=request_id,
                 payload=ToolCallNotification.executing(
-                    request_id, tool_call.name, arguments).to_bytes(),
+                    request_id, tool_call.name, shown).to_bytes(),
                 require_in_flight=True)
         delegation = getattr(self, "_delegation", None)
         if delegation is None:
@@ -810,6 +814,14 @@ class PromptOrchestrator:
             summary = f"Started agent: {result.get('task', '')}"[:200]
             card_arguments = {**arguments, "run_id": result.get("run_id"),
                               "cap_usd": result.get("cap_usd")}
+        elif tool_call.name == "stop_agent":
+            # The lead's reason is model text: the step shows a fixed summary, and the card's
+            # arguments drop the reason (the audit has its digest).
+            summary = "Stopped an agent" if result.get("stopped") else "Agent had already ended"
+            card_arguments = {"id": arguments.get("id")}
+        elif tool_call.name == "agent_status":
+            count = len(result.get("agents") or [])
+            summary = f"Checked {count} agent{'s' if count != 1 else ''}"
         else:
             summary, card_arguments = collect_card(arguments, result)
         if show_tool_call_card:
@@ -1717,6 +1729,9 @@ class PromptOrchestrator:
                 )
 
                 tool_call = parser_instance.parse_response(response)
+                # One id per call on every tool_call message sent for it (a parallel batch
+                # gives each of its calls its own, in run_one).
+                bind_tool_call_id(new_tool_call_id() if tool_call is not None else None)
                 if run_hooks is not None and tool_call is not None:
                     run_hooks.label_step(chain_depth, f"After {tool_call.name}")
 
@@ -2287,7 +2302,8 @@ class PromptOrchestrator:
                     continue
 
                 # ── delegate / collect: lead + workers (Session 3) ──
-                if tool_call.name in ("delegate", "collect"):
+                from agent_host.core.orchestration.delegation import DELEGATION_TOOLS
+                if tool_call.name in DELEGATION_TOOLS:
                     _delegated, _delegated_summary = await self._run_delegation_tool(
                         tool_call, client=client, request_id=request_id, session_id=session_id,
                         execution_mode=execution_mode, model=model, deep_think=deep_think,

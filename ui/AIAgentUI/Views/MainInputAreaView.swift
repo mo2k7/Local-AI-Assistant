@@ -112,8 +112,8 @@ struct MainInputAreaView: View {
                 Task { await appState.sendPrompt() }
             },
             stop: {
-                recorder.noteStopRequested()
-                Task { await appState.cancel() }
+                // Asks first when its helpers are still going; notes the stop when it happens.
+                Task { await appState.stopChat() }
             },
             setMode: { appState.setExecutionMode($0) },
             toggleDeepThink: { appState.setDeepThinkEnabled(!appState.deepThinkEnabled) },
