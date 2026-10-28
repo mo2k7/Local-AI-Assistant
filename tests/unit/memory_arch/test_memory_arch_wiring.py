@@ -319,6 +319,25 @@ def test_the_composition_root_makes_one_ledger_with_the_journal_as_its_second_vi
     assert ledger._journal is services.usage_journal          # one ledger, one intake
 
 
+def test_the_composition_root_rolls_helpers_usage_into_their_lead_chat(manager, tmp_path):
+    from agent_host.adapters.storage.usage_store import JsonUsageStore
+    from agent_host.core.services.usage_ledger import UsageLedger
+
+    clock = SimpleNamespace(wall_ms=lambda: 0, monotonic_ms=lambda: 0)
+    ledger = UsageLedger(JsonUsageStore(tmp_path / "usage.json"), clock)
+    runs = SimpleNamespace(lead_session_of=lambda _r: "chat-lead",
+                           helper_sessions_of=lambda _s: ["thread-h1"],
+                           restore=lambda _records: [], set_durability=lambda _d: None)
+    config = Config(gemini_api_key="test-key", memory_root=manager.root_dir)
+    build_memory_architecture(
+        config=config, memory=manager, server=SimpleNamespace(register_handler=lambda *_a: None),
+        usage=SimpleNamespace(ledger=ledger), runs=runs,
+        orchestrator=SimpleNamespace(set_memory_arch=lambda s: None),
+        gemini=SimpleNamespace(model_name="m"))
+    assert ledger._lead_source is runs.lead_session_of
+    assert ledger._helpers_source is runs.helper_sessions_of
+
+
 def test_the_composition_root_puts_the_existing_memory_under_l3_governance(manager, tmp_path):
     from agent_host.core.knowledge.knowledge import KnowledgeService
 

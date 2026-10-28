@@ -102,3 +102,18 @@ def test_it_is_a_switch_in_speed_and_cost_and_on_by_default():
     assert memory._composer.discourse is False
     _apply_flag(memory, "discourse_state", True)
     assert memory._composer.discourse is True
+
+
+def test_an_explicit_request_to_hear_it_again_is_honored():
+    """Spec §23H: explicit requests for repetition are honored; "already explained" never
+    suppresses what the owner asks for again."""
+    turns = [("user", "How do index funds work?"),
+             ("assistant", "## Index funds\n\nThey track a market index." + LONG)]
+    for ask in ("Explain index funds again please", "Can you repeat that?",
+                "Remind me how index funds work", "Say it once more, from the start"):
+        state = derive_discourse(turns, ask)
+        text = render_discourse(state)
+        assert state.repeat and "asked to hear it again" in text, ask
+        assert "Already explained" not in text, ask
+    plain = derive_discourse(turns, "What should I buy first?")
+    assert not plain.repeat and "Already explained here: Index funds." in render_discourse(plain)

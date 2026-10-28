@@ -19,7 +19,7 @@ from agent_host.contracts.types.record_codec import RecordCodecError, decode, en
 
 logger = logging.getLogger(__name__)
 INDEX_DOC: Final = "context-manifest-index"
-MAX_KEPT: Final = 500
+MAX_KEPT: Final = 100      # the inspector and receipts read recent prompts (Session 2's soak)
 
 
 class ManifestLog:
@@ -51,8 +51,15 @@ class ManifestLog:
                 index.append([request_id, ref.evidence_id, session_id, manifest.scope])
                 dropped, index = index[:-self._max], index[-self._max:]
                 self._docs.put_doc(INDEX_DOC, {"entries": index})
+                # Manifests are content-addressed: one a kept entry still names stays.
+                kept = {row[1] for row in index}
+                dropped = [row for row in dropped if row[1] not in kept]
+            discard = getattr(self._archive, "discard_derived", None)
             for _, evidence_id, _, _ in dropped:
-                self._archive.forget(evidence_id)
+                if callable(discard):             # a derived record: deleted, no tombstone
+                    discard(evidence_id, EvidenceKind.CONTEXT_MANIFEST)
+                else:
+                    self._archive.forget(evidence_id)
         except Exception as exc:  # the manifest is telemetry: never break a prompt
             logger.warning("context manifest not stored: %s", type(exc).__name__)
 
