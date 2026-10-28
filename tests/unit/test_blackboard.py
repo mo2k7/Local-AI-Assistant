@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import time
 from pathlib import Path
 from typing import Any
 
@@ -135,3 +136,19 @@ async def test_blackboard_store_is_inside_the_blocked_memory_root(monkeypatch, t
         with pytest.raises(ToolExecutionError) as refused:  # files refuses the memory root (D-07)
             h.orchestrator._tool_executor.execute("files", {"action": "read", "path": str(page)})
         assert "block" in str(refused.value).lower() or "protected" in str(refused.value).lower()
+
+
+def test_a_page_a_crash_left_half_written_is_cleared_and_a_fresh_one_kept(tmp_path):
+    # A backend killed between writing the new page and renaming it leaves a hidden temp
+    # (up to the page cap) in the memory root; nothing ever removed it.
+    root = tmp_path / "blackboard"
+    root.mkdir()
+    stale, fresh = root / ".bb-dead1234.md", root / ".bb-live5678.md"
+    stale.write_text("half a page", encoding="utf-8")
+    fresh.write_text("another writer's page", encoding="utf-8")
+    an_hour_ago = time.time() - 3600
+    os.utime(stale, (an_hour_ago, an_hour_ago))
+    FileBlackboardStore(root).append("general", "## Chat · 09:00\nfound it\n\n")
+    assert not stale.exists()
+    assert fresh.exists()  # a write in flight elsewhere is never pulled out from under it
+    assert sorted(p.name for p in root.iterdir()) == [".bb-live5678.md", "general.md"]
