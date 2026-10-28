@@ -105,12 +105,13 @@ class RecordingGenAI(MockGenAI):
 
 
 async def measure(turns: list[str], *, scripts: dict[str, list[tuple[str, dict[str, Any]]]],
-                  files: dict[str, str] | None = None) -> list[tuple[str, list[CallSize]]]:
+                  files: dict[str, str] | None = None,
+                  answers: dict[str, str] | None = None) -> list[tuple[str, list[CallSize]]]:
     """Runs ``turns`` in one chat on a fresh, isolated backend; returns each turn's calls."""
     clients: list[RecordingGenAI] = []
 
     def factory(**kwargs: Any) -> RecordingGenAI:
-        client = RecordingGenAI(scripts=scripts, **kwargs)
+        client = RecordingGenAI(scripts=scripts, answers=answers, **kwargs)
         clients.append(client)
         return client
 
@@ -157,11 +158,24 @@ def report(rows: list[tuple[str, list[CallSize]]]) -> str:
     return "\n".join(lines)
 
 
+def long_chat() -> tuple[list[str], dict[str, str]]:
+    """Twelve earlier exchanges with substantial answers, then a short follow-up."""
+    topics = ["Lisbon", "Porto", "Seville", "Granada", "Valencia", "Bilbao", "Madrid",
+              "Barcelona", "Coimbra", "Braga", "Faro", "Evora"]
+    answer = ("Here is a three-day plan with markets, museums and vegetarian places, "
+              "including timings, tram routes and booking tips. ") * 12
+    turns = [f"Plan three vegetarian days in {city} for May" for city in topics]
+    return [*turns, "Which of those had the best museums?"], {"vegetarian days": answer}
+
+
 if __name__ == "__main__":
     async def _main() -> None:
         turns, scripts, files = scenario()
         rows = await measure(turns, scripts=scripts, files=files)
         print(report(rows))
+        long_turns, answers = long_chat()
+        long_rows = await measure(long_turns, scripts={}, answers=answers)
+        print(report(long_rows[-3:]))
         print(json.dumps({"turns": len(rows)}))
 
     asyncio.run(_main())

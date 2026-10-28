@@ -1,6 +1,6 @@
 """arch.db retention (integrator's store audit, 2026-10-27): nothing Session 7 keeps grows without
 bound. Captured tables and archived tool results age out after their period; the per-call
-usage journal keeps 13 months; owner evidence of other kinds is never touched by these sweeps.
+usage journal keeps 3 months of per-call detail; owner evidence of other kinds is never touched by these sweeps.
 Evidence rows carry a real creation time (they were stored with 0, so nothing could age)."""
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ def test_captured_tables_and_archived_results_age_out_and_nothing_else(store, cl
     assert all(store.ref(ref.evidence_id) is not None for ref in others)
 
 
-def test_the_usage_journal_keeps_thirteen_months(store, clock):
+def test_the_usage_journal_keeps_three_months_of_per_call_detail(store, clock):
     import asyncio
     from types import SimpleNamespace
 
@@ -73,7 +73,7 @@ def test_the_usage_journal_keeps_thirteen_months(store, clock):
         journal.observe(SimpleNamespace(**{**usage.__dict__, "call_id": call_id}))
         asyncio.run(journal.flush())
 
-    record("old", clock["ms"] - 400 * DAY_MS)
+    record("old", clock["ms"] - 93 * DAY_MS)
     record("recent", clock["ms"] - 30 * DAY_MS)
     removed = store_maintenance(store, now_ms=clock["ms"])
     assert removed["usage_calls"] == 1
