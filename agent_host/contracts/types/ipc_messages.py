@@ -8,6 +8,7 @@ This is the canonical location. ``agent_host.ipc.protocol`` re-exports
 everything for backward compatibility.
 """
 
+from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, asdict
 from collections.abc import Mapping
 from enum import Enum
@@ -18,6 +19,23 @@ import uuid
 
 from agent_host.contracts.types.approval import HOST_CARD_KEYS
 from agent_host.contracts.types.json_values import copy_json_object
+
+# The tool call being run in this task: every ``tool_call`` message sent for it carries this id
+# as ``call_id`` (Session 3), so the app matches a call's updates on it instead of on name and
+# arguments (which a completion may extend). The orchestrator binds one per invocation.
+_TOOL_CALL_ID: ContextVar[str | None] = ContextVar("tool_call_id", default=None)
+
+
+def new_tool_call_id() -> str:
+    return uuid.uuid4().hex[:16]
+
+
+def bind_tool_call_id(call_id: str | None) -> Token[str | None]:
+    return _TOOL_CALL_ID.set(call_id)
+
+
+def reset_tool_call_id(token: Token[str | None]) -> None:
+    _TOOL_CALL_ID.reset(token)
 
 # JSON-RPC version
 JSONRPC_VERSION = "2.0"
@@ -299,8 +317,10 @@ class ToolCallNotification(IPCMessage):
     def approval_request(
         cls, request_id: str, name: str, fields: dict[str, Any], *, result: Optional[str] = None
     ) -> "ToolCallNotification":
-        """The PENDING owner-approval card (``fields`` carries the backend's ``approval_id``)."""
-        return cls._build(request_id, name, dict(fields), ToolCallStatus.PENDING, result, None)
+        """The PENDING owner-approval card (``fields`` carries the backend's ``approval_id``).
+        A card is not a call, so it carries no ``call_id``."""
+        return cls._build(request_id, name, dict(fields), ToolCallStatus.PENDING, result, None,
+                          call_id=None)
 
     @classmethod
     def _build(
@@ -311,12 +331,16 @@ class ToolCallNotification(IPCMessage):
         status: ToolCallStatus,
         result: Optional[str],
         error: Optional[str],
+        call_id: Optional[str] = "",
     ) -> "ToolCallNotification":
         tool_data = {
             "name": name,
             "arguments": arguments,
             "status": status.value,
         }
+        bound = _TOOL_CALL_ID.get() if call_id == "" else call_id
+        if bound:
+            tool_data["call_id"] = bound
         if result is not None:
             tool_data["result"] = result
         if error is not None:

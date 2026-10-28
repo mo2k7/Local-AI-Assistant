@@ -214,7 +214,7 @@ struct ResponseBubble: View {
                             isCancelling: isCancellationInFlight,
                             onCancel: {
                                 Task { @MainActor in
-                                    await AppState.shared.cancel()
+                                    await AppState.shared.stopChat()
                                 }
                             }
                         )
