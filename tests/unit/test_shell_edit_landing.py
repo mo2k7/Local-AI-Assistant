@@ -43,7 +43,8 @@ def _clone(env: dict) -> Path:
 
 def test_baseline_before_clone_then_landing(env) -> None:
     root = str(env["real"])
-    assert env["registry"].prepare(TASK, [root]) == []  # first run: baseline only
+    # First run: a fresh baseline, so the app clones anew (never a clone kept from before).
+    assert env["registry"].prepare(TASK, [root]) == [{"root": root, "paths": [], "fresh": True}]
     clone = _clone(env)
     (clone / "a.txt").write_text("a2\n")
     (clone / "c.txt").write_text("c\n")
@@ -234,7 +235,8 @@ async def test_approved_edit_runs_in_the_vm_and_lands(ph) -> None:
     assert event["refused"] == [] and event["conflicts"] == [] and event["more"] is False
     run = ph["app"].runs[0]
     assert run["vm"] == "edit" and run["vm_workspace"]["id"].startswith("req-")
-    assert run["vm_workspace"]["refresh"] == []
+    # A first run's baseline is fresh: the app clones anew.
+    assert run["vm_workspace"]["refresh"] == [{"root": str(ph["proj"]), "paths": [], "fresh": True}]
     assert (ph["proj"] / "notes.txt").read_text() == "changed in the VM\n"
     assert result["changes"].startswith("Changes to your folders: 1 landed")
     # A rewind finds this prompt's landing by its request id, and reversing it puts it back.
