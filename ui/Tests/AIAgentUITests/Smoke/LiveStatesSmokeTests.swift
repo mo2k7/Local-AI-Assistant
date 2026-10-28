@@ -101,6 +101,12 @@ struct LiveStatesSmokeTests {
     static let idleCPULimitMs = 300.0     // main-thread CPU in 2 s with nothing changing (15%)
     static let frameP95LimitMs = 50.0     // main-thread CPU per frame while 3 runs stream
     static let frameMaxLimitMs = 250.0
+    /// Main-thread timing (idle CPU, per-frame CPU) is honest only with the process to itself: in
+    /// the full parallel suite (2,600 tests share the main thread) other tests' work lands in the
+    /// measured window. So, as the board's performance gate, timing runs alone:
+    /// `AI_AGENT_PERF_GATE=1 swift test --package-path ui --filter LiveStatesSmokeTests`.
+    /// Layout loops, blank screens and invisible labels are checked in every run.
+    nonisolated static let timing = ProcessInfo.processInfo.environment["AI_AGENT_PERF_GATE"] == "1"
 
     @Test(arguments: surfaces, [ColorScheme.light, .dark])
     func isLiveCalmAndWithinBudget(_ surface: SmokeSurface, _ scheme: ColorScheme) async {
@@ -132,11 +138,14 @@ struct LiveStatesSmokeTests {
         Self.check(surface.knownIdle) {
             #expect(idle.layouts <= Self.idleLayoutLimit,
                     "\(surface.name) (\(scheme)) laid out \(idle.layouts)× in 2 s idle (layout loop)")
-            #expect(idle.cpuMs <= Self.idleCPULimitMs,
-                    "\(surface.name) (\(scheme)) used \(Int(idle.cpuMs)) ms of main-thread CPU in 2 s idle")
+            if Self.timing {
+                #expect(idle.cpuMs <= Self.idleCPULimitMs,
+                        "\(surface.name) (\(scheme)) used \(Int(idle.cpuMs)) ms of main-thread CPU in 2 s idle")
+            }
         }
 
-        // (c) Within budget while three runs stream.
+        // (c) Within budget while three runs stream (timing: alone only).
+        guard Self.timing else { return }
         let frames = await Self.streamFrames(live, smoke, seconds: 2)
         let sorted = frames.sorted()
         let p95 = sorted.isEmpty ? 0 : sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))]
