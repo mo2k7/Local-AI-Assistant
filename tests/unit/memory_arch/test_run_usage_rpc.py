@@ -91,3 +91,20 @@ def test_only_the_mac_app_asks_and_only_for_a_run_id(world):
 
 def test_without_a_journal_the_method_isnt_offered():
     assert "arch.run_usage" not in MemoryArchUseCases(manifests=None).handlers()
+
+
+def test_one_prompts_usage_for_its_receipt(world):
+    """Session 1's receipts (Usage tab): the same honest split, per prompt."""
+    from agent_host.core.accounting.usage_journal import request_usage_wire
+
+    journal, who, _handlers = world
+    journal.observe(_call("c1"))                                  # RUN.1
+    who["request"] = f"{RUN}.2"
+    journal.observe(_call("c2"))
+    journal.observe_attempt(SimpleNamespace(call_id="c3", model="gemini-2.5-flash",
+                                            outcome="cancelled"))
+    got = asyncio.run(journal.request_usage(f"{RUN}.2", session_id="s1"))
+    assert got["request_id"] == f"{RUN}.2" and "run_id" not in got
+    assert got["calls"] == 2 and got["measured_usd"] == "2.80"
+    assert got["possibly_charged_calls"] == 1 and got["unpriced_calls"] == 1
+    assert request_usage_wire("nope", [])["calls"] == 0

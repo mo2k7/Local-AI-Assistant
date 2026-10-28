@@ -1064,10 +1064,10 @@ class MemoryManager:
                 service = cast("EmbeddingService | None", self._embedding_service)
                 model = str(getattr(service, "model_name", "custom"))
                 if row.get("embedding_model") != model:
-                    if service is None:
-                        raise RuntimeError("Embedding service is not initialized")
-                    vector = service.embed(record.content, task_type="RETRIEVAL_DOCUMENT")
-                    self.store.replace_semantic_vector(memory_id, vector=vector, model=model)
+                    # ADR-0006: another generation's vector is never compared with today's,
+                    # and never re-embedded here (that was one call per row on the prompt
+                    # path): lexical-only now, re-embedded by the background pass.
+                    vector = ()
                 token_set = tuple(str(value) for value in json.loads(row["token_set_json"]))
             except Exception as exc:
                 logger.warning("Skipping malformed semantic index row %s: %s", memory_id, exc)
@@ -1081,10 +1081,10 @@ class MemoryManager:
             try:
                 prefetch.result(timeout=QUERY_EMBEDDING_BUDGET_S)
             except FutureTimeout:
-                logger.warning("Semantic memory retrieval skipped for session %s: the query "
-                               "embedding took longer than %.1fs", session_id,
+                logger.warning("Semantic ranking skipped for session %s: the query embedding "
+                               "took longer than %.1fs; ranking by words instead", session_id,
                                QUERY_EMBEDDING_BUDGET_S)
-                return []
+                return self._lexical_hits(query, session_id, candidates)
             except Exception:  # ranking embeds again and reports the outage itself
                 pass
         try:
@@ -1096,13 +1096,12 @@ class MemoryManager:
                 embedding_service=service,
             )
         except RuntimeError as exc:
-            # Embedding outage: answer without semantic recall instead of failing.
+            # Embedding outage (ADR-0006): recall by words instead of none at all.
             logger.warning(
-                "Semantic memory retrieval skipped for session %s (embeddings unavailable): %s",
-                session_id,
-                exc,
+                "Semantic ranking skipped for session %s (embeddings unavailable: %s); "
+                "ranking by words instead", session_id, exc,
             )
-            return []
+            return self._lexical_hits(query, session_id, candidates)
 
         filtered: list[MemoryHit] = []
         for hit in ranked:
@@ -1110,6 +1109,14 @@ class MemoryManager:
                 continue
             filtered.append(hit)
         return filtered
+
+    @staticmethod
+    def _lexical_hits(query: str, session_id: str, candidates: list[Candidate]) -> list[MemoryHit]:
+        from .retriever import rank_lexical
+
+        return [hit for hit in rank_lexical(query=query, query_session_id=session_id,
+                                            candidates=candidates, max_hits=8)
+                if not should_quarantine(hit.policy_flags)]
 
     @staticmethod
     def scope_may_read(reader: MemoryScope, source: MemoryScope | None, kind: MemoryKind) -> bool:
