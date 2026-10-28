@@ -50,14 +50,15 @@ class Journal:
         pass
 
 
-def test_sequence_cleanup_waits_for_critical_ack():
+def test_sequence_cleanup_never_waits_for_an_ack_that_never_comes():
+    # 2026-10-27: the app sends no acks, so waiting kept every finished request forever.
     outbox = reliability.OutboundMessageQueue(Journal())
     _, record = outbox.prepare_payload(request_id="r", client_address="c",
                                         payload_bytes=b'{"type":"result"}')
     outbox.release_request("r")
-    assert "r" in outbox._sequences
-    outbox.ack(record.message_id)
     assert "r" not in outbox._sequences
+    assert outbox.pending_critical(older_than_seconds=0) == []
+    assert outbox.ack(record.message_id) is False
 
 
 def test_history_page_wire_budget_preserves_honest_older_cursor():
@@ -257,9 +258,9 @@ async def test_concurrent_request_sends_keep_sequence_order_and_release_after_dr
         assert [row["meta"]["sequence"] for row in sent] == [1, 2]
         assert not bridge._delivery_users
         assert not bridge._delivery_idle
-        for row in sent:
-            assert await bridge.ack_message_async(row["meta"]["message_id"])
+        # Release waited for both sends, then retired the request without any ack.
         assert not outbox._sequences
+        assert outbox.pending_critical(older_than_seconds=0) == []
     finally:
         release.set()
         await asyncio.gather(*(task for task in (first, second, cleanup) if task is not None),

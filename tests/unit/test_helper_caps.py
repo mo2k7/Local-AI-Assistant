@@ -177,9 +177,11 @@ def test_set_validates_and_saves():
     chosen.load()
     chosen.set(HelperCaps(0.3, 1.0))
     assert store.saves == 1 and store.caps == HelperCaps(0.3, 1.0) and chosen.get().per_helper_usd == 0.3
-    for bad in (HelperCaps(0, 1.0), HelperCaps(0.5, -1)):
+    for bad in (HelperCaps(-0.01, 1.0), HelperCaps(0.5, -1), HelperCaps(0.5, float("inf")),
+                HelperCaps(0.5, "x")):  # type: ignore[arg-type]
         with pytest.raises(ValueError):
             chosen.set(bad)
+    assert chosen.set(HelperCaps(0, 1.0)) == HelperCaps(0.0, 1.0)   # 0 is valid: agents off
 
 
 def test_corrupt_store_falls_back_to_defaults():
@@ -271,6 +273,46 @@ async def test_bad_helper_caps_are_invalid(params):
     env = handlers()
     assert (await rpc(env, "spend.set_helper_caps", **params)).reason() == "invalid_params"
     assert env.caps.get() == HelperCaps(0.5, 2.0)
+
+
+@pytest.mark.asyncio
+async def test_zero_turns_agents_off_without_touch_id_and_raising_from_zero_asks():
+    # The owner typed 0 and it stayed at $0.10: $0 is valid, the strictest setting.
+    env = handlers(HelperCaps(0.10, 0.10))
+    client = await rpc(env, "spend.set_helper_caps", per_helper_usd=0, per_request_usd=0)
+    assert client.content() == {"per_helper_usd": 0.0, "per_request_usd": 0.0}
+    assert env.caps.get() == HelperCaps(0.0, 0.0) and env.caps.get().agents_off
+    assert env.audit.events[0][1]["loosening"] is False      # a tightening: no Touch ID
+    refused = await rpc(env, "spend.set_helper_caps", per_helper_usd=0.5, per_request_usd=0)
+    assert refused.reason() == "owner_auth_required"         # raising from $0 asks
+    assert env.caps.get() == HelperCaps(0.0, 0.0)
+
+
+@pytest.mark.asyncio
+async def test_a_negative_budget_is_refused_with_a_reason():
+    client = await rpc(handlers(), "spend.set_helper_caps", per_helper_usd=-1, per_request_usd=2.0)
+    assert client.reason() == "invalid_params"
+    assert "per_helper_usd" in client.last()["error"]["message"]
+    assert "0" in client.last()["error"]["message"]
+
+
+def test_zero_is_saved_and_read_back_never_quarantined(tmp_path):
+    store = JsonHelperCapsStore(tmp_path / "helper_caps.json")
+    store.save(HelperCaps(0.0, 0.0))
+    assert store.load() == HelperCaps(0.0, 0.0)              # not "corrupt" → defaults
+    chosen = HelperCapsSettings(store)
+    chosen.load()
+    assert chosen.get() == HelperCaps(0.0, 0.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caps", [HelperCaps(0.0, 2.0), HelperCaps(0.5, 0.0), HelperCaps(0.0, 0.0)])
+async def test_with_agents_off_delegate_is_refused_before_anything_starts(caps):
+    service, runs, _ = make(caps)
+    refused = await delegate(service, chat())
+    assert not refused["ok"] and "turned off by the owner's budget" in refused["error"]
+    assert "yourself" in refused["error"]                    # the model does the work itself
+    assert runs.started == []
 
 
 @pytest.mark.asyncio
