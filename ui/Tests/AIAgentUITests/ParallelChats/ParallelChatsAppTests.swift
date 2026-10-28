@@ -369,5 +369,41 @@ struct ParallelChatsAppTests {
         backend.dropConnections()
         #expect(await eventually(30) { pause.phase(for: third) == nil })
     }
+
+    /// Session 6 · Stop is instant: the chat shows Stopped in the same turn as the click, the
+    /// partial answer stays, and the backend's late reply (its outbox may hold it for seconds,
+    /// or never send it) changes nothing.
+    @Test func stopShowsStoppedAtOnceEvenWhenTheBackendNeverReplies() async throws {
+        let backend = try FakeChatBackend(rpcContent: ChatFixtures.rpc)
+        let app = AppState.shared
+        let client = app.ipcClientForSkillsInbox
+        try await connectForTest(client, to: backend.start(), token: "parallel-chats-stop-instant")
+        defer { client.disconnect(); backend.stop() }
+        #expect(await eventually(30) { app.isConnected && app.sessions.count == 2 && !app.isSessionHistoryLoading })
+        try await openFresh(app, "chat-a", other: "chat-b")
+        #expect(await app.sendPrompt(text: "Write a long essay", extraInputPaths: []))
+        let a = try await prompt(backend, 1)
+        backend.status(a, "streaming")
+        backend.delta(a, "The first words")
+        #expect(await eventually(30) { app.messageRows.last?.content == "The first words" })
+
+        let clicked = ContinuousClock.now
+        await app.cancel()  // the backend never answers this cancel
+        let shown = ContinuousClock.now - clicked
+        #expect(app.status == .idle && !app.isCancellationInFlight, "Stopped, not Cancelling…")
+        #expect(client.currentRequestId == nil && client.inFlightRequestIds.isEmpty)
+        #expect(app.messageRows.last?.content == "The first words", "the partial answer stays")
+        #expect(shown < .milliseconds(50), "Stop took \(shown) to show")
+        #expect(await eventually(30) { backend.requests("cancel").first?.params["request_id"] as? String == a })
+
+        // Its late frames, then its cancelled reply: nothing moves.
+        let rows = app.messageRows.count
+        backend.delta(a, "The first words and more")
+        backend.error(a, code: -32800, message: "Request cancelled by user")
+        for _ in 0..<20 { await Task.yield() }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(app.messageRows.count == rows && app.messageRows.last?.content == "The first words")
+        #expect(app.status == .idle && app.lastError == nil)
+    }
 }
 #endif

@@ -51,7 +51,21 @@ final class HelperCapsEditor {
         if let message { onMessage(message) }
     }
 
+    static let agentsOff = "Agents off: chats won't start helper agents. Set an amount above $0 to allow them."
+
+    /// Why the typed budgets can't be saved, shown beside them; nil when they can. 0 is valid:
+    /// the strictest setting (no helper agents). Nothing is ever clamped or silently ignored.
+    static func problem(perHelper: Double?, perRequest: Double?) -> String? {
+        let bad = [perHelper, perRequest].contains { value in value.map { $0 < 0 || !$0.isFinite } ?? false }
+        return bad ? "A budget can't be below $0. Use 0 to turn helper agents off." : nil
+    }
+
+    var problem: String? { Self.problem(perHelper: draftPerHelper, perRequest: draftPerRequest) }
+
+    var canSave: Bool { caps != nil && !saving && problem == nil }
+
     static func summary(_ caps: HelperCaps) -> String {
+        if caps.perHelperUSD == 0 || caps.perRequestUSD == 0 { return agentsOff }
         switch (caps.perHelperUSD, caps.perRequestUSD) {
         case (nil, nil):
             return "Agent budgets are off. The daily limit still applies."
@@ -79,11 +93,16 @@ struct HelperCapsSection: View {
             Text("Agent Budgets").font(Theme.Fonts.sheetTitle).foregroundStyle(Theme.fg1)
             row("Each agent", value: $editor.draftPerHelper)
             row("One request's agents", value: $editor.draftPerRequest)
-            Text("For agents the chat starts to split a task. An agent that reaches its budget stops, and the chat says its answer was cut short. Raising or removing a budget asks for Touch ID.")
+            Text("For agents the chat starts to split a task. An agent that reaches its budget stops, and the chat says its answer was cut short. 0 turns helper agents off; empty means no budget. Raising or removing a budget asks for Touch ID.")
                 .font(Theme.Fonts.caption)
                 .foregroundStyle(Theme.fg3)
                 .fixedSize(horizontal: false, vertical: true)
-            if let message = editor.message {
+            if let problem = editor.problem {
+                Label(problem, systemImage: "exclamationmark.triangle")
+                    .font(Theme.Fonts.caption)
+                    .foregroundStyle(Theme.warning.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let message = editor.message {
                 Text(verbatim: message)
                     .font(Theme.Fonts.caption)
                     .foregroundStyle(Theme.fg2)
@@ -91,14 +110,9 @@ struct HelperCapsSection: View {
             }
             Button("Set Budgets") { Task { await editor.save() } }
                 .buttonStyle(WorkspaceButtonStyle(small: false))
-                .disabled(editor.caps == nil || editor.saving || !valid)
+                .disabled(!editor.canSave)
         }
         .task { await editor.load() }
-    }
-
-    /// Empty turns a budget off; otherwise it must be more than zero.
-    private var valid: Bool {
-        [editor.draftPerHelper, editor.draftPerRequest].allSatisfy { $0 == nil || $0! > 0 }
     }
 
     private func row(_ title: LocalizedStringKey, value: Binding<Double?>) -> some View {

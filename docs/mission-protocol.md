@@ -92,8 +92,15 @@ No params. Result: `HelperCaps` (§4.7), the budgets for the agents a chat start
 
 | Param | Type | Meaning |
 |---|---|---|
-| `per_helper_usd` | number or null | Each agent's budget, 0.01 to 10,000 US dollars; `null` = no per-agent budget. Required. |
+| `per_helper_usd` | number or null | Each agent's budget, 0 to 10,000 US dollars; `null` = no per-agent budget. Required. |
 | `per_request_usd` | number or null | All the agents of one chat request together, same range; `null` = no total. Required. |
+
+**0 turns helper agents off** (the strictest setting, so setting it never needs owner auth;
+raising from it does). While either budget is 0, a chat's `delegate` is refused before anything
+starts or is spent, with "Helper agents are turned off by the owner's budget. Do this work
+yourself.", so the model does the work itself. The app says "Agents off: chats won't start helper
+agents. Set an amount above $0 to allow them." A negative or non-numeric value is
+`invalid_params` with a message naming the field; nothing is ever clamped.
 | `owner_authenticated` | `true` | Required when either value loosens (raised, or turned off). |
 
 The same rules as `spend.set_limit`: lowering applies at once, raising or turning a budget off
