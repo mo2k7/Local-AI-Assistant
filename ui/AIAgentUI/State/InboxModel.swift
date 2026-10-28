@@ -150,6 +150,19 @@ final class InboxModel: ObservableObject {
         await act(id: id, action: "run_again", choice: nil)
     }
 
+    /// Resume: the same task goes on with its whole history, back in the Running group.
+    @discardableResult
+    func resume(id: String) async -> String? {
+        await act(id: id, action: "resume", choice: nil)
+    }
+
+    /// The owner chose Quit with tasks running: the backend saves that before it answers, so
+    /// they never resume on their own after the restart. How many it marked (0 if it failed).
+    func markOwnerQuit() async -> Int {
+        guard let transport else { return 0 }
+        return (try? await transport.quitInbox()) ?? 0
+    }
+
     /// The Running group's Cap menu: a new cost cap, the task's token and time caps unchanged.
     /// A task that already left the group is left alone.
     func setCap(runID: String, usd: Double?) async {

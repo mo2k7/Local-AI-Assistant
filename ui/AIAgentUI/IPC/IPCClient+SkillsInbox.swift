@@ -19,6 +19,10 @@ private struct ExportReply: Decodable {
         case dataBase64 = "data_base64"
     }
 }
+private struct QuitReply: Decodable {
+    let marked: Int
+}
+
 private struct ActReply: Decodable {
     let ok: Bool
     let runID: String?
@@ -100,6 +104,10 @@ extension IPCClient: SkillsInboxTransport {
         var params: [String: AnyCodable] = ["id": AnyCodable(id), "action": AnyCodable(action)]
         if let choice { params["choice"] = AnyCodable(choice) }
         return try await skillsInboxRPC("inbox.act", params, as: ActReply.self).runID
+    }
+
+    func quitInbox() async throws -> Int {
+        try await skillsInboxRPC("inbox.quit", [:], as: QuitReply.self).marked
     }
 
     func setRunBackground(id: String, on: Bool) async throws {

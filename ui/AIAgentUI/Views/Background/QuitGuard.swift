@@ -21,7 +21,24 @@ enum QuitGuard {
     }
 
     static let detail = "They stop when the app quits. Each one shows in the Inbox as Stopped, "
-        + "with Run Again."
+        + "with Resume and Run Again."
+
+    /// The quit decision: ask only when tasks run; on Quit, first tell the backend (at most
+    /// `bound`) so they never resume on their own after the restart. A backend that doesn't
+    /// answer in time never holds the quit. Returns whether to quit.
+    static func decideAndMark(running: Int, ask: (String) -> Bool,
+                              mark: @escaping @MainActor () async -> Void,
+                              bound: Duration = .milliseconds(1500)) async -> Bool {
+        guard running > 0 else { return true }
+        guard ask(message(running: running)) else { return false }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await mark() }
+            group.addTask { try? await Task.sleep(for: bound) }
+            await group.next()
+            group.cancelAll()
+        }
+        return true
+    }
 
     #if os(macOS)
     /// `ask` returns whether the owner chose Quit.

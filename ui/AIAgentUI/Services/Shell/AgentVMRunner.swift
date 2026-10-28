@@ -188,7 +188,8 @@ actor AgentVMRunner {
         let writable = (edit.roots.map { wanted in roots.filter { wanted.contains($0) } } ?? roots)
             .filter { root in visible.map { $0.contains(root) } ?? true }
         guard !writable.isEmpty,
-              let workspace = prepareWorkspace(edit.workspaceId, roots: writable),
+              let workspace = prepareWorkspace(edit.workspaceId, roots: writable,
+                                               fresh: writable.contains(where: edit.fresh.contains)),
               let machine = await machine(for: roots) else { return nil }
         do {
             for (index, clone) in workspace.clones.enumerated() {
@@ -242,14 +243,24 @@ actor AgentVMRunner {
 
     /// The workspace for `id` over exactly these roots (made on first use; recreated when the
     /// roots changed), or nil when a folder can't be cloned.
-    private func prepareWorkspace(_ id: String, roots: [String]) -> ClonedWorkspace? {
-        if let entry = workspaces[id], entry.roots == roots {
+    /// Clone folders untouched this long belong to tasks long gone (pruned once per app run).
+    static let staleWorkspaceAge: TimeInterval = 3 * 86_400
+    private var prunedWorkspaces = false
+
+    private func prepareWorkspace(_ id: String, roots: [String], fresh: Bool = false) -> ClonedWorkspace? {
+        if !prunedWorkspaces {
+            prunedWorkspaces = true
+            ClonedWorkspace.prune(olderThan: Self.staleWorkspaceAge, keeping: Set(workspaces.keys))
+        }
+        if !fresh, let entry = workspaces[id], entry.roots == roots {
             workspaces[id]?.used = Date()
             return entry.workspace
         }
+        // A fresh baseline: never a clone made against an older state of the folder.
         workspaces[id]?.workspace.discard()
         workspaces[id] = nil
-        guard let workspace = try? ClonedWorkspace(id: id, roots: roots.map { URL(fileURLWithPath: $0) }) else {
+        guard let workspace = try? ClonedWorkspace.prepared(id: id, roots: roots.map { URL(fileURLWithPath: $0) },
+                                                            fresh: fresh) else {
             return nil
         }
         workspaces[id] = (roots, workspace, Date())

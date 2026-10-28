@@ -695,6 +695,17 @@ final class WorkspaceEnvironment {
 
     /// A result's Run Again: Session 2 starts the same task in the background; without it,
     /// a retry of the run (`retry_of`).
+    /// Session 2's Resume: the same task goes on with its history, back in the Running group.
+    func resumeInbox(_ row: InboxRow) async {
+        guard row.inboxBacked, let inboxFeed else { return }
+        if await inboxFeed.resume(id: row.id) != nil {
+            toast = "Resumed. It's back in Running."
+            await sync()
+        } else {
+            toast = inboxFeed.errorMessage ?? "That didn't go through. Try again."
+        }
+    }
+
     func runAgain(_ row: InboxRow) async {
         if row.inboxBacked, let inboxFeed {
             if await inboxFeed.runAgain(id: row.id) != nil {

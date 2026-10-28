@@ -53,7 +53,7 @@ private final class RecordingSkillsInbox: SkillsInboxTransport {
     func actOnInbox(id: String, action: String, choice: String?) async throws -> String? {
         calls.append("inbox.act \(id) \(action) \(choice ?? "-")")
         inbox.items.removeAll { $0.id == id }
-        return action == "run_again" ? "run-again-1" : nil
+        return action == "run_again" ? "run-again-1" : action == "resume" ? "r2" : nil
     }
     func setRunBackground(id: String, on: Bool) async throws { calls.append("run.background \(id) \(on)") }
     // Session 2's Running group (cap and stop); recorded like the rest.
@@ -449,6 +449,41 @@ struct SkillsInboxBindingTests {
         #expect(env.skillsLibrary?.importPreview?.stagingID == "s1")
         let zip = try #require(transport.zips.last)
         #expect(try SkillDraftTests.unzip(zip, "SKILL.md") == draft.skillMarkdown)
+    }
+
+    // Session 2 · Resume (integrator for the owner, 2026-10-27).
+
+    @Test func aResumableResultResumesTheSameRunUnderTheBackendsRowID() async throws {
+        let transport = RecordingSkillsInbox()
+        var stopped = item("inbox-result-r2", "result", run: "r2", background: true,
+                           error: "The app quit before it finished.")
+        stopped.result?.resumable = true
+        stopped.result?.note = "Not resumed on its own: you quit the app."
+        transport.inbox.items = [stopped, item("inbox-result-r3", "result", run: "r3", background: true)]
+        let env = environment(transport: transport)
+        await env.connect()
+        let rows = env.inbox.groups.flatMap(\.rows)
+        let row = try #require(rows.first { $0.id == "inbox-result-r2" })  // the backend's id
+        #expect(row.resumable && row.note == "Not resumed on its own: you quit the app.")
+        #expect(rows.first { $0.id == "inbox-result-r3" }?.resumable == false)
+        await env.resumeInbox(row)
+        #expect(transport.calls.contains("inbox.act inbox-result-r2 resume -"))
+        #expect(env.toast == "Resumed. It's back in Running.")
+        #expect(!transport.calls.contains { $0.contains("run_again") })
+    }
+
+    @Test func aResumableResultRendersInBothThemes() throws {
+        let inbox = InboxListModel()
+        var row = try #require(InboxFeed.row(item("inbox-result-r2", "result", run: "r2", background: true,
+                                                  error: "The agent restarted before it finished.")))
+        row.resumable = true
+        row.note = "Not resumed on its own: an approval was denied or expired."
+        inbox.update([row])
+        let shots = WorkspaceRender.allModes(WorkspaceInboxView(model: inbox, responder: nil, actions: InboxActions())
+            .frame(width: 900, height: 460), name: "inbox-resumable-result")
+        let light = try #require(shots.light)
+        let dark = try #require(shots.dark)
+        #expect(WorkspaceRender.meanLuminance(dark) < WorkspaceRender.meanLuminance(light))
     }
 }
 
