@@ -31,6 +31,9 @@ STORE_BYTES_LIMIT = {
 }
 
 
+ARCH_DB_BYTES_LIMIT = 4 * 1024 * 1024
+
+
 def _request(model_call: ModelCall) -> str:
     """The prompt's own request (the composer keeps it whole in [CURRENT_USER_REQUEST])."""
     task = model_call.task_text
@@ -43,6 +46,12 @@ def _request(model_call: ModelCall) -> str:
 def _inventory(root: Path) -> dict[str, int]:
     return {str(path.relative_to(root)): path.stat().st_size
             for path in sorted(root.rglob("*")) if path.is_file()}
+
+
+def _arch_bytes(root: Path) -> int:
+    """arch.db's main file (pages the database holds; its WAL is checkpointed into it)."""
+    path = root / "memory" / "arch.db"
+    return path.stat().st_size if path.exists() else 0
 
 
 def _active_requests(root: Path) -> dict[str, Any]:
@@ -106,6 +115,7 @@ async def test_soak_chats_keep_every_turn_and_every_store_bounded(monkeypatch, t
     plan = (["answer"] * 4 + ["fail", "tool"]) * 10 + ["slow"] * 6
     session_id = ""
     sent: list[tuple[str, str]] = []
+    arch_sizes: list[int] = []
     for life in range(LIVES):
         async with RunHarness(monkeypatch, tmp_path, script) as h:
             if not session_id:  # memory on, as the owner's chats are (the harness default is off)
@@ -137,13 +147,20 @@ async def test_soak_chats_keep_every_turn_and_every_store_bounded(monkeypatch, t
                     _request(c) == prompt for c in h.model_calls), timeout=20)
             rows = await chat.history() if life == LIVES - 1 else []
         held.set()
+        arch_sizes.append(_arch_bytes(tmp_path))
 
     stores = _inventory(tmp_path)
-    print("SOAK chat stores:", json.dumps(stores, indent=1))
+    print("SOAK chat stores:", json.dumps(stores, indent=1), "arch.db per life:", arch_sizes)
     assert not (tmp_path / "memory" / "reliability" / "ipc_outbox.jsonl").exists()
     assert _active_requests(tmp_path) == {}
     for name, limit in STORE_BYTES_LIMIT.items():
         assert stores.get(name, 0) <= limit, f"{name}: {stores.get(name)} bytes"
+    # arch.db (Session 7): the per-prompt context manifests are capped, so after the cap fills
+    # the file grows only by what is kept for a time (usage calls 13 months, knowledge and
+    # compaction 30 days), which a soak of minutes can't age out. Measured 2026-10-27:
+    # 0.96 / 2.84 / 3.31 MB at the end of each life (manifests unbounded before: 4 MB and rising).
+    assert arch_sizes[-1] <= ARCH_DB_BYTES_LIMIT, arch_sizes
+    assert arch_sizes[2] - arch_sizes[1] <= (arch_sizes[1] - arch_sizes[0]) / 2, arch_sizes
     # Every prompt the owner sent is in the chat, answered or not.
     owner_turns = [row["content"] for row in rows if row["role"] == "user"]
     assert owner_turns == [prompt for _, prompt in sent], "a prompt went missing from history"
