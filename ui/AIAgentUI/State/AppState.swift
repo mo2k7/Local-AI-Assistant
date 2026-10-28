@@ -2278,6 +2278,7 @@ final class AppState: ObservableObject {
             parkVisibleChatIfAnswering()
             invalidateInFlightResponseState(resetStatus: true)
             applyActiveSession(id: item.sessionId, title: item.title, memoryMode: item.memoryMode)
+            UsageMeterStore.shared.startChat(item.sessionId)   // Session 7: zero, never stale
             clearMessages()
             if previousSessionId != item.sessionId {
                 notes.removeAll()
@@ -5264,8 +5265,10 @@ extension AppState {
         guard !sessionId.isEmpty, supportsBackendFeature("usage.live") else { return }
         let client = UsageClient(transport: ipcClient)
         Task { @MainActor in
-            guard let total = try? await client.chatTotal(sessionID: sessionId) else { return }
-            UsageMeterStore.shared.setChatTotal(sessionId, total)
+            let mark = UsageMeterStore.shared.chatMark(sessionId)   // Session 7: drop a late reply
+            guard let reply = try? await client.chatUsage(sessionID: sessionId) else { return }
+            UsageMeterStore.shared.setChatTotal(sessionId, reply.total, helpers: reply.helpers,
+                                                helperCount: reply.helperCount, since: mark)
         }
     }
 

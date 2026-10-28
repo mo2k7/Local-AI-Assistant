@@ -90,6 +90,47 @@ final class ClonedWorkspace: @unchecked Sendable {
         }
     }
 
+    /// The workspace's clones for a run. `fresh`: the backend took its baseline just now (its
+    /// first for this workspace, or again after a restart or after its memory let it go), so a
+    /// clone kept from before was made against an older state of the folder: its edits would
+    /// land over the owner's newer files with no conflict seen. It's discarded and cloned anew.
+    static func prepared(id: String, roots: [URL], fresh: Bool, base: URL = ClonedWorkspace.defaultBase,
+                         cloner: @escaping Cloner = ClonedWorkspace.clonefileNoFollow) throws -> ClonedWorkspace {
+        guard isValidID(id) else { throw Failure.refused("invalid workspace id") }
+        if fresh {
+            try ensurePrivateFolder(base)
+            guard let baseReal = realPath(base.path) else { throw Failure.failed("workspaces folder unreadable") }
+            let folder = URL(fileURLWithPath: baseReal).appendingPathComponent(id, isDirectory: true)
+            var info = stat()
+            if lstat(folder.path, &info) == 0 {
+                do { try FileManager.default.removeItem(at: folder) } catch {
+                    throw Failure.failed("an older clone of \(id) couldn't be removed")
+                }
+            }
+        }
+        return try ClonedWorkspace(id: id, roots: roots, base: base, cloner: cloner)
+    }
+
+    /// Removes the clone folders of workspaces untouched for `age` (tasks long gone: the app
+    /// keeps only a few in memory, so without this every task's folder stayed on disk), never
+    /// one in `keeping`. Entries are reached without following a link. Returns what it removed.
+    @discardableResult
+    static func prune(base: URL = ClonedWorkspace.defaultBase, olderThan age: TimeInterval,
+                      keeping: Set<String>, now: Date = Date()) -> [String] {
+        var info = stat()
+        guard lstat(base.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR, info.st_uid == getuid(),
+              let names = try? FileManager.default.contentsOfDirectory(atPath: base.path) else { return [] }
+        let cutoff = now.timeIntervalSince1970 - age
+        var removed: [String] = []
+        for name in names.sorted() where isValidID(name) && !keeping.contains(name) {
+            let path = base.appendingPathComponent(name).path
+            guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR,
+                  Double(info.st_mtimespec.tv_sec) < cutoff else { continue }
+            if (try? FileManager.default.removeItem(atPath: path)) != nil { removed.append(name) }
+        }
+        return removed
+    }
+
     /// The clone that stands in for the real folder `real`, if any.
     func clonePath(forReal real: String) -> String? {
         clones.first { $0.real == real }?.clone

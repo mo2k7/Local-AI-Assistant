@@ -8,11 +8,13 @@ Uses the new `google.genai` Client API which allows per-request model selection.
 """
 
 import asyncio
+import contextlib
 import importlib.util
 import logging
 import math
 import os
 import re
+import socket
 import sys
 import threading
 import time
@@ -70,6 +72,31 @@ def http2_available() -> bool:
         return False
 
 
+# Session 6 (Stop is instant): the cancellation of the model call this worker thread makes;
+# the response hook registers each response with it, so cancelling aborts the HTTP request.
+_ABORT_CONTEXT = threading.local()
+
+
+def abort_response(response: httpx.Response) -> None:
+    """Ends ``response`` now, from any thread. An HTTP/1.1 connection carries only this request,
+    so its socket is shut down (a blocked read returns at once; closing alone does not wake it on
+    macOS); an HTTP/2 stream is reset without touching the calls sharing its connection."""
+    if response.http_version == "HTTP/1.1":
+        stream = response.extensions.get("network_stream")
+        sock = stream.get_extra_info("socket") if stream is not None else None
+        if isinstance(sock, socket.socket):
+            with contextlib.suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+    with contextlib.suppress(Exception):
+        response.close()
+
+
+def _register_for_abort(response: httpx.Response) -> None:
+    on_abort = getattr(getattr(_ABORT_CONTEXT, "cancellation", None), "on_abort", None)
+    if callable(on_abort):
+        on_abort(lambda: abort_response(response))
+
+
 def http_client_args(keepalive_seconds: float) -> Dict[str, Any]:
     """httpx arguments for the provider connection (Session 6, time to first token): a pool
     whose idle connections live ``keepalive_seconds``, and HTTP/2 when ``h2`` is installed, so
@@ -79,7 +106,36 @@ def http_client_args(keepalive_seconds: float) -> Dict[str, Any]:
     return {
         "limits": httpx.Limits(max_keepalive_connections=32, keepalive_expiry=keepalive_seconds),
         "http2": http2_available(),
+        "event_hooks": {"response": [_register_for_abort]},
     }
+
+
+from agent_host.contracts.types.provider_limits import _error_text, classify_429  # noqa: E402
+
+RATE_LIMIT_MAX_WAIT_S = 30.0
+
+
+def _retry_delay_hint(exc: BaseException) -> float | None:
+    """Google's RetryInfo ``retryDelay`` ("21s"), when the 429 carries one."""
+    import re
+
+    found = re.search(r"retrydelay['\"]?\s*[:=]\s*['\"]?(\d+(?:\.\d+)?)s", _error_text(exc))
+    return float(found.group(1)) if found else None
+
+
+def _raise_if_provider_stop(exc: BaseException) -> None:
+    """A spending cap or an exhausted quota is not transient: raised at once (never retried),
+    and background embedding and recall pause for a few minutes (no 429 storm)."""
+    from agent_host.contracts.types.errors import GeminiQuotaExhaustedError, GeminiSpendCapError
+    from agent_host.contracts.types.provider_limits import note_provider_stop
+
+    kind = classify_429(exc)
+    if kind == "spend_cap":
+        note_provider_stop()
+        raise GeminiSpendCapError() from exc
+    if kind == "quota":
+        note_provider_stop()
+        raise GeminiQuotaExhaustedError() from exc
 
 
 class GeminiClient:
@@ -785,9 +841,14 @@ class GeminiClient:
                 code = getattr(e, "code", None)
                 msg = getattr(e, "message", None) or str(e)
                 if code == self.RATE_LIMIT_STATUS:
+                    _raise_if_provider_stop(e)        # spending cap / used-up quota: no retry
                     last_exc = GeminiRateLimitError(
-                        f"Rate limit exceeded on model '{model_name}': {msg}", status_code=429
+                        f"Google is rate-limiting model '{model_name}'. Send again in a "
+                        f"minute. ({msg})", status_code=429
                     )
+                    hint = _retry_delay_hint(e)
+                    if hint is not None:
+                        delay = min(max(delay, hint), RATE_LIMIT_MAX_WAIT_S)
                 elif code in self.SERVER_ERROR_STATUSES:
                     last_exc = GeminiServerError(
                         f"Server error ({code}) from model '{model_name}': {msg}", status_code=code
@@ -1099,6 +1160,7 @@ class GeminiClient:
                 update={"retry_options": types.HttpRetryOptions(attempts=1)},
             )
             config = config.model_copy(update={"http_options": http_options})
+            _ABORT_CONTEXT.cancellation = cancellation  # Stop aborts this call's HTTP request
             stream = self._client.models.generate_content_stream(
                 model=model_name, contents=contents, config=config,
             )
@@ -1154,15 +1216,21 @@ class GeminiClient:
             code = getattr(exc, "code", None)
             message = "Streaming request failed; retry explicitly."
             if code == 429:
-                raise GeminiRateLimitError(message, status_code=code) from exc
+                _raise_if_provider_stop(exc)
+                raise GeminiRateLimitError(
+                    "Google is rate-limiting this project. Send again in a minute.",
+                    status_code=code) from exc
             if code in self.SERVER_ERROR_STATUSES:
                 raise GeminiServerError(message, status_code=code) from exc
             raise GeminiAPIError(message, status_code=code) from exc
         except Exception as exc:
+            if cancellation is not None and cancellation.is_set():
+                raise GeminiClientError("Generation cancelled") from exc  # Stop aborted the read
             raise GeminiClientError(
                 "Interrupted model stream; partial text may be available. Continue explicitly."
             ) from exc
         finally:
+            _ABORT_CONTEXT.cancellation = None
             if stream is not None and not reported:   # sent, but no usage came back
                 self._report_attempt(model_name, sys.exc_info()[1])
             close = getattr(stream, "close", None)
@@ -1235,12 +1303,17 @@ class GeminiClient:
                 error_message = error_message.strip() or "Gemini API request failed without details."
                 
                 if error_code == 429:
-                    # Rate limit error
+                    _raise_if_provider_stop(e)        # spending cap / used-up quota: no retry
                     last_exception = GeminiRateLimitError(
-                        f"Rate limit exceeded: {error_message}",
+                        f"Google is rate-limiting this project ({attempt + 1} tries). Send "
+                        f"again in a minute. ({error_message})",
                         status_code=429,
                     )
-                    logger.warning(f"Rate limited, attempt {attempt + 1}: {error_message}")
+                    hint = _retry_delay_hint(e)
+                    if hint is not None:
+                        delay = min(max(delay, hint), RATE_LIMIT_MAX_WAIT_S)
+                    logger.warning("Google is rate-limiting; retrying in %.0fs (attempt %d)",
+                                   delay, attempt + 1)
                 elif error_code in (500, 502, 503, 504):
                     # Server error
                     last_exception = GeminiServerError(

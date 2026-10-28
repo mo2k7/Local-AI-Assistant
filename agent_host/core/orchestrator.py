@@ -12,7 +12,6 @@ import contextlib
 import hashlib
 import json
 import logging
-import threading
 import time
 from typing import Any, Callable, Optional
 
@@ -20,6 +19,7 @@ from google.genai import types
 
 from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.computer_scope import ComputerTaskRequest
+from agent_host.contracts.ports.llm_provider import AbortableCancellation
 from agent_host.contracts.ports.skills import SkillPromptSource
 from agent_host.contracts.types.skills import current_skill_context
 from agent_host.contracts.types.task_context import current_task
@@ -50,6 +50,9 @@ from agent_host.core.services.prompt_service import (
 )
 from agent_host.core.services.response_delivery import AnswerDeliveryBuffer, needs_live_web_audit
 from agent_host.contracts.types.errors import (
+    GeminiQuotaExhaustedError,
+    GeminiSpendCapError,
+    provider_stop_error_data,
     GeminiAPIError,
     GeminiRateLimitError,
     MalformedResponseError,
@@ -998,7 +1001,7 @@ class PromptOrchestrator:
             if held_delivery_errors:
                 raise held_delivery_errors[0]
 
-        provider_cancel = threading.Event()
+        provider_cancel = AbortableCancellation()
         chat_steering = getattr(self, "_chat_steering", None)
         opened_chat_steering = False
 
@@ -1590,7 +1593,7 @@ class PromptOrchestrator:
                     if pinned_block := run_hooks.pinned_block():
                         turn_system_instruction = f"{system_instruction}\n\n{pinned_block}"
 
-                provider_cancel = threading.Event()
+                provider_cancel = AbortableCancellation()
                 delivery = AnswerDeliveryBuffer()
                 thought_chars = 0
                 stream_started = False
@@ -1730,6 +1733,11 @@ class PromptOrchestrator:
                     # ⌘. while the model thinks: drop this answer, ask again with the note.
                     provider_cancel.set()
                     continue
+                except asyncio.CancelledError:
+                    # Session 6 (Stop is instant): the provider call stops now and its HTTP
+                    # request is aborted, rather than running on, billed, to its end.
+                    provider_cancel.set()
+                    raise
 
                 provider_cancel.set()
                 await _sync_delivery_retention()
@@ -3477,6 +3485,18 @@ class PromptOrchestrator:
                 code=-32600,
                 message=str(e),
                 data=spend_limit_error_data(e),
+                require_in_flight=True,
+            )
+        except (GeminiSpendCapError, GeminiQuotaExhaustedError) as e:
+            # Session 7: Google stopped it (spending cap or used-up quota), not a brief rate
+            # limit: its plain words, and the reason for the app's fixed link.
+            _end_chat_steering()
+            await self._ipc_bridge.send_request_error(
+                client=client,
+                request_id=request_id,
+                code=-32001,
+                message=str(e),
+                data=provider_stop_error_data(e),
                 require_in_flight=True,
             )
         except GeminiRateLimitError as e:
