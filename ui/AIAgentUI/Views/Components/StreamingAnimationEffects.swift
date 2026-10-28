@@ -80,7 +80,8 @@ struct AuroraRimOverlay: View {
                 .stroke(Color.secondaryBlue.opacity(Double(rimOpacity)), lineWidth: Double(rimLineWidth))
                 .opacity(Double(doneOpacity))
         } else {
-            TimelineView(.animation) { context in
+            // Stops once the rim has faded out: an unpaused .animation timeline redraws every frame.
+            TimelineView(.animation(paused: doneOpacity <= 0)) { context in
                 let t = context.date.timeIntervalSinceReferenceDate
                 let v = effectiveVelocity
                 let period = 12.0 - 5.0 * Double(v)

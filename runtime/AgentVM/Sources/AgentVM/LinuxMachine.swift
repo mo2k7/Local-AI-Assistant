@@ -538,7 +538,7 @@ public final class LinuxMachine: @unchecked Sendable {
     /// as it arrives; a timeout returns the result with `timedOut` set.
     public func run(_ command: String, lane: Int, cwd: String = "/", env: [String: String] = [:],
                     user: LaneUser = .lane, timeout: Double = 60, tickets: [Data] = [],
-                    binds: [LaneBind] = [], proxy: LaneProxy? = nil,
+                    binds: [LaneBind] = [], proxy: LaneProxy? = nil, visible: [String]? = nil,
                     runId: String = UUID().uuidString.lowercased(),
                     onOutput: (@Sendable (LaneStream, Data) -> Void)? = nil) async throws -> CommandResult {
         guard vm != nil, configuration.bootMode == .agent else { throw AgentVMError.notRunning }
@@ -551,8 +551,8 @@ public final class LinuxMachine: @unchecked Sendable {
             services.close(runId: runId)  // the Mac ports it opened end with it
         }
         return try await lanes[lane].run(command, cwd: cwd, env: env, user: user, timeout: timeout,
-                                         tickets: tickets, binds: binds, proxy: proxy, runId: runId,
-                                         onOutput: onOutput)
+                                         tickets: tickets, binds: binds, proxy: proxy, visible: visible,
+                                         runId: runId, onOutput: onOutput)
     }
 
     /// The governor's share for the VM (agent environment, I3): at most `lanes` commands

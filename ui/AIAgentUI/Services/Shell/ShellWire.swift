@@ -5,6 +5,8 @@ import Foundation
 enum ShellCapabilities {
     static let shell = "shell"
     static let installProtection = "shell.install_protection.v1"
+    /// The sandbox keeps a run's writes to its `write_roots` (a project's own folders).
+    static let writeRoots = "shell.write_roots.v1"
     static let sudoTouchID = "shell.sudo_touch_id"
     static let sudoLocalPath = "/etc/pam.d/sudo_local"
 
@@ -13,7 +15,7 @@ enum ShellCapabilities {
     /// sudo takes effect on the next connect. `readFile` is a test seam.
     static func current(readFile: (String) -> String? = { try? String(contentsOfFile: $0, encoding: .utf8) })
         -> [String] {
-        var names = [shell, installProtection]
+        var names = [shell, installProtection, writeRoots]
         if let text = readFile(sudoLocalPath), sudoLocalEnablesTouchID(text) { names.append(sudoTouchID) }
         return names
     }
@@ -45,7 +47,7 @@ enum ShellWire {
         "run_id", "session_id", "command", "timeout_s", "background", "extra_write_paths", "allow_network",
         "allow_open", "privileged", "privileged_argv", "env_overrides", "base_path", "allowed_roots", "home",
         "cwd", "git_argv", "hard_denied_writes", "log_read_job_id", "network_proxy_port", "vm",
-        "vm_workspace", "vm_proxy", "vm_install", "mac_tickets",
+        "vm_workspace", "vm_proxy", "vm_install", "mac_tickets", "write_roots", "visible_roots",
     ]
 
     /// `vm_proxy {port, user, password}`: the run's egress proxy on the host; nil if malformed.
@@ -64,11 +66,17 @@ enum ShellWire {
         guard let object = raw as? [String: Any], let id = object["id"] as? String,
               ClonedWorkspace.isValidID(id) else { return nil }
         var refresh: [String: [String]] = [:]
+        var fresh: Set<String> = []
         var total = 0
         for entry in (object["refresh"] as? [Any]) ?? [] {
             guard let item = entry as? [String: Any], let root = item["root"] as? String, root.hasPrefix("/"),
                   !root.contains("\0"), let paths = item["paths"] as? [String],
                   paths.allSatisfy(ClonedWorkspace.isPlainRelative) else { return nil }
+            switch item["fresh"] {
+            case nil: break
+            case let flag as Bool: if flag { fresh.insert(root) }  // a baseline taken just now
+            default: return nil
+            }
             total += paths.count
             guard total <= 10_000 else { return nil }
             refresh[root, default: []] += paths
@@ -80,7 +88,7 @@ enum ShellWire {
             roots = list
         }
         let required = object["required"] as? Bool ?? false
-        return VMEditRequest(workspaceId: id, refresh: refresh, roots: roots, required: required)
+        return VMEditRequest(workspaceId: id, refresh: refresh, roots: roots, required: required, fresh: fresh)
     }
 
     /// Host-owned A-17 policy. A missing policy must never enable an older sandbox.

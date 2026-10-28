@@ -14,9 +14,12 @@ from agent_host.adapters.tools.files.rank import rank_key
 from agent_host.adapters.tools.files.scan import FileScanner, ScanHit
 from agent_host.adapters.tools.files.sensitive import sensitive_read
 from agent_host.adapters.tools.files.spotlight import SpotlightAdapter
+from agent_host.contracts.ports.access import inside_any
 from agent_host.contracts.ports.spotlight import SpotlightPort
 from agent_host.contracts.ports.roots import BlockedSet
 from agent_host.contracts.types.result import Success
+
+PROJECT_SEARCH_NOTE = "Searched only this project's folders."
 
 
 class Scanner(Protocol):
@@ -43,19 +46,25 @@ class FileFinder:
             else FileScanner(self.roots, max_entries=scan_limit, home=self.home, blocked=self._blocked)
         )
 
-    async def find(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
+    async def find(self, arguments: Mapping[str, Any], *,
+                   within: Sequence[str] | None = None) -> dict[str, Any]:
+        """``within``: a project's own folders (slice B); only hits inside them are kept,
+        before ranking and the limit. None searches every granted folder."""
         query = str(arguments["query"]).strip()
         matcher = QueryMatcher(query)
         if not matcher.tokens:
             raise ValueError("find needs a query with at least one letter or digit")
         limit = max(1, min(100, int(arguments.get("limit", 20))))
         hidden = bool(arguments.get("include_hidden", False))
+        if within is not None and not within:
+            return {"results": [], "notes": [PROJECT_SEARCH_NOTE]}
+        searched = self.roots if within is None else tuple(Path(folder) for folder in within)
         sources = await asyncio.gather(
-            self.spotlight.query(query, self.roots, max(200, limit * 5)),
+            self.spotlight.query(query, searched, max(200, limit * 5)),
             self.scanner.query(query, limit=max(500, limit * 5), include_hidden=hidden),
             return_exceptions=True,
         )
-        notes: list[str] = []
+        notes: list[str] = [] if within is None else [PROJECT_SEARCH_NOTE]
         hits: list[ScanHit] = []
         spotlight, scanned = sources
         if isinstance(spotlight, BaseException):
@@ -85,6 +94,8 @@ class FileFinder:
             if not isinstance(checked, Success):
                 continue
             path = checked.value
+            if within is not None and not inside_any(str(path), list(within)):
+                continue  # another folder: not this project's
             if FileScanner._path_has_noisy_components(path):
                 continue
             relative = next(path.relative_to(r) for r in self.roots if path.is_relative_to(r))

@@ -89,6 +89,7 @@ _PLAN_KEPT_WHY: Final = {
     "interrupted": "the agent restarted since this change", "restarted": "the agent restarted since this change",
     "not_this_run": "another task made it", "permission": "macOS didn't allow it", "disk_full": "the disk is full",
     "io": "the disk couldn't do it", "cross_volume": "it's on another disk now",
+    "read_only": "its workspace is Read Only now", "already_undone": "it was already undone",
 }
 _PLAN_KEPT_SHOWN: Final = 5
 
@@ -323,9 +324,11 @@ class RunManager:
         self._pump()
         return run.id
 
-    async def stop(self, run_id: RunId) -> RunSnapshot:
+    async def stop(self, run_id: RunId, *, reason: str = "Stopped by you") -> RunSnapshot:
+        """``reason`` is fixed host text saying who stopped it (Session 3: a lead agent's
+        ``cancel``, the owner's "Continue without the rest"); never model or task text."""
         run = self._get(run_id)
-        await self._stop(run, "Stopped by you")
+        await self._stop(run, reason)
         return self._snapshot(run)
 
     def list(self) -> list[RunSnapshot]:

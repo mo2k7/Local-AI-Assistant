@@ -343,3 +343,212 @@ def test_an_unreadable_read_only_list_lands_nothing(world) -> None:
                     workspaces_base=world["base"], undo=LandingUndo(), read_only_folders=broken)
     report = _land(world, [Change(0, "README.md", "upsert", size=8)], lander=lander)
     assert report.landed == () and (world["real"] / "README.md").read_text() == "readme\n"
+
+
+def _land_as(lander: Lander, w: dict[str, Path], relative: str, text: str, request_id: str):
+    baseline = snapshot(w["real"])
+    (w["clone"] / relative).write_text(text)
+    report = lander.land(real_root=w["real"], clone_root=w["clone"],
+                         changes=[Change(0, relative, "upsert", size=len(text))],
+                         baseline=baseline, task_id=TASK, request_id=request_id)
+    assert [item.relative for item in report.landed] == [relative]
+    return report.landed[0].undo_token
+
+
+def test_tokens_for_finds_a_runs_landings_newest_first_from_since(world) -> None:
+    # Session 1's rewind: a run's prompt ids ("<run id>", "<run id>.<n>") → its undo tokens.
+    now = [1_000.0]
+    undo = LandingUndo(clock=lambda: now[0])
+    lander = _lander(world, undo)
+    first = _land_as(lander, world, "a.txt", "a\n", "run-1")
+    now[0] = 1_005.0
+    second = _land_as(lander, world, "b.txt", "b\n", "run-1.2")
+    now[0] = 1_010.0
+    other = _land_as(lander, world, "c.txt", "c\n", "run-2")
+    assert len({first, second, other}) == 3
+    assert undo.tokens_for({"run-1", "run-1.2"}, 0) == [second, first]
+    assert undo.tokens_for({"run-1", "run-1.2"}, 1_005_000) == [second]
+    assert undo.tokens_for({"run-1"}, 1_000_000) == [first]  # at since_ms counts
+    assert undo.tokens_for({"run-1"}, 1_000_001) == []
+    assert undo.tokens_for({"run-2"}, 0) == [other]
+    assert undo.tokens_for({"nobody"}, 0) == [] and undo.tokens_for(set(), 0) == []
+    # Reversing them in that order puts the folder back; the other run's file stays.
+    for token in undo.tokens_for({"run-1", "run-1.2"}, 0):
+        undo.reverse(token)
+    assert not (world["real"] / "a.txt").exists() and not (world["real"] / "b.txt").exists()
+    assert (world["real"] / "c.txt").read_text() == "c\n"
+    assert undo.tokens_for({"run-1", "run-1.2"}, 0) == []  # a reversed record leaves the index
+    assert undo.tokens_for({"run-2"}, 0) == [other]
+
+
+def test_tokens_for_skips_a_record_that_landed_nothing(world) -> None:
+    undo = LandingUndo()
+    baseline = snapshot(world["real"])
+    (world["real"] / "README.md").write_text("the owner's edit\n")  # changed since the baseline
+    (world["clone"] / "README.md").write_text("the agent's edit\n")
+    report = _lander(world, undo).land(real_root=world["real"], clone_root=world["clone"],
+                                       changes=[Change(0, "README.md", "upsert", size=17)],
+                                       baseline=baseline, task_id=TASK, request_id="run-1")
+    assert [c.relative for c in report.conflicts] == ["README.md"] and report.landed == ()
+    assert undo.tokens_for({"run-1"}, 0) == []
+
+
+def test_tokens_for_forgets_records_the_cap_dropped(world) -> None:
+    now = [1.0]
+
+    def tick() -> float:
+        now[0] += 1
+        return now[0]
+
+    undo = LandingUndo(max_records=2, clock=tick)
+    lander = _lander(world, undo)
+    tokens = [_land_as(lander, world, f"f{i}.txt", f"{i}\n", "run-1") for i in range(3)]
+    assert undo.tokens_for({"run-1"}, 0) == [tokens[2], tokens[1]]
+    assert undo.get(tokens[0]) is None
+
+
+def test_landings_without_a_request_id_are_not_indexed(world) -> None:
+    undo = LandingUndo()
+    token = _land_as(_lander(world, undo), world, "a.txt", "a\n", "")
+    assert undo.get(token) is not None and undo.get(token).request_id == ""
+    assert undo.tokens_for({""}, 0) == []
+
+
+# Undo is judged by the landing rules as they are at undo time, fd-relative (Session 1's
+# security review: it used to follow paths, so a link planted since could redirect it).
+
+def _landed_delete(world, undo: LandingUndo, lander: Lander):
+    (world["real"] / "src" / "old.txt").write_text("kept original\n")
+    baseline = snapshot(world["real"])
+    os.unlink(world["clone"] / "src" / "app.py")
+    report = lander.land(real_root=world["real"], clone_root=world["clone"],
+                         changes=[Change(0, "src/old.txt", "delete")], baseline=baseline, task_id=TASK)
+    assert [i.action for i in report.landed] == ["deleted"]
+    return report.landed[0].undo_token
+
+
+def test_undo_never_follows_a_link_planted_on_the_way(world, tmp_path) -> None:
+    # The review's chain: a delete lands (its original kept in the Trash), then a sandboxed
+    # command swaps the folder for a link to ~/Library/LaunchAgents; the owner's Undo must
+    # not put the file back there.
+    launch_agents = world["home"] / "Library" / "LaunchAgents"
+    launch_agents.mkdir(parents=True)
+    undo = LandingUndo()
+    token = _landed_delete(world, undo, _lander(world, undo))
+    os.rename(world["real"] / "src", world["real"] / "src.old")
+    os.symlink(launch_agents, world["real"] / "src")
+    with pytest.raises(ValueError, match="Cannot undo: .*is now a link") as caught:
+        undo.reverse(token)
+    assert "changed after it landed" in str(caught.value)
+    assert list(launch_agents.iterdir()) == []
+    assert undo.get(token) is not None  # nothing done: the owner can still undo it later
+    os.unlink(world["real"] / "src")
+    os.rename(world["real"] / "src.old", world["real"] / "src")
+    undo.reverse(token)
+    assert (world["real"] / "src" / "old.txt").read_text() == "kept original\n"
+
+
+def test_undo_of_a_replaced_file_never_lands_through_a_link(world) -> None:
+    outside = world["home"] / "elsewhere"
+    outside.mkdir()
+    (outside / "app.py").write_text("not the agent's\n")
+    undo = LandingUndo()
+    baseline = snapshot(world["real"])
+    (world["clone"] / "src" / "app.py").write_text("print('v2')\n")
+    report = _land(world, [Change(0, "src/app.py", "upsert", size=12)], baseline, _lander(world, undo))
+    token = report.landed[0].undo_token
+    os.rename(world["real"] / "src", world["real"] / "src.old")
+    os.symlink(outside, world["real"] / "src")
+    with pytest.raises(ValueError, match="is now a link"):
+        undo.reverse(token)
+    assert (outside / "app.py").read_text() == "not the agent's\n"
+    assert sorted(p.name for p in outside.iterdir()) == ["app.py"]
+
+
+@pytest.mark.parametrize("rule, marker", [
+    ("revoked", "not a granted folder"),
+    ("read_only", "Read Only"),
+    ("blocked", "always-blocked"),
+])
+def test_undo_follows_the_landing_rules_as_they_are_now(world, rule, marker) -> None:
+    granted = [world["real"]]
+    read_only: list[str] = []
+    blocked = {"on": False}
+    undo = LandingUndo()
+    lander = Lander(home=world["home"], allowed_roots=lambda: list(granted), trash_dir=world["trash"],
+                    workspaces_base=world["base"], undo=undo,
+                    is_blocked=lambda path: blocked["on"], read_only_folders=lambda: list(read_only))
+    token = _landed_delete(world, undo, lander)
+    if rule == "revoked":
+        granted.clear()
+    elif rule == "read_only":
+        read_only.append(str(world["real"]))
+    else:
+        blocked["on"] = True
+    with pytest.raises(ValueError, match=marker):
+        undo.reverse(token)
+    assert not (world["real"] / "src" / "old.txt").exists()  # nothing was put back
+
+
+def test_undo_never_touches_a_protected_location(world) -> None:
+    undo = LandingUndo()
+    lander = _lander(world, undo)
+    token = _landed_delete(world, undo, lander)
+    record = undo.get(token)
+    assert record is not None
+    # A record whose path now names a live git hook (as a link swap could make it) refuses.
+    hooks = world["real"] / ".git" / "hooks"
+    hooks.mkdir(parents=True)
+    from agent_host.adapters.tools.shell.lander import UndoStep
+    record.steps[0] = UndoStep("deleted", str(hooks / "pre-commit"), record.steps[0].backup, None,
+                               str(world["real"]))
+    with pytest.raises(ValueError, match="protected"):
+        undo.reverse(token)
+    assert not (hooks / "pre-commit").exists()
+
+
+def test_an_item_planted_after_the_check_is_never_overwritten(world) -> None:
+    # The act re-judges on the folder fd it acts on, and the original goes back only
+    # where nothing is (renameatx_np RENAME_EXCL): a planted file makes the undo fail.
+    undo = LandingUndo()
+    lander = _lander(world, undo)
+    token = _landed_delete(world, undo, lander)
+    step = undo.get(token).steps[0]
+    lander.check_undo(step)  # fine now
+    (world["real"] / "src" / "old.txt").write_text("planted in between\n")
+    with pytest.raises(ValueError, match="exists again"):
+        lander.undo_step(step, world["trash"], TASK)
+    assert (world["real"] / "src" / "old.txt").read_text() == "planted in between\n"
+    assert any(p.read_text() == "kept original\n" for p in world["trash"].rglob("*") if p.is_file())
+
+
+def test_a_swapped_kept_original_is_never_put_back(world) -> None:
+    undo = LandingUndo()
+    token = _landed_delete(world, undo, _lander(world, undo))
+    kept = Path(undo.get(token).steps[0].backup)
+    os.unlink(kept)
+    kept.write_text("a stand-in\n")  # same name, another file
+    with pytest.raises(ValueError, match="the kept original of .* is gone"):
+        undo.reverse(token)
+    assert not (world["real"] / "src" / "old.txt").exists()
+    os.unlink(kept)
+    os.symlink(world["home"], kept)  # or a link
+    with pytest.raises(ValueError, match="the kept original of .* is gone"):
+        undo.reverse(token)
+    assert not (world["real"] / "src" / "old.txt").exists()
+
+
+def test_rename_exclusive_never_replaces(tmp_path) -> None:
+    from agent_host.adapters.tools.shell.lander import _rename_exclusive
+
+    (tmp_path / "a").write_text("a")
+    (tmp_path / "b").write_text("b")
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with pytest.raises(FileExistsError):
+            _rename_exclusive(fd, "a", fd, "b")
+        _rename_exclusive(fd, "a", fd, "c")
+    finally:
+        os.close(fd)
+    assert (tmp_path / "b").read_text() == "b" and (tmp_path / "c").read_text() == "a"
+    assert not (tmp_path / "a").exists()

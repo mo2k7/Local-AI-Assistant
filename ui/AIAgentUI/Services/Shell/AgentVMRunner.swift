@@ -61,6 +61,25 @@ actor AgentVMRunner {
         return roots
     }
 
+    /// What one run sees of the shared folders (workspaces with several folders, slice C).
+    enum Visibility: Equatable {
+        case all                 // every shared folder (general, a workspace never set up)
+        case only([String])      // agentd mounts just these in the run's namespace
+        case outside             // the cwd isn't one of them: the host engine runs it
+    }
+
+    /// `wanted` (a project's folders) among the mounted `roots`, plus the separately shared
+    /// skills folder, which every run may read; `.outside` when the cwd isn't in one.
+    nonisolated static func visibility(roots: [String], wanted: [String]?, cwd: String,
+                                       skills: String? = AgentVMRunner.skillsFolder()) -> Visibility {
+        guard let wanted else { return .all }
+        let real = Set(wanted.map { LaneProtocol.realPath($0) })
+        let shown = roots.filter { real.contains($0) }
+        guard shown.contains(where: { cwd == $0 || cwd.hasPrefix($0 + "/") }) else { return .outside }
+        let separateSkills = skills.map { s in !roots.contains { s == $0 || s.hasPrefix($0 + "/") } } ?? false
+        return .only(shown + (separateSkills ? [skills!] : []))
+    }
+
     /// Each root shared read-only at its own path (tags root0, root1, … in sorted order).
     nonisolated static func shares(for roots: [String],
                                    skills: String? = AgentVMRunner.skillsFolder()) -> [LinuxMachine.Share] {
@@ -99,12 +118,18 @@ actor AgentVMRunner {
                timedOut: result.timedOut, stopped: stopped && !result.timedOut, signal: result.signal)
     }
 
-    func run(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
-             proxy: VMProxySpec? = nil, install: Bool = false, tickets: [Data] = [],
+    func run(runId: String, command: String, cwd: String, allowedRoots: [URL], visibleRoots: [String]? = nil,
+             timeout: TimeInterval, proxy: VMProxySpec? = nil, install: Bool = false, tickets: [Data] = [],
              onOutput: @escaping @Sendable (Data) -> Void) async -> Output? {
         guard startFailure == nil,
-              let roots = Self.eligibleRoots(cwd: cwd, allowedRoots: allowedRoots),
-              let machine = await machine(for: roots) else { return nil }
+              let roots = Self.eligibleRoots(cwd: cwd, allowedRoots: allowedRoots) else { return nil }
+        // An install (root, writing the shared environment) sees no owner folder at all, so
+        // nothing of a project's can reach what every later run shares; its cwd is then an
+        // empty mount point.
+        let visibility = install ? Visibility.only([])
+            : Self.visibility(roots: roots, wanted: visibleRoots, cwd: cwd)
+        guard visibility != .outside, let machine = await machine(for: roots) else { return nil }
+        let visible: [String]? = if case .only(let shown) = visibility { shown } else { nil }
         let lane = await machine.acquireLane()
         lanesByRun[runId] = lane
         if install {  // a snapshot to roll back to if the VM dies mid-install
@@ -124,7 +149,8 @@ actor AgentVMRunner {
         do {
             let result = try await machine.run(command, lane: lane, cwd: cwd,
                                                user: install ? .privileged : .lane, timeout: timeout,
-                                               tickets: tickets, proxy: Self.laneProxy(proxy), runId: runId,
+                                               tickets: tickets, proxy: Self.laneProxy(proxy), visible: visible,
+                                               runId: runId,
                                                onOutput: { _, data in
                                                    streamed.set()
                                                    onOutput(data)
@@ -149,15 +175,21 @@ actor AgentVMRunner {
     /// read-write at the real paths; the backend lands what changed. Returns nil before
     /// anything ran when the VM or a clone isn't available (another volume, a clone that
     /// can't be made): the host engine runs it instead, as before clone-and-land.
-    func runEdit(runId: String, command: String, cwd: String, allowedRoots: [URL], timeout: TimeInterval,
-                 workspace edit: VMEditRequest, proxy: VMProxySpec? = nil, tickets: [Data] = [],
-                 onOutput: @escaping @Sendable (Data) -> Void) async -> Output? {
+    func runEdit(runId: String, command: String, cwd: String, allowedRoots: [URL], visibleRoots: [String]? = nil,
+                 timeout: TimeInterval, workspace edit: VMEditRequest, proxy: VMProxySpec? = nil,
+                 tickets: [Data] = [], onOutput: @escaping @Sendable (Data) -> Void) async -> Output? {
         guard startFailure == nil,
               let roots = Self.eligibleRoots(cwd: cwd, allowedRoots: allowedRoots) else { return nil }
-        // Only the workspace's folders get a writable clone; the rest stay read-only.
-        let writable = edit.roots.map { wanted in roots.filter { wanted.contains($0) } } ?? roots
+        let visibility = Self.visibility(roots: roots, wanted: visibleRoots, cwd: cwd)
+        guard visibility != .outside else { return nil }
+        let visible: [String]? = if case .only(let shown) = visibility { shown } else { nil }
+        // Only the workspace's folders get a writable clone (never one the run can't see);
+        // the rest stay read-only.
+        let writable = (edit.roots.map { wanted in roots.filter { wanted.contains($0) } } ?? roots)
+            .filter { root in visible.map { $0.contains(root) } ?? true }
         guard !writable.isEmpty,
-              let workspace = prepareWorkspace(edit.workspaceId, roots: writable),
+              let workspace = prepareWorkspace(edit.workspaceId, roots: writable,
+                                               fresh: writable.contains(where: edit.fresh.contains)),
               let machine = await machine(for: roots) else { return nil }
         do {
             for (index, clone) in workspace.clones.enumerated() {
@@ -183,7 +215,7 @@ actor AgentVMRunner {
         do {
             let result = try await machine.run(command, lane: lane, cwd: cwd, timeout: timeout,
                                                tickets: tickets, binds: binds,
-                                               proxy: Self.laneProxy(proxy), runId: runId,
+                                               proxy: Self.laneProxy(proxy), visible: visible, runId: runId,
                                                onOutput: { _, data in
                                                    streamed.set()
                                                    onOutput(data)
@@ -211,14 +243,24 @@ actor AgentVMRunner {
 
     /// The workspace for `id` over exactly these roots (made on first use; recreated when the
     /// roots changed), or nil when a folder can't be cloned.
-    private func prepareWorkspace(_ id: String, roots: [String]) -> ClonedWorkspace? {
-        if let entry = workspaces[id], entry.roots == roots {
+    /// Clone folders untouched this long belong to tasks long gone (pruned once per app run).
+    static let staleWorkspaceAge: TimeInterval = 3 * 86_400
+    private var prunedWorkspaces = false
+
+    private func prepareWorkspace(_ id: String, roots: [String], fresh: Bool = false) -> ClonedWorkspace? {
+        if !prunedWorkspaces {
+            prunedWorkspaces = true
+            ClonedWorkspace.prune(olderThan: Self.staleWorkspaceAge, keeping: Set(workspaces.keys))
+        }
+        if !fresh, let entry = workspaces[id], entry.roots == roots {
             workspaces[id]?.used = Date()
             return entry.workspace
         }
+        // A fresh baseline: never a clone made against an older state of the folder.
         workspaces[id]?.workspace.discard()
         workspaces[id] = nil
-        guard let workspace = try? ClonedWorkspace(id: id, roots: roots.map { URL(fileURLWithPath: $0) }) else {
+        guard let workspace = try? ClonedWorkspace.prepared(id: id, roots: roots.map { URL(fileURLWithPath: $0) },
+                                                            fresh: fresh) else {
             return nil
         }
         workspaces[id] = (roots, workspace, Date())

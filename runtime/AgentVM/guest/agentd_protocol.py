@@ -45,6 +45,7 @@ MAX_COMMAND = 256 * 1024
 MAX_ENV = 256
 MAX_TICKETS = 64
 MAX_BINDS = 64
+MAX_VISIBLE = 64
 
 _RUN_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _ENV_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
@@ -197,6 +198,9 @@ class RunRequest:
     cpu_weight: int | None = None
     binds: tuple[Bind, ...] = ()
     proxy: tuple[str, str] | None = None  # (user, password) of the run's egress proxy
+    # The granted folders this run sees (a project's own; workspaces with several folders,
+    # slice C); None: every configured folder. The others stay empty mount points.
+    visible: tuple[str, ...] | None = None
 
 
 def parse_run(msg: dict[str, Any]) -> RunRequest:
@@ -257,7 +261,16 @@ def parse_run(msg: dict[str, Any]) -> RunRequest:
                 or not _PROXY_PASSWORD.fullmatch(proxy_raw["password"]):
             raise ProtocolError("proxy must be {user, password}")
         proxy = (proxy_raw["user"], proxy_raw["password"])
+    visible_raw = msg.get("visible")
+    visible: tuple[str, ...] | None = None
+    if visible_raw is not None:
+        if not isinstance(visible_raw, list) or len(visible_raw) > MAX_VISIBLE \
+                or not all(isinstance(v, str) and v.startswith("/") and "\x00" not in v
+                           and len(v) <= 4096 for v in visible_raw) \
+                or len(set(visible_raw)) != len(visible_raw):
+            raise ProtocolError("visible must be a list of distinct absolute paths")
+        visible = tuple(visible_raw)
     return RunRequest(run_id=run_id, command=command, cwd=cwd, env=dict(env), user=user,
                       timeout_s=float(timeout), tickets=tuple(tickets),
                       memory_max=memory_max, cpu_weight=cpu_weight, binds=tuple(binds),
-                      proxy=proxy)
+                      proxy=proxy, visible=visible)

@@ -11,6 +11,7 @@ poetry install                           # deps into in-project .venv (Python 3.
 poetry run playwright install webkit      # browser for browse_web JS rendering
 poetry env use python3.13 && poetry install   # recreate .venv if it breaks (see Environment)
 poetry run pytest                        # run tests (coverage auto-enabled)
+poetry run pytest -n 3                   # same suite on 3 workers (pytest-xdist); never more than 3 (16 GB RAM)
 poetry run pytest tests/unit/test_X.py   # single file
 poetry run ruff check .                  # lint
 poetry run mypy agent_host               # type-check (tests/ and ui/ excluded)
@@ -109,8 +110,12 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   Lead + workers: the model tools `delegate`/`collect` start child runs (depth 1, ≤6 live and ≤24 per lead, not in
   Plan mode, spend cap applies, a child's caps never exceed what a run lead has left) with the lead's mode, model and
   workspace and no broader access; `collect` reads only the caller's own children (mission-protocol §10).
+  `agent_status`/`stop_agent` read or stop only the caller's own children too; a stop's run reason is fixed host text
+  (who stopped it), the lead's reason is audited by digest only (`mission.helper_stop`), and the owner's
+  `mission.helpers_continue` ends a waiting `collect` early. Every `tool_call` message carries `call_id`.
   A chat's agents have budgets by default ($0.50 each, $2.00 per chat request; `spend.set_helper_caps`,
-  raising or clearing needs owner auth); an agent at its budget is stopped, never continued unasked,
+  raising or clearing needs owner auth; $0 turns helper agents off: `delegate` is refused before anything
+  starts, and the value is never clamped); an agent at its budget is stopped, never continued unasked,
   and collected as `cut_short`. Reports and compare survive restarts through `mission/runs.json`
   (ids, enums and numbers only, ≤ 2,000 runs) plus the run's own prompts in the encrypted store.
 - Agent environment (Session 5; `docs/superpowers/specs/2026-10-26-agent-environment-design.md`, wire in
@@ -119,7 +124,7 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   allowlisted `/dev`, so agentd, its secret and the consoles are unreachable; privileged (install) runs drop
   SYS_ADMIN/PTRACE/MODULE/MKNOD/… and see read-only kernel knobs. VM edits run on APFS workspace clones and land
   only through `shell/lander.py` (the files rules, fd-relative O_NOFOLLOW, no symlinks, protected paths and
-  planted HEADs refused, conflicts kept, originals to the Trash with undo); only the host observes clones. The VM
+  planted HEADs refused, conflicts kept, originals to the Trash with undo; an undo is judged by the same rules when it runs, fd-relative, and never puts an original over anything); only the host observes clones. The VM
   has no network device and each run has its own network namespace (loopback only, so runs can't reach each
   other's ports): a run reaches the internet only through its own `vm_egress` proxy (read-only mirrors
   free; upload-capable registries and other hosts ask once per task below Full; private/metadata/IP literals
@@ -128,8 +133,13 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   binds folders (each checked against the blocked set, in one workspace only; a folder's own Read Only only
   tightens); a prompt or run is bound to the workspace it names (`workspace_id`: the chat sends
   `general`, a run its `RunSpec`'s), a mode applies only after the owner chooses it, an unbound run never
-  borrows a looser one, no run in any mode changes a Read Only workspace's folder (the lander re-checks each
-  landed path), and in every chosen mode the harm guards (purchase, send,
+  borrows a looser one (a workspace never set up runs under General's chosen mode, capped at Edit, with
+  General's folders; with none chosen, today's cards), no run in any mode changes a Read Only workspace's folder (the lander re-checks each
+  landed path); a run of a project the owner set up uses only its own folders: the files tool reads only those
+  and changes only the editable ones, the host shell's sandbox writes only there (`shell.run` `write_roots`),
+  and a write into another workspace's folder is refused before any card in every mode, and its VM runs see
+  only its folders (`visible_roots`; lane runs see the shared environment read-only, an install sees no owner
+  folder) (host-shell reads stay broad until Phase J); `general` keeps every granted folder. In every chosen mode the harm guards (purchase, send,
   credential) and code they can't read (inline interpreters, AppleScript, substitution, pipes into a shell) ask
   for Touch ID. Below Full, `mac <cmd>` runs in the hidden Mac (`agentd-mac`, agentd's protocol with its own
   secret) as the hidden standard user `aiagent`, never root; a call sees only its run's folders the backend
@@ -150,8 +160,10 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   audited by SHA-256 only. Rewind undoes `files` direct changes by their `undo_token` and approved plans op by op
   through `files/plan_undo.py` (Phase 2's FileUndoPort subset: each op fingerprinted when it ran and re-checked at
   undo time, moved back by the engine's one move primitive with an identity check, never replacing, never
-  hard-deleting, protected places still needing their own card; never model-visible), newest first; it reports
-  what it can't undo (shell commands, changed items, a restart since). The Run board allows a plain Allow only for `request_permission`
+  hard-deleting, protected places still needing their own card; never model-visible) and a run's VM landings by
+  Session 5's `LandingUndo.tokens_for` + `reverse` (`shell/landing_rewind.py`; every step re-checked fd-relative,
+  all or nothing), all in one newest-first order; it reports what it can't undo (shell commands, changed items,
+  a Read Only or revoked folder, a restart since). The Run board allows a plain Allow only for `request_permission`
   (as the chat does); approval-port cards keep owner auth, computer-use tasks their own panel. Code-block Run
   starts a run after the owner confirms the exact command (fenced as data). The blackboard lives in the
   blocked memory root. Each start of a run's prompt has its own request id (`<run id>.<n>` after a rewind of an

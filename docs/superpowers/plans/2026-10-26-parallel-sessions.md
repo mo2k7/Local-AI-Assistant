@@ -53,6 +53,10 @@ These rules override the merge steps in your session prompt wherever they differ
    - `swift build --package-path ui`;
    - `swift test --package-path ui`.
 
+   Run the Python suite and the Swift suite **one after the other, never at the same time**:
+   `pytest -n 3` beside the full Swift suite pushed the load past 80 on 2026-10-27 and failed
+   wall-clock budgets that pass alone. Heavy jobs go through `swift-slot.sh` (pytest too).
+
    If anything goes red, fix forward right away: fix in your worktree, then fast-forward again. Never release the lock with `main` red.
 5. **Release the lock:** `rm -rf "$LOCK"`.
 

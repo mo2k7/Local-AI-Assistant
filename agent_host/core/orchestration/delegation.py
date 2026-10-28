@@ -35,7 +35,14 @@ from agent_host.contracts.types.runs import (
 from agent_host.core.mission.facts import RunFactsBook
 from agent_host.core.reliability import exempt_from_prompt_timeout
 
-DELEGATION_TOOLS: Final = frozenset({"delegate", "collect"})
+DELEGATION_TOOLS: Final = frozenset({"delegate", "collect", "stop_agent", "agent_status"})
+# Who stopped a helper, as its run's reason (fixed host text; the lead's own reason is audited
+# by digest only and never shown as the owner's words).
+STOPPED_BY_LEAD: Final = "Stopped by its lead agent"
+STOPPED_TO_CONTINUE: Final = "Stopped by you: the lead went on without it"
+STOPPED_BY_OWNER: Final = "Stopped by you"
+STOPPED_WITH_CHAT: Final = "Stopped by you with its chat"
+MAX_CANCEL_REASON_CHARS: Final = 300
 MAX_LIVE_CHILDREN: Final = 6
 MAX_TOTAL_CHILDREN: Final = 24
 # Per-request agent budget totals kept (a request older than the last 512 has long ended).
@@ -86,8 +93,11 @@ class DelegationService:
         self._lead_of: dict[str, str] = {}
         # Chat request id -> caps granted ($), for the most recent requests only.
         self._granted: OrderedDict[str, float] = OrderedDict()
-        self._cut_short: set[str] = set()             # agents stopped at their budget
+        # Agents cut short: "budget" (stopped at it) or "owner" (Continue without the rest).
+        self._cut_short: dict[str, str] = {}
         self._watchers: set[asyncio.Task[None]] = set()
+        # A lead's waiting collect, which the owner's "Continue without the rest" ends early.
+        self._waiting: dict[str, asyncio.Event] = {}
 
     # -- reading ----------------------------------------------------------------------------
 
@@ -106,6 +116,10 @@ class DelegationService:
             return await self.delegate(arguments, caller)
         if name == "collect":
             return await self.collect(arguments, caller)
+        if name == "stop_agent":
+            return await self.cancel(arguments, caller)
+        if name == "agent_status":
+            return self.status(arguments, caller)
         return _fail(f"Unknown tool {name}.")
 
     def _lead(self, caller: DelegationCaller) -> tuple[str, RunId | None] | dict[str, Any]:
@@ -143,6 +157,11 @@ class DelegationService:
             # bound to one, so it could get more access than its lead.
             return _fail("This chat isn't in a workspace, so it can't start agents. "
                          "Do the work yourself.")
+        caps = self._caps() if self._caps is not None else None
+        if lead_run is None and caps is not None and caps.agents_off:
+            # A $0 agent budget is the owner's choice: no helpers, before anything is spent.
+            return _fail("Helper agents are turned off by the owner's budget. Do this work "
+                         "yourself.")
         children = self._children.get(lead_key, [])
         live = sum(1 for child in children if not self._ended(child))
         if live >= self._max_live:
@@ -217,12 +236,12 @@ class DelegationService:
                     capped = True
                 elif event.kind is RunEventKind.QUESTION and capped:
                     capped = False
-                    self._cut_short.add(run_id)       # before Stop lands, so collect sees it
+                    self._cut_short[run_id] = "budget"  # before Stop lands, so collect sees it
                     try:
                         await self._runs.answer(run_id, str(event.payload.get("question_id")),
                                                 "Stop")
                     except UnknownQuestionError:      # the owner answered it first
-                        self._cut_short.discard(run_id)
+                        self._cut_short.pop(run_id, None)
                     except (RunNotFoundError, RunEndedError):
                         return
         task = asyncio.ensure_future(watch())
@@ -293,22 +312,39 @@ class DelegationService:
             return _fail(f"timeout_s must be 1 to {MAX_COLLECT_S}.")
         unique = list(dict.fromkeys(RunId(i) for i in ids))
         books = {run_id: RunFactsBook(max_ended=1) for run_id in unique}
-        followers = [asyncio.ensure_future(self._follow(run_id, books[run_id]))
-                     for run_id in unique]
+        followers = {asyncio.ensure_future(self._follow(run_id, books[run_id]))
+                     for run_id in unique}
+        early = self._waiting[lead] = asyncio.Event()
+        woken = asyncio.ensure_future(early.wait())
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + float(timeout)
         try:
             with exempt_from_prompt_timeout():
-                await asyncio.wait(followers, timeout=float(timeout))
+                waiting = set(followers)
+                while waiting and not early.is_set():
+                    left = deadline - loop.time()
+                    if left <= 0:
+                        break
+                    done, _ = await asyncio.wait(waiting | {woken}, timeout=left,
+                                                 return_when=asyncio.FIRST_COMPLETED)
+                    waiting -= done
         finally:
-            for follower in followers:
-                follower.cancel()
-            await asyncio.gather(*followers, return_exceptions=True)
+            if self._waiting.get(lead) is early:
+                del self._waiting[lead]
+            for task in (*followers, woken):
+                task.cancel()
+            await asyncio.gather(*followers, woken, return_exceptions=True)
         per_child = max(1, min(self._answer_chars, self._total_chars // len(unique)))
         results = [self._result(run_id, books[run_id], per_child) for run_id in unique]
         pending = sum(1 for r in results if r["state"] not in {"done", "failed", "stopped"})
         reply: dict[str, Any] = {"ok": True, "results": results, "pending": pending}
-        if any(r.get("cut_short") for r in results):
+        if any(r.get("cut_short") == "budget" for r in results):
             reply["note"] = ("An agent marked cut_short reached its budget and was stopped: its "
                              "answer is partial. Say so when you use it.")
+        if any(r.get("cut_short") == "owner" for r in results):
+            reply["note"] = ("The owner went on without the agents marked cut_short: owner, and "
+                             "they were stopped. Answer with what the others found, and say "
+                             "which parts weren't finished.")
         if pending:
             reply["note"] = ("Some agents are still working or waiting for the owner (needs_you "
                              "means an approval card is waiting). Tell the owner, or call "
@@ -338,8 +374,120 @@ class DelegationService:
                   or bool(facts and facts.answer_truncated),
                   "reason": snap.reason, "error": snap.error}
         if run_id in self._cut_short:
-            result["cut_short"] = "budget"
+            result["cut_short"] = self._cut_short[run_id]
         return result
+
+    # -- coordination: the lead's cancel/status, the owner's Continue without the rest -------
+
+    def _mine(self, caller: DelegationCaller) -> tuple[str, list[RunId]]:
+        lead = self._lead_key_for_collect(caller)
+        return lead, list(self._children.get(lead, ()))
+
+    async def cancel(self, arguments: Mapping[str, Any],
+                     caller: DelegationCaller) -> dict[str, Any]:
+        """Stop one of the caller's own agents. Anything else is refused, like collect."""
+        lead, mine = self._mine(caller)
+        run_id = arguments.get("id")
+        if not isinstance(run_id, str) or not is_run_id(run_id) or run_id not in mine:
+            return _fail("stop_agent only stops agents you started in this conversation.")
+        reason = arguments.get("reason")
+        if not isinstance(reason, str) or not reason.strip() \
+                or len(reason) > MAX_CANCEL_REASON_CHARS:
+            return _fail(f"reason must be 1 to {MAX_CANCEL_REASON_CHARS} characters.")
+        if self._ended(RunId(run_id)):
+            return {"ok": True, "run_id": run_id, "state": self._state_of(RunId(run_id)),
+                    "stopped": False,
+                    "note": "That agent had already ended. collect still returns its answer."}
+        try:
+            snap = await self._runs.stop(RunId(run_id), reason=STOPPED_BY_LEAD)
+        except RunNotFoundError:
+            return _fail("That agent is no longer known.")
+        self._record("mission.helper_stop", {
+            "by": "lead", "lead": lead.split(":", 1)[0], "run_id": run_id,
+            "reason_digest": _digest(reason), "reason_chars": len(reason)})
+        # Stop lands at the agent's next step boundary; until then it is stopping.
+        state = snap.state.value if snap.state.is_terminal else "stopping"
+        return {"ok": True, "run_id": run_id, "state": state, "stopped": True,
+                "note": "Stopped. collect returns what it found so far."}
+
+    def status(self, arguments: Mapping[str, Any], caller: DelegationCaller) -> dict[str, Any]:
+        """Each of the caller's own agents: state, step, steps taken and spend."""
+        _lead, mine = self._mine(caller)
+        ids = arguments.get("ids")
+        if ids is None:
+            targets = mine
+        elif isinstance(ids, list) and 0 < len(ids) <= self._max_total \
+                and all(isinstance(i, str) and i in mine for i in ids):
+            targets = list(dict.fromkeys(RunId(i) for i in ids))
+        else:
+            return _fail("agent_status only reads agents you started in this conversation.")
+        agents = []
+        for run_id in targets:
+            try:
+                snap = self._runs.get(run_id)
+            except RunNotFoundError:
+                continue
+            end = snap.ended_ms if snap.ended_ms is not None else self._clock.wall_ms()
+            agents.append({
+                "run_id": run_id, "task": snap.spec.task[:200], "state": snap.state.value,
+                "step": snap.step, "steps": snap.step_index + 1, "tokens": snap.tokens,
+                "cost_usd": round(snap.cost_usd, 4), "cap_usd": snap.spec.budget.max_cost_usd,
+                "approvals_waiting": snap.approvals_waiting,
+                "elapsed_s": max(0, round((end - snap.started_ms) / 1000))})
+        return {"ok": True, "agents": agents}
+
+    async def stop_helpers(self, ids: list[str], *, with_chat: bool = False) -> int:
+        """The owner's Stop on helpers (a card, Stop all, or their chat's Stop): only agents a
+        lead started here, each audited. Returns how many were stopped."""
+        stopped = 0
+        for run_id in dict.fromkeys(ids):
+            lead = self._lead_of.get(run_id)
+            if lead is None or self._ended(RunId(run_id)):
+                continue
+            try:
+                await self._runs.stop(RunId(run_id),
+                                      reason=STOPPED_WITH_CHAT if with_chat else STOPPED_BY_OWNER)
+            except RunNotFoundError:
+                continue
+            stopped += 1
+            self._record("mission.helper_stop", {
+                "by": "owner", "lead": lead.split(":", 1)[0], "run_id": run_id,
+                "reason": "chat_stopped" if with_chat else "owner_stop"})
+        return stopped
+
+    def waiting_collects(self) -> int:
+        return len(self._waiting)
+
+    async def continue_without(self, ids: list[str]) -> int | None:
+        """The owner's "Continue without the rest" on a waiting collect: its agents still going
+        are stopped and marked cut short, then the collect returns. None when the ids aren't one
+        lead's agents or that lead isn't waiting."""
+        leads = {self._lead_of.get(run_id) for run_id in ids}
+        if len(leads) != 1:
+            return None
+        lead = leads.pop()
+        if lead is None or lead not in self._waiting:
+            return None
+        early = self._waiting[lead]
+        still = [run_id for run_id in dict.fromkeys(ids)
+                 if run_id in self._children.get(lead, ()) and not self._ended(RunId(run_id))]
+        for run_id in still:
+            self._cut_short[run_id] = "owner"
+            try:
+                await self._runs.stop(RunId(run_id), reason=STOPPED_TO_CONTINUE)
+            except RunNotFoundError:
+                continue
+            self._record("mission.helper_stop", {
+                "by": "owner", "lead": lead.split(":", 1)[0], "run_id": run_id,
+                "reason": "continue_without"})
+        early.set()
+        return len(still)
+
+    def _state_of(self, run_id: RunId) -> str:
+        try:
+            return self._runs.get(run_id).state.value
+        except RunNotFoundError:
+            return "stopped"
 
     # -- internals --------------------------------------------------------------------------
 
@@ -365,11 +513,15 @@ def collect_card(arguments: Mapping[str, Any],
     ids of the agents stopped at their budget (the timeline labels those)."""
     results = list(result.get("results") or [])
     cut_short = [r.get("run_id") for r in results if r.get("cut_short")]
+    budget = sum(1 for r in results if r.get("cut_short") == "budget")
+    owner = sum(1 for r in results if r.get("cut_short") == "owner")
     summary = f"Collected {len(results)} agent{'s' if len(results) != 1 else ''}"
-    if len(cut_short) == 1:
+    if budget == 1:
         summary += ", 1 cut short by its budget"
-    elif cut_short:
-        summary += f", {len(cut_short)} cut short by their budgets"
+    elif budget:
+        summary += f", {budget} cut short by their budgets"
+    if owner:
+        summary += f", {owner} stopped when you went on without {'it' if owner == 1 else 'them'}"
     if result.get("pending"):
         summary += f", {result.get('pending')} still working or waiting"
     return summary, {**arguments, "cut_short": cut_short}

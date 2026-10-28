@@ -154,6 +154,13 @@ final class WorkspaceStore {
         return true
     }
 
+    /// Takes back a workspace that was never set up (its folder couldn't be bound). Never General.
+    func remove(_ id: String) {
+        guard id != Workspace.generalID, let index = workspaces.firstIndex(where: { $0.id == id }) else { return }
+        workspaces.remove(at: index)
+        persistence.save(workspaces)
+    }
+
     /// The backend's mode for a workspace (Session 5 enforces it; the owner already confirmed
     /// any loosening there): shown and kept here, never asked again.
     func mirror(_ mode: WorkspaceAccessMode, for id: String) {

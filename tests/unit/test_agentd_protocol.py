@@ -101,6 +101,8 @@ def test_parse_run_accepts_a_valid_request() -> None:
     ("binds", "x"), ("binds", [{"source": "../x", "path": "/w"}]),
     ("binds", [{"source": "/abs", "path": "/w"}]), ("binds", [{"source": "a", "path": "rel"}]),
     ("binds", [{"source": "a", "path": "/w"}, {"source": "b", "path": "/w"}]),
+    ("visible", "/Users/o/p"), ("visible", ["relative"]), ("visible", ["/a", "/a"]),
+    ("visible", ["/a\x00"]), ("visible", [1]), ("visible", [f"/f{i}" for i in range(65)]),
 ])
 def test_parse_run_refuses_bad_fields(field: str, value: object) -> None:
     with pytest.raises(proto.ProtocolError):
@@ -131,3 +133,11 @@ def test_frames_match_shared_fixtures() -> None:
 def test_parse_run_accepts_binds() -> None:
     run = proto.parse_run(_run(binds=[{"source": "task-1/0", "path": "/Users/o/p"}]))
     assert run.binds == (proto.Bind("task-1/0", "/Users/o/p"),)
+
+
+def test_parse_run_carries_the_runs_visible_folders() -> None:
+    # Workspaces with several folders, slice C: absent = every configured folder.
+    assert proto.parse_run(_run()).visible is None
+    assert proto.parse_run(_run(visible=[])).visible == ()
+    assert proto.parse_run(_run(visible=["/Users/o/a", "/Users/o/b"])).visible == (
+        "/Users/o/a", "/Users/o/b")
