@@ -41,9 +41,14 @@ def archived(run_id=RID_A, **over) -> ArchivedRun:
 class Archive:
     def __init__(self, *runs: ArchivedRun) -> None:
         self.runs = {run.run_id: run for run in runs}
+        self.writes = 0
 
     def record(self, run: ArchivedRun) -> None:
         self.runs[run.run_id] = run
+        self.writes += 1
+
+    def all(self):
+        return tuple(self.runs.values())
 
     def get(self, run_id):
         return self.runs.get(run_id)
@@ -77,7 +82,8 @@ def test_archive_holds_no_text(tmp_path):
     entry, = body["runs"]
     assert set(entry) == {"run_id", "session_id", "state", "started_ms", "ended_ms", "tokens",
                           "cost_usd", "files_touched", "approvals", "approvals_denied", "model",
-                          "workspace_id", "parent", "lead_session", "task_id", "cut_short"}
+                          "workspace_id", "parent", "lead_session", "task_id", "cut_short",
+                          "interrupted"}
     assert entry["run_id"] == reason_free and entry["state"] == "done"
     assert all(isinstance(v, (int, float, bool, type(None))) or k in {
         "run_id", "session_id", "state", "model", "workspace_id", "parent", "lead_session",
@@ -225,6 +231,56 @@ async def test_ended_runs_the_index_lacks_are_recorded_at_start():
     assert entry.session_id == "session-3" and entry.ended_ms == AT + 1_000
     assert archive.get(working) is None                   # not ended: recorded when it finishes
     assert archive.get(RID_B).approvals == 1              # an existing record is never replaced
+    assert await history.catch_up() == 0
+
+
+@pytest.mark.asyncio
+async def test_a_run_is_indexed_when_first_seen_and_its_end_replaces_it():
+    # Session 2's soak: a run still working when the backend stopped never reached the index.
+    runs, archive = FakeRuns(), Archive()
+    rid = runs.add(snapshot(RunSpec("Hold the line"), run_id=RID_A, state=RunState.WORKING,
+                            started_ms=AT)).id
+    history = RunHistory(runs, RunFactsBook(), archive, Conversation())
+    await history.on_event(runs.event(rid, RunEventKind.STATUS, text="Working"))
+    assert archive.get(rid).state is RunState.WORKING
+    writes = archive.writes
+    await history.on_event(runs.event(rid, RunEventKind.TEXT, delta="still going"))
+    assert archive.writes == writes                       # indexed once, not on every event
+    runs.finish(rid)
+    await history.on_event(runs.event(rid, RunEventKind.FINISHED, outcome="done", task_id=None))
+    assert archive.get(rid).state is RunState.DONE
+
+
+@pytest.mark.asyncio
+async def test_runs_still_working_at_shutdown_are_indexed_as_stopped():
+    runs, archive = FakeRuns(), Archive()
+    working = runs.add(snapshot(RunSpec("Hold the line"), run_id=RID_A, state=RunState.WORKING,
+                                started_ms=AT)).id
+    done = runs.add(snapshot(RunSpec("Done already"), run_id=RID_B, state=RunState.DONE,
+                             ended_ms=AT)).id
+    archive.record(archived(RID_B, approvals=2))
+    history = RunHistory(runs, RunFactsBook(), archive, Conversation())
+    assert await history.close_out() == 1
+    entry = archive.get(working)
+    assert entry.state is RunState.STOPPED and entry.interrupted and entry.ended_ms is not None
+    assert archive.get(done).approvals == 2                 # an ended run's entry is kept as is
+    after_restart = RunHistory(FakeRuns(), RunFactsBook(), archive, Conversation())
+    snap, _ = await after_restart.side(RunId(working))
+    assert snap.state is RunState.STOPPED and snap.reason == "Stopped when the agent restarted"
+
+
+@pytest.mark.asyncio
+async def test_at_start_a_run_left_working_by_an_abrupt_stop_reads_as_stopped():
+    archive = Archive(archived(RID_A, state=RunState.WORKING, ended_ms=None),
+                      archived(RID_B, state=RunState.WORKING, ended_ms=None))
+    runs = FakeRuns()                       # RID_B came back (Session 7's restore), RID_A didn't
+    runs.add(snapshot(RunSpec("Restored"), run_id=RID_B, state=RunState.STOPPED,
+                      ended_ms=AT + 9, reason="The app closed while this agent was working"))
+    history = RunHistory(runs, RunFactsBook(), archive, Conversation())
+    assert await history.catch_up() == 2
+    gone = archive.get(RID_A)
+    assert gone.state is RunState.STOPPED and gone.interrupted
+    assert archive.get(RID_B).state is RunState.STOPPED and archive.get(RID_B).ended_ms == AT + 9
     assert await history.catch_up() == 0
 
 

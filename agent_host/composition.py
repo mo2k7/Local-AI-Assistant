@@ -641,6 +641,9 @@ class MissionServices:
             self._pump.cancel()
             await asyncio.gather(self._pump, return_exceptions=True)
             self._pump = None
+        if self.history is not None:
+            # Runs still going are indexed as stopped, so a restart doesn't lose them.
+            await self.history.close_out()
         if self.delegation is not None:
             await self.delegation.close()
         if self.layouts is not None:

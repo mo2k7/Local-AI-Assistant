@@ -65,6 +65,8 @@ def _parse(entry: object) -> ArchivedRun:
         ended = _count(entry, "ended_ms")
     if not isinstance(entry.get("cut_short"), bool):
         raise _bad("cut_short")
+    if not isinstance(entry.get("interrupted", False), bool):
+        raise _bad("interrupted")
     return ArchivedRun(
         run_id=_id(entry, "run_id", run=True), session_id=_id(entry, "session_id"),
         state=state, started_ms=_count(entry, "started_ms"), ended_ms=ended,
@@ -73,7 +75,7 @@ def _parse(entry: object) -> ArchivedRun:
         approvals_denied=_count(entry, "approvals_denied"), model=_id(entry, "model"),
         workspace_id=_id(entry, "workspace_id"), parent=_id(entry, "parent", run=True),
         lead_session=_id(entry, "lead_session"), task_id=_id(entry, "task_id"),
-        cut_short=entry["cut_short"])
+        cut_short=entry["cut_short"], interrupted=entry.get("interrupted", False))
 
 
 class JsonRunArchive:

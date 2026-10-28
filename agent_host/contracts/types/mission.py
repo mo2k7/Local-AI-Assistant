@@ -330,6 +330,7 @@ class ArchivedRun:
     lead_session: str | None
     task_id: str | None
     cut_short: bool               # stopped at its budget (lead + workers)
+    interrupted: bool = False     # still working when the backend stopped: shown as stopped
 
     def to_record(self) -> dict[str, Any]:
         return {"run_id": self.run_id, "session_id": self.session_id,
@@ -339,4 +340,4 @@ class ArchivedRun:
                 "approvals": self.approvals, "approvals_denied": self.approvals_denied,
                 "model": self.model, "workspace_id": self.workspace_id, "parent": self.parent,
                 "lead_session": self.lead_session, "task_id": self.task_id,
-                "cut_short": self.cut_short}
+                "cut_short": self.cut_short, "interrupted": self.interrupted}
