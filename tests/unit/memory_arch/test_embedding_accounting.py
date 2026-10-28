@@ -98,3 +98,38 @@ def test_at_the_spend_limit_no_request_is_sent(seen):
     with pytest.raises(RuntimeError):                    # recall skips; the prompt's own call
         service.embed("anything")                        # meets the cap with its own error
     assert models.calls == [] and seen.attempts == []
+
+
+def test_a_spending_cap_refusal_pauses_embeddings_quietly(seen):
+    """Owner's log, 21:03: batchEmbedContents got the same spending-cap 429 as the chat. After
+    one, embeddings (recall, drafts, re-embedding) send nothing for a few minutes."""
+    from google.genai import errors as genai_errors
+
+    from agent_host.contracts.types import provider_limits
+
+    provider_limits.clear_provider_pause()
+    body = {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": (
+        "Your project has exceeded its monthly spending cap. Please go to AI Studio at "
+        "https://ai.studio/spend to manage your project spend cap.")}}
+
+    class Capped:
+        def __init__(self):
+            self.calls = 0
+
+        def embed_content(self, *, model, contents, config):
+            self.calls += 1
+            raise genai_errors.APIError(429, body)
+
+    models = Capped()
+    service = EmbeddingService(SimpleNamespace(models=models))
+    try:
+        with pytest.raises(RuntimeError):
+            service.embed("first")
+        assert provider_limits.provider_paused() and models.calls == 1
+        for call in (lambda: service.embed("second"), lambda: service.embed_batch(["a", "b"]),
+                     lambda: service.embed_uncached("a draft")):
+            with pytest.raises(RuntimeError):
+                call()
+        assert models.calls == 1                             # nothing sent while paused
+    finally:
+        provider_limits.clear_provider_pause()

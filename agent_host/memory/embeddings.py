@@ -71,14 +71,23 @@ class EmbeddingService:
             ModelCallUsage, model_call_hold, report_model_attempt, report_model_usage,
         )
 
+        from agent_host.contracts.types.provider_limits import (
+            classify_429, note_provider_stop, provider_paused,
+        )
+
+        if provider_paused():          # Google refused for its spending cap or quota: wait
+            raise RuntimeError("embeddings paused after Google stopped a request")
         config = {"task_type": task_type, "output_dimensionality": DIMENSION}
         with model_call_hold(MODEL, texts, config):
             try:
                 response = self._client.models.embed_content(model=MODEL, contents=texts,
                                                               config=config)
-            except Exception:          # possibly billed: recorded even for a draft
-                report_model_attempt(ModelCallUsage(model=MODEL, call_id=uuid.uuid4().hex,
-                                                    outcome="failed"))
+            except Exception as exc:   # possibly billed: recorded even for a draft
+                if getattr(exc, "code", None) == 429 and classify_429(exc) != "rate_limit":
+                    note_provider_stop()           # spending cap / used-up quota: no storm
+                else:
+                    report_model_attempt(ModelCallUsage(model=MODEL, call_id=uuid.uuid4().hex,
+                                                        outcome="failed"))
                 raise
         if report:
             tokens = max(1, sum(len(text) for text in texts) // 4)
