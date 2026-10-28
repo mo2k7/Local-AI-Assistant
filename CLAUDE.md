@@ -253,7 +253,9 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
 - Rich chat (`Views/Components/RichMarkdown/`): native Markdown + math + Mermaid (flowchart, state, sequence, pie,
   class, ER, Gantt; Copy as Image / Copy Source), no web views or JS. Diagram source is model text: size-capped,
   labels shortened, and a `click`/`link`/`callback` line (or anything not drawn faithfully) shows the block as code. Math renders through
-  the `MathTypesetting` seam, else as Unicode (`TeXUnicode`); `run`-domain events route in `SystemEventRouter`
+  the `MathTypesetting` seam (model TeX through `ModelTeX` first: the commands SwiftMath lacks), else as Unicode
+  (`TeXUnicode`). Every assistant answer renders through `RichMarkdownView` in its host's `RichMarkdownTypography`
+  (formatted while it streams; never raw TeX, `$$` or `**`); `RichChatGoldenTests` is the gate. `run`-domain events route in `SystemEventRouter`
   (synchronous, beside `computer`), never through `AppState.handleSystemEvent`.
 - **Workspaces → Runs window** (Session 4, `ui/AIAgentUI/Workspace/`): sidebar Inbox · Mission Control ·
   Workspaces (Run Board, History) · Skills · Settings; canvas = Run board + run inspector; the composer becomes
