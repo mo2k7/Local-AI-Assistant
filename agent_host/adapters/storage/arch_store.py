@@ -36,6 +36,8 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 _STATUS_RANK: Final = {UsageStatus.UNKNOWN: 0, UsageStatus.ESTIMATE: 1, UsageStatus.ACTUAL: 2}
+# Checkpoint versions kept per run branch (only the newest is ever read; one more in reserve).
+KEEP_CHECKPOINT_VERSIONS: Final = 2
 
 _SCHEMA: Final = """
 CREATE TABLE IF NOT EXISTS arch_schema (version INTEGER NOT NULL);
@@ -49,7 +51,7 @@ CREATE TABLE IF NOT EXISTS task_runs (
     updated_ms INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS task_checkpoints (
     run_id TEXT NOT NULL, branch_id TEXT NOT NULL, state_version INTEGER NOT NULL,
-    body TEXT NOT NULL, PRIMARY KEY (run_id, branch_id, state_version));
+    body TEXT NOT NULL, continuation_id TEXT, PRIMARY KEY (run_id, branch_id, state_version));
 CREATE TABLE IF NOT EXISTS task_events (
     run_id TEXT NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, at_ms INTEGER NOT NULL,
     digest TEXT NOT NULL, PRIMARY KEY (run_id, seq));
@@ -99,7 +101,7 @@ def _key_hash(text: str) -> str:
 class ArchStore:
     """Implements every port in ``contracts/ports/memory_arch.py``."""
 
-    SCHEMA_VERSION: Final = 1
+    SCHEMA_VERSION: Final = 2       # 2: task_checkpoints.continuation_id (reference checks)
     FILE_NAME: Final = "arch.db"
 
     def __init__(self, root: Path, *, key: bytes) -> None:
@@ -136,6 +138,11 @@ class ArchStore:
                     raise ArchStoreUnavailable(f"insecure permissions on {path.name}")
 
     def _migrate(self) -> None:
+        columns = {r["name"] for r in self._conn.execute("PRAGMA table_info(task_checkpoints)")}
+        if "continuation_id" not in columns:          # a v1 file: add, then fill below
+            self._conn.execute("ALTER TABLE task_checkpoints ADD COLUMN continuation_id TEXT")
+        self._conn.execute("CREATE INDEX IF NOT EXISTS checkpoint_continuation ON "
+                           "task_checkpoints(continuation_id)")
         row = self._conn.execute("SELECT version FROM arch_schema").fetchone()
         if row is None:
             self._conn.execute("INSERT INTO arch_schema(version) VALUES (?)",
@@ -143,6 +150,25 @@ class ArchStore:
         elif row["version"] > self.SCHEMA_VERSION:
             # A newer app wrote this file: never rewrite or drop its data.
             raise ArchStoreUnavailable("architecture store is from a newer version")
+        elif row["version"] < 2:
+            self._fill_continuation_ids()
+            self._conn.execute("UPDATE arch_schema SET version=?", (self.SCHEMA_VERSION,))
+
+    def _fill_continuation_ids(self) -> None:
+        """v1 -> v2: each checkpoint's saved-conversation id, read once from its sealed body, so
+        a conversation another checkpoint still uses is never deleted (content-addressed)."""
+        rows = self._conn.execute("SELECT run_id, branch_id, state_version, body FROM "
+                                  "task_checkpoints WHERE continuation_id IS NULL").fetchall()
+        for row in rows:
+            checkpoint = self._open_record(
+                TaskCheckpoint, "task_checkpoints",
+                f"{row['run_id']}/{row['branch_id']}/{row['state_version']}", row["body"])
+            ref = getattr(checkpoint, "continuation", None)
+            if ref is not None:
+                self._conn.execute("UPDATE task_checkpoints SET continuation_id=? WHERE run_id=?"
+                                   " AND branch_id=? AND state_version=?",
+                                   (ref.evidence_id, row["run_id"], row["branch_id"],
+                                    row["state_version"]))
 
     def schema_version(self) -> int:
         with self._lock:
@@ -271,16 +297,71 @@ class ArchStore:
             current = int(row["v"] or 0)
             if current != expected_version:
                 raise StaleVersionError(f"expected version {expected_version}, found {current}")
-            conn.execute("INSERT INTO task_checkpoints(run_id, branch_id, state_version, body) "
-                         "VALUES (?,?,?,?)", (run_id, branch, new_version, sealed))
+            continuation = checkpoint.continuation.evidence_id \
+                if checkpoint.continuation is not None else None
+            conn.execute("INSERT INTO task_checkpoints(run_id, branch_id, state_version, body, "
+                         "continuation_id) VALUES (?,?,?,?,?)",
+                         (run_id, branch, new_version, sealed, continuation))
+            # A checkpoint means the run is working (again): a resumed or rewound run must be
+            # found by the next start's restore, whatever it was before (Session 1's audit).
             conn.execute("INSERT INTO task_runs(run_id, status, state_version, updated_ms) "
                          "VALUES (?, 'working', ?, ?) ON CONFLICT(run_id) DO UPDATE SET "
-                         "state_version=excluded.state_version, updated_ms=excluded.updated_ms",
+                         "status='working', state_version=excluded.state_version, "
+                         "updated_ms=excluded.updated_ms",
                          (run_id, new_version, checkpoint.created_ms))
-            # Keep the newest 20 versions per branch; older ones are superseded snapshots.
-            conn.execute("DELETE FROM task_checkpoints WHERE run_id=? AND branch_id=? AND "
-                         "state_version <= ?", (run_id, branch, new_version - 20))
+            # Only the newest versions are ever read (restore reads the latest); older ones are
+            # superseded snapshots, and each archived its own saved conversation: both go.
+            self._drop_checkpoints(conn, run_id, branch=branch,
+                                   through_version=new_version - KEEP_CHECKPOINT_VERSIONS)
         return new_version
+
+    def _drop_checkpoints(self, conn: Any, run_id: str, *, branch: str | None,
+                          through_version: int | None) -> int:
+        """Delete checkpoint rows (all of a run's, or one branch's up to a version) and the
+        saved conversations they archived. Returns how many conversations went."""
+        where, params = "run_id=?", [run_id]
+        if branch is not None:
+            where, params = where + " AND branch_id=?", [*params, branch]
+        if through_version is not None:
+            if through_version < 1:
+                return 0
+            where, params = where + " AND state_version <= ?", [*params, through_version]
+        evidence_ids = {row["continuation_id"] for row in conn.execute(
+            f"SELECT continuation_id FROM task_checkpoints WHERE {where} AND "
+            f"continuation_id IS NOT NULL", params).fetchall()}
+        conn.execute(f"DELETE FROM task_checkpoints WHERE {where}", params)
+        dropped = 0
+        for evidence_id in evidence_ids:
+            dropped += self._drop_unreferenced_continuation(conn, evidence_id)
+        return dropped
+
+    @staticmethod
+    def _drop_unreferenced_continuation(conn: Any, evidence_id: str) -> int:
+        """Saved conversations are content-addressed: one is deleted only when no checkpoint
+        (of any run) still points at it."""
+        cursor = conn.execute(
+            "DELETE FROM evidence WHERE evidence_id=? AND kind=? AND NOT EXISTS (SELECT 1 FROM "
+            "task_checkpoints WHERE continuation_id=evidence.evidence_id)",
+            (evidence_id, EvidenceKind.CONTINUATION.value))
+        return cursor.rowcount
+
+    def discard_continuation(self, evidence_id: str) -> None:
+        """A saved conversation no checkpoint will ever reference (its commit failed)."""
+        with self._write() as conn:
+            self._drop_unreferenced_continuation(conn, evidence_id)
+
+    def purge_ended_runs(self, *, ended_before_ms: int) -> int:
+        """Finished or lost runs whose end is older than ``ended_before_ms``: their checkpoints,
+        saved conversations, events, effect records and compaction log go."""
+        with self._write() as conn:
+            ended = [row["run_id"] for row in conn.execute(
+                "SELECT run_id FROM task_runs WHERE status IN ('finished', 'lost') AND "
+                "updated_ms < ?", (ended_before_ms,)).fetchall()]
+            for run_id in ended:
+                self._drop_checkpoints(conn, run_id, branch=None, through_version=None)
+                for table in ("task_events", "effect_intents", "task_runs", "compaction_log"):
+                    conn.execute(f"DELETE FROM {table} WHERE run_id=?", (run_id,))
+        return len(ended)
 
     def latest(self, run_id: str, branch_id: str = "main") -> TaskCheckpoint | None:
         rows = self._read("SELECT state_version, body FROM task_checkpoints WHERE run_id=? AND "
@@ -290,12 +371,20 @@ class ArchStore:
         row_id = f"{run_id}/{branch_id}/{rows[0]['state_version']}"
         return self._open_record(TaskCheckpoint, "task_checkpoints", row_id, rows[0]["body"])
 
-    def set_status(self, run_id: str, status: str) -> None:
-        if status not in {"working", "finished", "restored"}:
+    def set_status(self, run_id: str, status: str, *, at_ms: int | None = None) -> None:
+        """``lost``: a run startup read but couldn't bring back (released, never re-read).
+        ``at_ms`` stamps the change (an end's time starts its retention)."""
+        if status not in {"working", "finished", "restored", "lost"}:
             raise ValueError("unknown run status")
         with self._write() as conn:
-            conn.execute("INSERT INTO task_runs(run_id, status) VALUES (?, ?) ON CONFLICT(run_id)"
-                         " DO UPDATE SET status=excluded.status", (run_id, status))
+            if at_ms is None:
+                conn.execute("INSERT INTO task_runs(run_id, status) VALUES (?, ?) ON "
+                             "CONFLICT(run_id) DO UPDATE SET status=excluded.status",
+                             (run_id, status))
+            else:
+                conn.execute("INSERT INTO task_runs(run_id, status, updated_ms) VALUES (?, ?, ?)"
+                             " ON CONFLICT(run_id) DO UPDATE SET status=excluded.status, "
+                             "updated_ms=excluded.updated_ms", (run_id, status, int(at_ms)))
 
     def runs_with_status(self, status: str) -> list[str]:
         return [row["run_id"] for row in self._read(

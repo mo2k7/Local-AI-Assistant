@@ -1308,8 +1308,14 @@ def _wire_durable_runs(services: MemoryArchServices, *, store: Any, runs: Any,
         # no receipt): the resumed run is told its outcome is unknown.
         unknown = journal.mark_unknown_after_restart(record.run_id)
         records.append(_replace(record, pending_calls=(*record.pending_calls, *unknown)))
-    for run_id in runs.restore(records):
-        durable.mark_restored(run_id)
+    restored = set(runs.restore(records))
+    for record in records:                    # every record read is released (Session 1's audit)
+        if record.run_id in restored:
+            durable.mark_restored(record.run_id)
+        else:
+            logger.info("a run couldn't come back after the restart (%s)",
+                        record.note or "its saved state couldn't be used")
+            durable.mark_lost(record.run_id)
     runs.set_durability(durable)
     services.durable = durable
 
