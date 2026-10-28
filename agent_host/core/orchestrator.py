@@ -14,6 +14,9 @@ import json
 import logging
 import time
 from typing import Any, Callable, Optional
+from collections.abc import Sequence
+
+from agent_host.contracts.types.runs import run_id_of
 
 from google.genai import types
 
@@ -250,6 +253,13 @@ class PromptOrchestrator:
         # Data
         self._tools = tools
         self._base_system_instruction = base_system_instruction
+        # Session 7 (owner: tool calls take ages): with ``system_for_tools`` (production passes
+        # build_system_prompt) a request is offered only the tools it calls for, and its system
+        # prompt's tool belt matches them; without it (tests), every tool, as before.
+        self._system_for_tools: Callable[[Sequence[Any]], str] | None = None
+        self._system_by_tools: dict[tuple[str, ...], str] = {}
+        from agent_host.core.context.tool_selection import ToolSelector
+        self._tool_selector = ToolSelector()
         self._async_plugins = async_plugins
 
         # Shared mutable state (by reference)
@@ -761,6 +771,23 @@ class PromptOrchestrator:
     def set_computer_use_launcher(self, launcher: Any) -> None:
         """Wire the computer-use session entry point (set from main.py)."""
         self._computer_use_launcher = launcher
+
+    def set_system_for_tools(self, build: Callable[[Sequence[Any]], str]) -> None:
+        """Session 7: build the system prompt for the tools a request is offered (production
+        passes ``build_system_prompt``); turns per-request tool selection on."""
+        self._system_for_tools = build
+
+    def _system_base_for(self, tools: Sequence[Any]) -> str:
+        if self._system_for_tools is None:
+            return self._base_system_instruction
+        key = tuple(sorted(str(t.get("name", "")) for t in tools if isinstance(t, dict)))
+        base = self._system_by_tools.get(key)
+        if base is None:
+            base = self._system_for_tools(list(tools))
+            if len(self._system_by_tools) >= 64:
+                self._system_by_tools.clear()
+            self._system_by_tools[key] = base
+        return base
 
     def set_memory_arch(self, services: Any | None) -> None:
         """Session 7: ``input_limit(model) -> int | None`` and
@@ -1409,32 +1436,38 @@ class PromptOrchestrator:
                 )
                 prompt_for_model = f"{prompt_for_model}\n\n" + "\n".join(lines)
 
-            # Inject model identity into the cached base prompt for this request.
+            # Session 7 (cache-friendly prefix): Gemini's implicit cache reuses a request's
+            # prefix, so the byte-stable base prompt comes first and everything that varies by
+            # model, settings, device, chat, project or mode follows it, least volatile first.
             effective_model = model or self._config.model_name
-            system_instruction = inject_model_identity(
-                self._base_system_instruction,
+            request_tail: list[str] = []
+            _identity = inject_model_identity(
+                "",
                 effective_model,
                 verbosity=verbosity_level,
                 presentation_style=presentation_style,
                 deep_think=deep_think,
-            )
+            ).strip()
+            if _identity:
+                request_tail.append(_identity)
             # Inject device context so the AI knows which device is connected
             from agent_host.system_prompt import build_device_context_block
             _device_info = self._device_registry.get(client.address)
             _device_context = build_device_context_block(_device_info)
             if _device_context:
-                system_instruction = f"{_device_context}\n\n{system_instruction}"
+                request_tail.append(_device_context)
             # Skills (Session 2): name + description of this chat's enabled skills, plus the
             # full text of any the owner attached; bodies otherwise load on demand.
+            _skill_block = ""
             if self._skill_prompt_source is not None:
                 _skill_block = await self._skill_block(request, request_id)
                 if _skill_block:
-                    system_instruction = f"{_skill_block}\n\n{system_instruction}"
+                    request_tail.append(_skill_block)
             # Projects (Session 4): the project's owner-written instructions, for every chat and
             # agent run in it (never memory, never permissions).
             _project_block = await self._project_block(request, session_id, client)
             if _project_block:
-                system_instruction = f"{_project_block}\n\n{system_instruction}"
+                request_tail.append(_project_block)
 
             # Modes Architecture: Route prompts and tool filters through the active handler.
             # Handlers are constructed with all context via constructor DI — no set_context().
@@ -1454,13 +1487,22 @@ class PromptOrchestrator:
             else:
                 mode_handler = self._mode_handler_factory(ExecutionMode.DIRECT, {})
 
-            # System prompt override
+            # The mode's own instructions, last (the most volatile part of the prefix).
             if plan_mode_auto_execute:
-                system_instruction = f"{self._pm_prompts.get_auto_exec_header()}\n\n{system_instruction}"
+                _mode_addition = self._pm_prompts.get_auto_exec_header()
             else:
-                system_instruction = f"{mode_handler.get_system_prompt_addition()}\n\n{system_instruction}"
+                _mode_addition = mode_handler.get_system_prompt_addition()
+            if _mode_addition:
+                request_tail.append(_mode_addition)
 
-            active_tools = mode_handler.filter_active_tools(self._tools)
+            mode_tools = mode_handler.filter_active_tools(self._tools)
+            active_tools = mode_tools
+            if self._system_for_tools is not None:
+                active_tools = self._tool_selector.select(
+                    mode_tools, prompt=str(resolved_user_prompt or ""), session_id=session_id,
+                    has_skills=bool(_skill_block), in_run=run_id_of(str(request_id)) is not None)
+            system_instruction = "\n\n".join(
+                [self._system_base_for(active_tools), *request_tail])
             # Session 7: the manifest, once, with the final system instruction (the real start
             # of the cacheable prefix) and the project's instructions as mandatory items.
             if memory_arch is not None and getattr(prepared, "manifest", None) is not None:
@@ -1559,6 +1601,9 @@ class PromptOrchestrator:
                 if status_msg:
                     await _send_mode_status(status_msg)
 
+                if self._system_for_tools is not None and chain_depth > 1:
+                    active_tools = self._tool_selector.after_history(
+                        active_tools, mode_tools, conversation_history)
                 # A step boundary: the owner's notes land here, never mid-stream.
                 turn_system_instruction = system_instruction
                 if run_hooks is not None:
@@ -1734,6 +1779,8 @@ class PromptOrchestrator:
                 )
 
                 tool_call = parser_instance.parse_response(response)
+                if tool_call is not None:
+                    self._tool_selector.note_used(session_id, str(tool_call.name))
                 # One id per call on every tool_call message sent for it (a parallel batch
                 # gives each of its calls its own, in run_one).
                 bind_tool_call_id(new_tool_call_id() if tool_call is not None else None)

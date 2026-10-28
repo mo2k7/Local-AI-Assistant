@@ -114,14 +114,6 @@ def format_tool_belt(tools: Sequence[dict[str, Any]]) -> str:
             "Respond with reasoning-only guidance and clearly explain that execution is unavailable."
         )
 
-    lines: list[str] = [
-        "## ACTIVE TOOL BELT",
-        "",
-        "Use only the tools listed below. Do not invent tool names or arguments.",
-        "When a task requires execution, prefer these tools over free-form text.",
-        "",
-    ]
-
     sorted_tools = sorted(
         tools,
         key=lambda item: str(item.get("name", "")).lower(),
@@ -131,22 +123,17 @@ def format_tool_belt(tools: Sequence[dict[str, Any]]) -> str:
         for tool in sorted_tools
         if str(tool.get("name", "")).strip()
     }
-
-    for tool in sorted_tools:
-        name = str(tool.get("name", "")).strip() or "unknown_tool"
-        description = str(tool.get("description", "")).strip() or "No description provided."
-        parameters = tool.get("parameters", {}) if isinstance(tool.get("parameters"), dict) else {}
-        properties = parameters.get("properties", {}) if isinstance(parameters.get("properties"), dict) else {}
-        required_raw = parameters.get("required", [])
-        required = [str(item) for item in required_raw] if isinstance(required_raw, list) else []
-        optional = [key for key in properties.keys() if key not in required]
-
-        required_text = ", ".join(required) if required else "none"
-        optional_text = ", ".join(optional) if optional else "none"
-
-        lines.append(f"- `{name}`: {description}")
-        lines.append(f"  Required args: {required_text}")
-        lines.append(f"  Optional args: {optional_text}")
+    # Session 7: each tool's description and arguments reach the model in its function
+    # declaration; restating them here cost ~5K tokens on every model call. Names only.
+    roster = ", ".join(f"`{name}`" for name in sorted(dict.fromkeys(
+        str(tool.get("name", "")).strip() for tool in sorted_tools)) if name)
+    lines: list[str] = [
+        "## ACTIVE TOOL BELT",
+        "",
+        f"Tools for this request: {roster}. Each one's purpose and arguments come with its "
+        "declaration. Use only these tools; never invent tool names or arguments.",
+        "When a task requires execution, prefer these tools over free-form text.",
+    ]
 
     lines.extend(
         [
@@ -305,6 +292,34 @@ OWNER_STEERING_SECTION = "\n".join([
 ])
 
 
+# Session 7 (owner: tool calls take ages): base-prompt sections that only matter when a tool
+# is offered ride with that tool; None: dropped whenever a tool list is given (the tool belt
+# carries a fuller copy).
+_SECTION_NEEDS: dict[str, str | None] = {
+    "## NOTES TOOL USAGE": "manage_notes", "## NOTE FORMATTING": "manage_notes",
+    "## NOTE TYPES": "manage_notes", "## NOTE MANAGEMENT TOOLS": "manage_notes",
+    "## STUDY MODE": "manage_notes", "## TAGS": "manage_notes",
+    "## NOTE LINKING": "manage_notes", "## EXPORT": "manage_notes",
+    "## SEARCH TOOL BEST PRACTICES": None,
+}
+
+
+def _sections_for_tools(base_prompt: str, offered: set[str]) -> str:
+    """The base prompt without the ``##`` sections whose tool isn't offered this request."""
+    import re
+
+    pieces = re.split(r"(?m)^(?=## )", base_prompt)
+    kept = []
+    for piece in pieces:
+        title = piece.split("\n", 1)[0].strip()
+        needs = next((tool for head, tool in _SECTION_NEEDS.items() if title.startswith(head)),
+                     "")
+        if needs is None or (needs and needs not in offered):
+            continue
+        kept.append(piece)
+    return "".join(kept).strip()
+
+
 def build_system_prompt(
     tools: Optional[Sequence[dict[str, Any]]] = None,
     prompt_path: Optional[Path] = None,
@@ -326,6 +341,8 @@ def build_system_prompt(
         permission-attestation protocol section.
     """
     base_prompt = load_system_prompt(prompt_path=prompt_path).strip()
+    if tools is not None:
+        base_prompt = _sections_for_tools(base_prompt, {str(t.get("name", "")) for t in tools})
     sections: list[str] = [base_prompt]
     if tools:
         sections.append(format_tool_belt(tools))
