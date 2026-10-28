@@ -1648,6 +1648,8 @@ final class IPCClient: ObservableObject {
         }()
         let userVisibleMessage: String = {
             guard let code else { return normalizedMessage }
+            // Session 7: Google's own refusal reads as its plain sentence, not a backend error.
+            if ProviderStop.isProviderReason(data?["reason"] as? String) { return normalizedMessage }
             let hasCode = normalizedMessage.contains("(\(code))")
                 || normalizedMessage.contains("code \(code)")
             if hasCode {

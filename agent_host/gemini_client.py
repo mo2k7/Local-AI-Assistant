@@ -82,6 +82,59 @@ def http_client_args(keepalive_seconds: float) -> Dict[str, Any]:
     }
 
 
+_SPEND_CAP_MARKERS = ("spending cap", "spend cap", "ai.studio/spend")
+_DAILY_QUOTA_MARKERS = ("perday", "per day", "per-day", "daily")
+_BILLING_MARKERS = ("billing", "your plan", "plan and billing")
+RATE_LIMIT_MAX_WAIT_S = 30.0
+
+
+def _error_text(exc: BaseException) -> str:
+    parts = [str(getattr(exc, "message", "") or ""), str(getattr(exc, "status", "") or ""),
+             str(getattr(exc, "details", "") or ""), str(exc)]
+    return " ".join(parts).lower()
+
+
+def classify_429(exc: BaseException) -> str:
+    """Session 7 (2026-10-27): what kind of 429 Google sent, from its body. ``spend_cap``: the
+    AI Studio project's monthly spending cap; ``quota``: a per-day or plan quota used up;
+    ``rate_limit``: a per-minute limit or anything unnamed (brief: retried with backoff). A
+    per-minute quota body also says "check your plan and billing", so per-minute wins."""
+    text = _error_text(exc)
+    if any(marker in text for marker in _SPEND_CAP_MARKERS):
+        return "spend_cap"
+    squeezed = text.replace(" ", "")
+    if "perminute" in squeezed:
+        return "rate_limit"
+    if any(marker in squeezed or marker in text for marker in _DAILY_QUOTA_MARKERS):
+        return "quota"
+    if any(marker in text for marker in _BILLING_MARKERS) and "quota" in text:
+        return "quota"
+    return "rate_limit"
+
+
+def _retry_delay_hint(exc: BaseException) -> float | None:
+    """Google's RetryInfo ``retryDelay`` ("21s"), when the 429 carries one."""
+    import re
+
+    found = re.search(r"retrydelay['\"]?\s*[:=]\s*['\"]?(\d+(?:\.\d+)?)s", _error_text(exc))
+    return float(found.group(1)) if found else None
+
+
+def _raise_if_provider_stop(exc: BaseException) -> None:
+    """A spending cap or an exhausted quota is not transient: raised at once (never retried),
+    and background embedding and recall pause for a few minutes (no 429 storm)."""
+    from agent_host.contracts.types.errors import GeminiQuotaExhaustedError, GeminiSpendCapError
+    from agent_host.contracts.types.provider_limits import note_provider_stop
+
+    kind = classify_429(exc)
+    if kind == "spend_cap":
+        note_provider_stop()
+        raise GeminiSpendCapError() from exc
+    if kind == "quota":
+        note_provider_stop()
+        raise GeminiQuotaExhaustedError() from exc
+
+
 class GeminiClient:
     """Client for interacting with the Gemini API.
     
@@ -785,9 +838,14 @@ class GeminiClient:
                 code = getattr(e, "code", None)
                 msg = getattr(e, "message", None) or str(e)
                 if code == self.RATE_LIMIT_STATUS:
+                    _raise_if_provider_stop(e)        # spending cap / used-up quota: no retry
                     last_exc = GeminiRateLimitError(
-                        f"Rate limit exceeded on model '{model_name}': {msg}", status_code=429
+                        f"Google is rate-limiting model '{model_name}'. Send again in a "
+                        f"minute. ({msg})", status_code=429
                     )
+                    hint = _retry_delay_hint(e)
+                    if hint is not None:
+                        delay = min(max(delay, hint), RATE_LIMIT_MAX_WAIT_S)
                 elif code in self.SERVER_ERROR_STATUSES:
                     last_exc = GeminiServerError(
                         f"Server error ({code}) from model '{model_name}': {msg}", status_code=code
@@ -1154,7 +1212,10 @@ class GeminiClient:
             code = getattr(exc, "code", None)
             message = "Streaming request failed; retry explicitly."
             if code == 429:
-                raise GeminiRateLimitError(message, status_code=code) from exc
+                _raise_if_provider_stop(exc)
+                raise GeminiRateLimitError(
+                    "Google is rate-limiting this project. Send again in a minute.",
+                    status_code=code) from exc
             if code in self.SERVER_ERROR_STATUSES:
                 raise GeminiServerError(message, status_code=code) from exc
             raise GeminiAPIError(message, status_code=code) from exc
@@ -1235,12 +1296,17 @@ class GeminiClient:
                 error_message = error_message.strip() or "Gemini API request failed without details."
                 
                 if error_code == 429:
-                    # Rate limit error
+                    _raise_if_provider_stop(e)        # spending cap / used-up quota: no retry
                     last_exception = GeminiRateLimitError(
-                        f"Rate limit exceeded: {error_message}",
+                        f"Google is rate-limiting this project ({attempt + 1} tries). Send "
+                        f"again in a minute. ({error_message})",
                         status_code=429,
                     )
-                    logger.warning(f"Rate limited, attempt {attempt + 1}: {error_message}")
+                    hint = _retry_delay_hint(e)
+                    if hint is not None:
+                        delay = min(max(delay, hint), RATE_LIMIT_MAX_WAIT_S)
+                    logger.warning("Google is rate-limiting; retrying in %.0fs (attempt %d)",
+                                   delay, attempt + 1)
                 elif error_code in (500, 502, 503, 504):
                     # Server error
                     last_exception = GeminiServerError(
