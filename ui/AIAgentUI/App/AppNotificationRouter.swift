@@ -28,9 +28,20 @@ final class AppNotificationRouter: NSObject, UNUserNotificationCenterDelegate {
         case run
     }
 
-    /// Opens the receipt a notification names (`ReceiptCenter` knows it), else Task History.
+    /// Opens the receipt a notification names: the one `ReceiptCenter` holds, else the backend's
+    /// (`task.receipt`, by the task id in the identifier), else Task History.
     var openReceipt: @MainActor (_ notificationIdentifier: String) -> Void = { identifier in
-        AppNavigation.shared.openReceiptWindow(ReceiptCenter.shared.receipt(forNotificationIdentifier: identifier))
+        if let held = ReceiptCenter.shared.receipt(forNotificationIdentifier: identifier) {
+            AppNavigation.shared.openReceiptWindow(held)
+            return
+        }
+        let prefix = ReceiptNotifier.notificationCategory + "."
+        guard identifier.hasPrefix(prefix), let id = UUID(uuidString: String(identifier.dropFirst(prefix.count))),
+              ReceiptFeatures.taskReceipt() else {
+            AppNavigation.shared.openReceiptWindow(nil)
+            return
+        }
+        Task { await ReceiptCenter.shared.openReceipt(taskID: id) }
     }
 
     /// Opens the chat a notification names (Session 6, `ChatNotifier`).
