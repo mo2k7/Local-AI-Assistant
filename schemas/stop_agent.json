@@ -1,7 +1,7 @@
 {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "$id": "cancel",
-    "title": "cancel",
+    "$id": "stop_agent",
+    "title": "stop_agent",
     "description": "Stop one agent you started with delegate: when it is stuck or repeating itself (many steps, no new results), past the effort you meant for it, or no longer needed because the others already answered. Give a short reason. collect still returns what it found so far.",
     "type": "object",
     "properties": {
