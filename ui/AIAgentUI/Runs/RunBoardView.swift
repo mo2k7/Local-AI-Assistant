@@ -396,7 +396,7 @@ private struct RunSteerComposer: View {
         HStack(alignment: .bottom, spacing: Theme.Spacing.s) {
             VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
                 TextField(SteeringComposerModel.placeholder(targetTask: targetTask),
-                          text: voice.isTalking ? .constant(voice.partial) : $note, axis: .vertical)
+                          text: voice.showsLiveWords ? .constant(voice.partial) : $note, axis: .vertical)
                     .textFieldStyle(.roundedBorder)
                     .font(Theme.Fonts.body)
                     .lineLimit(1...4)
