@@ -476,19 +476,17 @@ private struct TimelinePopIn: ViewModifier {
 struct TimelineHalo: View {
     let color: Color
     @ReducedMotion private var reduceMotion
-    @State private var expanded = false
+    @Environment(\.staticSnapshotRendering) private var staticRendering
 
     var body: some View {
-        Circle()
-            .strokeBorder(color, lineWidth: 1.5)
-            .scaleEffect(!reduceMotion && expanded ? 1.9 : 1)
-            .opacity(!reduceMotion && expanded ? 0 : 0.55)
-            .animation(reduceMotion ? nil
-                : .easeOut(duration: 1.6).repeatForever(autoreverses: false), value: expanded)
-            .onAppear { expanded = !reduceMotion }
-            .onChange(of: reduceMotion) { _, reduced in expanded = !reduced }
-            .onDisappear { expanded = false }
-            .allowsHitTesting(false)
+        Group {
+            if reduceMotion || staticRendering {
+                Circle().strokeBorder(color, lineWidth: 1.5).opacity(0.55)
+            } else {
+                TimelineLoopLayer(loop: .halo, color: color)    // Core Animation: no layout per frame
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 
@@ -497,22 +495,22 @@ struct TimelineSpinner: View {
     let color: Color
     var size: CGFloat = 11
     @ReducedMotion private var reduceMotion
-    @State private var turning = false
+    @Environment(\.staticSnapshotRendering) private var staticRendering
 
     var body: some View {
-        ZStack {
-            Circle().stroke(color.tint(25), lineWidth: 1.6)
-            Circle().trim(from: 0, to: 0.25).stroke(color, style: StrokeStyle(lineWidth: 1.6, lineCap: .butt))
-                .rotationEffect(.degrees(!reduceMotion && turning ? 360 : 0) - .degrees(45))
-                .animation(reduceMotion ? nil
-                    : .linear(duration: Motion.spinnerPeriod).repeatForever(autoreverses: false),
-                    value: turning)
+        if reduceMotion || staticRendering {
+            ZStack {
+                Circle().stroke(color.tint(25), lineWidth: 1.6)
+                Circle().trim(from: 0, to: 0.25).stroke(color, style: StrokeStyle(lineWidth: 1.6, lineCap: .butt))
+                    .rotationEffect(.degrees(-45))
+            }
+            .frame(width: size - 1.6, height: size - 1.6)
+            .frame(width: size, height: size)
+        } else {
+            // Core Animation turns it: no SwiftUI update or layout per frame.
+            TimelineLoopLayer(loop: .spinner(track: color.tint(25)), color: color)
+                .frame(width: size, height: size)
         }
-        .frame(width: size - 1.6, height: size - 1.6)
-        .frame(width: size, height: size)
-        .onAppear { turning = !reduceMotion }
-        .onChange(of: reduceMotion) { _, reduced in turning = !reduced }
-        .onDisappear { turning = false }
     }
 }
 
@@ -520,27 +518,20 @@ struct TimelineSpinner: View {
 struct TimelineDots: View {
     let color: Color
     @ReducedMotion private var reduceMotion
+    @Environment(\.staticSnapshotRendering) private var staticRendering
 
     var body: some View {
-        SwiftUI.TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { context in
-            let t = context.date.timeIntervalSinceReferenceDate
+        if reduceMotion || staticRendering {
             HStack(spacing: 2) {
-                ForEach(0..<3, id: \.self) { k in
-                    let phase = reduceMotion ? 0.5 : breathe(t - Double(k) * 0.18)
-                    Circle()
-                        .fill(color)
-                        .frame(width: 3.5, height: 3.5)
-                        .scaleEffect(reduceMotion ? 1 : 0.85 + 0.15 * phase)
-                        .opacity(reduceMotion ? 0.7 : 0.35 + 0.65 * phase)
+                ForEach(0..<3, id: \.self) { _ in
+                    Circle().fill(color).frame(width: 3.5, height: 3.5).opacity(0.7)
                 }
             }
+        } else {
+            // Core Animation breathes them: no SwiftUI update or layout per frame.
+            TimelineLoopLayer(loop: .dots, color: color)
+                .frame(width: 14.5, height: 3.5)
         }
-    }
-
-    /// 0 at the ends of the 1.2 s cycle, 1 in the middle (ease-in-out).
-    private func breathe(_ t: Double) -> Double {
-        let cycle = (t.truncatingRemainder(dividingBy: 1.2) + 1.2).truncatingRemainder(dividingBy: 1.2) / 1.2
-        return 0.5 - 0.5 * cos(cycle * 2 * .pi)
     }
 }
 
@@ -636,24 +627,27 @@ private struct TimelineThoughtWaveUnderline: View {
     let isActive: Bool
     @ReducedMotion private var reduceMotion
 
+    @Environment(\.staticSnapshotRendering) private var staticRendering
+
     var body: some View {
-        SwiftUI.TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isActive || reduceMotion)) { context in
-            let moving = isActive && !reduceMotion
-            let phase = moving
-                ? context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.15) / 1.15
-                : 0
-            Canvas { context, size in
-                var path = Path()
-                for step in 0...100 {
-                    let x = size.width * CGFloat(step) / 100
-                    let angle = (Double(x) + phase * 50) / 25 * 2 * .pi
-                    let y = size.height / 2 + (moving ? CGFloat(sin(angle)) * 2.75 : 0)
-                    let point = CGPoint(x: x, y: y)
-                    if step == 0 { path.move(to: point) } else { path.addLine(to: point) }
-                }
-                context.stroke(path, with: .color(Theme.statusThinking),
-                               style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-            }
+        if isActive && !reduceMotion && !staticRendering {
+            // Core Animation drifts the wave (its own edge fade): no SwiftUI update or layout per frame.
+            TimelineLoopLayer(loop: .wave, color: Theme.statusThinking)
+                .frame(width: 100, height: 9)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        } else {
+            still
+        }
+    }
+
+    /// Flat while not thinking (and under Reduce Motion).
+    private var still: some View {
+        Canvas { context, size in
+            var path = Path()
+            path.move(to: CGPoint(x: 0, y: size.height / 2))
+            path.addLine(to: CGPoint(x: size.width, y: size.height / 2))
+            context.stroke(path, with: .color(Theme.statusThinking), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
         }
         .frame(width: 100, height: 9)
         .mask(LinearGradient(stops: [
