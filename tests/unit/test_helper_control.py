@@ -1,7 +1,7 @@
 """Session 3: the owner and the lead coordinate a chat's helpers.
 
-The lead's `cancel` stops one of its OWN helpers with a reason (refused for any other run),
-`status` reads its own helpers' state, step and spend, and the owner's "Continue without the
+The lead's `stop_agent` stops one of its OWN helpers with a reason (refused for any other run),
+`agent_status` reads its own helpers' state, step and spend, and the owner's "Continue without the
 rest" ends a waiting `collect` early: finished answers come back, the others are stopped and
 marked cut short. Every stop is audited with who did it, the reason by digest and length only.
 """
@@ -40,7 +40,7 @@ async def helpers(service, runs, caller, n: int) -> list[RunId]:
 
 
 def test_the_coordination_tools_are_delegation_tools():
-    assert {"cancel", "status"} <= DELEGATION_TOOLS
+    assert {"stop_agent", "agent_status"} <= DELEGATION_TOOLS
 
 
 @pytest.mark.asyncio
@@ -48,7 +48,7 @@ async def test_the_lead_stops_its_own_helper_with_a_reason():
     service, runs, audits = make()
     a, b = await helpers(service, runs, chat(), 2)
     reason = "It keeps repeating the same search"
-    result = await service.handle("cancel", {"id": a, "reason": reason}, chat())
+    result = await service.handle("stop_agent", {"id": a, "reason": reason}, chat())
     assert result["ok"] and result["state"] == "stopped"
     assert runs.stop_reasons == {a: STOPPED_BY_LEAD} and runs.get(b).state is RunState.WORKING
     stop, = [data for event, data in audits if event == "mission.helper_stop"]
@@ -56,7 +56,7 @@ async def test_the_lead_stops_its_own_helper_with_a_reason():
                     "reason_digest": stop["reason_digest"]}
     assert stop["reason_digest"].startswith("sha256:")
     assert "repeating" not in json.dumps(audits)          # ids, enums and digests only
-    again = await service.handle("cancel", {"id": a, "reason": "again"}, chat())
+    again = await service.handle("stop_agent", {"id": a, "reason": "again"}, chat())
     assert again["ok"] and again["state"] == "stopped" and "already" in again["note"]
     assert list(runs.stop_reasons) == [a]                 # an ended helper isn't stopped twice
 
@@ -71,13 +71,13 @@ async def test_cancel_and_status_reach_only_my_own_helpers():
                                   mode=ExecutionMode.DIRECT, workspace_id="general")
     theirs, = await helpers(service, runs, other_chat, 1)
     for target in (theirs, OTHER, "not-a-run", mine + ".2"):
-        refused = await service.handle("cancel", {"id": target, "reason": "x"}, chat())
+        refused = await service.handle("stop_agent", {"id": target, "reason": "x"}, chat())
         assert not refused["ok"] and "only stops agents you started" in refused["error"]
     assert runs.stop_reasons == {}
-    refused = await service.handle("status", {"ids": [theirs]}, chat())
+    refused = await service.handle("agent_status", {"ids": [theirs]}, chat())
     assert not refused["ok"]
-    assert not (await service.handle("cancel", {"id": mine, "reason": ""}, chat()))["ok"]
-    assert not (await service.handle("cancel", {"id": mine, "reason": "x" * 301}, chat()))["ok"]
+    assert not (await service.handle("stop_agent", {"id": mine, "reason": ""}, chat()))["ok"]
+    assert not (await service.handle("stop_agent", {"id": mine, "reason": "x" * 301}, chat()))["ok"]
 
 
 @pytest.mark.asyncio
@@ -87,14 +87,14 @@ async def test_status_reports_state_step_and_spend():
     runs.set_state(a, RunState.WORKING, step="Reading 10-Q", step_index=18, tokens=9_000,
                    cost_usd=0.21, started_ms=0)
     runs.finish(b, cost_usd=0.04)
-    result = await service.handle("status", {}, chat())
+    result = await service.handle("agent_status", {}, chat())
     assert result["ok"]
     first, second = result["agents"]
     assert first == {"run_id": a, "task": "Part 0", "state": "working", "step": "Reading 10-Q",
                      "steps": 19, "tokens": 9_000, "cost_usd": 0.21, "cap_usd": 0.5,
                      "approvals_waiting": 0, "elapsed_s": first["elapsed_s"]}
     assert second["state"] == "done" and second["cost_usd"] == 0.04
-    only, = (await service.handle("status", {"ids": [b]}, chat()))["agents"]
+    only, = (await service.handle("agent_status", {"ids": [b]}, chat()))["agents"]
     assert only["run_id"] == b
 
 
