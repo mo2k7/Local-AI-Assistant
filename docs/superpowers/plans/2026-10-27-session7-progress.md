@@ -296,7 +296,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | 23E | Reuse/invalidation (9 cases) | tested | test_semantic_reuse (9) |
 | 23F | Procedures (9 cases) | tested | test_procedures (9) |
 | 23G | Recovery and concurrency (9 cases) | in progress | test_run_durability, test_durable_runs_e2e, test_effect_journal, test_scheduler; wiring M9 |
-| 23H | Dynamic UX (6 cases) | planned | |
+| 23H | Dynamic UX (6 cases) | in progress | offline cases tested (follow-ups skip setup and repetition is honored: `test_discourse_state`; corrected preferences take effect: `test_knowledge_rpcs`, `test_owner_knowledge_prompt`); writing and novel-reasoning quality need the owner-supervised M11 run |
 | 23I | Cost (10 cases) | tested | test_price_catalog (17), test_reservations (10), test_usage_convergence (11), test_usage_journal (7); one ledger landed (M1) |
 | 23S | Existing security + architecture tests green throughout | planned | full suite per landing |
 
@@ -325,15 +325,15 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | # | Deliverable | Status | Where |
 |---|---|---|---|
 | 1 | Repository-specific implementation plan | completed | `docs/memory-architecture/integration-plan.md` |
-| 2 | ADRs | in progress | `docs/memory-architecture/adr/` |
+| 2 | ADRs | completed | 12 ADRs in `docs/memory-architecture/adr/` (0001–0012), each updated with what shipped |
 | 3 | Contracts, services, adapters | in progress | `contracts/types/memory_arch.py`, `core/{accounting,context,knowledge,execution}`, `adapters/storage/arch_store.py`, `adapters/llm/gemini_*`, `adapters/tools/artifact/` |
 | 4 | Storage migrations + migration tests | planned | |
 | 5 | Provider capability documentation | in progress | `docs/memory-architecture/provider-capabilities.md` |
-| 6 | Unified pricing and usage accounting | planned | |
+| 6 | Unified pricing and usage accounting | completed | one PriceCatalog behind `pricing.call_cost`, one UsageLedger with the journal as its second view (M1), reservations (M9), embeddings held and reported; on main 9df54f36 plus this slice |
 | 7 | Compaction with validation and rollback | tested | `core/context/compaction.py`, `adapters/llm/gemini_compaction.py`; UI `ui/AIAgentUI/Memory/ContextCompaction.swift` |
 | 8 | Dependency invalidation and reuse | disabled pending evidence | `core/execution/{dependencies,semantic_results}.py` (reuse flag off) |
 | 9 | Initial bounded procedure support | tested | `core/execution/procedures.py` |
-| 10 | Native UI integration | planned | |
+| 10 | Native UI integration | completed | Settings › Privacy memory inspector, Settings › Model Speed and Cost, Compact Now + compaction markers, run-inspector usage, chat header with helpers; Swift tests per item |
 | 11 | Evaluation fixtures and benchmark runner | completed | `core/evaluation/`, `tests/benchmarks/m11/` (`python -m tests.benchmarks.m11`) |
 | 12 | Cost/quality report with honest labels | ready, awaiting the owner's supervised run | the report generator is tested; the measured report comes from the owner's run |
 | 13 | Operational runbook (recovery, disabling features) | completed | `docs/memory-architecture/runbook.md` |
