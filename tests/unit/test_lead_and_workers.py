@@ -126,9 +126,9 @@ def coordinating_lead(model_call: ModelCall) -> dict:
     if len(started) < 2:
         return call("delegate", task=["Research hugo", "Research jekyll"][len(started)])
     if not any("agents" in r for r in responses):
-        return call("status")
+        return call("agent_status")
     if not any(str(r.get("note", "")).startswith("Stopped.") for r in responses):
-        return call("cancel", id=started[1], reason="It keeps repeating the same step")
+        return call("stop_agent", id=started[1], reason="It keeps repeating the same step")
     if not any("results" in r for r in responses):
         return call("collect", ids=started, timeout_s=60)
     return text(" / ".join(f"{r['state']}:{r['reason'] or '-'}"
@@ -144,9 +144,9 @@ async def test_the_lead_checks_status_and_cancels_a_looping_agent(monkeypatch, t
         assert result["result"]["content"] == "done:- / stopped:Stopped by its lead agent"
         steps = {m["tool"]["name"]: m["tool"] for m in h.sent_for("lead-4", "tool_call")
                  if m["tool"].get("status") == "success"}
-        assert steps["status"]["result"] == "Checked 2 agents"
-        assert steps["cancel"]["result"] == "Stopped an agent"
-        assert steps["cancel"]["call_id"]
+        assert steps["agent_status"]["result"] == "Checked 2 agents"
+        assert steps["stop_agent"]["result"] == "Stopped an agent"
+        assert steps["stop_agent"]["call_id"]
 
 
 def overspending_helper(model_call: ModelCall) -> dict:

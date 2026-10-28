@@ -1,8 +1,8 @@
 {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "$id": "status",
-    "title": "status",
-    "description": "See how the agents you started with delegate are doing, without waiting: each one's state, current step, steps taken, tokens and spend so far, and its budget. Use it before deciding to cancel one or to collect.",
+    "$id": "agent_status",
+    "title": "agent_status",
+    "description": "See how the agents you started with delegate are doing, without waiting: each one's state, current step, steps taken, tokens and spend so far, and its budget. Use it before deciding to stop one with stop_agent or to collect.",
     "type": "object",
     "properties": {
         "ids": {
