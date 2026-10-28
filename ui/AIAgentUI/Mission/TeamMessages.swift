@@ -36,22 +36,30 @@ struct AgentMessage: Decodable, Identifiable, Hashable, Sendable {
 @MainActor
 @Observable
 final class TeamMessages {
-    static let shared = TeamMessages(fetch: { ids in await DelegatedAgentLinks.messages?(ids) ?? [] })
+    /// Reads through the live window's link (`DelegatedAgentLinks.messages`) when used.
+    static let shared = TeamMessages(fetch: nil)
     /// At most this many characters of one message are shown.
     static let maxCharacters = 2_000
 
     /// Bumped by each `mission.agent_message` hint; a shown team reloads when it changes.
     private(set) var generation = 0
     private var byTeam: [String: [AgentMessage]] = [:]
-    @ObservationIgnored private let fetch: @MainActor ([String]) async -> [AgentMessage]
+    @ObservationIgnored private let fetch: (@MainActor ([String]) async -> [AgentMessage])?
 
-    init(fetch: @escaping @MainActor ([String]) async -> [AgentMessage]) { self.fetch = fetch }
+    init(fetch: (@MainActor ([String]) async -> [AgentMessage])?) { self.fetch = fetch }
 
     private static func key(_ ids: [String]) -> String { ids.sorted().joined(separator: ",") }
 
     func load(_ ids: [String]) async {
         guard !ids.isEmpty else { return }
-        let messages = await fetch(ids)
+        let messages: [AgentMessage]
+        if let fetch {
+            messages = await fetch(ids)
+        } else if let link = DelegatedAgentLinks.messages {
+            messages = await link(ids)
+        } else {
+            return
+        }
         if byTeam[Self.key(ids)] != messages { byTeam[Self.key(ids)] = messages }
     }
 
@@ -80,11 +88,13 @@ final class TeamMessages {
 /// "Agent 1 → Everyone" with its text (two lines until expanded).
 struct DelegatedAgentMessagesView: View {
     let runIDs: [String]
-    var store: TeamMessages = .shared
+    /// The shared store unless a test hands one in (resolved in `body`, on the main actor).
+    var store: TeamMessages?
     @State private var open = false
     @State private var expanded: Set<String> = []
 
     var body: some View {
+        let store = self.store ?? .shared
         let messages = store.messages(for: runIDs)
         VStack(alignment: .leading, spacing: 4) {
             if !messages.isEmpty {
