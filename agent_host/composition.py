@@ -898,6 +898,7 @@ class MemoryArchServices:
         self.usage_journal: Any = None
         self.knowledge: Any = None
         self.migration: Any = None           # the background L3 adoption of existing memories
+        self.maintenance: Any = None         # arch.db retention sweeps (start, then every 6 h)
         self.cache_ratio: dict[str, float] = {}      # measured cached share per model
         self.finished_steps: list[int] = []          # model calls of finished runs (forecast)
 
@@ -914,6 +915,10 @@ class MemoryArchServices:
         if migration is not None:              # resumable: whatever is left runs next start
             migration.cancel()
             await asyncio.gather(migration, return_exceptions=True)
+        maintenance, self.maintenance = self.maintenance, None
+        if maintenance is not None:
+            maintenance.cancel()
+            await asyncio.gather(maintenance, return_exceptions=True)
         if self.durable is not None:
             try:
                 await self.durable.flush()
@@ -1213,6 +1218,8 @@ def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any,
                         gemini=gemini)
     if store is not None and runs is not None and services.flags.enabled("durable_runs"):
         _wire_durable_runs(services, store=store, runs=runs, gemini=gemini)
+    if store is not None and callable(getattr(store, "purge_ended_runs", None)):
+        _wire_store_maintenance(services, store)
     services.runs = runs
     if store is not None and hasattr(memory, "set_recall_governor"):
         _wire_knowledge(services, store=store, memory=memory)
@@ -1284,6 +1291,35 @@ def _wire_knowledge(services: MemoryArchServices, *, store: Any, memory: Any) ->
         services.migration = asyncio.get_running_loop().create_task(migrate())
     except RuntimeError:          # no loop (tests building the services directly)
         services.migration = None
+
+
+def _wire_store_maintenance(services: MemoryArchServices, store: Any, *,
+                            first_s: float = 30.0, every_s: float = 6 * 3600.0) -> None:
+    """arch.db retention (the integrator's store audit): aged captured tables and archived tool
+    results, usage journal rows past 13 months and long-ended runs, swept off the loop shortly
+    after start and then every few hours. A failed sweep just waits for the next one."""
+    import asyncio
+    import time
+
+    from agent_host.adapters.storage.arch_store import store_maintenance
+
+    async def loop() -> None:
+        pause = first_s
+        while True:
+            await asyncio.sleep(pause)
+            pause = every_s
+            try:
+                removed = await asyncio.to_thread(store_maintenance, store,
+                                                  now_ms=time.time_ns() // 1_000_000)
+                if any(removed.values()):
+                    logger.info("arch store retention: %s", removed)
+            except Exception as exc:
+                logger.warning("arch store retention skipped: %s", type(exc).__name__)
+
+    try:
+        services.maintenance = asyncio.get_running_loop().create_task(loop())
+    except RuntimeError:                 # no loop (tests building the services directly)
+        services.maintenance = None
 
 
 def _wire_durable_runs(services: MemoryArchServices, *, store: Any, runs: Any,

@@ -18,7 +18,8 @@ import logging
 import sqlite3
 import stat
 import threading
-from collections.abc import Iterator, Sequence
+import time
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Final, TypeVar
@@ -38,6 +39,12 @@ T = TypeVar("T")
 _STATUS_RANK: Final = {UsageStatus.UNKNOWN: 0, UsageStatus.ESTIMATE: 1, UsageStatus.ACTUAL: 2}
 # Checkpoint versions kept per run branch (only the newest is ever read; one more in reserve).
 KEEP_CHECKPOINT_VERSIONS: Final = 2
+# Retention (the integrator's store audit): nothing here grows without bound.
+_DAY_MS: Final = 86_400_000
+AGED_EVIDENCE_KINDS: Final = ("artifact", "compaction_input")   # captured tables, archives
+AGED_EVIDENCE_MS: Final = 30 * _DAY_MS
+USAGE_JOURNAL_MS: Final = 395 * _DAY_MS                          # 13 months of bills
+ENDED_RUN_MS: Final = 7 * _DAY_MS
 
 _SCHEMA: Final = """
 CREATE TABLE IF NOT EXISTS arch_schema (version INTEGER NOT NULL);
@@ -104,9 +111,11 @@ class ArchStore:
     SCHEMA_VERSION: Final = 2       # 2: task_checkpoints.continuation_id (reference checks)
     FILE_NAME: Final = "arch.db"
 
-    def __init__(self, root: Path, *, key: bytes) -> None:
+    def __init__(self, root: Path, *, key: bytes,
+                 clock_ms: Callable[[], int] = lambda: time.time_ns() // 1_000_000) -> None:
         if len(key) != 32:
             raise ValueError("a 32-byte key is required")
+        self._clock = clock_ms
         self.root = Path(root)
         self.path = self.root / self.FILE_NAME
         self._box = CryptoBox(key)
@@ -152,6 +161,10 @@ class ArchStore:
             raise ArchStoreUnavailable("architecture store is from a newer version")
         elif row["version"] < 2:
             self._fill_continuation_ids()
+            # Evidence was stored with created_ms 0: date it now, so what's already there gets
+            # a full retention period instead of vanishing at the first sweep.
+            self._conn.execute("UPDATE evidence SET created_ms=? WHERE created_ms=0",
+                               (self._clock(),))
             self._conn.execute("UPDATE arch_schema SET version=?", (self.SCHEMA_VERSION,))
 
     def _fill_continuation_ids(self) -> None:
@@ -237,6 +250,7 @@ class ArchStore:
             media_type: str = "application/octet-stream", created_ms: int = 0) -> EvidenceRef:
         if not is_scope_wire(scope):
             raise ValueError("scope must be 'general' or 'project:<id>'")
+        created_ms = created_ms or self._clock()      # when it was stored (retention ages it)
         evidence_id = "ev-" + hashlib.sha256(
             scope.encode() + b"\x00" + kind.value.encode() + b"\x00" + data).hexdigest()[:40]
         ref = EvidenceRef(evidence_id=evidence_id, kind=kind, scope=scope, size=len(data),
@@ -319,7 +333,7 @@ class ArchStore:
                           through_version: int | None) -> int:
         """Delete checkpoint rows (all of a run's, or one branch's up to a version) and the
         saved conversations they archived. Returns how many conversations went."""
-        where, params = "run_id=?", [run_id]
+        where, params = "run_id=?", list[Any]([run_id])
         if branch is not None:
             where, params = where + " AND branch_id=?", [*params, branch]
         if through_version is not None:
@@ -697,3 +711,19 @@ class ArchStore:
         with self._write() as conn:
             conn.execute("INSERT INTO kv(name, body) VALUES (?, ?) ON CONFLICT(name) DO UPDATE "
                          "SET body=excluded.body", (name, sealed))
+
+
+def store_maintenance(store: ArchStore, *, now_ms: int) -> dict[str, int]:
+    """One retention sweep (the composition root runs it at start and every few hours): aged
+    captured tables and archived tool results, usage journal rows past 13 months, and runs that
+    ended more than a week ago. Owner evidence of other kinds is never touched here."""
+    removed = {"evidence": 0, "usage_calls": 0, "runs": 0}
+    placeholders = ",".join("?" for _ in AGED_EVIDENCE_KINDS)
+    with store._write() as conn:
+        removed["evidence"] = conn.execute(
+            f"DELETE FROM evidence WHERE kind IN ({placeholders}) AND created_ms < ?",
+            (*AGED_EVIDENCE_KINDS, now_ms - AGED_EVIDENCE_MS)).rowcount
+        removed["usage_calls"] = conn.execute(
+            "DELETE FROM usage_calls WHERE at_ms < ?", (now_ms - USAGE_JOURNAL_MS,)).rowcount
+    removed["runs"] = store.purge_ended_runs(ended_before_ms=now_ms - ENDED_RUN_MS)
+    return removed
