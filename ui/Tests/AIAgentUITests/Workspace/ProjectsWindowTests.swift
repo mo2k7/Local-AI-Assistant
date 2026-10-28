@@ -179,6 +179,45 @@ struct ChatDeleteTests {
         #expect(!client.calls.contains("session.delete s2"))
     }
 
+    // A delete saved before a quit is retried once at launch. Whatever happens it is then
+    // forgotten: a failed retry brings the chat back (it never vanishes later without Undo), and
+    // an id for a chat that's gone is dropped quietly.
+    @Test func aSavedDeleteThatFailsAtLaunchBringsTheChatBackAndIsNeverRetried() async {
+        let client = FakeProjectsClient()
+        let pending = MemoryPendingDeletes()
+        pending.saved = ["s2"]
+        client.failDelete = ["s2"]
+        let window = env(client, pending: pending)
+        await window.connect()
+        #expect(pending.saved.isEmpty)
+        #expect(window.sidebarSections.recents.map(\.id) == ["s2"])
+        #expect(window.toast == "Couldn\u{2019}t delete \u{201C}Groceries\u{201D}. It\u{2019}s back in the list.")
+        await env(client, pending: pending).connect()
+        #expect(client.calls.filter { $0 == "session.delete s2" }.count == 1)
+    }
+
+    @Test func aSavedDeleteForAChatThatsGoneIsForgottenQuietly() async {
+        let client = FakeProjectsClient()
+        let pending = MemoryPendingDeletes()
+        pending.saved = ["gone-chat"]
+        client.failDelete = ["gone-chat"]
+        let window = env(client, pending: pending)
+        await window.connect()
+        #expect(pending.saved.isEmpty)
+        #expect(window.toast == nil)
+    }
+
+    @Test func savedDeletesAreBounded() async {
+        let client = FakeProjectsClient()
+        let pending = MemoryPendingDeletes()
+        pending.saved = (1...WorkspaceEnvironment.maxPendingDeletes).map { "old-\($0)" }
+        let window = env(client, pending: pending, delay: .seconds(60))
+        window.deleteChat("s2", title: "Groceries")
+        #expect(pending.saved.count == WorkspaceEnvironment.maxPendingDeletes)
+        #expect(pending.saved.last == "s2")
+        #expect(!pending.saved.contains("old-1"))
+    }
+
     @Test func aFailedDeleteBringsTheChatBackAndSaysSo() async {
         let client = FakeProjectsClient()
         let window = env(client, pending: MemoryPendingDeletes(), delay: .zero)

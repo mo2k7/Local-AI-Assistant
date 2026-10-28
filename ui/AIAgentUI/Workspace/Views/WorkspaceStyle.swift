@@ -94,10 +94,24 @@ struct WorkspaceChip: View {
             }
             Text(verbatim: text).font(Theme.Fonts.badge).lineLimit(1)
         }
-        .foregroundStyle(color)
+        .foregroundStyle(Self.ink(color))
         .padding(.horizontal, 7)
         .frame(height: 18)
-        .background(color.opacity(0.14), in: Capsule())
+        .background(color.opacity(Self.washOpacity), in: Capsule())
+    }
+
+    static let washOpacity = 0.14
+    /// How much of the chip's own color its text keeps; the rest is the palette's text color, so
+    /// the text reads at WCAG AA (4.5:1) on the chip's wash in light and dark.
+    static let inkShare = 0.45
+    @MainActor private static var inks: [Color: Color] = [:]
+
+    /// The chip's text color (cached: chips redraw with their cards).
+    @MainActor static func ink(_ color: Color) -> Color {
+        if let cached = inks[color] { return cached }
+        let ink = color.ink(share: inkShare)
+        inks[color] = ink
+        return ink
     }
 }
 
@@ -274,7 +288,7 @@ struct WorkspaceButtonStyle: ButtonStyle {
         configuration.label
             .font(small ? Theme.Fonts.buttonSmall : Theme.Fonts.button)
             .labelStyle(.titleAndIcon)
-            .foregroundStyle(kind == .accent ? Theme.onFill : (kind == .danger ? Theme.danger : Theme.fg1))
+            .foregroundStyle(Self.labelColor(kind))
             .padding(.horizontal, small ? 8 : 12)
             .frame(maxWidth: fill ? .infinity : nil)
             .frame(height: small ? Theme.Size.smallButton - 2 : Theme.Size.button)
@@ -282,6 +296,11 @@ struct WorkspaceButtonStyle: ButtonStyle {
                         in: RoundedRectangle(cornerRadius: small ? Theme.Radius.smallButton : Theme.Radius.button))
             .scaleEffect(configuration.isPressed ? Motion.pressScale : 1)
             .animation(Motion.press, value: configuration.isPressed)
+    }
+
+    /// The danger label is the chip ink (AA on the neutral fill), not the raw risk color.
+    @MainActor static func labelColor(_ kind: Kind) -> Color {
+        kind == .accent ? Theme.onFill : (kind == .danger ? WorkspaceChip.ink(Theme.danger) : Theme.fg1)
     }
 
     private func fill(pressed: Bool) -> Color {
