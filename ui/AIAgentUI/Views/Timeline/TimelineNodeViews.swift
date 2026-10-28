@@ -1264,6 +1264,14 @@ struct TimelineEndErrorContent: View {
                     .buttonStyle(.plain)
                     .disabled(prompt.isEmpty && !connectionLost)
 
+                    if ProviderStop.isSpendCap(message) {   // Session 7: our own fixed URL only
+                        Link(destination: ProviderStop.spendURL) {
+                            Text(verbatim: ProviderStop.spendLinkTitle)
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .accessibilityIdentifier("timeline.providerSpendLink")
+                    }
+
                     if !environment.partialAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Button("Continue answer") {
                             let draft = TimelineContinuation.prompt(original: prompt, partial: environment.partialAnswer)

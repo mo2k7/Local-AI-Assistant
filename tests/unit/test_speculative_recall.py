@@ -120,14 +120,28 @@ async def test_one_embedding_in_flight_and_the_newest_draft_wins(setup):
 
 
 @pytest.mark.anyio
-async def test_send_waits_for_the_same_draft_still_computing_instead_of_asking_twice(setup):
+async def test_send_waits_for_the_same_draft_still_computing_instead_of_asking_twice(
+        setup, monkeypatch):
+    """Deterministic (it failed on a wall-clock bound under load, Session 2's landing): the
+    draft's embedding is held in flight by a gate until Send has started; however late Send's
+    thread runs, exactly one query embedding is ever sent for the draft."""
+    from agent_host.memory import manager as manager_module
+
     manager, recall, http, session = setup
+    monkeypatch.setattr(manager_module, "QUERY_EMBEDDING_BUDGET_S", 30.0)   # never a factor
     draft = "When do we fly to Lisbon?"
+    http.gate.clear()
     await recall.prepare(draft, session)
-    await asyncio.sleep(0.05)  # in flight
-    elapsed = await asyncio.to_thread(_send, manager, session, draft)
-    assert http.queries(draft) == 1
-    assert elapsed < LATENCY, "Send waited for the whole call again"
+    for _ in range(500):                                  # wait on the condition, not a clock
+        if http.queries(draft) == 1:
+            break
+        await asyncio.sleep(0.01)
+    assert http.queries(draft) == 1, "the draft's embedding is in flight"
+    send = asyncio.create_task(asyncio.to_thread(_send, manager, session, draft))
+    await asyncio.sleep(0.05)                             # Send starts while the draft computes
+    http.gate.set()
+    await send
+    assert http.queries(draft) == 1, "Send asked for the draft's embedding a second time"
 
 
 @pytest.mark.anyio

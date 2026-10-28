@@ -49,7 +49,7 @@ class TaskCheckpointStorePort(Protocol):
 
     def latest(self, run_id: str, branch_id: str = "main") -> TaskCheckpoint | None: ...
 
-    def set_status(self, run_id: str, status: str) -> None:
+    def set_status(self, run_id: str, status: str, *, at_ms: int | None = None) -> None:
         """``working`` | ``finished`` | ``restored``."""
         ...
 
