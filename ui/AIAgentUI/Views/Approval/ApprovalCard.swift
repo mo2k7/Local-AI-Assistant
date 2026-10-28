@@ -118,6 +118,13 @@ enum ApprovalCountdown {
     /// In the last 20 s the countdown takes the risk colour.
     static let urgentThreshold: TimeInterval = 20
 
+    /// The countdown's tick schedule: a fixed date two days before the deadline, so every
+    /// rebuild asks for the same schedule (one from `.now` restarts) and each tick lands on a
+    /// whole second before the deadline.
+    static func tickAnchor(_ deadline: Date) -> Date {
+        deadline.addingTimeInterval(-2 * 86_400)
+    }
+
     static func remaining(until deadline: Date, now: Date) -> TimeInterval {
         max(0, deadline.timeIntervalSince(now))
     }
@@ -462,45 +469,55 @@ struct ApprovalCardChrome<Decisions: View>: View {
     private var drawsAllow: Bool { allowShown ?? style.allowsBuiltInAllow }
 
     var body: some View {
-        Group {
-            if let deadline = presentation.request.deadline, presentation.isOpen {
-                // Display only: re-reads the host deadline once a second (C3).
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    layout(remaining: ApprovalCountdown.remaining(until: deadline, now: context.date))
-                }
-            } else {
-                layout(remaining: nil)
-            }
-        }
+        // Laid out once: only the countdown views tick (`ticking`), never the whole card.
+        layout()
         .accessibilityElement(children: .contain)
         .accessibilityLabel(presentation.accessibilityLabel)
         .accessibilityIdentifier("approval.card")
     }
 
     @ViewBuilder
-    private func layout(remaining: TimeInterval?) -> some View {
+    private func layout() -> some View {
         switch style {
         case .inline:
-            inline(remaining: remaining)
+            inline()
         case .bare:
-            if presentation.isOpen { card(remaining: remaining) }
+            if presentation.isOpen { card() }
         case .floating:
             if presentation.isOpen {
-                card(remaining: remaining)
+                card()
                     .frame(width: ApprovalCardMetrics.prototypeWidth)
             }
         }
     }
 
+    /// The one place the card reads the clock: display only, the host deadline re-read once
+    /// a second for the countdown views alone (C3). Nothing inside repeats on its own.
+    @ViewBuilder
+    private func ticking<Content: View>(@ViewBuilder _ content: @escaping (TimeInterval?) -> Content) -> some View {
+        if let deadline = presentation.request.deadline, presentation.isOpen {
+            TimelineView(.periodic(from: ApprovalCountdown.tickAnchor(deadline), by: 1)) { context in
+                content(ApprovalCountdown.remaining(until: deadline, now: context.date))
+            }
+        } else {
+            content(nil)
+        }
+    }
+
+    /// Whether the timer slot shows anything (an open card always has its countdown or its
+    /// "Denies itself…" line; a closed one only how long it waited).
+    private var showsTimer: Bool {
+        presentation.isOpen || !presentation.timer(remaining: nil).text.isEmpty
+    }
+
     // MARK: Inline (node + headline)
 
-    private func inline(remaining: TimeInterval?) -> some View {
-        let timer = presentation.timer(remaining: remaining)
-        return VStack(alignment: .leading, spacing: 6) {
-            headlineRow(timer)
+    private func inline() -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            headlineRow()
                 .padding(.vertical, 3)
             if presentation.isOpen {
-                card(remaining: remaining)
+                card()
                     .transition(.riseIn())
             } else {
                 closedSummary
@@ -521,20 +538,20 @@ struct ApprovalCardChrome<Decisions: View>: View {
     /// "Waiting for your approval" with the timer to its right (one line, anatomy 27-33).
     /// The headline never gives way to the timer: when both don't fit on one line (the
     /// 300 pt minimum panel), the timer moves under the headline (Q-QA-1, Q-05-1).
-    private func headlineRow(_ timer: ApprovalCardPresentation.Timer) -> some View {
+    private func headlineRow() -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 headlineText
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if !timer.text.isEmpty {
-                    headTimer(timer)
+                if showsTimer {
+                    ticking { remaining in headTimer(presentation.timer(remaining: remaining)) }
                         .fixedSize()
                 }
             }
             VStack(alignment: .leading, spacing: 2) {
                 headlineText
-                if !timer.text.isEmpty {
-                    headTimer(timer)
+                if showsTimer {
+                    ticking { remaining in headTimer(presentation.timer(remaining: remaining)) }
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -581,10 +598,10 @@ struct ApprovalCardChrome<Decisions: View>: View {
 
     // MARK: Card
 
-    private func card(remaining: TimeInterval?) -> some View {
+    private func card() -> some View {
         let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
         return VStack(alignment: .leading, spacing: 0) {
-            band(remaining: remaining)
+            band()
             VStack(alignment: .leading, spacing: 10) {
                 Text(verbatim: presentation.title)
                     .font(ApprovalCardMetrics.Fonts.title)
@@ -595,7 +612,7 @@ struct ApprovalCardChrome<Decisions: View>: View {
                 if let customBlock { customBlock } else { block }
                 if !presentation.rows.isEmpty { table }
                 decisions()
-                if let customFooter { customFooter } else { footer(remaining: remaining) }
+                if let customFooter { customFooter } else { ticking { remaining in footer(remaining: remaining) } }
             }
             .padding(12)
         }
@@ -611,11 +628,13 @@ struct ApprovalCardChrome<Decisions: View>: View {
         .themeShadow(.floating)
     }
 
-    private func band(remaining: TimeInterval?) -> some View {
-        let timer = presentation.timer(remaining: remaining)
+    private func band() -> some View {
         // C16: a card with no headline (bare, floating) still says it denies itself when
-        // the host sent no deadline (Q-05-3). The inline card says it in its headline.
-        let standIn = style != .inline && presentation.showsStandIn(timer) ? timer.text : nil
+        // the host sent no deadline (Q-05-3). The inline card says it in its headline. Without
+        // a deadline nothing counts down, so this reads no clock.
+        let still = presentation.timer(remaining: nil)
+        let standIn = style != .inline && presentation.request.deadline == nil
+            && presentation.showsStandIn(still) ? still.text : nil
         return Group {
             if let standIn {
                 ViewThatFits(in: .horizontal) {
@@ -637,14 +656,7 @@ struct ApprovalCardChrome<Decisions: View>: View {
                 HStack(spacing: 8) {
                     bandLead
                     Spacer(minLength: 0)
-                    if !timer.short.isEmpty {
-                        Text(timer.short)
-                            .font(ApprovalCardMetrics.Fonts.bandTimer)
-                            .foregroundStyle(timer.urgent ? colors.ink : Theme.fg2)
-                            .lineLimit(1)
-                            .fixedSize()
-                            .contentTransition(reduceMotion ? .identity : .numericText(countsDown: true))
-                    }
+                    ticking { remaining in bandTimer(presentation.timer(remaining: remaining)) }
                 }
             }
         }
@@ -653,6 +665,18 @@ struct ApprovalCardChrome<Decisions: View>: View {
         .background(colors.band)
         .overlay(alignment: .bottom) {
             Rectangle().fill(colors.edge).frame(height: Theme.Size.hairline)
+        }
+    }
+
+    @ViewBuilder
+    private func bandTimer(_ timer: ApprovalCardPresentation.Timer) -> some View {
+        if !timer.short.isEmpty {
+            Text(timer.short)
+                .font(ApprovalCardMetrics.Fonts.bandTimer)
+                .foregroundStyle(timer.urgent ? colors.ink : Theme.fg2)
+                .lineLimit(1)
+                .fixedSize()
+                .contentTransition(reduceMotion ? .identity : .numericText(countsDown: true))
         }
     }
 

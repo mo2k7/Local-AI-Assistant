@@ -210,3 +210,64 @@ def test_rename_excl_matches_the_macos_header_and_refuses_an_existing_name(tmp_p
     finally:
         os.close(fd)
     assert (tmp_path / "b").read_text(encoding="utf-8") == "b"
+
+
+class _Clock:
+    def __init__(self, now_ms: int) -> None:
+        self.now_ms = now_ms
+
+    def __call__(self) -> int:
+        return self.now_ms
+
+
+def _ledger_clock(files) -> _Clock:
+    import time
+
+    from agent_host.adapters.tools.files.plan_undo import PlanUndoLedger
+    clock = _Clock(int(time.time() * 1000))
+    files[0].changes.plan_undo = PlanUndoLedger(clock_ms=clock)
+    return clock
+
+
+def _move(files, home: Path, name: str) -> str:
+    (home / f"inbox/{name}").write_text(name, encoding="utf-8")
+    return _apply(files, [{"op": "move", "from": str(home / f"inbox/{name}"), "to": str(home / f"archive/{name}")}])
+
+
+def test_changes_past_their_undo_window_free_their_place_under_the_cap(files, home: Path, monkeypatch):
+    # A backend that runs for days: the cap bounds the changes it can still undo, never every
+    # change it ever made (before, the 2,000th undoable op since launch made every later plan
+    # record "cap", so rewind stopped undoing anything until a restart).
+    from agent_host.contracts.types.receipts import ReceiptLimits
+    monkeypatch.setattr(ReceiptLimits, "MAX_UNDO_RECORDS", 2)
+    clock = _ledger_clock(files)
+    _move(files, home, "a.txt")
+    _move(files, home, "b.txt")
+    clock.now_ms += UNDO_WINDOW_MS + 1  # both are past their window now
+    plan = _move(files, home, "c.txt")
+    assert [(r.name, r.outcome) for r in _undo(files, plan, now_ms=clock.now_ms)] == [("c.txt", "undone")]
+
+
+def test_an_undone_change_frees_its_place_under_the_cap(files, home: Path, monkeypatch):
+    from agent_host.contracts.types.receipts import ReceiptLimits
+    monkeypatch.setattr(ReceiptLimits, "MAX_UNDO_RECORDS", 1)
+    clock = _ledger_clock(files)
+    first = _move(files, home, "a.txt")
+    assert [r.outcome for r in _undo(files, first, now_ms=clock.now_ms)] == ["undone"]
+    plan = _move(files, home, "b.txt")
+    assert [(r.name, r.outcome) for r in _undo(files, plan, now_ms=clock.now_ms)] == [("b.txt", "undone")]
+
+
+def test_a_plan_past_its_window_is_let_go_and_a_rewind_still_says_why(files, home: Path):
+    clock = _ledger_clock(files)
+    old = _move(files, home, "a.txt")
+    clock.now_ms += UNDO_WINDOW_MS + 1
+    _move(files, home, "b.txt")  # the next apply lets the expired plan go
+    ledger = files[0].changes.plan_undo
+    assert ledger.plan(old) is None  # its ops are no longer kept in memory
+    assert [(r.outcome, r.reason) for r in _undo(files, old, now_ms=clock.now_ms)] == [("cant_undo", "expired")]
+    # Another run's expired plan is still not this run's to report.
+    other = frozenset({"run-" + "d" * 32})
+    assert [(r.outcome, r.reason) for r in _undo(files, old, now_ms=clock.now_ms, request_ids=other)] == [
+        ("cant_undo", "not_this_run")]
+    assert (home / "archive/a.txt").exists()
