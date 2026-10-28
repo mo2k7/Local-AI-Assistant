@@ -21,7 +21,7 @@ def _cap(body: dict[str, Any], key: str) -> float | None:
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)) \
-            or not math.isfinite(value) or value <= 0:
+            or not math.isfinite(value) or value < 0:           # 0 is valid: agents off
         raise AdapterError(f"helper caps field {key} is invalid", source=_SOURCE)
     return float(value)
 

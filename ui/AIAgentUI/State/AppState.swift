@@ -2278,6 +2278,7 @@ final class AppState: ObservableObject {
             parkVisibleChatIfAnswering()
             invalidateInFlightResponseState(resetStatus: true)
             applyActiveSession(id: item.sessionId, title: item.title, memoryMode: item.memoryMode)
+            UsageMeterStore.shared.startChat(item.sessionId)   // Session 7: zero, never stale
             clearMessages()
             if previousSessionId != item.sessionId {
                 notes.removeAll()
@@ -2813,15 +2814,15 @@ final class AppState: ObservableObject {
         }
     }
     
-    /// The owner's Stop on the chat (Session 3, mission-protocol §10): a reply that started helpers
-    /// still going asks first whether to stop them too; otherwise it stops at once.
-    /// `askFirst: false` (a surface that can't show the question) applies its default, Stop All.
+    /// The owner's Stop on the chat (Session 3, mission-protocol §10): it stops at once; a reply
+    /// whose helpers are still going then asks whether to stop them too.
+    /// `askFirst: false` (a surface that can't show the question) applies its default, Stop Helpers.
     func stopChat(askFirst: Bool = true) async {
         let calls = resolveStreamingRow()?.laneCalls ?? []
         let helpers = DelegatedAgentLinks.stop == nil
             ? [] : HelperControls.liveHelpers(in: calls, store: RunStore.shared)
         await ChatHelperStop.shared.request(helpers: helpers)
-        if !askFirst { await ChatHelperStop.shared.stopAll() }
+        if !askFirst { await ChatHelperStop.shared.stopHelpers() }
     }
 
     /// Cancels the current operation
@@ -5264,8 +5265,10 @@ extension AppState {
         guard !sessionId.isEmpty, supportsBackendFeature("usage.live") else { return }
         let client = UsageClient(transport: ipcClient)
         Task { @MainActor in
-            guard let total = try? await client.chatTotal(sessionID: sessionId) else { return }
-            UsageMeterStore.shared.setChatTotal(sessionId, total)
+            let mark = UsageMeterStore.shared.chatMark(sessionId)   // Session 7: drop a late reply
+            guard let reply = try? await client.chatUsage(sessionID: sessionId) else { return }
+            UsageMeterStore.shared.setChatTotal(sessionId, reply.total, helpers: reply.helpers,
+                                                helperCount: reply.helperCount, since: mark)
         }
     }
 

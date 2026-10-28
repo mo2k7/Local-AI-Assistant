@@ -35,7 +35,7 @@ from agent_host.contracts.types.runs import (
 from agent_host.core.mission.facts import RunFactsBook
 from agent_host.core.reliability import exempt_from_prompt_timeout
 
-DELEGATION_TOOLS: Final = frozenset({"delegate", "collect", "cancel", "status"})
+DELEGATION_TOOLS: Final = frozenset({"delegate", "collect", "stop_agent", "agent_status"})
 # Who stopped a helper, as its run's reason (fixed host text; the lead's own reason is audited
 # by digest only and never shown as the owner's words).
 STOPPED_BY_LEAD: Final = "Stopped by its lead agent"
@@ -116,9 +116,9 @@ class DelegationService:
             return await self.delegate(arguments, caller)
         if name == "collect":
             return await self.collect(arguments, caller)
-        if name == "cancel":
+        if name == "stop_agent":
             return await self.cancel(arguments, caller)
-        if name == "status":
+        if name == "agent_status":
             return self.status(arguments, caller)
         return _fail(f"Unknown tool {name}.")
 
@@ -157,6 +157,11 @@ class DelegationService:
             # bound to one, so it could get more access than its lead.
             return _fail("This chat isn't in a workspace, so it can't start agents. "
                          "Do the work yourself.")
+        caps = self._caps() if self._caps is not None else None
+        if lead_run is None and caps is not None and caps.agents_off:
+            # A $0 agent budget is the owner's choice: no helpers, before anything is spent.
+            return _fail("Helper agents are turned off by the owner's budget. Do this work "
+                         "yourself.")
         children = self._children.get(lead_key, [])
         live = sum(1 for child in children if not self._ended(child))
         if live >= self._max_live:
@@ -384,7 +389,7 @@ class DelegationService:
         lead, mine = self._mine(caller)
         run_id = arguments.get("id")
         if not isinstance(run_id, str) or not is_run_id(run_id) or run_id not in mine:
-            return _fail("cancel only stops agents you started in this conversation.")
+            return _fail("stop_agent only stops agents you started in this conversation.")
         reason = arguments.get("reason")
         if not isinstance(reason, str) or not reason.strip() \
                 or len(reason) > MAX_CANCEL_REASON_CHARS:
@@ -415,7 +420,7 @@ class DelegationService:
                 and all(isinstance(i, str) and i in mine for i in ids):
             targets = list(dict.fromkeys(RunId(i) for i in ids))
         else:
-            return _fail("status only reads agents you started in this conversation.")
+            return _fail("agent_status only reads agents you started in this conversation.")
         agents = []
         for run_id in targets:
             try:

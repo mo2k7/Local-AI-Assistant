@@ -45,8 +45,17 @@ class ContinuationCodec(Protocol):
     def pending_calls(self, history: list[Any]) -> list[str]: ...
 
 
+KEEP_CONTINUATIONS: Final = 2                     # the store's KEEP_CHECKPOINT_VERSIONS
+FINISHED_RETENTION_MS: Final = 7 * 86_400_000     # a finished run's data, then it goes
+
+
 class RunDurability:
-    """Implements ``RunDurabilityPort``."""
+    """Implements ``RunDurabilityPort``.
+
+    Intake is last event wins per run: a finish drops that run's pending checkpoint, and a
+    checkpoint after a finish (a rewind or resume of an ended run) reopens it. Batches are taken
+    and written under one write lock, so the pump's write and ``stop()``'s final flush never
+    overlap and a stale checkpoint can't land after a finish (Session 1's store audit)."""
 
     def __init__(self, store: TaskCheckpointStorePort, archive: EvidenceArchivePort,
                  codec: ContinuationCodec, *,
@@ -55,8 +64,9 @@ class RunDurability:
         self._store, self._archive, self._codec = store, archive, codec
         self._clock, self._default_model = clock_ms, default_model
         self._lock = threading.Lock()
+        self._write_lock = threading.Lock()
         self._pending: dict[str, RunDurableState] = {}     # newest state per run (coalesced)
-        self._finished: list[str] = []
+        self._finished: dict[str, None] = {}               # ordered set of ended runs
         self._versions: dict[str, int] = {}
         self.failures = 0
 
@@ -64,33 +74,32 @@ class RunDurability:
 
     def on_checkpoint(self, state: RunDurableState) -> None:
         with self._lock:
+            self._finished.pop(state.run_id, None)        # working again: a reopen
             self._pending[state.run_id] = state
 
     def on_finish(self, run_id: str) -> None:
         with self._lock:
-            self._finished.append(run_id)
+            self._pending.pop(run_id, None)               # its last state is moot now
+            self._finished[run_id] = None
 
     # -- persistence (worker thread) ----------------------------------------------------
 
     async def flush(self) -> int:
         with self._lock:
-            pending, self._pending = list(self._pending.values()), {}
-            finished, self._finished = self._finished, []
-        if not pending and not finished:
-            return 0
-        return await asyncio.to_thread(self._write, pending, finished)
+            if not self._pending and not self._finished:
+                return 0
+        return await asyncio.to_thread(self.flush_now)
 
     def flush_now(self) -> int:
-        with self._lock:
-            pending, self._pending = list(self._pending.values()), {}
-            finished, self._finished = self._finished, []
-        return self._write(pending, finished)
+        with self._write_lock:                        # take and write in one ordered step
+            with self._lock:
+                pending, self._pending = list(self._pending.values()), {}
+                finished, self._finished = list(self._finished), {}
+            return self._write(pending, finished)
 
     def _write(self, pending: list[RunDurableState], finished: list[str]) -> int:
         written = 0
-        for state in pending:
-            if state.run_id in finished:
-                continue          # it finished before its last checkpoint was written
+        for state in pending:                         # disjoint from ``finished`` by intake
             try:
                 self._commit(state)
                 written += 1
@@ -99,9 +108,15 @@ class RunDurability:
                 logger.warning("run checkpoint not stored: %s", type(exc).__name__)
         for run_id in finished:
             try:
-                self._store.set_status(run_id, "finished")
+                self._store.set_status(run_id, "finished", at_ms=self._clock())
             except Exception as exc:
                 logger.warning("run end not stored: %s", type(exc).__name__)
+        purge = getattr(self._store, "purge_ended_runs", None)
+        if callable(purge):
+            try:
+                purge(ended_before_ms=self._clock() - FINISHED_RETENTION_MS)
+            except Exception as exc:
+                logger.warning("ended runs not purged: %s", type(exc).__name__)
         return written
 
     def _commit(self, state: RunDurableState) -> None:
@@ -112,6 +127,19 @@ class RunDurability:
         data = self._codec.encode(history, model=model)
         ref = self._archive.put(scope=state.scope, kind=EvidenceKind.CONTINUATION, data=data,
                                 media_type="application/json")
+        try:
+            self._commit_checkpoint(state, ref, history, model)
+        except Exception:
+            discard = getattr(self._store, "discard_continuation", None)
+            if callable(discard):                     # never referenced: don't keep it
+                try:
+                    discard(ref.evidence_id)
+                except Exception as exc:
+                    logger.warning("orphan conversation not removed: %s", type(exc).__name__)
+            raise
+
+    def _commit_checkpoint(self, state: RunDurableState, ref: Any, history: list[Any],
+                           model: str) -> None:
         for _attempt in range(2):
             expected = self._versions.get(state.run_id)
             if expected is None:
@@ -148,6 +176,7 @@ class RunDurability:
         for run_id in self._store.runs_with_status("working"):
             checkpoint = self._store.latest(run_id)
             if checkpoint is None:
+                self.mark_lost(run_id)                # nothing to bring back: release it
                 continue
             history: list[Any] | None = None
             note = ""
@@ -184,6 +213,11 @@ class RunDurability:
 
     def mark_restored(self, run_id: str) -> None:
         self._store.set_status(run_id, "restored")
+
+    def mark_lost(self, run_id: str) -> None:
+        """A run startup read but couldn't bring back: released, so no later start re-reads
+        it, and purged with the ended runs after their retention."""
+        self._store.set_status(run_id, "lost", at_ms=self._clock())
 
 
 def _workspace_of(scope: str) -> str:

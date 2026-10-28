@@ -69,26 +69,24 @@ struct HelperControlTests {
         #expect(HelperControls.stopChatTitle(1) == "Also stop its helper?")
     }
 
-    /// The lead chat's Stop never leaves its helpers running unasked: with none it stops at once;
-    /// with some it asks, and Stop All (the default) stops them with the chat, audited as such.
-    @Test func theLeadsStopAsksThenStopsItsHelpersWithIt() async {
+    /// The lead chat's Stop is instant and one click: the chat stops at once, with or without
+    /// helpers. Only when helpers are still going does a question follow, and it decides them
+    /// alone: Stop Helpers (the default; stopped with the chat, audited) or Keep Them Running.
+    @Test func theLeadsStopIsInstantAndOnlyTheHelpersWait() async {
         var stopped: [([String], Bool)] = []
         var cancelled = 0
         let gate = ChatHelperStop(stopHelpers: { stopped.append(($0, $1)) }, cancelChat: { cancelled += 1 })
         await gate.request(helpers: [])
-        #expect(cancelled == 1 && gate.pending == nil)
+        #expect(cancelled == 1 && gate.pending == nil)                       // no question at all
         await gate.request(helpers: [child1, child2])
-        #expect(gate.pending == [child1, child2] && cancelled == 1 && stopped.isEmpty)   // asks first
+        #expect(cancelled == 2 && gate.pending == [child1, child2] && stopped.isEmpty)
         #expect(gate.title == "Also stop its 2 helpers?")
-        await gate.stopAll()
+        await gate.stopHelpers()
         #expect(stopped.count == 1 && stopped[0].0 == [child1, child2] && stopped[0].1)
-        #expect(cancelled == 2 && gate.pending == nil)
+        #expect(cancelled == 2 && gate.pending == nil)                       // the chat isn't stopped twice
         await gate.request(helpers: [child1])
-        await gate.stopChatOnly()
-        #expect(stopped.count == 1 && cancelled == 3)
-        await gate.request(helpers: [child1])
-        gate.keepGoing()
-        #expect(cancelled == 3 && gate.pending == nil)
+        gate.keepRunning()
+        #expect(stopped.count == 1 && cancelled == 3 && gate.pending == nil)
     }
 
     @Test func theClientStopsAndContinuesHelpers() async throws {

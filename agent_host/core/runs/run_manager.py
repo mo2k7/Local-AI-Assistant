@@ -341,6 +341,26 @@ class RunManager:
         run = self._runs.get(run_id)
         return None if run is None else run.session_id
 
+    def lead_session_of(self, run_id: RunId) -> str | None:
+        """Session 7: the chat a delegated agent works for (its lead chat, or its lead run's
+        thread), so its usage rolls up there. Plain reads of frozen specs: safe from the
+        thread that made a model call."""
+        run = self._runs.get(run_id)
+        if run is None:
+            return None
+        spec = run.spec
+        if spec.lead_session:
+            return str(spec.lead_session)
+        if spec.parent is not None:
+            parent = self._runs.get(spec.parent)
+            return None if parent is None else parent.session_id
+        return None
+
+    def helper_sessions_of(self, session_id: str) -> tuple[str, ...]:
+        """The threads of the agents a chat (or a lead run's thread) delegated to."""
+        return tuple(run.session_id for run_id, run in tuple(self._runs.items())
+                     if run.session_id and self.lead_session_of(run_id) == session_id)
+
     async def subscribe(self, run_id: RunId, *, from_seq: int = 0) -> AsyncIterator[RunEvent]:
         run = self._get(run_id)
         queue: asyncio.Queue[RunEvent | None] = asyncio.Queue()

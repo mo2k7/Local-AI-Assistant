@@ -48,6 +48,9 @@ _POINTER = re.compile(
 _EDIT_VERB = re.compile(
     r"^\s*(yes|yeah|yep|ok(ay)?|sure|no|go ahead|do it|make|shorten|expand|redo|rewrite|"
     r"translate|fix|change|simplify|continue|go on|more|another)\b", _I)
+_REPEAT = re.compile(
+    r"\b(again|repeat|remind me|once more|one more time|from the (start|top|beginning)|"
+    r"refresh my memory|go over (it|that|this) (again|once more))\b", _I)
 _MARKER = re.compile(r"\[(/?[A-Z][A-Z_]{2,})\]")
 _HEADING = re.compile(r"^\s{0,3}#{1,3}\s+(.+?)\s*#*\s*$", re.MULTILINE)
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
@@ -61,11 +64,12 @@ class DiscourseState:
     corrections: tuple[str, ...] = ()        # the owner's words, oldest first
     asked: str = ""                          # the question the last answer ended with
     refers_to_last: bool = False
+    repeat: bool = False                     # the owner asked to hear something again
 
     @property
     def empty(self) -> bool:
         return not (self.depth or self.format or self.explained or self.corrections
-                    or self.asked or self.refers_to_last)
+                    or self.asked or self.refers_to_last or self.repeat)
 
 
 def _clean(text: str, limit: int = MAX_SNIPPET) -> str:
@@ -124,7 +128,8 @@ def derive_discourse(turns: Sequence[tuple[str, str]], prompt: str) -> Discourse
         (words <= 14 and bool(_EDIT_VERB.search(prompt)))
         or (words <= 7 and bool(_POINTER.search(prompt))))
     return DiscourseState(depth=depth, format=fmt, explained=explained,
-                          corrections=corrections, asked=asked, refers_to_last=refers)
+                          corrections=corrections, asked=asked, refers_to_last=refers,
+                          repeat=bool(_REPEAT.search(prompt)))
 
 
 def render_discourse(state: DiscourseState) -> str:
@@ -138,7 +143,10 @@ def render_discourse(state: DiscourseState) -> str:
                  *([_FORMAT_WORDS[state.format]] if state.format else [])]
     if asked_for:
         lines.append(f"- The owner last asked for: {', '.join(asked_for)}.")
-    if state.explained:
+    if state.repeat:      # spec §23H: an explicit request for repetition is honored
+        lines.append("- The owner asked to hear it again: give it in full, even if you "
+                     "explained it before.")
+    elif state.explained:
         lines.append("- Already explained here: " + "; ".join(state.explained) + ".")
     for said in state.corrections:
         lines.append(f"- The owner corrected you: “{said}”")

@@ -258,9 +258,9 @@ struct ToolStepPresentation: Equatable, Sendable {
             let count: Int = { if case .array(let ids)? = call.arguments["ids"] { return ids.count }; return 0 }()
             return make(.list, "Collected", "Waiting for", "Waiting for agents",
                         count == 1 ? "1 agent" : "\(count) agents")
-        case "cancel":  // the lead stops one of its agents (its reason stays in the audit)
+        case "stop_agent":  // the lead stops one of its agents (its reason stays in the audit)
             return make(.stop, "Stopped agent", "Stopping agent", "Stopping an agent", nil)
-        case "status":
+        case "agent_status":
             return make(.list, "Checked agents", "Checking agents", "Checking agents", nil)
         case "manage_notes", "take_note", "update_note", "delete_note", "format_note",
              "merge_notes", "reorder_notes", "generate_quiz", "summarize_note":

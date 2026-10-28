@@ -92,8 +92,15 @@ No params. Result: `HelperCaps` (§4.7), the budgets for the agents a chat start
 
 | Param | Type | Meaning |
 |---|---|---|
-| `per_helper_usd` | number or null | Each agent's budget, 0.01 to 10,000 US dollars; `null` = no per-agent budget. Required. |
+| `per_helper_usd` | number or null | Each agent's budget, 0 to 10,000 US dollars; `null` = no per-agent budget. Required. |
 | `per_request_usd` | number or null | All the agents of one chat request together, same range; `null` = no total. Required. |
+
+**0 turns helper agents off** (the strictest setting, so setting it never needs owner auth;
+raising from it does). While either budget is 0, a chat's `delegate` is refused before anything
+starts or is spent, with "Helper agents are turned off by the owner's budget. Do this work
+yourself.", so the model does the work itself. The app says "Agents off: chats won't start helper
+agents. Set an amount above $0 to allow them." A negative or non-numeric value is
+`invalid_params` with a message naming the field; nothing is ever clamped.
 | `owner_authenticated` | `true` | Required when either value loosens (raised, or turned off). |
 
 The same rules as `spend.set_limit`: lowering applies at once, raising or turning a budget off
@@ -681,14 +688,14 @@ merged results. These are **model tools**, not UI methods: `schemas/delegate.jso
   every child ends or `timeout_s` passes. A child still `working` or `needs_you` (an approval card
   is waiting) is reported as such. Answers are capped at 8,000 characters each and 32,000 in all.
   A child's answer is agent-written text: the lead treats it like any tool output.
-- **`status`** `{ids?}` reads the caller's own children without waiting: each one's `state`,
+- **`agent_status`** `{ids?}` reads the caller's own children without waiting: each one's `state`,
   `step`, `steps` taken, `tokens`, `cost_usd`, `cap_usd`, `approvals_waiting` and `elapsed_s`.
-- **`cancel`** `{id, reason}` stops one of the caller's own children (any other id is refused, the
+- **`stop_agent`** `{id, reason}` stops one of the caller's own children (any other id is refused, the
   same scoping as `collect`). The run's reason is the fixed "Stopped by its lead agent"; the lead's
   own reason (1–300 characters, model text) never reaches the app or the run: the step reads
   "Stopped an agent", and the stop is audited as `mission.helper_stop {by: "lead", lead, run_id,
   reason_digest, reason_chars}`. A child already ended isn't stopped again.
-- `status` and `cancel` need no permission card (they reach only the caller's own agents).
+- `agent_status` and `stop_agent` need no permission card (they reach only the caller's own agents); their names never collide with an IPC method such as `cancel`.
 - **The owner** stops a helper with `run.stop` (runs-protocol; reason "Stopped by you"), steers or
   pauses it the same way, and can end a waiting `collect` early with `mission.helpers_continue`.
   `collect`'s `cut_short` is `"budget"` or `"owner"`; its card adds "N stopped when you went on

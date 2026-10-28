@@ -16,8 +16,9 @@ from __future__ import annotations
 
 import logging
 import threading
+import uuid
 from collections import OrderedDict
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from google.genai import Client as GenaiClient
@@ -59,6 +60,41 @@ class EmbeddingService:
         self._cache: OrderedDict[str, tuple[float, ...]] = OrderedDict()
         self._cache_lock = threading.Lock()
 
+    # ----- the one request path ----------------------------------------------
+
+    def _request(self, texts: list[str], task_type: str, *, report: bool = True) -> object:
+        """Session 7 (ADR-0006; the cap counts every model call): the request is held under
+        the daily limit before it is sent, and its usage is reported, estimated at about four
+        characters a token since the API returns no counts. A failure is possibly charged,
+        never free. ``report=False``: the caller reports a success (Session 6's drafts)."""
+        from agent_host.contracts.types.usage import (
+            ModelCallUsage, model_call_hold, report_model_attempt, report_model_usage,
+        )
+
+        from agent_host.contracts.types.provider_limits import (
+            classify_429, note_provider_stop, provider_paused,
+        )
+
+        if provider_paused():          # Google refused for its spending cap or quota: wait
+            raise RuntimeError("embeddings paused after Google stopped a request")
+        config = {"task_type": task_type, "output_dimensionality": DIMENSION}
+        with model_call_hold(MODEL, texts, config):
+            try:
+                response = self._client.models.embed_content(model=MODEL, contents=texts,
+                                                              config=config)
+            except Exception as exc:   # possibly billed: recorded even for a draft
+                if getattr(exc, "code", None) == 429 and classify_429(exc) != "rate_limit":
+                    note_provider_stop()           # spending cap / used-up quota: no storm
+                else:
+                    report_model_attempt(ModelCallUsage(model=MODEL, call_id=uuid.uuid4().hex,
+                                                        outcome="failed"))
+                raise
+        if report:
+            tokens = max(1, sum(len(text) for text in texts) // 4)
+            report_model_usage(ModelCallUsage.from_counters(MODEL, tokens, 0, 0,
+                                                            call_id=uuid.uuid4().hex))
+        return response
+
     # ----- public API -------------------------------------------------------
 
     def embed(
@@ -84,11 +120,7 @@ class EmbeddingService:
 
         # -- Call Gemini API (outside the lock) --
         try:
-            response = self._client.models.embed_content(
-                model=MODEL,
-                contents=[text],
-                config={"task_type": task_type, "output_dimensionality": DIMENSION},
-            )
+            response: Any = self._request([text], task_type)
 
             if (
                 response is None
@@ -124,10 +156,7 @@ class EmbeddingService:
         if not text or not text.strip():
             raise ValueError("Embedding text must be non-empty.")
         try:
-            response = self._client.models.embed_content(
-                model=MODEL, contents=[text],
-                config={"task_type": task_type, "output_dimensionality": DIMENSION},
-            )
+            response: Any = self._request([text], task_type, report=False)
             values = response.embeddings[0].values if response and response.embeddings else None
             if not values:
                 raise RuntimeError("Embedding API returned empty vector values.")
@@ -179,11 +208,7 @@ class EmbeddingService:
 
         # -- Call Gemini API for uncached texts --
         try:
-            response = self._client.models.embed_content(
-                model=MODEL,
-                contents=uncached_texts,
-                config={"task_type": task_type, "output_dimensionality": DIMENSION},
-            )
+            response: Any = self._request(uncached_texts, task_type)
 
             if response is None or response.embeddings is None:
                 raise RuntimeError("Batch embedding API returned empty response.")
