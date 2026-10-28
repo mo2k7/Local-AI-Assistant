@@ -113,6 +113,11 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   `status`/`cancel` read or stop only the caller's own children too; a stop's run reason is fixed host text
   (who stopped it), the lead's reason is audited by digest only (`mission.helper_stop`), and the owner's
   `mission.helpers_continue` ends a waiting `collect` early. Every `tool_call` message carries `call_id`.
+  Team messages (`send_message`/`read_messages`/`wait_for_message`) reach only the caller's own team (its
+  lead and the lead's children); at a step boundary the recipient gets one fixed `[Agent mail]` host line,
+  never the text and never the owner's prefix; the text arrives only as tool output marked agent-written.
+  Capped (2,000 chars; 8/min and 40 per sender; 20 per pair; 100 unread), audited by digest and length,
+  hinted to the app by ids only; the owner reads every message with `mission.agent_messages`.
   A chat's agents have budgets by default ($0.50 each, $2.00 per chat request; `spend.set_helper_caps`,
   raising or clearing needs owner auth); an agent at its budget is stopped, never continued unasked,
   and collected as `cut_short`. Reports and compare survive restarts through `mission/runs.json`

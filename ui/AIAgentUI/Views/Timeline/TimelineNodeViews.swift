@@ -848,6 +848,10 @@ struct TimelineToolContent: View {
                 DelegatedAgentsWaiting(runIDs: collected)
                 DelegatedAgentsCollectActions(runIDs: collected)
             }
+            // The messages the agents sent each other (the owner sees every one).
+            if !collected.isEmpty {
+                DelegatedAgentMessagesView(runIDs: collected)
+            }
 
             if let reviewPlan {
                 Button(action: reviewPlan) {

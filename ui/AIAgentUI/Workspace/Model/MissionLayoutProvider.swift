@@ -86,6 +86,11 @@ enum MissionEvents {
 
     /// True when the event was a mission notification (handled or malformed), else false.
     static func receive(_ event: IPCSystemEvent) -> Bool {
+        // Session 3: a team's new message (ids only); shown teams reload their messages.
+        if event.domain == "mission" && event.action == "agent_message" {
+            TeamMessages.shared.noteArrival()
+            return true
+        }
         let isLayout = event.domain == "run" && event.action == "layout"
         let isChanged = event.domain == "mission" && event.action == "changed"
         guard isLayout || isChanged else { return false }

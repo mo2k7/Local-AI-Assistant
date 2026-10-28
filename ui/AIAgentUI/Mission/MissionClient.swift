@@ -25,6 +25,7 @@ enum MissionClientError: Error, Equatable {
 
 private struct GroupsReply: Decodable { let groups: [BestOfGroup] }
 private struct StoppedReply: Decodable { let stopped: Int }
+private struct MessagesReply: Decodable { let messages: [AgentMessage] }
 private struct ComparisonsReply: Decodable { let comparisons: [RunComparison] }
 
 @MainActor
@@ -59,6 +60,11 @@ final class MissionClient {
     /// Ends the lead's waiting collect now: finished answers return, the rest are stopped.
     func helpersContinue(_ ids: [RunID]) async throws -> Int {
         try await call("mission.helpers_continue", ["ids": ids], as: StoppedReply.self).stopped
+    }
+
+    /// Every message of these agents' team (agent-written text; shown plain and escaped).
+    func agentMessages(_ ids: [RunID]) async throws -> [AgentMessage] {
+        try await call("mission.agent_messages", ["ids": ids], as: MessagesReply.self).messages
     }
 
     // MARK: Mission control and spend

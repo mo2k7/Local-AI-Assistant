@@ -85,6 +85,10 @@ extension WorkspaceEnvironment {
         DelegatedAgentLinks.steer = { [weak env] id, text in await env?.steerHelper(id, text: text) ?? false }
         DelegatedAgentLinks.togglePause = { [weak env] id in Task { await env?.togglePause(id) } }
         DelegatedAgentLinks.continueWithout = { [weak env] ids in Task { await env?.continueWithoutHelpers(ids) } }
+        DelegatedAgentLinks.messages = { [weak env] ids in
+            guard let mission = env?.mission else { return [] }
+            return (try? await mission.agentMessages(ids)) ?? []
+        }
         // The panel (⌥Space) and the window both read availability, so it follows the
         // connection itself rather than whichever window opened first.
         env.connectionWatch = ConnectionState.shared.$isConnected
