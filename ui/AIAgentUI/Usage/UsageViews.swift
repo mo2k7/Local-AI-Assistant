@@ -77,8 +77,12 @@ struct UsageMeterLine: View {
 struct UsageTotalLabel: View {
     let entry: UsageMeterEntry
 
+    /// Any known total shows, zero included (a new chat reads "0 tokens · $0" from its first
+    /// frame); before its first reply an opened chat shows nothing rather than a wrong number.
+    static func shows(_ entry: UsageMeterEntry) -> Bool { entry.totals != nil }
+
     var body: some View {
-        if let totals = entry.totals, totals.calls > 0 || entry.helperCount > 0 {
+        if Self.shows(entry), let totals = entry.totals {
             // Session 7: a chat's helpers (delegated agents) are part of what it cost.
             let helpers = entry.helpers
             let all = helpers.map { totals + $0 } ?? totals

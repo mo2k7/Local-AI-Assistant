@@ -145,11 +145,16 @@ enum UsageFormat {
         return parts.joined(separator: " · ")
     }
 
+    /// A chat's total: "12.3K tokens · $0.05"; a new chat reads "0 tokens · $0".
+    static func chatTotal(_ totals: UsageTotals) -> String {
+        "\(tokens(totals.tokensIn + totals.tokensOut + totals.tokensThinking)) tokens · "
+            + cost(totals.costUSD, estimated: totals.estimated)
+    }
+
     /// A chat's header: its own spend plus its helpers', "15.1K tokens · $0.42 · with 2 helpers".
     static func chatLabel(_ own: UsageTotals, helpers: UsageTotals?, count: Int) -> String {
         let all = helpers.map { own + $0 } ?? own
-        let text = "\(tokens(all.tokensIn + all.tokensOut + all.tokensThinking)) tokens · "
-            + cost(all.costUSD, estimated: all.estimated)
+        let text = chatTotal(all)
         guard helpers != nil, count > 0 else { return text }
         return text + " · with \(count) \(count == 1 ? "helper" : "helpers")"
     }
@@ -207,6 +212,10 @@ final class UsageMeterStore {
     @ObservationIgnored private var chats: [String: UsageMeterEntry] = [:]
     @ObservationIgnored private var runs: [String: UsageMeterEntry] = [:]
     @ObservationIgnored private var runAttempts: [String: [String: UsageTotals]] = [:]
+    /// Session 7: live events seen per chat; a `usage.chat` reply asked for before the latest
+    /// one is older than it and is dropped (owner-reported: a new chat's header was wrong for
+    /// a few seconds until the next update).
+    @ObservationIgnored private var chatEvents: [String: Int] = [:]
 
     func request(_ id: String) -> UsageMeterEntry { entry(id, in: &requests) }
     func chat(_ sessionID: String) -> UsageMeterEntry { entry(sessionID, in: &chats) }
@@ -214,10 +223,22 @@ final class UsageMeterStore {
 
     /// A chat's lifetime total from `usage.chat` (opening a chat before any event).
     func setChatTotal(_ sessionID: String, _ totals: UsageTotals,
-                      helpers: UsageTotals? = nil, helperCount: Int? = nil) {
+                      helpers: UsageTotals? = nil, helperCount: Int? = nil, since mark: Int? = nil) {
+        if let mark, chatMark(sessionID) != mark { return }   // a live event is newer
         let entry = chat(sessionID)
         if entry.totals != totals { entry.totals = totals }
         entry.setHelpers(helpers, count: helperCount)
+    }
+
+    /// Where a chat's live events stand; pass it back with that chat's `usage.chat` reply.
+    func chatMark(_ sessionID: String) -> Int { chatEvents[sessionID, default: 0] }
+
+    /// A chat just created: exactly zero from its first frame, never another chat's or the
+    /// day's numbers. A chat that already has usage keeps it.
+    func startChat(_ sessionID: String) {
+        guard !sessionID.isEmpty else { return }
+        let entry = chat(sessionID)
+        if entry.totals == nil { entry.totals = .zero }
     }
 
     /// The run a prompt id belongs to: `run-<32 hex>` or `run-<32 hex>.<n>` (runs-protocol §1).
@@ -253,6 +274,7 @@ final class UsageMeterStore {
             }
         }
         if !change.sessionID.isEmpty {
+            chatEvents[change.sessionID, default: 0] &+= 1
             let entry = chat(change.sessionID)
             if entry.totals != change.chat { entry.totals = change.chat }
             entry.setHelpers(change.helpers, count: change.helperCount)
