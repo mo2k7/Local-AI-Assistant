@@ -800,7 +800,7 @@ class PromptOrchestrator:
 
         arguments = dict(tool_call.arguments or {})
         if show_tool_call_card:
-            shown = {"id": arguments.get("id")} if tool_call.name == "cancel" else arguments
+            shown = {"id": arguments.get("id")} if tool_call.name == "stop_agent" else arguments
             await self._ipc_bridge.send_request_message(
                 client=client, request_id=request_id,
                 payload=ToolCallNotification.executing(
@@ -839,12 +839,12 @@ class PromptOrchestrator:
             summary = f"Started agent: {result.get('task', '')}"[:200]
             card_arguments = {**arguments, "run_id": result.get("run_id"),
                               "cap_usd": result.get("cap_usd")}
-        elif tool_call.name == "cancel":
+        elif tool_call.name == "stop_agent":
             # The lead's reason is model text: the step shows a fixed summary, and the card's
             # arguments drop the reason (the audit has its digest).
             summary = "Stopped an agent" if result.get("stopped") else "Agent had already ended"
             card_arguments = {"id": arguments.get("id")}
-        elif tool_call.name == "status":
+        elif tool_call.name == "agent_status":
             count = len(result.get("agents") or [])
             summary = f"Checked {count} agent{'s' if count != 1 else ''}"
         elif tool_call.name == "send_message":

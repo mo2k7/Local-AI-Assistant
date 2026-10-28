@@ -781,7 +781,7 @@ def _wire_delegation(run_manager: Any, *, spend: Any, clock: Any, audit_logger: 
             required=False, note="Starting an agent needs no permission: each agent asks "
                                  "before its own changes. Call delegate now."))
         # Reading or stopping only the caller's own agents changes nothing outside them.
-        for name in ("status", "cancel"):
+        for name in ("agent_status", "stop_agent"):
             permission_classifier.register(name, lambda _request, name=name: PermissionClass(
                 required=False, note=f"{name} reaches only the agents you started and needs "
                                      f"no permission. Call {name} now."))

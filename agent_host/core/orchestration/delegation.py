@@ -35,7 +35,7 @@ from agent_host.contracts.types.runs import (
 from agent_host.core.mission.facts import RunFactsBook
 from agent_host.core.reliability import exempt_from_prompt_timeout
 
-DELEGATION_TOOLS: Final = frozenset({"delegate", "collect", "cancel", "status"})
+DELEGATION_TOOLS: Final = frozenset({"delegate", "collect", "stop_agent", "agent_status"})
 # Who stopped a helper, as its run's reason (fixed host text; the lead's own reason is audited
 # by digest only and never shown as the owner's words).
 STOPPED_BY_LEAD: Final = "Stopped by its lead agent"
@@ -125,9 +125,9 @@ class DelegationService:
             return await self.delegate(arguments, caller)
         if name == "collect":
             return await self.collect(arguments, caller)
-        if name == "cancel":
+        if name == "stop_agent":
             return await self.cancel(arguments, caller)
-        if name == "status":
+        if name == "agent_status":
             return self.status(arguments, caller)
         return _fail(f"Unknown tool {name}.")
 
@@ -393,7 +393,7 @@ class DelegationService:
         lead, mine = self._mine(caller)
         run_id = arguments.get("id")
         if not isinstance(run_id, str) or not is_run_id(run_id) or run_id not in mine:
-            return _fail("cancel only stops agents you started in this conversation.")
+            return _fail("stop_agent only stops agents you started in this conversation.")
         reason = arguments.get("reason")
         if not isinstance(reason, str) or not reason.strip() \
                 or len(reason) > MAX_CANCEL_REASON_CHARS:
@@ -424,7 +424,7 @@ class DelegationService:
                 and all(isinstance(i, str) and i in mine for i in ids):
             targets = list(dict.fromkeys(RunId(i) for i in ids))
         else:
-            return _fail("status only reads agents you started in this conversation.")
+            return _fail("agent_status only reads agents you started in this conversation.")
         agents = []
         for run_id in targets:
             try:
