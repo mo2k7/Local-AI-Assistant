@@ -161,10 +161,7 @@ def _archive(root: Path) -> list[dict[str, Any]]:
     return []
 
 
-@pytest.mark.asyncio
-async def test_soak_runs_and_helpers_leave_nothing_stale(monkeypatch, tmp_path) -> None:
-    held = threading.Event()  # a "hold" run waits here until the owner stops it
-
+def _runs_script(tmp_path: Path, held: threading.Event):
     def script(model_call: ModelCall) -> dict[str, Any]:
         task = _request(model_call)
         if task.startswith("Research "):
@@ -185,35 +182,78 @@ async def test_soak_runs_and_helpers_leave_nothing_stale(monkeypatch, tmp_path) 
         if not model_call.function_responses():
             return call("files", action="create_folder", path=str(tmp_path / "made" / task.split()[-1]))
         return text("Made it.")
+    return script
 
-    async def finish(h: RunHarness, run_ids: list[str]) -> None:
-        await h.wait_for(lambda: all(
-            str(h.run_manager.get(run_id).state.value) in TERMINAL for run_id in run_ids), timeout=60)
 
-    leads = 0
+async def _finish(h: RunHarness, run_ids: list[str]) -> None:
+    await h.wait_for(lambda: all(
+        str(h.run_manager.get(run_id).state.value) in TERMINAL for run_id in run_ids), timeout=60)
+
+
+async def _start_of_life(tmp_path: Path, life: int) -> None:
+    """Nothing a crashed life left behind still reads as running."""
+    stale = [run for run in _archive(tmp_path) if run.get("state") not in TERMINAL]
+    assert stale == [], f"life {life}: runs left running in the index: {stale}"
+    assert _active_requests(tmp_path) == {}, f"life {life}: stale active requests"
+
+
+async def _leave_one_running(h: RunHarness, held: threading.Event, life: int) -> None:
+    held.clear()
+    left = (await h.call("run.start", {"task": f"Hold {life}.left"}))["run"]["id"]
+    await h.wait_for(lambda: str(h.run_manager.get(left).state.value) == "working", timeout=20)
+
+
+def _check_run_stores(tmp_path: Path) -> None:
+    stores = _inventory(tmp_path)
+    print("SOAK run stores:", json.dumps(stores, indent=1))
+    archive = _archive(tmp_path)
+    assert 0 < len(archive) <= 2000
+    assert [run for run in archive if run.get("state") not in TERMINAL] == []
+    inbox = json.loads((tmp_path / "inbox.json").read_text())
+    assert len(inbox["items"]) <= MAX_INBOX_ITEMS
+    assert _active_requests(tmp_path) == {}
+    for name, limit in STORE_BYTES_LIMIT.items():
+        assert stores.get(name, 0) <= limit, f"{name}: {stores.get(name)} bytes"
+
+
+@pytest.mark.asyncio
+async def test_soak_runs_leave_nothing_stale(monkeypatch, tmp_path) -> None:
+    held = threading.Event()  # a "hold" run waits here until the owner stops it
+    script = _runs_script(tmp_path, held)
     for life in range(LIVES):
         async with RunHarness(monkeypatch, tmp_path, script) as h:
-            # Nothing a crashed life left behind still reads as running.
-            stale = [run for run in _archive(tmp_path) if run.get("state") not in TERMINAL]
-            assert stale == [], f"life {life}: runs left running in the index: {stale}"
-            assert _active_requests(tmp_path) == {}, f"life {life}: stale active requests"
+            await _start_of_life(tmp_path, life)
             batch: list[str] = []
             for n in range(60):  # ordinary runs, a few at a time (past the Inbox's cap overall)
                 batch.append((await h.call("run.start", {"task": f"Make folder {life}-{n}"}))["run"]["id"])
                 if len(batch) == 6:
-                    await finish(h, batch)
+                    await _finish(h, batch)
                     batch = []
             for n in range(6):
                 batch.append((await h.call("run.start", {"task": f"Fail {life}.{n}"}))["run"]["id"])
-            await finish(h, batch)
+            await _finish(h, batch)
             for n in range(4):
                 held.clear()
                 run_id = (await h.call("run.start", {"task": f"Hold {life}.{n}"}))["run"]["id"]
                 await h.wait_for(lambda run_id=run_id: str(
                     h.run_manager.get(run_id).state.value) == "working", timeout=20)
                 await h.call("run.stop", {"id": run_id})
-                await finish(h, [run_id])
+                await _finish(h, [run_id])
                 held.set()
+            if life < LIVES - 1:  # ends with a run still working
+                await _leave_one_running(h, held, life)
+        held.set()
+    _check_run_stores(tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_soak_chat_leads_and_their_helpers_leave_nothing_stale(monkeypatch, tmp_path) -> None:
+    held = threading.Event()
+    script = _runs_script(tmp_path, held)
+    leads = 0
+    for life in range(LIVES):
+        async with RunHarness(monkeypatch, tmp_path, script) as h:
+            await _start_of_life(tmp_path, life)
             session_id = (await h.call("session.create", {"memory_mode": "on"}))["session_id"]
             for n in range(8):  # a chat lead with two helpers each (the app names the workspace)
                 rid = f"lead-{life}-{n}"
@@ -227,23 +267,11 @@ async def test_soak_runs_and_helpers_leave_nothing_stale(monkeypatch, tmp_path) 
                 leads += 1
             helpers = [run for run in h.run_manager.list() if run.spec.lead_session == session_id]
             assert len(helpers) == 16 and all(str(run.state.value) == "done" for run in helpers)
-            if life < LIVES - 1:  # ends with a run still working
-                held.clear()
-                left = (await h.call("run.start", {"task": f"Hold {life}.left"}))["run"]["id"]
-                await h.wait_for(lambda: str(h.run_manager.get(left).state.value) == "working", timeout=20)
+            if life < LIVES - 1:
+                await _leave_one_running(h, held, life)
         held.set()
-
-    stores = _inventory(tmp_path)
-    print("SOAK runs stores:", json.dumps(stores, indent=1))
-    archive = _archive(tmp_path)
-    assert len(archive) <= 2000
-    assert [run for run in archive if run.get("state") not in TERMINAL] == []
     assert leads == 24
-    inbox = json.loads((tmp_path / "inbox.json").read_text())
-    assert len(inbox["items"]) <= MAX_INBOX_ITEMS
-    assert _active_requests(tmp_path) == {}
-    for name, limit in STORE_BYTES_LIMIT.items():
-        assert stores.get(name, 0) <= limit, f"{name}: {stores.get(name)} bytes"
+    _check_run_stores(tmp_path)
 
 
 async def _one_life(monkeypatch, tmp_path, script, body) -> None:
