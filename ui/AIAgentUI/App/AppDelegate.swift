@@ -319,9 +319,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await group.next()
                 group.cancelAll()
             }
-            let reply = QuitGuard.decide(running: InboxModel.shared.runningBackground,
-                                         ask: QuitGuard.askWithAlert)
-            NSApp.reply(toApplicationShouldTerminate: reply == .terminateNow)
+            let quit = await QuitGuard.decideAndMark(
+                running: InboxModel.shared.runningBackground, ask: QuitGuard.askWithAlert,
+                mark: { _ = await InboxModel.shared.markOwnerQuit() })
+            NSApp.reply(toApplicationShouldTerminate: quit)
         }
         return .terminateLater
     }

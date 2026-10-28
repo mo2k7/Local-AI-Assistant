@@ -131,9 +131,13 @@ struct InboxResultWire: Codable, Equatable, Sendable {
     var retryOf: String?
     var retriedBy: String?
     var costUSD: Double?
+    /// "Resumed after the agent restarted." or why it didn't resume on its own (§2.3).
+    var note: String?
+    /// `inbox.list` only: Resume works (the run is still there, stopped or failed).
+    var resumable: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case outcome, state, sentence, error
+        case outcome, state, sentence, error, note, resumable
         case taskID = "task_id", retryOf = "retry_of", retriedBy = "retried_by"
         case costUSD = "cost_usd"
     }
@@ -191,11 +195,13 @@ struct InboxRunningWire: Codable, Equatable, Identifiable, Sendable {
     var startedMs: Int
     var costUSD: Double
     var budget: RunBudget
+    /// "Resumed after the agent restarted." when it went on by itself after a restart.
+    var note: String?
 
     var id: String { runID }
 
     enum CodingKeys: String, CodingKey {
-        case title, state, budget
+        case title, state, budget, note
         case runID = "run_id", startedMs = "started_ms", costUSD = "cost_usd"
     }
 }
@@ -220,6 +226,13 @@ protocol SkillsInboxTransport: AnyObject {
     func capBackgroundRun(id: String, budget: RunBudget) async throws
     /// The Running group's Stop: `run.stop`.
     func stopBackgroundRun(id: String) async throws
+    /// The owner chose Quit with tasks running: `inbox.quit`, answered once the backend saved
+    /// that they never resume on their own. Returns how many it marked.
+    func quitInbox() async throws -> Int
+}
+
+extension SkillsInboxTransport {
+    func quitInbox() async throws -> Int { 0 }
 }
 
 enum SkillsInboxError: Error, Equatable {

@@ -267,6 +267,7 @@ struct WorkspaceRootView: View {
             onAnswer: { row, choice in Task { await env.answerInbox(row, choice: choice) } },
             onOpenRun: { env.openRun($0) },
             onRunAgain: { row in Task { await env.runAgain(row) } },
+            onResume: { row in Task { await env.resumeInbox(row) } },
             onDismiss: { row in Task { await env.dismissInbox(row) } },
             onConfirm: { row, approved in Task { await env.confirmInbox(row, approved: approved) } })
     }

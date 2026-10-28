@@ -127,6 +127,13 @@ struct InboxView: View {
         }
     }
 
+    enum ResultAction: Equatable { case dismiss, resume, runAgain }
+
+    /// A result's buttons in order: Resume comes before Run Again when the task can go on.
+    static func resultActions(_ result: InboxResultWire?) -> [ResultAction] {
+        result?.resumable == true ? [.dismiss, .resume, .runAgain] : [.dismiss, .runAgain]
+    }
+
     private func resultRow(_ item: InboxItemWire) -> some View {
         let result = item.result
         let problem = result?.outcome != "done" || result?.error != nil
@@ -150,14 +157,29 @@ struct InboxView: View {
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                EqualButtonRow([
-                    .init(id: "dismiss", title: "Dismiss", icon: .x, role: .deny) {
-                        Task { await model.dismiss(id: item.id) }
-                    },
-                    .init(id: "again", title: "Run Again", icon: .rerun) {
-                        Task { await model.runAgain(id: item.id) }
-                    },
-                ], escapeTriggersDeny: false)
+                if let note = result?.note {  // backend-written: plain text, two lines at most
+                    Text(verbatim: note)
+                        .font(Theme.Fonts.caption)
+                        .foregroundStyle(Theme.fg2)
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                }
+                EqualButtonRow(Self.resultActions(result).map { action in
+                    switch action {
+                    case .dismiss:
+                        return .init(id: "dismiss", title: "Dismiss", icon: .x, role: .deny) {
+                            Task { await model.dismiss(id: item.id) }
+                        }
+                    case .resume:
+                        return .init(id: "resume", title: "Resume", icon: .play) {
+                            Task { await model.resume(id: item.id) }
+                        }
+                    case .runAgain:
+                        return .init(id: "again", title: "Run Again", icon: .rerun) {
+                            Task { await model.runAgain(id: item.id) }
+                        }
+                    }
+                }, escapeTriggersDeny: false)
             }
             .padding(Theme.Spacing.m)
         }

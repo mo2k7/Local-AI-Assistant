@@ -86,6 +86,9 @@ class TrackedRun:
     spec: Mapping[str, Any]   # RunSpec.to_wire(), for Run Again
     started_ms: int
     running: bool = True      # False once it ended (kept while its result is in the Inbox)
+    quit_by_owner: bool = False  # the owner chose Quit while it ran: never resumes on its own
+    auto_resumed: bool = False   # resumed on its own after a restart once: never again
+    denied: bool = False         # one of its cards was denied or expired
 
 
 @dataclass(frozen=True)

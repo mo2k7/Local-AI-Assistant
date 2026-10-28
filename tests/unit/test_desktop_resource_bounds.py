@@ -42,23 +42,31 @@ async def test_cancelled_worker_keeps_capacity_until_function_returns():
         await asyncio.gather(first, return_exceptions=True)
 
 
-class Journal:
-    def load(self):
-        return ()
+class Lifecycle:
+    """A request lifecycle store (a disk write per delivery); the first save can be held."""
 
-    def save(self, entries):
-        pass
+    def __init__(self, entered=None, release=None):
+        self.entered, self.release = entered, release
+        self.threads = []
+
+    def state(self, request_id):
+        return None
+
+    def transition(self, request_id, state, *args, **kwargs):
+        self.threads.append(threading.get_ident())
+        if self.entered is not None and not self.entered.is_set():
+            self.entered.set()
+            self.release.wait(2)
 
 
 def test_sequence_cleanup_never_waits_for_an_ack_that_never_comes():
     # 2026-10-27: the app sends no acks, so waiting kept every finished request forever.
-    outbox = reliability.OutboundMessageQueue(Journal())
-    _, record = outbox.prepare_payload(request_id="r", client_address="c",
-                                        payload_bytes=b'{"type":"result"}')
+    outbox = reliability.OutboundMessageQueue()
+    outbox.prepare_payload(request_id="r", client_address="c",
+                           payload_bytes=b'{"type":"result"}')
+    assert outbox._sequences == {"r": 1}
     outbox.release_request("r")
-    assert "r" not in outbox._sequences
-    assert outbox.pending_critical(older_than_seconds=0) == []
-    assert outbox.ack(record.message_id) is False
+    assert outbox._sequences == {}
 
 
 def test_history_page_wire_budget_preserves_honest_older_cursor():
@@ -76,26 +84,22 @@ def test_history_page_wire_budget_preserves_honest_older_cursor():
 
 
 @pytest.mark.asyncio
-async def test_outbox_fsync_runs_off_event_loop_and_precedes_send():
+async def test_lifecycle_save_runs_off_event_loop_and_precedes_send():
     loop_thread = threading.get_ident()
-    save_threads = []
-
-    class DurableJournal(Journal):
-        def save(self, entries):
-            save_threads.append(threading.get_ident())
+    lifecycle = Lifecycle()
 
     class Client:
         address = "c"
 
         async def send(self, payload):
-            assert save_threads
+            assert lifecycle.threads
 
     bridge = IPCBridge(server=None, active_tasks={}, cancelled_requests=set(),
-                       outbox=reliability.OutboundMessageQueue(DurableJournal()))
+                       outbox=reliability.OutboundMessageQueue(), lifecycle=lifecycle)
     assert await bridge.send_request_message(client=Client(), request_id="r",
                                              payload=b'{"type":"result"}',
                                              require_in_flight=False)
-    assert save_threads[0] != loop_thread
+    assert lifecycle.threads[0] != loop_thread
 
 
 def test_browse_batch_timeout_returns_without_waiting_for_live_worker(monkeypatch):
@@ -140,16 +144,11 @@ async def test_render_global_capacity_refuses_before_browser_start(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_revoked_bound_sender_cannot_send_after_slow_journal_await():
+async def test_revoked_bound_sender_cannot_send_after_slow_lifecycle_save():
     entered = threading.Event()
     release = threading.Event()
     cancelled = set()
     sent = []
-
-    class SlowJournal(Journal):
-        def save(self, entries):
-            entered.set()
-            release.wait(2)
 
     class Client:
         address = "c"
@@ -159,7 +158,8 @@ async def test_revoked_bound_sender_cannot_send_after_slow_journal_await():
 
     owner = asyncio.current_task()
     bridge = IPCBridge(server=None, active_tasks={"r": owner}, cancelled_requests=cancelled,
-                       outbox=reliability.OutboundMessageQueue(SlowJournal()))
+                       outbox=reliability.OutboundMessageQueue(),
+                       lifecycle=Lifecycle(entered, release))
     sender = bridge.bind_request_sender(client=Client(), request_id="r", require_in_flight=True)
     delivery = asyncio.create_task(sender(b'{"type":"result"}'))
     try:
@@ -168,7 +168,7 @@ async def test_revoked_bound_sender_cannot_send_after_slow_journal_await():
                 break
             await asyncio.sleep(.001)
         assert entered.is_set()
-        # The loop remains responsive while fsync is blocked; Stop revokes here.
+        # The loop remains responsive while the save is blocked; Stop revokes here.
         cancelled.add("r")
         release.set()
         assert not await delivery
@@ -214,20 +214,15 @@ async def test_concurrent_request_sends_keep_sequence_order_and_release_after_dr
     release = threading.Event()
     sent = []
 
-    class SlowFirstJournal(Journal):
-        def save(self, entries):
-            if not entered.is_set():
-                entered.set()
-                release.wait(2)
-
     class Client:
         address = "c"
 
         async def send(self, payload):
             sent.append(json.loads(payload))
 
-    outbox = reliability.OutboundMessageQueue(SlowFirstJournal())
-    bridge = IPCBridge(server=None, active_tasks={}, cancelled_requests=set(), outbox=outbox)
+    outbox = reliability.OutboundMessageQueue()
+    bridge = IPCBridge(server=None, active_tasks={}, cancelled_requests=set(), outbox=outbox,
+                       lifecycle=Lifecycle(entered, release))
     client = Client()
 
     async def send(text):
@@ -260,7 +255,6 @@ async def test_concurrent_request_sends_keep_sequence_order_and_release_after_dr
         assert not bridge._delivery_idle
         # Release waited for both sends, then retired the request without any ack.
         assert not outbox._sequences
-        assert outbox.pending_critical(older_than_seconds=0) == []
     finally:
         release.set()
         await asyncio.gather(*(task for task in (first, second, cleanup) if task is not None),
@@ -374,19 +368,15 @@ async def test_runtime_model_saturation_cannot_starve_database_lane():
         runtime.close_workers()
 
 @pytest.mark.asyncio
-async def test_cancel_during_outbox_prepare_retires_only_after_durable_work_finishes():
+async def test_cancel_during_the_lifecycle_save_retires_only_after_it_finishes():
     entered, release = threading.Event(), threading.Event()
-    class SlowJournal(Journal):
-        def save(self, entries):
-            if entries:
-                entered.set()
-                release.wait(2)
     class Client:
         address = 'c'
         async def send(self, payload):
             pytest.fail('Cancelled preparation must not reach transport')
-    outbox = reliability.OutboundMessageQueue(SlowJournal())
-    bridge = IPCBridge(server=None, active_tasks={}, cancelled_requests=set(), outbox=outbox)
+    outbox = reliability.OutboundMessageQueue()
+    bridge = IPCBridge(server=None, active_tasks={}, cancelled_requests=set(), outbox=outbox,
+                       lifecycle=Lifecycle(entered, release))
     delivery = asyncio.create_task(bridge.send_request_message(client=Client(), request_id='r',
         payload=b'{"type":"result"}', require_in_flight=False))
     retirement = None
@@ -407,7 +397,6 @@ async def test_cancel_during_outbox_prepare_retires_only_after_durable_work_fini
         with pytest.raises(asyncio.CancelledError):
             await delivery
         await retirement
-        assert not outbox._pending
         assert not outbox._sequences
     finally:
         release.set()
@@ -447,21 +436,17 @@ async def test_lifecycle_registration_is_offloop_and_indexes_are_immediate(tmp_p
         runtime.close_workers()
 
 @pytest.mark.asyncio
-async def test_bound_delivery_authority_can_expire_while_outbox_fsync_is_blocked():
+async def test_bound_delivery_authority_can_expire_while_the_lifecycle_save_is_blocked():
     entered, release = threading.Event(), threading.Event()
     valid = True
     sent = []
-    class SlowJournal(Journal):
-        def save(self, entries):
-            if entries:
-                entered.set()
-                release.wait(2)
     class Client:
         address = 'c'
         async def send(self, payload):
             sent.append(payload)
-    outbox = reliability.OutboundMessageQueue(SlowJournal())
-    bridge = IPCBridge(server=None, active_tasks={}, cancelled_requests=set(), outbox=outbox)
+    outbox = reliability.OutboundMessageQueue()
+    bridge = IPCBridge(server=None, active_tasks={}, cancelled_requests=set(), outbox=outbox,
+                       lifecycle=Lifecycle(entered, release))
     sender = bridge.bind_request_sender(client=Client(), request_id='r',
         require_in_flight=False, delivery_valid=lambda: valid)
     task = asyncio.create_task(sender(b'{"type":"tool_call"}'))
@@ -474,7 +459,7 @@ async def test_bound_delivery_authority_can_expire_while_outbox_fsync_is_blocked
         valid = False
         release.set()
         assert await task is False
-        assert not sent and not outbox._pending
+        assert not sent
         await bridge.release_request_state('r')
         assert not outbox._sequences
     finally:

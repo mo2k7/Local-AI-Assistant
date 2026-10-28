@@ -82,8 +82,15 @@ final class FakeSkillsInboxTransport: SkillsInboxTransport {
 
     func actOnInbox(id: String, action: String, choice: String?) async throws -> String? {
         calls.append("inbox.act \(id) \(action) \(choice ?? "-")")
+        let run = inbox.items.first { $0.id == id }?.runID
         inbox.items.removeAll { $0.id == id }
+        if action == "resume" { return run }  // the same run goes on
         return action == "run_again" ? "run-0000000000000000000000000000000b" : nil
+    }
+
+    func quitInbox() async throws -> Int {
+        calls.append("inbox.quit")
+        return inbox.running.count
     }
 
     func setRunBackground(id: String, on: Bool) async throws {
