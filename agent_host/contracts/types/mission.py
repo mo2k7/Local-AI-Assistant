@@ -294,10 +294,15 @@ __all__ = [
 @dataclass(frozen=True)
 class HelperCaps:
     """Each agent a chat starts may spend at most ``per_helper_usd``, and all the agents of one
-    chat request together at most ``per_request_usd``. ``None`` turns a cap off."""
+    chat request together at most ``per_request_usd``. ``None`` turns a cap off; ``0`` is the
+    strictest setting: chats start no helper agents at all."""
 
     per_helper_usd: float | None
     per_request_usd: float | None
+
+    @property
+    def agents_off(self) -> bool:
+        return self.per_helper_usd == 0 or self.per_request_usd == 0
 
     def to_wire(self) -> dict[str, Any]:
         return {"per_helper_usd": None if self.per_helper_usd is None else usd(self.per_helper_usd),

@@ -66,6 +66,19 @@ no live model calls. Earlier landings: d09f5ac0 / 5d2bd287 (runs, steering, rich
   and no card was skipped. It also passes on a clean main. Session 6's second chat_busy fix is
   queued. Swift: 2515/2515.
 
+## Part C landing (rewind undoes a run's VM landings)
+
+On top of Session 5's B+C (ceb982cb: `LandingUndo.reverse` checked fd-relative, `tokens_for`).
+Scope: everything, because the slice changes Python and docs/runs-protocol.md.
+- Swift: 2563/2563.
+- Python (-n 3): 9335 passed, 3 failed. All three are timing budgets that ran while the full
+  Swift suite loaded the machine (load 83), and all three pass alone:
+  - `test_budget_recursive_walk_over_realistic_repo`
+  - `test_real_bridge_blocked_outbox_cannot_extend_card_or_send_late`
+  - `test_one_megabyte_output_to_model_text_budget`
+- ruff and mypy: clean.
+- The symlink-swap guard (f97a7024) passes now that B is on main.
+
 ## Not in this landing
 
 - **Part C: rewind undoes a run's VM landings.** On `feat/runs-rewind-vm`

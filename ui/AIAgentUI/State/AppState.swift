@@ -1037,7 +1037,8 @@ final class AppState: ObservableObject {
                 ? toolCall.arguments : toolCall.arguments.filter { $0.key != "expires_at_ms" }
             let toolCall = ToolCall(id: toolCall.id, name: toolCall.name, arguments: fields,
                                     status: toolCall.status, result: toolCall.result,
-                                    error: toolCall.error, timestamp: toolCall.timestamp)
+                                    error: toolCall.error, timestamp: toolCall.timestamp,
+                                    callID: toolCall.callID)
             self?.runEventStream?.ingest(.toolCall(toolCall))
             self?.handleToolCallUpdate(toolCall)
             self?.onToolCallObserved?(toolCall)
@@ -2812,6 +2813,17 @@ final class AppState: ObservableObject {
         }
     }
     
+    /// The owner's Stop on the chat (Session 3, mission-protocol §10): it stops at once; a reply
+    /// whose helpers are still going then asks whether to stop them too.
+    /// `askFirst: false` (a surface that can't show the question) applies its default, Stop Helpers.
+    func stopChat(askFirst: Bool = true) async {
+        let calls = resolveStreamingRow()?.laneCalls ?? []
+        let helpers = DelegatedAgentLinks.stop == nil
+            ? [] : HelperControls.liveHelpers(in: calls, store: RunStore.shared)
+        await ChatHelperStop.shared.request(helpers: helpers)
+        if !askFirst { await ChatHelperStop.shared.stopHelpers() }
+    }
+
     /// Cancels the current operation
     func cancel() async {
         guard !isCancellationInFlight else { return }

@@ -40,7 +40,7 @@ enum ToolCallContinuity {
         // The decision's update resumes the interrupted call — only while its card is the
         // current call (a cleared current means the request ended; nothing to resume).
         if let interrupted, current?.isApprovalRequest == true,
-           interrupted.name == incoming.name, interrupted.arguments == incoming.arguments {
+           interrupted.isSameCall(as: incoming) {
             return Resolution(call: interrupted.merged(with: incoming), interrupted: nil)
         }
         guard let current else { return Resolution(call: incoming, interrupted: nil) }

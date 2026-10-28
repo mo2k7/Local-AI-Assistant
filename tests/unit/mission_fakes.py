@@ -45,6 +45,7 @@ class FakeRuns:
         self.order: list[RunId] = []
         self.started: list[RunSpec] = []
         self.stopped: list[RunId] = []
+        self.stop_reasons: dict[RunId, str] = {}
         self.log: list[tuple[str, str]] = []
         self.fail_start_after: int | None = None
         self.clients: list[object | None] = []
@@ -68,12 +69,13 @@ class FakeRuns:
         self.log.append(("start", snap.id))
         return snap.id
 
-    async def stop(self, run_id: RunId) -> RunSnapshot:
+    async def stop(self, run_id: RunId, *, reason: str = "Stopped by you") -> RunSnapshot:
         snap = self.get(run_id)
         self.log.append(("stop", run_id))
         if not snap.state.is_terminal:
             self.stopped.append(run_id)
-            snap = self.set_state(run_id, RunState.STOPPED, ended_ms=9_000)
+            self.stop_reasons[run_id] = reason
+            snap = self.set_state(run_id, RunState.STOPPED, ended_ms=9_000, reason=reason)
         return snap
 
     def list(self) -> list[RunSnapshot]:

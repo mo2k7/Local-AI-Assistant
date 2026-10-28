@@ -35,7 +35,8 @@ final class ShellBridgeHarness {
         let make: (ShellIPCHandler.SessionConfig) -> any ShellEngineSession = engine ?? { config in
             ShellSession(sessionId: config.sessionId, allowedRoots: config.allowedRoots.map { URL(fileURLWithPath: $0) },
                          home: URL(fileURLWithPath: config.home), path: config.basePath,
-                         hardDeniedWrites: config.hardDeniedWrites.map { URL(fileURLWithPath: $0) }, tempRoot: tempRoot,
+                         hardDeniedWrites: config.hardDeniedWrites.map { URL(fileURLWithPath: $0) },
+                         writeRoots: config.writeRoots?.map { URL(fileURLWithPath: $0) }, tempRoot: tempRoot,
                          graceSeconds: graceSeconds, privilegedProgram: privilegedProgram)
         }
         handler = ShellIPCHandler(ipc: client, state: shell, makeSession: make, jobsPollInterval: 0.2)
@@ -71,9 +72,16 @@ final class ShellBridgeHarness {
         backend.sendShell("run", payload)
     }
 
-    /// Waits for the run's `shell.done` and returns its params.
-    func done(_ runId: String, within seconds: Double = 20) async throws -> [String: Any] {
-        let arrived = await eventually(seconds) { self.backend.dones(runId: runId).count >= 1 }
+    /// Waits for the run's `shell.done` and returns its params, through the fake's explicit
+    /// gate (`awaitDone`). It used to poll on the main actor against a wall-clock deadline: in
+    /// the full suite, render tests keep the shared main actor busy, and two of these runs
+    /// (changedWriteRootsStartAFreshSession, theBridgeHandsTheSandboxTheRunsWriteRoots) failed
+    /// together at 136.69 s alongside ~20 tests finishing in the same instant (191.37 s in the
+    /// next landing): the poll's deadline passed while the run's own main-actor steps were still
+    /// queued. The gate resumes the moment the done arrives; 300 s is only a safety net, longer
+    /// than the whole suite takes (~190 s), so a green run never depends on it.
+    func done(_ runId: String, within seconds: Double = 300) async throws -> [String: Any] {
+        let arrived = await backend.awaitDone(runId: runId, within: seconds)
         try #require(arrived, "no shell.done for \(runId)")
         return backend.dones(runId: runId)[0].params
     }
@@ -452,11 +460,26 @@ struct ShellIPCHandlerTests {
         }
     }
 
+    @Test func theDoneGateOpensOnArrivalAndClosesOnTimeoutOrStop() async throws {
+        try await withBridge { h in
+            h.run("g1", "true")
+            #expect(await h.backend.awaitDone(runId: "g1", within: 300))
+            #expect(await h.backend.awaitDone(runId: "g1", within: 0.1))  // already here
+            #expect(await h.backend.awaitDone(runId: "never", within: 0.2) == false)
+        }
+        let backend = try FakeShellBackend()
+        _ = try await backend.start()
+        async let pending = backend.awaitDone(runId: "x", within: 300)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        backend.stop()
+        #expect(await pending == false)
+    }
+
     @Test func aStopThatArrivesWithTheRunStillStopsIt() async throws {
         try await withBridge { h in
             h.run("s3", "sleep 30")
             h.backend.sendShell("stop", ["run_id": "s3", "session_id": "chat-1"])
-            let done = try await h.done("s3", within: 10)
+            let done = try await h.done("s3")  // fast: duration_ms below
             #expect(done["stopped"] as? Bool == true)
             #expect((done["duration_ms"] as? Int ?? 99_999) < 9_000)
         }
@@ -636,7 +659,7 @@ struct ShellIPCHandlerTests {
     @Test func modelCaptureContinuesPastTheDrawerCap() async throws {
         try await withBridge { h in
             h.run("t1", "yes aaaaaaaa | head -c 3000000")
-            let done = try await h.done("t1", within: 40)
+            let done = try await h.done("t1")
             let truncated = try #require(done["output_truncated_bytes"] as? Int)
             #expect(truncated == 0)
             #expect(done["truncated_bytes"] as? Int == 0) // the drawer keeps rolling
@@ -655,6 +678,10 @@ struct ShellIPCHandlerTests {
                 ["session_id": 5],
                 ["home": "relative"],
                 ["allowed_roots": "not-a-list"],
+                ["write_roots": "not-a-list"],
+                ["write_roots": ["relative/path"]],
+                ["write_roots": [h.fx.outside.path]],          // never wider than allowed_roots
+                ["write_roots": ["\(h.home)/../outside"]],
                 ["extra_write_paths": ["relative/path"]],
                 ["base_path": ""],
                 ["timeout_s": 0],
@@ -911,10 +938,11 @@ struct ShellCapabilityTests {
     @Test func capabilitiesFollowTheInjectedFile() {
         var asked: [String] = []
         let enabled = ShellCapabilities.current { path in asked.append(path); return "auth sufficient pam_tid.so\n" }
-        #expect(enabled == ["shell", "shell.install_protection.v1", "shell.sudo_touch_id"])
+        #expect(enabled == ["shell", "shell.install_protection.v1", "shell.write_roots.v1", "shell.sudo_touch_id"])
         #expect(asked == ["/etc/pam.d/sudo_local"])
-        #expect(ShellCapabilities.current { _ in nil } == ["shell", "shell.install_protection.v1"])
-        #expect(ShellCapabilities.current { _ in "#auth sufficient pam_tid.so" } == ["shell", "shell.install_protection.v1"])
+        #expect(ShellCapabilities.current { _ in nil } == ["shell", "shell.install_protection.v1", "shell.write_roots.v1"])
+        #expect(ShellCapabilities.current { _ in "#auth sufficient pam_tid.so" }
+                    == ["shell", "shell.install_protection.v1", "shell.write_roots.v1"])
     }
 
     @Test func deviceRegisterSendsTheShellCapabilities() async throws {
@@ -923,7 +951,8 @@ struct ShellCapabilityTests {
                                                 appVersion: "dev", capabilities: [.screenCapture, .localWorkspace],
                                                 supportedTools: [])
             let names = manifest.capabilityNames(shell: ShellCapabilities.current { _ in "auth sufficient pam_tid.so" })
-            #expect(names == ["local_workspace", "screen_capture", "shell", "shell.install_protection.v1", "shell.sudo_touch_id"])
+            #expect(names == ["local_workspace", "screen_capture", "shell", "shell.install_protection.v1",
+                              "shell.sudo_touch_id", "shell.write_roots.v1"])
             _ = try await h.client.registerDevice(manifest)
             let sent = try #require(h.backend.requests("device.register").first?.params["capabilities"] as? [String])
             #expect(sent.contains("shell"))

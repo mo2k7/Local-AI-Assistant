@@ -391,7 +391,9 @@ async def test_protocol_doc_lists_exactly_the_shell_run_fields():
     await task3
     task4, id4 = await start_run(client, app, session, vm="edit",
                                  vm_workspace={"id": "task-1", "refresh": []},
-                                 vm_proxy={"port": 1, "user": "shell", "password": "p" * 20})
+                                 vm_proxy={"port": 1, "user": "shell", "password": "p" * 20},
+                                 write_roots=["/Users/o/site"],  # a project's run (slice B)
+                                 visible_roots=["/Users/o/ref", "/Users/o/site"])  # slice C
     client.handle_done(ADDR, done(id4))
     await task4
     assert set(_table_fields("### 2.1 `shell.run`")) == (

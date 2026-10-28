@@ -92,8 +92,15 @@ No params. Result: `HelperCaps` (§4.7), the budgets for the agents a chat start
 
 | Param | Type | Meaning |
 |---|---|---|
-| `per_helper_usd` | number or null | Each agent's budget, 0.01 to 10,000 US dollars; `null` = no per-agent budget. Required. |
+| `per_helper_usd` | number or null | Each agent's budget, 0 to 10,000 US dollars; `null` = no per-agent budget. Required. |
 | `per_request_usd` | number or null | All the agents of one chat request together, same range; `null` = no total. Required. |
+
+**0 turns helper agents off** (the strictest setting, so setting it never needs owner auth;
+raising from it does). While either budget is 0, a chat's `delegate` is refused before anything
+starts or is spent, with "Helper agents are turned off by the owner's budget. Do this work
+yourself.", so the model does the work itself. The app says "Agents off: chats won't start helper
+agents. Set an amount above $0 to allow them." A negative or non-numeric value is
+`invalid_params` with a message naming the field; nothing is ever clamped.
 | `owner_authenticated` | `true` | Required when either value loosens (raised, or turned off). |
 
 The same rules as `spend.set_limit`: lowering applies at once, raising or turning a budget off
@@ -187,6 +194,25 @@ are never dropped: `ended_total` counts all of them and `ended_cursor` pages thr
   }
 }
 ```
+
+### `mission.helpers_continue`
+
+`{ids: [run id, …]}` (1–24 agents of one lead) → `{stopped: n}`. The owner's **Continue without
+the rest** on a lead's waiting `collect` (§10): its agents still going are stopped (reason "Stopped
+by you: the lead went on without it") and marked `cut_short: "owner"`, then the `collect` returns
+at once with the finished agents' answers. `not_found` when those agents' lead isn't waiting in a
+`collect`; `invalid_params` for anything but run ids. Each stop is audited as
+`mission.helper_stop {by: "owner", lead, run_id, reason: "continue_without"}`.
+
+### `mission.helpers_stop`
+
+`{ids: [run id, …], with_chat?: bool}` → `{stopped: n}`. The owner stops helpers from the chat: one
+agent card's Stop, the collect step's **Stop All Helpers**, or the lead chat's Stop when the owner
+picks **Stop All** in "Also stop its N helpers?" (`with_chat: true`). Only runs a lead started are
+stopped (any other id is skipped; `not_found` when none is one); one already ended is skipped. The
+run's reason is "Stopped by you" (or "Stopped by you with its chat"), and each stop is audited as
+`mission.helper_stop {by: "owner", lead, run_id, reason: "owner_stop" | "chat_stopped"}`. Steer
+and Pause on a helper are Session 1's `run.steer` / `run.pause` (runs-protocol).
 
 ### `layout.get`
 
@@ -705,7 +731,20 @@ merged results. These are **model tools**, not UI methods: `schemas/delegate.jso
   every child ends or `timeout_s` passes. A child still `working` or `needs_you` (an approval card
   is waiting) is reported as such. Answers are capped at 8,000 characters each and 32,000 in all.
   A child's answer is agent-written text: the lead treats it like any tool output.
+- **`agent_status`** `{ids?}` reads the caller's own children without waiting: each one's `state`,
+  `step`, `steps` taken, `tokens`, `cost_usd`, `cap_usd`, `approvals_waiting` and `elapsed_s`.
+- **`stop_agent`** `{id, reason}` stops one of the caller's own children (any other id is refused, the
+  same scoping as `collect`). The run's reason is the fixed "Stopped by its lead agent"; the lead's
+  own reason (1–300 characters, model text) never reaches the app or the run: the step reads
+  "Stopped an agent", and the stop is audited as `mission.helper_stop {by: "lead", lead, run_id,
+  reason_digest, reason_chars}`. A child already ended isn't stopped again.
+- `agent_status` and `stop_agent` need no permission card (they reach only the caller's own agents); their names never collide with an IPC method such as `cancel`.
+- **The owner** stops a helper with `run.stop` (runs-protocol; reason "Stopped by you"), steers or
+  pauses it the same way, and can end a waiting `collect` early with `mission.helpers_continue`.
+  `collect`'s `cut_short` is `"budget"` or `"owner"`; its card adds "N stopped when you went on
+  without them".
 - **In the chat:**
   - Each call is a tool step (`tool_call` messages, name `delegate`/`collect`).
+  - **Every** `tool_call` message (any tool) carries `tool.call_id`, an id the backend gives each invocation (16 hex characters) and repeats on each of its updates (executing, success, failed). The app matches a call's updates on it first, so a completion whose arguments gain keys, or two identical calls in parallel, stay one step each. An owner-approval card (`approval_id`) is not a call and carries none. Without `call_id` (an older backend) the app falls back to name and arguments, ignoring the host's own keys below.
   - `delegate`'s success card reads "Started agent: <task>", and its arguments also carry the child's `run_id`, which the app uses for the child's live state and to link to the Run Board, and `cap_usd`, the agent's budget, which the step shows.
-  - `collect`'s card reads "Collected N agents" (plus "1 cut short by its budget" / "N cut short by their budgets", and how many are still working or waiting); its arguments also carry `cut_short`, the ids of the agents stopped at their budget, which the step labels "Cut short by its budget".
+  - `collect`'s card reads "Collected N agents" (plus "1 cut short by its budget" / "N cut short by their budgets", and how many are still working or waiting); its arguments also carry `cut_short`, the ids of the agents stopped at their budget. While it waits the step shows where its agents are ("1 working, 2 done"); it doesn't repeat their cards (each delegate step shows its own, and a stopped agent's card says why).

@@ -295,6 +295,7 @@ that constant. Listing a method family here reserves its boundary; it does not a
 - `prompt.prepare`
 - `context.*`
 - `arch.*`
+- `knowledge.*`
 
 Session 3's methods above are specified in [mission-protocol.md](mission-protocol.md); Session 2's
 (`skill.*`, `inbox.*`, `run.background`) in [skills-inbox-protocol.md](skills-inbox-protocol.md).
@@ -304,7 +305,7 @@ reply `{"warmed": bool}`) opens the provider connection ahead of a prompt and co
 `prompt.prepare` (`{text, session_id?}`, reply `{"prepared": bool}`) embeds a draft after the owner
 paused typing, while their "Prepare answers while I type" setting is on, so recall is ready at Send;
 the draft is held in memory until Send or 120 s, never stored, and its cost is counted (speculative).
-Session 7's (`context.*`, `arch.*`) are in [memory-architecture/protocol.md](memory-architecture/protocol.md).
+Session 7's (`context.*`, `arch.*`, `knowledge.*`) are in [memory-architecture/protocol.md](memory-architecture/protocol.md).
 
 ## 7. Enums
 

@@ -401,12 +401,17 @@ enum SandboxProfile {
     static func make(writeRoots: [URL], deniedWrites: [URL], extraWritePaths: [URL], allowNetwork: Bool,
                      allowOpen: Bool = false, tempDirectory: URL? = nil, ttyPath: String? = nil,
                      hardDeniedWrites: [URL] = [], gitCreation: URL? = nil,
-                     gitConfigWrites: [URL] = [], toolCacheRoot: URL? = nil, networkProxyPort: Int? = nil) -> String {
+                     gitConfigWrites: [URL] = [], toolCacheRoot: URL? = nil, networkProxyPort: Int? = nil,
+                     resolvedWriteRoots: [String] = []) -> String {
         var lines = ["(version 1)", "(allow default)", "(deny file-write*)"]
 
         var allowed: [String] = []
         var areas: [String] = []                        // writable folders (subpaths)
         for root in writeRoots { areas += allowFilters(root, directory: true) }
+        // Already canonical (resolved once, when the run was accepted), used verbatim: the
+        // kernel matches a write by its real path, so a root later swapped for a symlink
+        // can't point these grants anywhere else (slice B `write_roots`).
+        for path in resolvedWriteRoots where path.hasPrefix("/") { areas.append("(subpath \(quote(path)))") }
         let temp = tempDirectory ?? FileManager.default.temporaryDirectory
         areas += allowFilters(temp, directory: true)
         allowed += areas

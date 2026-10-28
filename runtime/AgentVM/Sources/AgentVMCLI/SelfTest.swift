@@ -41,6 +41,12 @@ enum SelfTest {
         defer { try? fm.removeItem(at: work) }
         try? "selftest notes\n".write(to: work.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
         let workPath = LaneProtocol.realPath(work.path)
+        // Workspaces with several folders (slice C): another project's folder, also shared.
+        let other = fm.temporaryDirectory.appendingPathComponent("agentvm-other-\(UUID().uuidString)")
+        try? fm.createDirectory(at: other, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: other) }
+        try? "other notes\n".write(to: other.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
+        let otherPath = LaneProtocol.realPath(other.path)
         // Clone-and-land: a workspaces folder holding an APFS clone of `work` for edit runs.
         let workspaces = fm.temporaryDirectory.appendingPathComponent("agentvm-ws-\(UUID().uuidString)")
         try? fm.createDirectory(at: workspaces.appendingPathComponent("ws-1"), withIntermediateDirectories: true)
@@ -54,7 +60,8 @@ enum SelfTest {
         config.memoryBytes = 2 << 30
         config.laneCount = 4
         config.laneUID = Int(getuid())
-        config.shares = [.init(tag: "work", hostURL: work, guestPath: workPath, readOnly: true)]
+        config.shares = [.init(tag: "work", hostURL: work, guestPath: workPath, readOnly: true),
+                         .init(tag: "other", hostURL: other, guestPath: otherPath, readOnly: true)]
         config.workspacesFolder = workspaces
         let machine = LinuxMachine(config)
         do {
@@ -70,6 +77,11 @@ enum SelfTest {
             try await coreChecks(machine, report: report, workPath: workPath)
         } catch {
             report.check("core checks ran", false, String(describing: error))
+        }
+        do {
+            try await visibilityChecks(machine, report: report, workPath: workPath, otherPath: otherPath)
+        } catch {
+            report.check("visibility checks ran", false, String(describing: error))
         }
         do {
             try await governorChecks(machine, report: report)
@@ -110,6 +122,31 @@ enum SelfTest {
         }
         print("SELFTEST FAIL: \(report.failures.joined(separator: ", "))")
         return 1
+    }
+
+    /// Workspaces with several folders, slice C: a run sees only its project's folders (the
+    /// others are empty mount points), lanes can't leave anything in the shared environment,
+    /// and an install (which writes it) sees no owner folder.
+    static func visibilityChecks(_ machine: LinuxMachine, report: Report, workPath: String,
+                                 otherPath: String) async throws {
+        let both = try await machine.run("cat notes.txt; cat '\(otherPath)/notes.txt'", lane: 0, cwd: workPath)
+        report.check("without a visible list a run sees every shared folder",
+                     trimmed(both) == "selftest notes\nother notes", trimmed(both))
+        let own = try await machine.run("cat notes.txt; ls -A '\(otherPath)' | wc -l", lane: 0, cwd: workPath,
+                                        visible: [workPath])
+        report.check("a run sees only its visible folders (the rest are empty)",
+                     trimmed(own) == "selftest notes\n0", trimmed(own))
+        let stranger = try await machine.run("true", lane: 1, cwd: workPath, visible: ["/not-shared"])
+        report.check("a visible folder that isn't shared is refused", stranger.exitCode != 0, trimmed(stranger))
+        let stash = try await machine.run("touch /var/tmp/agent-stash 2>&1 || echo refused; "
+                                          + "mkdir /opt/agent-stash 2>&1 || echo refused", lane: 2, cwd: workPath,
+                                          visible: [workPath])
+        report.check("a lane run can't leave anything in the shared environment",
+                     trimmed(stash).components(separatedBy: "refused").count - 1 == 2, trimmed(stash))
+        let install = try await machine.run("ls -A '\(workPath)' | wc -l; touch /usr/local/bin/agent-visible-marker && echo wrote",
+                                            lane: 3, cwd: workPath, user: .privileged, visible: [])
+        report.check("an install sees no owner folder and still writes the environment",
+                     trimmed(install) == "0\nwrote", trimmed(install))
     }
 
     /// Clone-and-land, VM side: an edit run writes its workspace clone at the granted

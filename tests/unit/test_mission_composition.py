@@ -14,7 +14,8 @@ from agent_host.contracts.types.usage import (
 from tests.unit.mission_fakes import Clock, FakeRuns, eventually, snapshot
 
 SPEND = {"spend.status", "spend.set_limit", "spend.helper_caps", "spend.set_helper_caps"}
-ALL = SPEND | {"mission.snapshot", "layout.get", "layout.pin", "layout.unpin", "layout.undo",
+ALL = SPEND | {"mission.snapshot", "mission.helpers_continue", "mission.helpers_stop",
+               "layout.get", "layout.pin", "layout.unpin", "layout.undo",
                "layout.set", "run.compare", "run.report", "bestof.start", "bestof.get",
                "bestof.list", "bestof.choose", "bestof.cancel", "bestof.compare",
                "bestof.report", "bestof.diff", "bestof.estimate"}

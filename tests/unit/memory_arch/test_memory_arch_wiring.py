@@ -113,7 +113,9 @@ def test_the_composition_root_opens_arch_db_and_wires_everything(manager, tmp_pa
                                          gemini=SimpleNamespace(model_name=""), server=server)
     assert orchestrator.services is services and services.manifests is not None
     assert set(registered) == {"context.manifest", "context.compact", "arch.flags",
-                               "arch.flags_set"}
+                               "arch.flags_set", "knowledge.list", "knowledge.history",
+                               "knowledge.forget", "knowledge.undo_forget", "knowledge.correct",
+                               "knowledge.make_preference", "knowledge.remember"}
     db = Path(manager.root_dir) / "arch.db"
     assert db.exists() and stat.S_IMODE(db.stat().st_mode) == 0o600
     # The key is the memory master key's own purpose key: a second open reads the same data.
@@ -297,3 +299,51 @@ def test_compact_now_schedules_a_running_task_or_freshens_an_idle_chat(manager, 
     refused = _call(compact, {"session_id": empty.session_id})
     assert refused["error"]["data"]["reason"] == "not_found"
     assert _call(compact, {})["error"]["data"]["reason"] == "invalid_params"
+
+
+def test_the_composition_root_makes_one_ledger_with_the_journal_as_its_second_view(manager,
+                                                                                   tmp_path):
+    from agent_host.adapters.storage.usage_store import JsonUsageStore
+    from agent_host.core.accounting.usage_journal import UsageJournal
+    from agent_host.core.services.usage_ledger import UsageLedger
+
+    clock = SimpleNamespace(wall_ms=lambda: 0, monotonic_ms=lambda: 0)
+    ledger = UsageLedger(JsonUsageStore(tmp_path / "usage.json"), clock)
+    server = SimpleNamespace(register_handler=lambda *_a: None)
+    config = Config(gemini_api_key="test-key", memory_root=manager.root_dir)
+    services = build_memory_architecture(
+        config=config, memory=manager, server=server, usage=SimpleNamespace(ledger=ledger),
+        orchestrator=SimpleNamespace(set_memory_arch=lambda s: None),
+        gemini=SimpleNamespace(model_name="m"))
+    assert isinstance(services.usage_journal, UsageJournal)
+    assert ledger._journal is services.usage_journal          # one ledger, one intake
+
+
+def test_the_composition_root_puts_the_existing_memory_under_l3_governance(manager, tmp_path):
+    from agent_host.core.knowledge.knowledge import KnowledgeService
+
+    server = SimpleNamespace(register_handler=lambda *_a: None)
+    config = Config(gemini_api_key="test-key", memory_root=manager.root_dir)
+    services = build_memory_architecture(
+        config=config, memory=manager, server=server,
+        orchestrator=SimpleNamespace(set_memory_arch=lambda s: None),
+        gemini=SimpleNamespace(model_name="m"))
+    assert isinstance(services.knowledge, KnowledgeService)
+    assert manager._recall_governor is not None and manager._memory_saved_listener is not None
+    assert manager._session_move_listener == services.knowledge.on_session_moved
+    assert manager._recall_governor("general", "s") == frozenset()   # nothing forgotten yet
+
+
+def test_the_memory_inspector_rpcs_are_registered_for_the_app_only(manager, tmp_path):
+    registered: dict[str, object] = {}
+    server = SimpleNamespace(register_handler=lambda name, fn: registered.__setitem__(name, fn))
+    config = Config(gemini_api_key="test-key", memory_root=manager.root_dir)
+    build_memory_architecture(config=config, memory=manager, server=server,
+                              orchestrator=SimpleNamespace(set_memory_arch=lambda s: None),
+                              gemini=SimpleNamespace(model_name="m"))
+    names = {n for n in registered if n.startswith("knowledge.")}
+    assert names == {"knowledge.list", "knowledge.history", "knowledge.forget",
+                     "knowledge.undo_forget", "knowledge.correct", "knowledge.make_preference",
+                     "knowledge.remember"}
+    listing = json.loads(_call(registered["knowledge.list"], {})["result"]["content"])
+    assert listing == {"scope": "general", "records": [], "projects": []}   # refusal: test_knowledge_rpcs

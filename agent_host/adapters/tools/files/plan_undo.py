@@ -19,9 +19,11 @@ the rename); a copy's undo and nothing else goes to the Trash. Nothing is hard-d
 from __future__ import annotations
 
 import errno
+import heapq
 import os
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,7 +34,7 @@ from agent_host.adapters.tools.files.operation_engine import FileChangedError, _
 from agent_host.adapters.tools.files.undo import (
     HashBudget, capture_undo_fingerprint, quick_matches, verify_full,
 )
-from agent_host.contracts.ports.file_undo import PlanUndoResult, UndoAttempt, UndoCheck
+from agent_host.contracts.ports.file_undo import ExternalUndo, PlanUndoResult, UndoAttempt, UndoCheck
 from agent_host.contracts.ports.roots import BLOCKED_REASON
 from agent_host.contracts.types.receipts import (
     UNDO_WINDOW_MS, FileOpKind, ReceiptLimits, UndoAction, UndoFailure, UndoReason, UndoSpec, new_op_id,
@@ -51,29 +53,54 @@ class PlanOp:
     at_ms: int
 
 
+#: Plans let go after their undo window, remembered by id so a rewind still says why.
+MAX_EXPIRED_PLANS: Final = 10_000
+
+
 @dataclass
 class _Plan:
     request_id: str
     ops: list[PlanOp]
+    until_ms: int  # when the undo window of its newest op ends
 
 
 class PlanUndoLedger:
-    """The ops of approved plans as they landed, by plan id (in memory, at most
-    ``ReceiptLimits.MAX_UNDO_RECORDS`` undoable ops; past that an op records ``cap``)."""
+    """The ops of approved plans as they landed, by plan id (in memory). At most
+    ``ReceiptLimits.MAX_UNDO_RECORDS`` ops can still be undone at once (past that an op
+    records ``cap``); an op frees its place when it's undone or its undo window ends, and a
+    plan whose every window has ended is let go (a rewind reports it ``expired``)."""
 
     def __init__(self, *, clock_ms: Callable[[], int] | None = None) -> None:
         self._clock_ms = clock_ms or (lambda: int(time.time() * 1000))
         #: When this backend started keeping the ledger: anything before it was lost.
         self.started_ms = self._clock_ms()
         self._plans: dict[str, _Plan] = {}
-        self._undoable = 0
+        self._live: dict[str, int] = {}             # op id -> until_ms, for ops still undoable
+        self._expiries: list[tuple[int, str]] = []  # heap of (until_ms, op id)
+        self._expired: OrderedDict[str, str] = OrderedDict()  # plan id -> its request id
         self._seq = 0
         self._lock = threading.Lock()
 
+    def _release(self, now_ms: int, *, plans: bool) -> None:
+        """Under the lock: ops past their window stop counting; with ``plans``, plans past
+        every window are let go."""
+        while self._expiries and self._expiries[0][0] < now_ms:
+            self._live.pop(heapq.heappop(self._expiries)[1], None)
+        if not plans:
+            return
+        for plan_id in [plan_id for plan_id, entry in self._plans.items() if entry.until_ms < now_ms]:
+            entry = self._plans.pop(plan_id)
+            if entry.ops:
+                self._expired[plan_id] = entry.request_id
+        while len(self._expired) > MAX_EXPIRED_PLANS:
+            self._expired.popitem(last=False)
+
     def observer(self, plan_id: str, request_id: str) -> Callable[[Mapping[str, Any]], None]:
         """The engine's ``_op_observer`` while ``plan_id`` runs (one hash budget per call)."""
+        now_ms = self._clock_ms()
         with self._lock:
-            self._plans.setdefault(plan_id, _Plan(request_id, []))
+            self._release(now_ms, plans=True)
+            self._plans.setdefault(plan_id, _Plan(request_id, [], now_ms + UNDO_WINDOW_MS))
         budget = HashBudget.per_call()
 
         def observe(event: Mapping[str, Any]) -> None:
@@ -83,7 +110,8 @@ class PlanUndoLedger:
             kind, action, path, original = recorded
             at_ms = self._clock_ms()
             with self._lock:
-                capped = self._undoable >= ReceiptLimits.MAX_UNDO_RECORDS
+                self._release(at_ms, plans=False)
+                capped = len(self._live) >= ReceiptLimits.MAX_UNDO_RECORDS
             reason: UndoReason | None
             if capped:
                 fingerprint, reason = None, "cap"
@@ -94,9 +122,13 @@ class PlanUndoLedger:
                             until_ms=at_ms + UNDO_WINDOW_MS, not_undoable=reason)
             with self._lock:
                 self._seq += 1
-                self._plans[plan_id].ops.append(PlanOp(new_op_id(), self._seq, kind, spec, at_ms))
+                op = PlanOp(new_op_id(), self._seq, kind, spec, at_ms)
+                entry = self._plans.setdefault(plan_id, _Plan(request_id, [], spec.until_ms))
+                entry.ops.append(op)
+                entry.until_ms = max(entry.until_ms, spec.until_ms)
                 if reason is None:
-                    self._undoable += 1
+                    self._live[op.op_id] = spec.until_ms
+                    heapq.heappush(self._expiries, (spec.until_ms, op.op_id))
 
         return observe
 
@@ -106,16 +138,18 @@ class PlanUndoLedger:
             entry = self._plans.get(plan_id)
             return None if entry is None else (entry.request_id, sorted(entry.ops, key=lambda op: -op.seq))
 
+    def expired(self, plan_id: str) -> str | None:
+        """The request that applied a plan let go after its undo window, else None."""
+        with self._lock:
+            return self._expired.get(plan_id)
+
     def forget(self, plan_id: str, op_id: str) -> None:
         """An op that was undone can't be undone again."""
         with self._lock:
+            self._live.pop(op_id, None)
             entry = self._plans.get(plan_id)
-            if entry is None:
-                return
-            before = len(entry.ops)
-            entry.ops = [op for op in entry.ops if op.op_id != op_id]
-            if len(entry.ops) < before:
-                self._undoable = max(0, self._undoable - 1)
+            if entry is not None:
+                entry.ops = [op for op in entry.ops if op.op_id != op_id]
 
 
 def _refusal(refused: PathRefused) -> UndoReason:
@@ -284,10 +318,21 @@ def _reverse(changes: FileChanges, token: str) -> tuple[str, str | None]:
         return "failed", "io"
 
 
+def _external(step: ExternalUndo) -> PlanUndoResult:
+    try:
+        outcome, reason = step.undo()
+    except PermissionError:
+        return PlanUndoResult(step.name, "failed", "permission")
+    except Exception:  # never fail the rewind: what it touched is reported kept
+        return PlanUndoResult(step.name, "failed", "io")
+    return PlanUndoResult(step.name, outcome, reason)
+
+
 def undo_since(changes: FileChanges, *, since_ms: int, tokens: Sequence[str],
                proposed_plans: Sequence[str], request_ids: frozenset[str],
-               now_ms: int) -> list[PlanUndoResult]:
-    """``RewindUndoPort``: everything newest first by when it landed."""
+               now_ms: int, external: Sequence[ExternalUndo] = ()) -> list[PlanUndoResult]:
+    """``RewindUndoPort``: everything newest first by when it landed, another engine's
+    changes (``external``: a VM run's landings) in their turn."""
     ledger, results = changes.plan_undo, []
     restarted = since_ms < ledger.started_ms
     items: list[tuple[int, int, str, Any]] = []  # (landed ms, order, kind, what)
@@ -300,7 +345,10 @@ def undo_since(changes: FileChanges, *, since_ms: int, tokens: Sequence[str],
     plans = {plan_id: ledger.plan(plan_id) for plan_id in dict.fromkeys(proposed_plans)}
     for plan_id, found in plans.items():
         if found is None:
-            if restarted:  # applied before this backend started (or never): say so
+            if (expired_by := ledger.expired(plan_id)) is not None:  # past its undo window
+                why = "expired" if expired_by in request_ids else "not_this_run"
+                results.append(PlanUndoResult("its approved changes", "cant_undo", why))
+            elif restarted:  # applied before this backend started (or never): say so
                 results.append(PlanUndoResult("its approved changes", "cant_undo", "restarted"))
             continue
         request_id, ops = found
@@ -309,7 +357,12 @@ def undo_since(changes: FileChanges, *, since_ms: int, tokens: Sequence[str],
                 results.append(PlanUndoResult("its approved changes", "cant_undo", "not_this_run"))
             continue
         items.extend((op.at_ms, op.seq, "op", (plan_id, request_id, op)) for op in ops if op.at_ms >= since_ms)
+    items.extend((step.at_ms, -order, "external", step) for order, step in enumerate(external)
+                 if step.at_ms >= since_ms)
     for _at, _order, kind, what in sorted(items, key=lambda item: (item[0], item[1]), reverse=True):
+        if kind == "external":
+            results.append(_external(what))
+            continue
         if kind == "token":
             token, place = what
             outcome, reason = _reverse(changes, token)

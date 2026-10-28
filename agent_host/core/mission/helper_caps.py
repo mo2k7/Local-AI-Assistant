@@ -8,13 +8,14 @@ daily limit, raising or clearing a cap needs owner authentication and lowering n
 from __future__ import annotations
 
 import logging
+import math
 import threading
 from typing import Final
 
 from agent_host.contracts.ports.spend import HelperCapsStorePort
 from agent_host.contracts.types.errors import AdapterError
 from agent_host.contracts.types.mission import HelperCaps
-from agent_host.core.mission.spend import validate_limit
+from agent_host.core.mission.spend import MAX_LIMIT_USD
 
 DEFAULT_PER_HELPER_USD: Final = 0.50
 DEFAULT_PER_REQUEST_USD: Final = 2.00
@@ -29,10 +30,15 @@ def _looser(new: float | None, current: float | None) -> bool:
 
 
 def _field(name: str, value: object) -> float | None:
-    try:
-        return validate_limit(value)
-    except ValueError as exc:
-        raise ValueError(str(exc).replace("limit_usd", name)) from None
+    """A cap is ``None`` (no cap) or 0 to the daily limit's maximum; 0 means chats start no
+    helper agents (the strictest setting, so setting it is never a loosening)."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(value) or not 0 <= value <= MAX_LIMIT_USD:
+        raise ValueError(f"{name} must be a number from 0 to {MAX_LIMIT_USD:g}, or null for "
+                         "no budget (0 turns helper agents off)")
+    return float(value)
 
 
 class HelperCapsSettings:

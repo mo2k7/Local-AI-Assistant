@@ -24,6 +24,13 @@ struct HeldWorkspaceTests {
         #expect(AgentVMRunner.workspacePlan(existing: (roots, true), roots: other, held: true) == Plan.refuse)
         #expect(AgentVMRunner.workspacePlan(existing: (roots, true), roots: other, held: false) == Plan.refuse)
         #expect(AgentVMRunner.workspacePlan(existing: (roots, false), roots: other, held: true) == Plan.refuse)
+        // Session 5's fresh baseline re-clones an ordinary copy, never a held one (its edits
+        // couldn't land against the new baseline): the run is refused instead.
+        #expect(AgentVMRunner.workspacePlan(existing: (roots, false), roots: roots, held: false, fresh: true)
+                == Plan.make(discardExisting: true))
+        #expect(AgentVMRunner.workspacePlan(existing: (roots, true), roots: roots, held: true, fresh: true) == Plan.refuse)
+        #expect(AgentVMRunner.workspacePlan(existing: nil, roots: roots, held: true, fresh: true)
+                == Plan.make(discardExisting: false))
     }
 
     @Test func aHeldCopyIsNeverEvicted() {

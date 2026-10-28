@@ -546,14 +546,18 @@ struct TimelineDots: View {
 
 // MARK: - Timers
 
-/// Seconds ("12.4s") or minutes ("0:06") counting from `start`, redrawn on its own
-/// so a ticking timer doesn't re-render the thread.
+/// Seconds ("12.0s") or minutes ("0:06") counting from `start`, redrawn on its own
+/// so a ticking timer doesn't re-render the thread. It ticks once a second: a tenth-of-a-
+/// second periodic schedule laid an idle chat out ~25,000 times a second (Session 2's smoke;
+/// every running step did it). A finished step still shows its exact duration ("12.3s").
 struct TimelineLiveTimer: View {
     let start: Date
     var minutes = false
 
+    static let interval: TimeInterval = 1
+
     var body: some View {
-        SwiftUI.TimelineView(.periodic(from: start, by: minutes ? 1 : 0.1)) { context in
+        SwiftUI.TimelineView(.periodic(from: start, by: Self.interval)) { context in
             let elapsed = context.date.timeIntervalSince(start)
             Text(verbatim: minutes ? TimelineFormat.minutes(elapsed) : TimelineFormat.seconds(elapsed))
         }
@@ -838,14 +842,15 @@ struct TimelineToolContent: View {
 
             // Session 3's Lead + workers: each child agent's live state, linked to the Run Board.
             if let child = TimelineDelegation.childRunID(node.call) {
-                DelegatedAgentRow(runID: child, budgetUSD: TimelineDelegation.budgetUSD(node.call))
+                DelegatedAgentRow(runID: child, budgetUSD: TimelineDelegation.budgetUSD(node.call),
+                                  controls: true)
             }
+            // Collect doesn't repeat the agents' cards (each delegate step shows its own): while
+            // it waits, a count; once it returns, its result line says what it collected.
             let collected = TimelineDelegation.collectedRunIDs(node.call)
-            if !collected.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    let cutShort = TimelineDelegation.cutShortRunIDs(node.call)
-                    ForEach(collected, id: \.self) { DelegatedAgentRow(runID: $0, cutShort: cutShort.contains($0)) }
-                }
+            if !collected.isEmpty, node.status == .running {
+                DelegatedAgentsWaiting(runIDs: collected)
+                DelegatedAgentsCollectActions(runIDs: collected)
             }
 
             if let reviewPlan {
@@ -904,6 +909,7 @@ struct TimelineToolContent: View {
             return TimelineFormat.display(TimelineFormat.resultLine(node.call.error, failed: true), limit: 160)
         case .done:
             if let used = TimelinePastChats.usedLine(node.call) { return used }
+            if !TimelineDelegation.showsResultLine(node.call) { return "" }
             return TimelineFormat.display(TimelineFormat.resultLine(node.call.result, failed: false), limit: 120)
         }
     }

@@ -386,19 +386,22 @@ final class HiddenMac: HiddenMacRunning {
 
     // MARK: The host's developer tools
 
-    /// What `xcode-select -p` names on this Mac, or nil.
-    nonisolated static func selectedDeveloperDir() -> String? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
-        process.arguments = ["-p"]
-        let out = Pipe()
-        process.standardOutput = out
-        process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return nil }
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return nil }
-        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// What `xcode-select -p` names on this Mac, or nil, read the way it reads it:
+    /// DEVELOPER_DIR, else the /var/db/xcode_select_link symlink, else the Command Line Tools.
+    /// Never by running it: this runs when `HiddenMac.shared` is made, which Settings ›
+    /// Agent Environment does while SwiftUI builds the pane, and waiting for a process spins
+    /// the run loop there, so SwiftUI re-entered its own update and the app aborted
+    /// (AttributeGraph "value set during update", Session 2's smoke suite).
+    nonisolated static func selectedDeveloperDir(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        link: String = "/var/db/xcode_select_link",
+        commandLineTools: String = "/Library/Developer/CommandLineTools"
+    ) -> String? {
+        if let dir = environment["DEVELOPER_DIR"], dir.hasPrefix("/") { return dir }
+        if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: link), target.hasPrefix("/") {
+            return target
+        }
+        return FileManager.default.fileExists(atPath: commandLineTools) ? commandLineTools : nil
     }
 
     /// The share for `selected` when it is a toolchain that exists on this Mac.

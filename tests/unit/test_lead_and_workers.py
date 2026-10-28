@@ -74,6 +74,16 @@ async def test_lead_and_workers_end_to_end(monkeypatch, tmp_path):
         collected, = [c for c in cards if c["name"] == "collect"]
         assert collected["result"] == "Collected 3 agents"
 
+        # One id per call, on its executing and its success message alike, so the app never
+        # splits a call whose completion adds a key (run_id, cut_short).
+        steps = [m["tool"] for m in h.sent_for("lead-1", "tool_call")
+                 if m["tool"]["name"] in {"delegate", "collect"}]
+        by_id: dict[str, list[str]] = {}
+        for step in steps:
+            by_id.setdefault(step["call_id"], []).append(step["status"])
+        assert len(by_id) == 4                        # three delegates and one collect
+        assert all(statuses == ["executing", "success"] for statuses in by_id.values())
+
 
 def child_tries_to_delegate(model_call: ModelCall) -> dict:
     task = request_of(model_call)
@@ -101,6 +111,42 @@ async def test_children_cannot_delegate_end_to_end(monkeypatch, tmp_path):
             "Answers: Child saw: Agents started by another agent can't start agents of their "
             "own. Do this part yourself.")
         assert len(h.run_manager.list()) == 1          # no grandchild was started
+
+
+def coordinating_lead(model_call: ModelCall) -> dict:
+    """The lead checks its agents with status, stops the one that keeps looping with cancel,
+    and collects the rest."""
+    task = request_of(model_call)
+    if task.startswith("Research hugo"):
+        return text("Hugo: Go, fastest builds.")
+    if task.startswith("Research jekyll"):
+        return call("collect", ids=[])                 # loops (refused every time) until stopped
+    responses = model_call.function_responses()
+    started = [r["run_id"] for r in responses if r.get("ok") and "run_id" in r]
+    if len(started) < 2:
+        return call("delegate", task=["Research hugo", "Research jekyll"][len(started)])
+    if not any("agents" in r for r in responses):
+        return call("agent_status")
+    if not any(str(r.get("note", "")).startswith("Stopped.") for r in responses):
+        return call("stop_agent", id=started[1], reason="It keeps repeating the same step")
+    if not any("results" in r for r in responses):
+        return call("collect", ids=started, timeout_s=60)
+    return text(" / ".join(f"{r['state']}:{r['reason'] or '-'}"
+                           for r in responses[-1]["results"]))
+
+
+@pytest.mark.asyncio
+async def test_the_lead_checks_status_and_cancels_a_looping_agent(monkeypatch, tmp_path):
+    async with RunHarness(monkeypatch, tmp_path, coordinating_lead) as h:
+        await h.prompt("lead-4", "Use two agents for hugo and jekyll", workspace_id="general")
+        await h.wait_for(lambda: h.completed("lead-4"), timeout=30)
+        result, = h.sent_for("lead-4", "result")
+        assert result["result"]["content"] == "done:- / stopped:Stopped by its lead agent"
+        steps = {m["tool"]["name"]: m["tool"] for m in h.sent_for("lead-4", "tool_call")
+                 if m["tool"].get("status") == "success"}
+        assert steps["agent_status"]["result"] == "Checked 2 agents"
+        assert steps["stop_agent"]["result"] == "Stopped an agent"
+        assert steps["stop_agent"]["call_id"]
 
 
 def overspending_helper(model_call: ModelCall) -> dict:

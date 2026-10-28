@@ -24,6 +24,7 @@ enum MissionClientError: Error, Equatable {
 }
 
 private struct GroupsReply: Decodable { let groups: [BestOfGroup] }
+private struct StoppedReply: Decodable { let stopped: Int }
 private struct ComparisonsReply: Decodable { let comparisons: [RunComparison] }
 
 @MainActor
@@ -44,6 +45,20 @@ final class MissionClient {
             throw MissionClientError.malformedReply(method: method)
         }
         return reply
+    }
+
+    // MARK: A chat's helpers
+
+    /// Stops these helpers (only agents a lead started; audited as the owner's stop).
+    func helpersStop(_ ids: [RunID], withChat: Bool = false) async throws -> Int {
+        var params: [String: Any] = ["ids": ids]
+        if withChat { params["with_chat"] = true }
+        return try await call("mission.helpers_stop", params, as: StoppedReply.self).stopped
+    }
+
+    /// Ends the lead's waiting collect now: finished answers return, the rest are stopped.
+    func helpersContinue(_ ids: [RunID]) async throws -> Int {
+        try await call("mission.helpers_continue", ["ids": ids], as: StoppedReply.self).stopped
     }
 
     // MARK: Mission control and spend

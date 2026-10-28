@@ -134,8 +134,12 @@ class WorkspaceRegistry:
 
     def prepare(self, workspace_id: str, roots: Sequence[str]) -> list[dict[str, Any]]:
         """Baselines for new folders; for known ones, the owner's changes to refresh into
-        the clone (``[{"root", "paths"}]``). Raises ValueError for a folder too large to
-        track (the caller then keeps the run on the host engine)."""
+        the clone (``[{"root", "paths"}]``). A new baseline is ``{"root", "paths": [],
+        "fresh": true}``: the app clones that folder anew, never reusing a clone made against
+        an older state (one kept from before the backend restarted, or from before this
+        workspace fell out of the registry's memory), whose edits would otherwise land over
+        the owner's newer files with no conflict seen. Raises ValueError for a folder too
+        large to track (the caller then keeps the run on the host engine)."""
         with self._lock:
             states = self._states.setdefault(workspace_id, {})
             self._states.move_to_end(workspace_id)
@@ -152,6 +156,7 @@ class WorkspaceRegistry:
                 state = states.get(root)
                 if state is None:
                     states[root] = _RootState(baseline=current)
+                    refresh.append({"root": root, "paths": [], "fresh": True})
                     continue
                 changed = sorted(rel for rel in set(current) | set(state.baseline)
                                  if current.get(rel) != state.baseline.get(rel)
@@ -168,11 +173,12 @@ class WorkspaceRegistry:
         return refresh
 
     def land(self, workspace_id: str, clones: Sequence[Mapping[str, Any]],
-             changes: Sequence[Mapping[str, Any]], task_id: str, *,
+             changes: Sequence[Mapping[str, Any]], task_id: str, request_id: str = "", *,
              expected_content: Mapping[str, str] | None = None,
              clone_identity: tuple[int, int] | None = None
              ) -> list[tuple[str, LandingReport]]:
-        """Lands one run's changes, per folder; the baseline moves to what landed."""
+        """Lands one run's changes, per folder; the baseline moves to what landed. Each undo
+        record carries `request_id` (the prompt's), so a rewind finds them."""
         with self._lock:
             states = dict(self._states.get(workspace_id) or {})
         clone_of = {c.get("root"): c.get("clone") for c in clones
@@ -198,6 +204,7 @@ class WorkspaceRegistry:
             try:
                 report = self.lander.land(real_root=Path(root), clone_root=Path(clone),
                                           changes=items, baseline=state.baseline, task_id=task_id,
+                                          request_id=request_id,
                                           expected_content=expected_content,
                                           clone_identity=clone_identity)
             except (LandingError, OSError) as exc:

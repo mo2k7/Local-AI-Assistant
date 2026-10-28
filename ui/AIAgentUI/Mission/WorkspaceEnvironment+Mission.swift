@@ -44,4 +44,38 @@ extension WorkspaceEnvironment {
             : " \(group.clonesLeft) other cop\(group.clonesLeft == 1 ? "y" : "ies") couldn't be removed yet."
         return text
     }
+
+    // MARK: A chat's helpers (§10)
+
+    /// Steers a helper from its card: lands at its next step (Session 1's `run.steer`).
+    func steerHelper(_ id: RunID, text: String) async -> Bool {
+        guard let note = SteeringComposerModel.note(from: text, how: .nextStep) else { return false }
+        do {
+            _ = try await sender.steer(runID: id, text: note, how: SteerHow.nextStep.rawValue)
+            toast = "It reads that at its next step."
+            return true
+        } catch {
+            toast = "That note didn't reach the agent. Try again."
+            return false
+        }
+    }
+
+    /// The owner's Stop on helpers (a card, Stop All, or with their chat), audited by the backend.
+    func stopHelpers(_ ids: [RunID], withChat: Bool = false) async {
+        guard let mission, !ids.isEmpty else { return }
+        do { _ = try await mission.helpersStop(ids, withChat: withChat) } catch {
+            toast = "That didn't go through. Try again."
+        }
+    }
+
+    /// Continue Without the Rest: the lead's collect returns now with what finished.
+    func continueWithoutHelpers(_ ids: [RunID]) async {
+        guard let mission, !ids.isEmpty else { return }
+        do {
+            let stopped = try await mission.helpersContinue(ids)
+            toast = stopped == 1 ? "Went on without 1 agent." : "Went on without \(stopped) agents."
+        } catch {
+            toast = "The lead isn't waiting for these agents now."
+        }
+    }
 }

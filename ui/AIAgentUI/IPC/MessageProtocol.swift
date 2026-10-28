@@ -271,8 +271,11 @@ struct ToolCallResponse: Decodable {
         let status: String
         let result: String?
         let error: String?
+        /// The backend's id for this invocation, on every update of it (absent from older backends).
+        /// A `var` with a default: still decoded, and optional in the memberwise init.
+        var call_id: String? = nil
     }
-    
+
     /// Parse into a ToolCall model
     func toToolCall() throws -> ToolCall {
         var args: [String: ArgumentValue] = [:]
@@ -297,7 +300,8 @@ struct ToolCallResponse: Decodable {
             arguments: args,
             status: status,
             result: tool.result,
-            error: tool.error
+            error: tool.error,
+            callID: tool.call_id.flatMap { $0.isEmpty || $0.count > 64 ? nil : $0 }
         )
     }
 }

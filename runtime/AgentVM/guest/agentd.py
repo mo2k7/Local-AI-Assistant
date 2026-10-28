@@ -657,6 +657,23 @@ def _read_only_bind(path: str) -> None:
     _mount(None, path, None, MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV)
 
 
+def visible_mounts(visible: tuple[str, ...] | None, mounts: tuple[Mount, ...],
+                   binds: tuple[proto.Bind, ...] = ()) -> tuple[Mount, ...]:
+    """The granted folders a run sees: every configured one (None), or exactly `visible`,
+    each of which must be configured; an edit run's binds must be among them. The rest
+    stay empty mount points in its namespace (workspaces with several folders, slice C)."""
+    if visible is None:
+        return mounts
+    configured = {m.path for m in mounts}
+    for path in visible:
+        if path not in configured:
+            raise PermissionError(f"{path} is not a granted folder")
+    for bind in binds:
+        if bind.path not in visible:
+            raise PermissionError(f"{bind.path} is not one of this run's folders")
+    return tuple(m for m in mounts if m.path in set(visible))
+
+
 def resolve_binds(binds: tuple[proto.Bind, ...], mounts: tuple[Mount, ...],
                   workspaces: str | None) -> dict[str, str]:
     """{mount path: workspace clone folder} for an edit run. A bind may only stand in for a
@@ -681,9 +698,14 @@ def resolve_binds(binds: tuple[proto.Bind, ...], mounts: tuple[Mount, ...],
 
 def _setup_lane_namespace(lane: int, mounts: tuple[Mount, ...],
                           binds: Mapping[str, str] | None = None,
-                          mac_socket: str | None = None) -> None:
+                          mac_socket: str | None = None, read_only_root: bool = False) -> None:
     """Inside the run's fresh mount namespace (as its PID 1): build the lane's root on the
-    environment overlay, then pivot into it and detach agentd's root for good."""
+    environment overlay, then pivot into it and detach agentd's root for good.
+
+    `read_only_root` (every lane run): the shared environment is read-only in this
+    namespace, so a run can leave nothing there for another run (another project's) to
+    find; it writes only its own /tmp (its HOME), /dev/shm, /run and the folders it was
+    given. Only installs (privileged, which see no owner folder) change the environment."""
     import stat
 
     root = ENV_ROOT
@@ -723,6 +745,8 @@ def _setup_lane_namespace(lane: int, mounts: tuple[Mount, ...],
         with open(root + "/run/mac.sock", "w", encoding="ascii"):
             pass
         _mount(mac_socket, root + "/run/mac.sock", None, MS_BIND)
+    if read_only_root:  # this namespace's copy of the mount only; agentd's stays writable
+        _mount(None, root, None, MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV)
     libc = _libc()
     _check(libc.syscall(SYS_PIVOT_ROOT, root.encode(), (root + OLD_ROOT).encode()),
            "pivot_root")
@@ -771,7 +795,8 @@ def _child_init(run: proto.RunRequest, lane: int, env: dict[str, str], uid: int,
     to its process group and reports its status. Its exit ends the whole namespace."""
     line = b"x 126\n"
     try:
-        _setup_lane_namespace(lane, mounts, binds, mac_socket)
+        _setup_lane_namespace(lane, mounts, binds, mac_socket,
+                              read_only_root=run.user == "lane")
         child = os.fork()
         if child == 0:
             os.close(status_w)
@@ -948,7 +973,9 @@ class LinuxSpawner:
     async def start(self, run: proto.RunRequest, lane: int, env: dict[str, str], *,
                     mac_socket: str | None = None, netns: int | None = None) -> LinuxProcess:
         loop = asyncio.get_running_loop()
-        binds = resolve_binds(run.binds, self.mounts, self.workspaces)  # refuses before forking
+        # Both refuse before forking: only this run's folders, and binds only over them.
+        mounts = visible_mounts(run.visible, self.mounts, run.binds)
+        binds = resolve_binds(run.binds, mounts, self.workspaces)
         cgroup = self._cgroup_for(lane, run)
         out_r, out_w = os.pipe()
         err_r, err_w = os.pipe()
@@ -958,7 +985,7 @@ class LinuxSpawner:
         if holder == 0:
             for fd in (out_r, err_r, status_r, pid_r):
                 os.close(fd)
-            _child_holder(run, lane, env, self.lane_uid, self.mounts, binds, cgroup, out_w, err_w,
+            _child_holder(run, lane, env, self.lane_uid, mounts, binds, cgroup, out_w, err_w,
                           status_w, pid_w, mac_socket, netns)
         holder_status = self.reaper.register(holder)
         for fd in (out_w, err_w, status_w, pid_w):
