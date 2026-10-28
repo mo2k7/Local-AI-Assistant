@@ -46,6 +46,13 @@ struct BackgroundRunningRows: View {
                                  color: needsYou ? Theme.warning : Theme.info,
                                  icon: needsYou ? .bell : .clock, size: .small)
                 }
+                if let note = task.note {  // backend-written: plain text, two lines at most
+                    Text(verbatim: note)
+                        .font(Theme.Fonts.caption)
+                        .foregroundStyle(Theme.fg2)
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                }
                 HStack(spacing: Theme.Spacing.s) {
                     Text(BackgroundCap.spend(cost: task.costUSD, cap: task.budget.maxCostUSD))
                         .font(Theme.Fonts.caption)

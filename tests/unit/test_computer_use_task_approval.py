@@ -25,6 +25,7 @@ from agent_host import main as main_module
 from agent_host.config import Config
 from agent_host.core.handlers.infrastructure import InfrastructureHandlers
 from agent_host.ipc.protocol import IncomingRequest
+from tests.unit._harness_diagnostics import explain
 
 TASK = "Open Safari and read me the first sentence of the Wikipedia article on mice"
 
@@ -99,6 +100,7 @@ class _FakeServer:
         self.handlers: dict[str, object] = {}
         self._stop = asyncio.Event()
         self.disconnect_handler = None
+        self.started = False  # run_server calls start() only after its services started
         _FakeServer.latest = self
 
     def register_handler(self, method: str, handler) -> None:
@@ -111,7 +113,7 @@ class _FakeServer:
         return _Streamer()
 
     async def start(self) -> None:
-        return None
+        self.started = True
 
     async def serve_forever(self) -> None:
         await self._stop.wait()
@@ -150,7 +152,7 @@ async def _wait_until(predicate, timeout: float = 5.0, what: str = "condition") 
         if predicate():
             return
         await asyncio.sleep(0.01)
-    raise TimeoutError(f"timed out waiting for {what}")
+    raise TimeoutError(explain(what))
 
 
 def _approval_prompt(client: _Client, request_id: str) -> dict | None:
@@ -217,13 +219,17 @@ def server_harness(monkeypatch, tmp_path: Path):
     return SimpleNamespace(config=config, launches=launches)
 
 
-async def _start(harness):
+async def _start(harness, *, mid_startup: bool = False):
+    """The real run_server, ready the way a real client finds it: after server.start(), which
+    run_server calls only once the mission, usage and Inbox services started. ``mid_startup``
+    goes in as soon as handlers exist instead (tests of a backend robust to an early caller)."""
     run_task = asyncio.create_task(
         main_module.run_server(config=harness.config, host="127.0.0.1", port=8765, verbose=False)
     )
     await _wait_until(
-        lambda: _FakeServer.latest is not None and bool(_FakeServer.latest.handlers),
-        timeout=10.0, what="fake server",
+        lambda: _FakeServer.latest is not None and bool(_FakeServer.latest.handlers)
+        and (mid_startup or _FakeServer.latest.started),
+        timeout=30.0, what="the backend to start",
     )
     server = _FakeServer.latest
     assert server is not None

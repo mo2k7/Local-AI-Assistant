@@ -189,6 +189,10 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   CONFLICTS C36), not charged to the prompt budget; auto-retry happens once, background only,
   never after a Stop, denial/expiry or used-up budget, with the error fenced as data (C37), and
   at most once per ending (catch-up after a broken run stream never doubles it). A background
+  task stopped by a restart resumes once on its own through `run.resume` (at most once per task
+  ever, saying "Resumed after the agent restarted."), never after the owner's Quit (`inbox.quit`,
+  saved before the app quits) or Stop, a denied/expired card, the daily cap or a used-up budget;
+  otherwise its result offers Resume, then Run Again. The Inbox acts only after `start()`. A background
   task's cost cap is `budget.max_cost_usd`, set by the Inbox (`run.budget`). `inbox.json` keeps
   only results; an open card's or question's text is never written to disk.
   State: `skills-state.json` and `inbox.json` in the always-blocked state folder.
@@ -203,6 +207,18 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
   (memory only under a lock, async flush) priced by `core/mission/pricing.py` (cached input at each
   row's dated cached rate; unknown models at the highest full rate); it stores counts only, never
   prompt text, titles or request ids. `usage.*`, `model.warm` and `prompt.prepare` are UI-only.
+- Chat history and delivery (Session 2, 2026-10-27; owner decision: never lose what he typed):
+  every ending of a chat prompt keeps the owner's message. A failure (timeout, spend cap, rate
+  limit, API error, malformed reply, any exception) saves a fixed host note as the reply
+  ("Couldn't answer: …", never model or exception text, outcome=failed); a Stop saves the partial
+  answer that reached his screen or "Stopped before answering." (outcome=stopped). The save runs
+  in the prompt's cleanup, after his reply and before the request's lease closes (≤ 2 s wait).
+  Memory extraction and the recovery backfill never remember those replies; later context shows
+  a marker instead. A delivery failure never skips the save. A chat whose history can't load says
+  so in the chat with Retry (`SessionHistoryFailedView`), never a blank. The outbox tracks no acks
+  and keeps no journal (`ipc.ack` is a compatibility no-op). Backend-state landings run the soak
+  gate (`tests/unit/test_soak_gate.py`: ~490 prompts and runs over 3 backend lives, every
+  persisted store bounded, nothing stale).
 
 ## Code Style
 
@@ -254,7 +270,9 @@ The LLM is treated as an **untrusted principal**. Do not weaken these without ex
 - Rich chat (`Views/Components/RichMarkdown/`): native Markdown + math + Mermaid (flowchart, state, sequence, pie,
   class, ER, Gantt; Copy as Image / Copy Source), no web views or JS. Diagram source is model text: size-capped,
   labels shortened, and a `click`/`link`/`callback` line (or anything not drawn faithfully) shows the block as code. Math renders through
-  the `MathTypesetting` seam, else as Unicode (`TeXUnicode`); `run`-domain events route in `SystemEventRouter`
+  the `MathTypesetting` seam (model TeX through `ModelTeX` first: the commands SwiftMath lacks), else as Unicode
+  (`TeXUnicode`). Every assistant answer renders through `RichMarkdownView` in its host's `RichMarkdownTypography`
+  (formatted while it streams; never raw TeX, `$$` or `**`); `RichChatGoldenTests` is the gate. `run`-domain events route in `SystemEventRouter`
   (synchronous, beside `computer`), never through `AppState.handleSystemEvent`.
 - **Workspaces → Runs window** (Session 4, `ui/AIAgentUI/Workspace/`): sidebar Inbox · Mission Control ·
   Workspaces (Run Board, History) · Skills · Settings; canvas = Run board + run inspector; the composer becomes

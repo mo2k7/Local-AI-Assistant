@@ -159,7 +159,7 @@ struct RunAnswerTextTests {
             let blocks = RichMarkdownParser.parse(prepared, streaming: false)
             let views = blocks.reduce(0) { total, block in
                 switch block {
-                case .bullet(let items), .numbered(_, let items): return total + items.count
+                case .bullet(let items, _), .numbered(_, let items, _): return total + items.count
                 case .table(_, let rows): return total + rows.count + 1
                 default: return total + 1
                 }

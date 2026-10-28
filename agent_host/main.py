@@ -694,7 +694,7 @@ async def run_server(
         server=server, skill_service=skill_service, run_manager=run_manager,
         orchestrator=orchestrator, approval_port=approval_port, runtime=runtime,
         ipc_bridge=ipc_bridge, timeout_seconds=db_timeout_seconds, config=config,
-        record_audit=record_approval_audit, clock=approval_clock)
+        record_audit=record_approval_audit, clock=approval_clock, spend_gate=spend_ledger)
     register_chat_data(server, session_uc=session_uc, models_uc=models_uc,
                        memory_uc=memory_uc, notes_uc=notes_uc)
     server.register_handler("reload", handle_reload)

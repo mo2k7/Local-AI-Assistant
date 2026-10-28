@@ -48,6 +48,10 @@ struct InboxRow: Identifiable, Equatable, Sendable {
     var inboxBacked = false
     /// Why a result failed or stopped, and why it wasn't retried.
     var error: String? = nil
+    /// Session 2: Resume works (the same run goes on with its history).
+    var resumable = false
+    /// Session 2: "Resumed after the agent restarted." or why it didn't resume on its own.
+    var note: String? = nil
 }
 
 struct InboxGroup: Identifiable, Equatable, Sendable {

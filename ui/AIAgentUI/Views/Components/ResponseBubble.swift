@@ -517,12 +517,16 @@ struct ResponseBubble: View {
     /// The rendered text blocks, extracted so the reveal mask can wrap them.
     @ViewBuilder
     private var textBlocks: some View {
-        if message.role == .assistant,
-           RichMarkdownRouting.wantsRich(displayedText, streaming: message.isStreaming) {
-            // Rich chat (Session 1): math, code and diagrams render natively.
+        if message.role == .assistant {
+            // Rich chat (Session 1): every answer is Markdown and math in one renderer, formatted
+            // while it streams (no plain-text phase, no switch when the first formula arrives),
+            // in this bubble's own type.
             VStack(alignment: .leading, spacing: blockSpacing) {
                 RichMarkdownView(text: displayedText, isStreaming: message.isStreaming)
-                if !message.isStreaming { RichMarkdownCopyMenu(source: message.content) }
+                    .environment(\.richMarkdownTypography, richTypography)
+                if !message.isStreaming, RichMarkdownRouting.wantsRich(message.content) {
+                    RichMarkdownCopyMenu(source: message.content)
+                }
             }
         } else if showPlainTextStreamingContent || parsedBlocks.isEmpty {
             Text(displayedText)
@@ -1018,6 +1022,18 @@ struct ResponseBubble: View {
 
     // MARK: - Typographic Tokens
 
+    /// The answer type rich Markdown sets in: this bubble's size, face, line height and rhythm.
+    private var richTypography: RichMarkdownTypography {
+        RichMarkdownTypography(
+            bodySize: presentation == .timeline ? Self.timelineFontSize : 13,
+            design: responsePresentationStyle == .denseTechnical ? .monospaced
+                : presentation == .timeline ? .default : .rounded,
+            lineSpacing: paragraphLineSpacing,
+            blockSpacing: blockSpacing,
+            itemSpacing: bulletItemSpacing,
+            accented: responsePresentationStyle != .denseTechnical)
+    }
+
     private var blockSpacing: CGFloat {
         switch responsePresentationStyle {
         case .readablePro:
@@ -1360,7 +1376,8 @@ struct ResponseBubble: View {
 
     private func scheduleMarkdownParse(for text: String) {
         parseTask?.cancel()
-        if isActiveStreamingRow && message.isStreaming {
+        if message.role == .assistant || (isActiveStreamingRow && message.isStreaming) {
+            // Answers render through RichMarkdownView, which parses for itself.
             parsedBlocks = []
             parseTask = nil
             return

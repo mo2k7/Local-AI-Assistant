@@ -97,3 +97,37 @@ Scope: everything, because the slice changes Python and docs/runs-protocol.md.
   clean.
 - The pause and steering fixes: 5 parallel copies of the pause, steering, prompt-steer and
   shell session-client suites through swift-slot at load 31 → 127: 5/5, 64/64 each.
+
+## Rich chat: Markdown and LaTeX as models write them (fix/chat-math, 2026-10-27)
+
+The owner: "the markdown formatting of the chat's text doesn't work where it incorporates LaTeX
+natively inside the chat" and "markdown and LaTeX combined, of very high quality and clear".
+Four root causes, all fixed:
+
+1. **SwiftMath 1.7.3 lacks common model TeX.** 24 of ~150 everyday formulas fell back to Unicode:
+   `\dfrac`/`\tfrac`, `\boxed`, `\operatorname`, `align`/`equation`/`gather*`/`array`, `\tag`,
+   `\label`, `\nonumber`, `\implies`, `\lvert`/`\lVert`, `\dots`, `\bmod`/`\pmod`,
+   `\overset`/`\underset`, `\underbrace`, `\varnothing` (`ModelMathCoverageTests`, RED against
+   main's typesetter). `ModelTeX` rewrites them into TeX SwiftMath has, read the same way; a
+   whole-formula `\boxed{…}` is drawn in a box; a matrix cell's leading minus is a sign.
+2. **Emphasis around math showed literal `**`.** Each Markdown run was parsed alone; a line is
+   now parsed once with formulas as placeholders (`RichMarkdownText.segments`, cached).
+3. **Parser gaps.** `\[…\]` mid-sentence; currency before math ("$5, and x is $x$"); `|` inside
+   table math; `$$a$$ text` swallowing the lines below it; bare `\begin{align}` with no
+   delimiters; nested lists (levels, markers per level); while streaming: a half-arrived
+   `\begin{`, a formula in a table row, an unclosed `**` (reads bold, an empty opener waits).
+4. **The renderer switched mid-answer.** The chat bubble rendered prose through its own
+   renderer (raw Markdown while streaming, formatted at the end) and switched to
+   `RichMarkdownView` (13 pt, no line spacing, plain bullets) when the first `$` arrived. Every
+   assistant answer now renders through `RichMarkdownView` in the bubble's own type
+   (`RichMarkdownTypography`: size, face, line height, block rhythm, accented headings and
+   markers), formatted while it streams. Math is set at the words' size; display math is
+   centred and scrolls when wide; tables get a header band, wrap long cells and hug their
+   content; inline code reads as a chip; quote bars match their text.
+
+Gate: `RichChatGoldenTests` renders six Gemini-style answers (quadratic, calculus,
+statistics table, linear algebra, physics with nested lists, code) in light and dark in a real
+hidden window: every formula typesets, no streaming prefix ever shows raw TeX or `**`, OCR finds
+none, text contrast ≥ 4.5 (median), calm when idle. `SMOKE_DUMP_DIR=<folder>` keeps the captures.
+Deviation: the bubble's "lead paragraph" (first paragraph in title3 semibold) is gone with the
+old renderer; answers read like the rest of the chat.

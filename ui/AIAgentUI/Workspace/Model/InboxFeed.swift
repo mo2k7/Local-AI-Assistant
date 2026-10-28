@@ -58,7 +58,8 @@ enum InboxFeed {
             return InboxRow(id: item.id, kind: .result, runID: item.runID, workspaceID: item.workspaceID, title: item.title,
                             from: item.title, createdMs: item.createdMs, choices: [], questionID: nil, approvalCard: nil,
                             approvalNote: nil, outcome: item.result?.outcome, sentence: item.result?.sentence,
-                            background: item.background, inboxBacked: true, error: item.result?.error)
+                            background: item.background, inboxBacked: true, error: item.result?.error,
+                            resumable: item.result?.resumable ?? false, note: item.result?.note)
         default:
             return nil
         }
