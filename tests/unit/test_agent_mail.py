@@ -213,6 +213,24 @@ def request_of_any(model_call) -> str:
 
 
 @pytest.mark.asyncio
+async def test_only_the_most_recent_teams_are_kept():
+    # Security review: per-team state (messages, unread, counters) must not grow without end
+    # over a long-running backend; the oldest team's mail is released first.
+    mail, delegation, runs, *_ = make(max_teams=2)
+    teams = []
+    for n in range(3):
+        lead = DelegationCaller(request_id=f"req-{n}", session_id=f"session-{n}", client="app",
+                                mode=ExecutionMode.DIRECT, workspace_id="general")
+        a, b = await team(delegation, runs, lead)
+        assert (await mail.handle("send_message", {"to": b, "text": f"team {n}"}, helper(a)))["ok"]
+        teams.append((a, b))
+    assert mail.kept_teams() == 2
+    assert mail.for_owner(list(teams[0])) == []            # released
+    assert [m["text"] for m in mail.for_owner(list(teams[2]))] == ["team 2"]
+    assert mail.notice_for(helper(teams[0][1])) is None
+
+
+@pytest.mark.asyncio
 async def test_the_owner_sees_every_message_of_a_team():
     mail, delegation, runs, *_ = make()
     a, b = await team(delegation, runs, chat())
