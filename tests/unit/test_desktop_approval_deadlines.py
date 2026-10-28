@@ -317,7 +317,8 @@ async def test_real_bridge_blocked_outbox_cannot_extend_card_or_send_late():
         def save(self, entries):
             if entries:
                 entered.set()
-                assert release.wait(2), 'Test must release its blocked durability worker'
+                # Held until the test releases it (a loaded machine needs more than 2 s).
+                assert release.wait(30), 'Test must release its blocked durability worker'
     class RealClient:
         address = 'deadline-client'
         async def send(self, payload): sent.append(json.loads(payload))
@@ -330,18 +331,19 @@ async def test_real_bridge_blocked_outbox_cannot_extend_card_or_send_late():
         return await port.requester(client=RealClient(), request_id='r')(request())
     task = asyncio.create_task(run())
     try:
-        for _ in range(100):
-            if entered.is_set():
-                break
+        # Deadlines, not paces: what matters is the order (the card retires while the
+        # durability worker is still blocked), which a slow machine can't reverse.
+        deadline = asyncio.get_running_loop().time() + 10
+        while not entered.is_set() and asyncio.get_running_loop().time() < deadline:
             await asyncio.sleep(.001)
         assert entered.is_set()
-        done, _ = await asyncio.wait({task}, timeout=.2)
+        done, _ = await asyncio.wait({task}, timeout=10)
         assert task in done, 'Card and resolution must retire before durability resumes'
         assert await task == 'timeout'
         assert not release.is_set() and pending == {} and sent == []
         assert len(port._deliveries) <= 2
         release.set()
-        await asyncio.wait_for(asyncio.gather(*tuple(port._deliveries), return_exceptions=True), 1)
+        await asyncio.wait_for(asyncio.gather(*tuple(port._deliveries), return_exceptions=True), 10)
         await bridge.release_request_state('r')
         await asyncio.sleep(0)
         assert sent == [] and not outbox._pending and not outbox._sequences

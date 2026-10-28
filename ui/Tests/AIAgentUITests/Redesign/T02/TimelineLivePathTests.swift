@@ -91,7 +91,11 @@ struct TimelineLivePathTests {
 
     @Test func stopIsWiredToTheExistingCancel() throws {
         let input = try Self.source("Views/MainInputAreaView.swift")
-        #expect(input.contains("await appState.cancel()"))
+        // Session 3: Stop goes through stopChat, which asks about a reply's live helpers first
+        // and then ends in the same cancel.
+        #expect(input.contains("await appState.stopChat()"))
+        let gate = try Self.source("Mission/HelperControls.swift")
+        #expect(gate.contains("await AppState.shared.cancel()"))
         #expect(input.contains("await appState.sendPrompt()"))
         let composer = try Self.source("Views/Composer/ComposerView.swift")
         #expect(composer.contains(".keyboardShortcut(\".\", modifiers: .command)"))
