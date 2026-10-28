@@ -565,18 +565,39 @@ class ToolIdempotencyStore:
 
 
 class OperationJournal:
-    """Append-only journal for destructive filesystem operations."""
+    """Journal of destructive filesystem operations, newest records only.
 
-    def __init__(self, path: Path) -> None:
+    Appended per operation; once it holds twice ``max_records`` lines it is rewritten with the
+    newest ``max_records`` (atomically), so it never grows past that (soak gate, 2026-10-27: it
+    had no limit, two lines per file change for as long as the agent was used).
+    """
+
+    def __init__(self, path: Path, *, max_records: int = 5000) -> None:
         self._path = path
         self._lock = threading.RLock()
+        self._max_records = max(1, int(max_records))
         self._path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with self._path.open("rb") as fh:
+                self._lines = sum(1 for _ in fh)
+        except FileNotFoundError:
+            self._lines = 0
 
     def record(self, event: Mapping[str, Any]) -> None:
         payload = {"event_id": str(uuid.uuid4()), "timestamp": time.time(), **dict(event)}
         with self._lock:
             with self._path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(payload, sort_keys=True, default=str) + "\n")
+            self._lines += 1
+            if self._lines >= 2 * self._max_records:
+                self._trim()
+
+    def _trim(self) -> None:
+        newest = self._path.read_text(encoding="utf-8").splitlines()[-self._max_records:]
+        tmp_path = self._path.with_suffix(self._path.suffix + ".tmp")
+        tmp_path.write_text("".join(line + "\n" for line in newest), encoding="utf-8")
+        tmp_path.replace(self._path)
+        self._lines = len(newest)
 
 
 class RuntimeSelfCheck:
