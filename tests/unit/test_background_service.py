@@ -556,3 +556,146 @@ def test_inbox_store_roundtrip_and_corrupt_resets(tmp_path: Path, content: str) 
     path.write_text(content)
     assert JsonInboxStore(path).load() == InboxSnapshot()
     assert any(p.name.startswith("inbox.json.corrupt-") for p in tmp_path.iterdir())
+
+
+# ---- after a restart: Resume, and auto-resume once (integrator for the owner, 2026-10-27) ----
+
+
+async def _restarted(tmp_path: Path, *, spend_allowed=None, before=None,
+                     budget: RunBudget | None = None, cost: float = 0.0):
+    """A background task was working when the backend went down. The new process restores it
+    STOPPED (Session 7's durable runs) before the Inbox starts, as the real composition does."""
+    old = Env(tmp_path)
+    await old.service.start()
+    spec = RunSpec(task="Index the photo library", budget=budget or RunBudget())
+    run = await old.service.start_background(spec, old.client)
+    old.runs.runs[run] = replace(old.runs.get(run), cost_usd=cost)
+    if before is not None:
+        await before(old, run)
+    await old.settle()
+    await old.service.stop()  # the backend goes down; the task was still working
+    env = Env(tmp_path)
+    if spend_allowed is not None:
+        env.service = BackgroundService(env.runs, Inbox(clock=_Clock()), env.store,
+                                        clock=_Clock(), spend_allowed=spend_allowed)
+    if run in old.runs.runs and not old.runs.get(run).state.is_terminal:
+        env.runs.restore(old.runs.get(run))
+    return env, run
+
+
+@pytest.mark.asyncio
+async def test_a_task_stopped_by_a_restart_resumes_once_and_says_so(tmp_path: Path) -> None:
+    from agent_host.core.background.service import RESUMED_NOTE
+
+    env, run = await _restarted(tmp_path)
+    await env.service.start()
+    try:
+        assert env.runs.resumed == [run]  # through run.resume: history and approved steps kept
+        assert env.service.running_background() == 1 and not env.service.items()
+        assert env.service.note_for(run) == RESUMED_NOTE == "Resumed after the agent restarted."
+        await env.runs.finish(run, RunState.DONE, sentence="Indexed 4,210 photos.")
+        await until(lambda: len(env.service.items()) == 1)
+        [item] = env.service.items()
+        assert item.result["outcome"] == "done" and item.result["note"] == RESUMED_NOTE
+        assert item.result["sentence"] == "Indexed 4,210 photos."
+    finally:
+        await env.service.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_second_restart_never_resumes_it_again(tmp_path: Path) -> None:
+    env, run = await _restarted(tmp_path)
+    await env.service.start()
+    assert env.runs.resumed == [run]
+    await env.service.stop()  # it goes down again while resumed: a crash loop
+    again = Env(tmp_path)
+    again.runs.restore(env.runs.get(run))
+    await again.service.start()
+    try:
+        assert again.runs.resumed == []
+        [item] = again.service.items()
+        assert item.result["outcome"] == "stopped" and item.result["resumable"] is True
+        assert item.result["error"] == "The agent restarted before it finished."
+        assert item.result["note"] == "Not resumed on its own: it was already resumed once " \
+            "after a restart."
+    finally:
+        await again.service.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_task_the_owner_quit_or_stopped_is_never_resumed(tmp_path: Path) -> None:
+    async def quit_app(old, run) -> None:
+        assert await old.service.owner_quit() == 1  # "Quit anyway?" → Quit
+
+    env, run = await _restarted(tmp_path, before=quit_app)
+    await env.service.start()
+    try:
+        assert env.runs.resumed == []
+        [item] = env.service.items()
+        assert item.result["error"] == "The app quit before it finished."
+        assert item.result["note"] == "Not resumed on its own: you quit the app."
+        assert item.result["resumable"] is True  # Resume is still one click away
+    finally:
+        await env.service.stop()
+
+    async def stop_it(old, run) -> None:
+        await old.runs.stop(run)  # the owner's Stop: it ended, nothing to restore
+
+    env, run = await _restarted(tmp_path / "stopped", before=stop_it)
+    await env.service.start()
+    try:
+        assert env.runs.resumed == []
+        assert [i.result["outcome"] for i in env.service.items()] == ["stopped"]
+    finally:
+        await env.service.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("case", "note"), [
+    ("denied", "Not resumed on its own: an approval was denied or expired."),
+    ("daily_cap", "Not resumed on its own: the daily spend limit is reached."),
+    ("budget", "Not resumed on its own: its budget is used up."),
+])
+async def test_a_denial_the_daily_cap_or_a_used_budget_blocks_the_auto_resume(
+        tmp_path: Path, case: str, note: str) -> None:
+    async def deny(old, run) -> None:
+        await old.runs.emit(run, RunEventKind.APPROVAL, {
+            "approval_id": "a-1", "tool": "shell", "title": "Run command", "detail": "rm -rf x",
+            "risk": "high", "requires_owner_auth": True, "expires_at_ms": 99})
+        await old.runs.emit(run, RunEventKind.APPROVAL_RESOLVED,
+                             {"approval_id": "a-1", "decision": "denied"})
+
+    env, run = await _restarted(
+        tmp_path, before=deny if case == "denied" else None,
+        spend_allowed=(lambda: False) if case == "daily_cap" else None,
+        budget=RunBudget(max_cost_usd=0.10) if case == "budget" else None,
+        cost=0.10 if case == "budget" else 0.0)
+    await env.service.start()
+    try:
+        assert env.runs.resumed == []
+        [item] = env.service.items()
+        assert item.result["note"] == note and item.result["resumable"] is True
+    finally:
+        await env.service.stop()
+
+
+@pytest.mark.asyncio
+async def test_resume_from_the_inbox_continues_the_same_task(tmp_path: Path) -> None:
+    async def quit_app(old, run) -> None:
+        await old.service.owner_quit()
+
+    env, run = await _restarted(tmp_path, before=quit_app)
+    await env.service.start()
+    try:
+        [item] = env.service.items()
+        assert await env.service.act(item.id, "resume", None, env.client) == {"run_id": run}
+        assert env.runs.resumed == [run] and len(env.runs.started) == 0  # not a new task
+        assert env.service.items() == [] and env.service.running_background() == 1
+        await env.runs.finish(run, RunState.DONE)
+        await until(lambda: len(env.service.items()) == 1)
+        [done] = env.service.items()
+        assert done.result["outcome"] == "done" and done.result["resumable"] is False
+        with pytest.raises(ValueError, match="can't be resumed"):
+            await env.service.act(done.id, "resume", None, env.client)
+    finally:
+        await env.service.stop()

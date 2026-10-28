@@ -156,13 +156,19 @@ struct WorkspaceChatSurface: View {
     let sessionID: String
     @ObservedObject var appState: AppState
 
+    /// Runs again once the chat appears in the list (it may open before the list arrives).
+    private struct ChatSurfaceKey: Hashable {
+        let sessionID: String
+        let listed: Bool
+    }
+
     var body: some View {
         DesktopTaskSurface(surface: .workspace, appState: appState)
             .environment(\.nativeWorkspace, true)
-            .task(id: sessionID) {
-                guard appState.activeSessionId != sessionID,
-                      let item = appState.sessions.first(where: { $0.sessionId == sessionID }) else { return }
-                await appState.switchSession(item)
+            .task(id: ChatSurfaceKey(sessionID: sessionID,
+                                     listed: appState.sessions.contains { $0.sessionId == sessionID })) {
+                // Switches to the chat, or loads the open chat's history if it never arrived.
+                await appState.showChat(sessionID)
             }
     }
 }

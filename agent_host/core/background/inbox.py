@@ -83,6 +83,7 @@ class Inbox:
                 "retry_of": snapshot.spec.retry_of if snapshot is not None else None,
                 "retried_by": None,
                 "cost_usd": round(snapshot.cost_usd, 6) if snapshot is not None else None,
+                "note": None,  # "Resumed after the agent restarted." (BackgroundService)
             }
             item_id = f"inbox-result-{event.id}"
             self._closed.pop(item_id, None)  # a resumed run may finish again

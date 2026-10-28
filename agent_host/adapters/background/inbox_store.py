@@ -18,16 +18,19 @@ from agent_host.contracts.types.inbox import InboxItem, InboxSnapshot, TrackedRu
 
 logger = logging.getLogger(__name__)
 _VERSION = 1
+_FLAGS = ("quit_by_owner", "auto_resumed", "denied")  # absent in older files: False
 
 
 def _tracked_from(raw: object) -> TrackedRun:
     if not isinstance(raw, Mapping) or not isinstance(raw.get("run_id"), str) \
             or not isinstance(raw.get("spec"), Mapping) \
             or isinstance(raw.get("started_ms"), bool) or not isinstance(raw.get("started_ms"), int) \
-            or not isinstance(raw.get("running", True), bool):
+            or not isinstance(raw.get("running", True), bool) \
+            or not all(isinstance(raw.get(flag, False), bool) for flag in _FLAGS):
         raise ValueError("bad tracked run")
     return TrackedRun(run_id=raw["run_id"], spec=dict(raw["spec"]), started_ms=raw["started_ms"],
-                      running=raw.get("running", True))
+                      running=raw.get("running", True),
+                      **{flag: raw.get(flag, False) for flag in _FLAGS})
 
 
 class JsonInboxStore:
@@ -62,7 +65,8 @@ class JsonInboxStore:
         payload = {"version": _VERSION,
                    "items": [item.to_wire() for item in snapshot.items],
                    "tracked": [{"run_id": t.run_id, "spec": dict(t.spec),
-                                "started_ms": t.started_ms, "running": t.running}
+                                "started_ms": t.started_ms, "running": t.running,
+                                **{flag: getattr(t, flag) for flag in _FLAGS}}
                                for t in snapshot.tracked]}
         self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         descriptor, temp = tempfile.mkstemp(dir=self._path.parent, prefix=f".{self._path.name}.")

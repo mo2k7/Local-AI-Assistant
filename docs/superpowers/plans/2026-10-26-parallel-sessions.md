@@ -49,7 +49,9 @@ These rules override the merge steps in your session prompt wherever they differ
    If `mkdir` fails, someone else is merging. Wait for the lock to disappear (Monitor with an until-loop) and retry. Don't delete another session's lock.
 3. **In the main checkout:** `git -C "/Users/muhammadabdullah/Developer/Personal AI Agent" merge --ff-only <your-branch>`. If that fails because `main` moved, release the lock and go back to step 1.
 4. **Still holding the lock, verify `main` in the main checkout:**
-   - the full Python suite (it has the native helpers that worktrees lack);
+   - the full Python suite (it has the native helpers that worktrees lack). It includes the
+     soak gate, `tests/unit/test_soak_gate.py` (about 3.5 min on its workers): never deselect it
+     for a change to backend state (stores, journals, runs, the Inbox, history);
    - `swift build --package-path ui`;
    - `swift test --package-path ui`.
 

@@ -15,6 +15,7 @@ from agent_host import main as main_module
 from agent_host.adapters.modes.plan import state_machine as plan_mode_module
 from agent_host.config import Config
 from agent_host.ipc.protocol import IncomingRequest
+from tests.unit._harness_diagnostics import explain
 from agent_host.memory.manager import MemoryManager
 
 
@@ -149,6 +150,7 @@ class _FakeServer:
         self.broadcast_messages: list[dict[str, object]] = []
         self.features: set[str] = set()
         self._stop_event = asyncio.Event()
+        self.started = False  # run_server calls start() only after its services started
         _FakeServer.latest = self
 
     def advertise_feature(self, name: str) -> None:
@@ -164,7 +166,7 @@ class _FakeServer:
         return _DummyStreamer()
 
     async def start(self) -> None:
-        return None
+        self.started = True
 
     async def serve_forever(self) -> None:
         await self._stop_event.wait()
@@ -181,14 +183,18 @@ class _FakeServer:
             _FakeServer.latest = None
 
 
-async def _wait_for_fake_server(timeout_seconds: float = 30.0) -> _FakeServer:
+async def _wait_for_fake_server(timeout_seconds: float = 30.0, *,
+                                mid_startup: bool = False) -> _FakeServer:
+    """Ready the way a real client finds it: after server.start(), which run_server calls only
+    once its services started. ``mid_startup`` returns as soon as handlers exist."""
     deadline = asyncio.get_running_loop().time() + timeout_seconds
     while asyncio.get_running_loop().time() < deadline:
         latest = _FakeServer.latest
-        if latest is not None and latest.handlers and not latest._stop_event.is_set():
+        if latest is not None and latest.handlers and not latest._stop_event.is_set() \
+                and (mid_startup or latest.started):
             return latest
         await asyncio.sleep(0.01)
-    raise TimeoutError("Fake server did not initialize in time")
+    raise TimeoutError(explain("the backend to start"))
 
 
 async def _wait_for_request_complete(
@@ -206,9 +212,8 @@ async def _wait_for_request_complete(
         ):
             return
         await asyncio.sleep(0.01)
-    errors = [message.get("error") for message in client.sent
-              if message.get("id") == request_id and message.get("type") == "error"]
-    raise TimeoutError(f"Request did not complete in time: {request_id} (errors: {errors})")
+    raise TimeoutError(f"Request did not complete in time: {request_id}; "
+                       + explain("its status complete", sent=client.sent, request_id=request_id))
 
 
 async def _create_test_session(fake_server: _FakeServer, client: _DummyClient) -> str:
@@ -1699,7 +1704,7 @@ async def test_prompt_plan_mode_discovery_allowed_after_planner_bootstrap(
     a busy Mac) when the first Plan Mode prompt arrives. The classifier warm-up was only
     created after them, so the prompt was refused at once ("NLP classifier startup failed")
     and never completed (load ~140)."""
-    if slow_startup:
+    if slow_startup:  # this test goes in mid-startup on purpose (see _wait_for_fake_server)
         import time as _time
 
         from agent_host.adapters.background.inbox_store import JsonInboxStore
@@ -1763,7 +1768,7 @@ async def test_prompt_plan_mode_discovery_allowed_after_planner_bootstrap(
     )
 
     try:
-        fake_server = await _wait_for_fake_server()
+        fake_server = await _wait_for_fake_server(mid_startup=slow_startup)
         client = _DummyClient()
         session_id = await _create_test_session(fake_server, client)
 

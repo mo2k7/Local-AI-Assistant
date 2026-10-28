@@ -17,6 +17,8 @@ struct InboxActions {
     var onOpenRun: @MainActor (String) -> Void = { _ in }
     /// Session 2 runs the task again in the background; without it, a retry of the run.
     var onRunAgain: @MainActor (InboxRow) -> Void = { _ in }
+    /// Session 2's Resume: the same task goes on with its whole history.
+    var onResume: @MainActor (InboxRow) -> Void = { _ in }
     var onDismiss: @MainActor (InboxRow) -> Void = { _ in }
     /// A legacy `request_permission` note: plain Allow (true) / Deny (false).
     var onConfirm: @MainActor (InboxRow, Bool) -> Void = { _, _ in }
@@ -293,7 +295,16 @@ struct WorkspaceInboxView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Theme.insetFill, in: RoundedRectangle(cornerRadius: Theme.Radius.field))
             }
+            if let note = row.note, !note.isEmpty {
+                Text(verbatim: note).font(Theme.Fonts.secondaryBody).foregroundStyle(Theme.fg2)
+                    .lineLimit(2).truncationMode(.tail)
+            }
             HStack(spacing: 8) {
+                if row.resumable {
+                    Button { actions.onResume(row) } label: { Label("Resume", systemImage: "play") }
+                        .buttonStyle(WorkspaceButtonStyle(fill: false))
+                        .help("Goes on with the same task and its whole history")
+                }
                 if Self.offersRunAgain(row) {
                     Button { actions.onRunAgain(row) } label: { Label("Run Again", systemImage: "arrow.triangle.2.circlepath") }
                         .buttonStyle(WorkspaceButtonStyle(fill: false))

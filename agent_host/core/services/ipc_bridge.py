@@ -221,7 +221,7 @@ class IPCBridge:
             self._forget_task_events(request_id)
 
     async def release_request_state(self, request_id: str) -> None:
-        """Call after the last terminal send; outstanding critical ACKs retain sequence."""
+        """Call after the last terminal send: the request's sequence goes with it."""
         idle_events = [
             event for event in (self._task_idle.get(request_id),
                                 self._delivery_idle.get(request_id)) if event is not None
@@ -232,7 +232,7 @@ class IPCBridge:
         for event in idle_events:
             await event.wait()
         if self._outbox is not None:
-            await self._storage_workers.run(self._outbox.release_request, request_id)
+            self._outbox.release_request(request_id)
 
     def _forget_task_events(self, request_id: str) -> None:
         self._task_seq.pop(request_id, None)
@@ -324,29 +324,19 @@ class IPCBridge:
         if not self.client_is_connected(client) or not self._delivery_is_valid(delivery_valid):
             return False
         prepared_payload = payload
-        message_id = ""
         ephemeral = owner is not None and request_id in self._ephemeral_requests.get(owner, ())
         if self._outbox is not None:
-            prepared, cancelled = await self._settle_storage(
-                self._outbox.prepare_payload,
+            # In memory only: stamping a frame never waits on disk.
+            prepared_payload, record = self._outbox.prepare_payload(
                 request_id=request_id,
                 client_address=str(getattr(client, "address", "")),
                 payload_bytes=payload,
                 durable=not ephemeral,
             )
-            prepared_payload, record = prepared
-            message_id = record.message_id
-            if cancelled:
-                # Preparation was never handed to transport. Remove its ACK
-                # obligation durably while retaining the delivery lock, then
-                # propagate cancellation. Retirement cannot overtake this save.
-                await self._settle_storage(self._outbox.ack, message_id)
-                raise asyncio.CancelledError
             _, transition_cancelled = await self._settle_storage(
                 self._transition_from_payload, request_id, record.payload,
             )
             if transition_cancelled:
-                await self._settle_storage(self._outbox.ack, message_id)
                 raise asyncio.CancelledError
         elif ephemeral:
             # Alternate transports can still have a protocol trace hook even
@@ -358,8 +348,6 @@ class IPCBridge:
             prepared_payload = json.dumps(envelope).encode("utf-8") + b"\n"
         if (not self.client_is_connected(client) or not self._delivery_is_valid(delivery_valid)
                 or (require_in_flight and not self._request_owned_by(request_id, owner))):
-            if self._outbox is not None and message_id:
-                await self._settle_storage(self._outbox.ack, message_id)
             return False
         try:
             await client.send(prepared_payload)
@@ -367,16 +355,10 @@ class IPCBridge:
                 self._terminal_sent[request_id] = None
                 while len(self._terminal_sent) > _TERMINAL_KEPT:
                     del self._terminal_sent[next(iter(self._terminal_sent))]
-            if self._outbox is not None and message_id:
-                await self._storage_workers.run(self._outbox.mark_sent, message_id)
             return True
-        except (BrokenPipeError, ConnectionError, OSError) as exc:
-            if self._outbox is not None and message_id:
-                await self._storage_workers.run(self._outbox.mark_failed, message_id, str(exc))
+        except (BrokenPipeError, ConnectionError, OSError):
             return False
-        except RuntimeError as exc:
-            if self._outbox is not None and message_id:
-                await self._storage_workers.run(self._outbox.mark_failed, message_id, str(exc))
+        except RuntimeError:
             logger.warning(
                 "RuntimeError while sending to client (transport likely closed)",
                 extra={"request_id": request_id},
@@ -413,22 +395,6 @@ class IPCBridge:
                 cancelled = True
                 if operation.cancelled():
                     raise
-
-    def ack_message(self, message_id: str) -> bool:
-        if self._outbox is None:
-            return False
-        return self._outbox.ack(message_id)
-
-    async def ack_message_async(self, message_id: str) -> bool:
-        """Await durable ACK removal without blocking the IPC event loop."""
-        if self._outbox is None:
-            return False
-        return await self._storage_workers.run(self._outbox.ack, message_id)
-
-    def pending_critical_acks(self) -> list[dict[str, Any]]:
-        if self._outbox is None:
-            return []
-        return self._outbox.pending_critical()
 
     def _transition_from_payload(self, request_id: str, payload: dict[str, Any]) -> None:
         if self._lifecycle is None:

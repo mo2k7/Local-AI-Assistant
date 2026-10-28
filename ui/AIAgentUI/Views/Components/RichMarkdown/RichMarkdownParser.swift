@@ -4,14 +4,16 @@
 //
 //  Streaming-aware Markdown + LaTeX blocks for `RichMarkdownView` (chat, notes, documents).
 //  Block structure is parsed here; inline emphasis, code spans and links stay Markdown text
-//  for Foundation's inline parser. Math: `$…$` and `\(…\)` inline, `$$…$$` and `\[…\]` as
-//  blocks. While streaming, math that hasn't closed yet becomes a placeholder instead of
-//  flashing raw TeX; once the text is complete, unclosed delimiters are literal text.
+//  for Foundation's inline parser. Math: `$…$`, `\(…\)` and mid-sentence `$$…$$` / `\[…\]`
+//  inline; `$$…$$` and `\[…\]` opening a line as blocks. A `$` whose formula would hold
+//  another `$` is currency, not math ("$5, and x is $x$"). While streaming, math that hasn't
+//  closed yet becomes a placeholder instead of flashing raw TeX; once the text is complete,
+//  unclosed delimiters are literal text.
 //
 
 import Foundation
 
-enum RichInline: Equatable, Sendable {
+enum RichInline: Hashable, Sendable {
     /// Markdown inline text (emphasis, code spans, links), rendered by Foundation.
     case markdown(String)
     /// TeX source of an inline formula.
@@ -23,8 +25,9 @@ enum RichInline: Equatable, Sendable {
 enum RichBlock: Equatable, Sendable {
     case heading(level: Int, [RichInline])
     case paragraph([RichInline])
-    case bullet([[RichInline]])
-    case numbered(start: Int, [[RichInline]])
+    /// `levels`: each item's nesting depth (0 = top); empty when every item is at the top.
+    case bullet([[RichInline]], levels: [Int] = [])
+    case numbered(start: Int, [[RichInline]], levels: [Int] = [])
     case quote([RichInline])
     case code(language: String, text: String, closed: Bool)
     case mermaid(String)
@@ -85,11 +88,11 @@ enum RichMarkdownParser {
                 continue
             }
             if c == "\\", i + 1 < chars.count {
-                if chars[i + 1] == "(" , let close = find(chars, "\\)", from: i + 2) {
+                if let close = bracketClose(chars, at: i) {
                     flush(); out.append(.math(String(chars[(i + 2)..<close]))); i = close + 2
                     continue
                 }
-                if chars[i + 1] == "(", streaming, chars.count - i <= maxPendingMathCharacters {
+                if "([".contains(chars[i + 1]), streaming, chars.count - i <= maxPendingMathCharacters {
                     flush(); out.append(.pendingMath); return out
                 }
                 buffer += String(chars[i...(i + 1)])  // `\$` and other escapes stay literal
@@ -110,7 +113,11 @@ enum RichMarkdownParser {
                 }
                 if i + 1 < chars.count, !chars[i + 1].isWhitespace {
                     if let close = closingDollar(chars, from: i + 1) {
-                        flush(); out.append(.math(String(chars[(i + 1)..<close]))); i = close + 1
+                        if !holdsDollar(chars, from: i + 1, to: close) {
+                            flush(); out.append(.math(String(chars[(i + 1)..<close]))); i = close + 1
+                            continue
+                        }
+                        buffer.append(c); i += 1  // currency: "$5, and x is $x$"
                         continue
                     }
                     if streaming, !chars[i + 1].isNumber, chars.count - i <= maxPendingMathCharacters {
@@ -124,7 +131,93 @@ enum RichMarkdownParser {
             i += 1
         }
         flush()
+        if streaming, case .markdown(let tail)? = out.last {
+            out[out.count - 1] = .markdown(closingStreamedEmphasis(tail))
+        }
         return out
+    }
+
+    /// The streaming tail's bold that hasn't closed yet (`**Newton's se`) reads bold as it
+    /// arrives, and an opener with nothing after it yet (`- **`) waits unseen: never literal
+    /// asterisks (code spans don't count). The finished text is parsed as written.
+    private static func closingStreamedEmphasis(_ text: String) -> String {
+        let outside = text.replacingOccurrences(of: #"`[^`]*`"#, with: "", options: .regularExpression)
+        let bold = outside.components(separatedBy: "**").count - 1
+        guard bold % 2 == 1, let last = text.range(of: "**", options: .backwards) else { return text }
+        if text[last.upperBound...].contains(where: { !$0.isWhitespace }) { return text + "**" }
+        return String(text[..<last.lowerBound]) + String(text[last.upperBound...])
+    }
+
+    /// `\(…\)` or `\[…\]` starting at `i`: the index of its closing backslash.
+    private static func bracketClose(_ chars: [Character], at i: Int) -> Int? {
+        guard i + 1 < chars.count else { return nil }
+        switch chars[i + 1] {
+        case "(": return find(chars, "\\)", from: i + 2)
+        case "[": return find(chars, "\\]", from: i + 2)
+        default: return nil
+        }
+    }
+
+    /// An unescaped `$` inside a would-be formula: the opening `$` was currency.
+    private static func holdsDollar(_ chars: [Character], from start: Int, to end: Int) -> Bool {
+        (start..<end).contains { chars[$0] == "$" && ($0 == 0 || chars[$0 - 1] != "\\") }
+    }
+
+    /// Where an inline formula starting at `i` ends (one past its closing delimiter), by the
+    /// same rules as `inlines`; nil when `i` doesn't start one. Table rows use it so a `|`
+    /// inside math (`$|x|$`) never splits a cell.
+    static func inlineMathEnd(_ chars: [Character], at i: Int) -> Int? {
+        guard i < chars.count else { return nil }
+        if chars[i] == "\\" { return bracketClose(chars, at: i).map { $0 + 2 } }
+        guard chars[i] == "$", i + 1 < chars.count else { return nil }
+        if chars[i + 1] == "$" {
+            guard let close = find(chars, "$$", from: i + 2), close > i + 2 else { return nil }
+            return close + 2
+        }
+        guard !chars[i + 1].isWhitespace, let close = closingDollar(chars, from: i + 1),
+              !holdsDollar(chars, from: i + 1, to: close) else { return nil }
+        return close + 1
+    }
+
+    /// A table row's cells: split on `|` outside code spans, math and `\|` escapes. While a
+    /// formula is still arriving at the end of the streaming row, the rest of the row is its cell.
+    static func tableCells(_ line: String, streaming: Bool = false) -> [String] {
+        var row = line.trimmingCharacters(in: .whitespaces)
+        if row.hasPrefix("|") { row.removeFirst() }
+        if row.hasSuffix("|"), !row.hasSuffix("\\|") { row.removeLast() }
+        let chars = Array(row)
+        var cells: [String] = []
+        var current = ""
+        var i = 0
+        while i < chars.count {
+            let c = chars[i]
+            if let end = inlineMathEnd(chars, at: i) {
+                current += String(chars[i..<end]); i = end
+                continue
+            }
+            if streaming, c == "$", i + 1 < chars.count, !chars[i + 1].isWhitespace, !chars[i + 1].isNumber {
+                current += String(chars[i...]); i = chars.count
+                continue
+            }
+            if c == "\\", i + 1 < chars.count {
+                current += String(chars[i...(i + 1)]); i += 2
+                continue
+            }
+            if c == "`" {
+                var run = 0
+                while i + run < chars.count, chars[i + run] == "`" { run += 1 }
+                let end = findRun(chars, of: "`", length: run, from: i + run).map { $0 + run } ?? (i + run)
+                current += String(chars[i..<end]); i = end
+                continue
+            }
+            if c == "|" {
+                cells.append(current); current = ""; i += 1
+                continue
+            }
+            current.append(c); i += 1
+        }
+        cells.append(current)
+        return cells.map { $0.trimmingCharacters(in: .whitespaces) }
     }
 
     /// A closing `$`: non-space before it, not escaped, not followed by a digit (`$5 and $10`).
@@ -235,7 +328,7 @@ private struct BlockParser {
             if fence(trimmed) { continue }
             if displayMath(trimmed) { continue }
             if let (level, title) = heading(trimmed) {
-                flushParagraph(); blocks.append(.heading(level: level, inline(title))); i += 1; continue
+                flushParagraph(); blocks.append(.heading(level: level, inline(title, line: i))); i += 1; continue
             }
             if isRule(trimmed) { flushParagraph(); blocks.append(.rule); i += 1; continue }
             if table() { continue }
@@ -253,6 +346,11 @@ private struct BlockParser {
     private func inline(_ text: String) -> [RichInline] {
         // Only the text's tail can still be streaming in.
         RichMarkdownParser.inlines(text, streaming: streaming && atEnd)
+    }
+
+    /// Inlines of the line at `index`: still streaming only when it's the text's last line.
+    private func inline(_ text: String, line index: Int) -> [RichInline] {
+        RichMarkdownParser.inlines(text, streaming: streaming && index >= lines.count - 1)
     }
 
     private mutating func flushParagraph() {
@@ -282,7 +380,46 @@ private struct BlockParser {
         return true
     }
 
+    /// Math environments a model writes without `$$` around them (`\begin{align} … \end{align}`).
+    static let bareEnvironments: Set<String> = [
+        "align", "align*", "aligned", "equation", "equation*", "gather", "gather*", "gathered",
+        "multline", "multline*", "alignat", "alignat*", "eqnarray", "eqnarray*", "cases", "split",
+        "pmatrix", "bmatrix", "vmatrix", "Bmatrix", "Vmatrix", "matrix",
+    ]
+
+    private mutating func bareEnvironment(_ trimmed: String) -> Bool {
+        // The text's last line, still arriving as `\beg` or `\begin{ali`: a formula on its way.
+        if streaming, i == lines.count - 1, trimmed.hasPrefix("\\"),
+           "\\begin{".hasPrefix(trimmed) || (trimmed.hasPrefix("\\begin{") && !trimmed.contains("}")) {
+            flushParagraph(); blocks.append(.math("", closed: false)); i = lines.count
+            return true
+        }
+        guard trimmed.hasPrefix("\\begin{"), let end = trimmed.firstIndex(of: "}") else { return false }
+        let name = String(trimmed[trimmed.index(trimmed.startIndex, offsetBy: 7)..<end])
+        guard Self.bareEnvironments.contains(name) else { return false }
+        let close = "\\end{" + name + "}"
+        var body: [String] = []
+        var j = i
+        while j < lines.count {
+            body.append(lines[j])
+            if lines[j].contains(close) {
+                flushParagraph()
+                blocks.append(.math(body.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines),
+                                    closed: true))
+                i = j + 1
+                return true
+            }
+            j += 1
+        }
+        guard streaming else { return false }  // complete text: an unclosed \begin is literal
+        flushParagraph()
+        blocks.append(.math(body.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines), closed: false))
+        i = lines.count
+        return true
+    }
+
     private mutating func displayMath(_ trimmed: String) -> Bool {
+        if bareEnvironment(trimmed) { return true }
         let pairs = [("$$", "$$"), ("\\[", "\\]")]
         guard let (open, close) = pairs.first(where: { trimmed.hasPrefix($0.0) }) else { return false }
         let rest = String(trimmed.dropFirst(open.count))
@@ -292,6 +429,9 @@ private struct BlockParser {
             flushParagraph(); blocks.append(.math(inner, closed: true)); i += 1
             return true
         }
+        // `$$a$$ is the first.`: the formula closes on its own line with text after it, so the
+        // line is a paragraph with inline math (never a block swallowing the lines below).
+        if rest.contains(close) { return false }
         var body: [String] = rest.isEmpty ? [] : [rest]
         var j = i + 1
         while j < lines.count {
@@ -326,11 +466,8 @@ private struct BlockParser {
         return trimmed.allSatisfy { $0 == first || $0 == " " } && trimmed.filter({ $0 == first }).count >= 3
     }
 
-    private static func cells(_ line: String) -> [String] {
-        var row = line.trimmingCharacters(in: .whitespaces)
-        if row.hasPrefix("|") { row.removeFirst() }
-        if row.hasSuffix("|") { row.removeLast() }
-        return row.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+    private static func cells(_ line: String, streaming: Bool = false) -> [String] {
+        RichMarkdownParser.tableCells(line, streaming: streaming)
     }
 
     private static func isSeparator(_ line: String) -> Bool {
@@ -348,7 +485,8 @@ private struct BlockParser {
         var rows: [[[RichInline]]] = []
         var j = i + 2
         while j < lines.count, lines[j].contains("|"), !lines[j].trimmingCharacters(in: .whitespaces).isEmpty {
-            rows.append(Self.cells(lines[j]).map { RichMarkdownParser.inlines($0, streaming: false) })
+            let row = j
+            rows.append(Self.cells(lines[j], streaming: streaming && j == lines.count - 1).map { inline($0, line: row) })
             j += 1
         }
         blocks.append(.table(headers: headers, rows: rows))
@@ -360,6 +498,17 @@ private struct BlockParser {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         guard let first = trimmed.first, "-*+".contains(first), trimmed.dropFirst().first == " " else { return nil }
         return String(trimmed.dropFirst(2))
+    }
+
+    /// An item's nesting depth from its indent: 2–5 spaces is one level in (a tab is four).
+    static func level(_ line: String) -> Int {
+        let spaces = line.prefix { $0 == " " || $0 == "\t" }.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
+        return min(3, spaces < 2 ? 0 : (spaces + 2) / 4)
+    }
+
+    private static func levels(_ lines: ArraySlice<String>) -> [Int] {
+        let found = lines.map(level)
+        return found.allSatisfy { $0 == 0 } ? [] : found
     }
 
     private static func numberedItem(_ line: String) -> (Int, String)? {
@@ -375,15 +524,19 @@ private struct BlockParser {
         if Self.bulletItem(lines[i]) != nil {
             flushParagraph()
             var items: [String] = []
+            let first = i
             while i < lines.count, let item = Self.bulletItem(lines[i]) { items.append(item); i += 1 }
-            blocks.append(.bullet(items.map(inline)))
+            blocks.append(.bullet(items.enumerated().map { inline($0.element, line: first + $0.offset) },
+                                  levels: Self.levels(lines[first..<i])))
             return true
         }
         if let (start, _) = Self.numberedItem(lines[i]) {
             flushParagraph()
             var items: [String] = []
+            let first = i
             while i < lines.count, let (_, item) = Self.numberedItem(lines[i]) { items.append(item); i += 1 }
-            blocks.append(.numbered(start: start, items.map(inline)))
+            blocks.append(.numbered(start: start, items.enumerated().map { inline($0.element, line: first + $0.offset) },
+                                    levels: Self.levels(lines[first..<i])))
             return true
         }
         return false

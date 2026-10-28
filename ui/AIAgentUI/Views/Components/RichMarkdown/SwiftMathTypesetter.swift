@@ -3,8 +3,9 @@
 //  AIAgentUI
 //
 //  Native LaTeX typesetting through SwiftMath (MIT, offline; owner approved 2026-10-27) behind
-//  the `MathTypesetting` seam. Model TeX is untrusted input: anything too long, too deeply
-//  nested or that SwiftMath can't parse returns nil, so it stays Unicode math text. Images are
+//  the `MathTypesetting` seam. Model TeX goes through `ModelTeX` first (the commands models
+//  write that SwiftMath lacks). It is untrusted input: anything too long, too deeply nested or
+//  that SwiftMath still can't parse returns nil, so it stays Unicode math text. Images are
 //  templates drawn on demand at the screen's scale: the text's own color (light or dark) tints
 //  them, so one cached image serves every appearance.
 //
@@ -54,7 +55,10 @@ final class SwiftMathTypesetter: MathTypesetting {
         return math
     }
 
-    private func typeset(_ latex: String, fontSize: CGFloat, display: Bool) -> RenderedMath? {
+    private func typeset(_ source: String, fontSize: CGFloat, display: Bool) -> RenderedMath? {
+        let prepared = ModelTeX.prepare(source, display: display)
+        let latex = prepared.tex
+        guard Self.accepts(latex) else { return nil }  // the rewrite is checked like the source
         let label = MTMathUILabel()
         label.displayErrorInline = false
         label.labelMode = display ? .display : .text
@@ -70,17 +74,26 @@ final class SwiftMathTypesetter: MathTypesetting {
         label.frame = CGRect(origin: .zero, size: size)
         label.layout()
         guard let list = label.displayList else { return nil }
-        let image = NSImage(size: size, flipped: false) { _ in
+        // A boxed answer (`\boxed{x = 5}`) gets a hairline box with room inside it.
+        let pad: CGFloat = prepared.boxed ? (fontSize * 0.3).rounded(.up) : 0
+        let canvas = CGSize(width: size.width + 2 * pad, height: size.height + 2 * pad)
+        let image = NSImage(size: canvas, flipped: false) { _ in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
             context.saveGState()
+            context.translateBy(x: pad, y: pad)
             list.draw(context)
             context.restoreGState()
+            if pad > 0 {
+                context.setStrokeColor(NSColor.black.cgColor)
+                context.setLineWidth(1)
+                context.stroke(CGRect(origin: .zero, size: canvas).insetBy(dx: 0.5, dy: 0.5))
+            }
             return true
         }
         image.isTemplate = true
         // Where MTMathUILabel's layout puts the baseline: centred, at least half the font tall.
         let baseline = (size.height - max(list.ascent + list.descent, fontSize / 2)) / 2 + list.descent
-        return RenderedMath(image: image, descent: baseline)
+        return RenderedMath(image: image, descent: baseline + pad)
     }
 }
 #endif

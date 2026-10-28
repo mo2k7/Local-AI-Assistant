@@ -49,6 +49,9 @@ from agent_host.core.services.prompt_service import (
 )
 from agent_host.core.services.response_delivery import AnswerDeliveryBuffer, needs_live_web_audit
 from agent_host.contracts.types.errors import (
+    GeminiQuotaExhaustedError,
+    GeminiSpendCapError,
+    provider_stop_error_data,
     GeminiAPIError,
     GeminiRateLimitError,
     MalformedResponseError,
@@ -86,6 +89,23 @@ from agent_host.core.services.prompt_service import (
 )
 
 logger = logging.getLogger(__name__)
+
+# A turn that ends without an answer keeps the owner's message (owner decision, 2026-10-27:
+# never lose what he typed). Its reply is one of these fixed host notes, never model or
+# exception text; a Stop keeps the partial answer he saw instead, if any reached him.
+_FAILED_NOTES = {
+    "timeout": "Couldn't answer: the request timed out.",
+    "spend_limit": "Couldn't answer: today's spend limit was reached.",
+    "rate_limit": "Couldn't answer: the model is rate-limited right now.",
+    "api": "Couldn't answer: the model service returned an error.",
+    "malformed": "Couldn't answer: the model's reply couldn't be read.",
+    "other": "Couldn't answer: something went wrong.",
+}
+_STOPPED_BEFORE_ANSWERING = "Stopped before answering."
+# How long the prompt's cleanup waits for that save: storage that is stuck (it may be why the
+# prompt failed) must not hold the owner's reply or the request's close. A save that already
+# started still finishes in its worker.
+_UNANSWERED_SAVE_WAIT_S = 2.0
 _DEVICE_PROXY_TIMEOUT_SECONDS = 30.0
 
 # Tools that ALWAYS need the user's explicit approval before they run,
@@ -987,6 +1007,41 @@ class PromptOrchestrator:
             if held_delivery_errors:
                 raise held_delivery_errors[0]
 
+        # The answer text that reached the owner's screen, for a Stop to keep, and how a prompt
+        # that ended without an answer is kept (saved in the cleanup, after his reply is sent).
+        shown_answer: list[str] = []
+        turn_ending: tuple[str, str] | None = None
+        request_retention: object | None = None
+
+        async def _keep_unanswered_turn(outcome: str, reply: str) -> None:
+            """Never lose what the owner typed: an ending without an answer saves his message
+            with a fixed note (failed) or the partial he saw (stopped). Saving a request that
+            was already saved is a no-op, and a repeated Stop can't interrupt the save."""
+            try:
+                await asyncio.shield(self._run_blocking(
+                    label="db.record_interaction",
+                    timeout_seconds=min(self._db_timeout_seconds, _UNANSWERED_SAVE_WAIT_S),
+                    func=self._memory_manager.record_interaction,
+                    args=(),
+                    kwargs={
+                        "session_id": session_id,
+                        "memory_mode": memory_mode,
+                        "user_prompt": prompt,
+                        "assistant_response": reply,
+                        "model_name": model or self._config.model_name,
+                        "request_id": str(request_id),
+                        "request_retention": request_retention,
+                        "outcome": outcome,
+                    },
+                    request_id=request_id,
+                    method=request.method,
+                ))
+            except asyncio.CancelledError:
+                pass  # Stop again: the shielded save still completes.
+            except Exception as exc:  # noqa: BLE001 - the owner still hears how it ended
+                logger.warning("Couldn't keep the unanswered turn (%s)", type(exc).__name__,
+                               extra={"request_id": request_id})
+
         provider_cancel = AbortableCancellation()
         chat_steering = getattr(self, "_chat_steering", None)
         opened_chat_steering = False
@@ -999,7 +1054,6 @@ class PromptOrchestrator:
                 chat_steering.close(request_id)
 
         ephemeral_delivery = False
-        request_retention: object | None = None
 
         try:
             if not self._ipc_bridge.bind_request_session(request_id, session_id):
@@ -1601,6 +1655,8 @@ class PromptOrchestrator:
                         if not visible:
                             return
                         if not stream_started:
+                            if shown_answer:
+                                shown_answer.append("\n\n")  # a later step's answer
                             if thought_chars:
                                 await provider_send(ThoughtSummary.chunk(request_id, "", done=True).to_bytes())
                             if not await provider_send(StatusUpdate.streaming(request_id).to_bytes()):
@@ -1610,8 +1666,14 @@ class PromptOrchestrator:
                         payload = StreamChunk.chunk(request_id, visible).to_bytes()
                     else:
                         return
+                    if kind == "answer":
+                        # Counted before it lands: a Stop arriving while it's on its way to the
+                        # screen keeps it. Taken back if it never got there.
+                        shown_answer.append(visible)
                     if not await provider_send(payload):
                         provider_cancel.set()
+                        if kind == "answer":
+                            shown_answer.pop()
 
                 def _provider_chunk(kind: str, delta: str) -> None:
                     if provider_cancel.is_set():
@@ -2044,6 +2106,7 @@ class PromptOrchestrator:
                                         "model_name": model or self._config.model_name,
                                         "request_id": str(request_id),
                                         "request_retention": request_retention,
+                                        "outcome": "failed",
                                     },
                                     request_id=request_id,
                                     method=request.method,
@@ -2106,6 +2169,7 @@ class PromptOrchestrator:
                                 "model_name": model or self._config.model_name,
                                 "request_id": str(request_id),
                                 "request_retention": request_retention,
+                                "outcome": "failed",
                             },
                             request_id=request_id,
                             method=request.method,
@@ -3426,6 +3490,8 @@ class PromptOrchestrator:
         except asyncio.CancelledError:
             _end_chat_steering()
             logger.info(f"Prompt request cancelled: {request_id}")
+            seen = "".join(shown_answer).strip()
+            turn_ending = ("stopped", seen or _STOPPED_BEFORE_ANSWERING)
             await self._ipc_bridge.send_request_error(
                 client=client,
                 request_id=request_id,
@@ -3440,6 +3506,7 @@ class PromptOrchestrator:
                 e,
                 fallback="Request timed out",
             )
+            turn_ending = ("failed", _FAILED_NOTES["timeout"])
             await self._ipc_bridge.send_request_error(
                 client=client,
                 request_id=request_id,
@@ -3451,6 +3518,7 @@ class PromptOrchestrator:
         except SpendLimitReachedError as e:
             _end_chat_steering()
             # Session 3: the daily spend cap stopped a model call before it started.
+            turn_ending = ("failed", _FAILED_NOTES["spend_limit"])
             await self._ipc_bridge.send_request_error(
                 client=client,
                 request_id=request_id,
@@ -3459,8 +3527,21 @@ class PromptOrchestrator:
                 data=spend_limit_error_data(e),
                 require_in_flight=True,
             )
+        except (GeminiSpendCapError, GeminiQuotaExhaustedError) as e:
+            # Session 7: Google stopped it (spending cap or used-up quota), not a brief rate
+            # limit: its plain words, and the reason for the app's fixed link.
+            _end_chat_steering()
+            await self._ipc_bridge.send_request_error(
+                client=client,
+                request_id=request_id,
+                code=-32001,
+                message=str(e),
+                data=provider_stop_error_data(e),
+                require_in_flight=True,
+            )
         except GeminiRateLimitError as e:
             _end_chat_steering()
+            turn_ending = ("failed", _FAILED_NOTES["rate_limit"])
             await self._ipc_bridge.send_request_error(
                 client=client,
                 request_id=request_id,
@@ -3470,6 +3551,7 @@ class PromptOrchestrator:
             )
         except GeminiAPIError as e:
             _end_chat_steering()
+            turn_ending = ("failed", _FAILED_NOTES["api"])
             await self._ipc_bridge.send_request_error(
                 client=client,
                 request_id=request_id,
@@ -3479,6 +3561,7 @@ class PromptOrchestrator:
             )
         except MalformedResponseError as e:
             _end_chat_steering()
+            turn_ending = ("failed", _FAILED_NOTES["malformed"])
             await self._ipc_bridge.send_request_error(
                 client=client,
                 request_id=request_id,
@@ -3490,6 +3573,7 @@ class PromptOrchestrator:
             _end_chat_steering()
             logger.exception(f"Error handling prompt: {e}")
             message = _format_exception_message(e)
+            turn_ending = ("failed", _FAILED_NOTES["other"])
             await self._ipc_bridge.send_request_error(
                 client=client,
                 request_id=request_id,
@@ -3501,6 +3585,9 @@ class PromptOrchestrator:
             provider_cancel.set()
             if opened_chat_steering and chat_steering is not None:
                 chat_steering.close(request_id)
+            if turn_ending is not None:
+                # Never lose what the owner typed; before the request's lease closes below.
+                await _keep_unanswered_turn(*turn_ending)
             try:
                 # Release the request's in-memory retention latch on every exit,
                 # including cancellation before a final assistant turn is saved.
