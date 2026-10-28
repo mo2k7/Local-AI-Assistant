@@ -227,18 +227,20 @@ def test_lane_a_runs_at_the_low_thinking_level_and_the_baseline_at_the_default(b
 
 def test_the_benchmark_is_deterministic_and_fast(bench: Any) -> None:
     report, _ = bench
-    again, _ = run_all(scenarios=(SEND, EDIT, SETTINGS))
+    again, _ = run_all()
     first = {r["name"]: r for r in strip_host(report)["scenarios"]}
-    for row in strip_host(again)["scenarios"]:
+    second_rows = strip_host(again)["scenarios"]
+    assert {row["name"] for row in second_rows} == set(first)
+    for row in second_rows:
         assert row == first[row["name"]]
-    # Both budgets are CPU time (process_time). A scenario measured twice counts its faster
-    # run, so a burst of other work in this process can't fail a turn that is really fast.
-    assert report["host_seconds_to_run"] < 20
+    # Both budgets are CPU time. Every scenario is measured twice and counts its faster run,
+    # so a burst of other work can't fail a turn that is really fast (2026-10-27: a scenario
+    # measured once read 89 ms at a load above 80; rename_files, the slowest, is ~34 ms).
+    assert min(report["host_seconds_to_run"], again["host_seconds_to_run"]) < 20
     second = {row["name"]: row for row in rows(again)}
     for row in rows(report):
-        per_turn = row["lane_a"]["host_ms_per_turn"]
-        if row["name"] in second:
-            per_turn = min(per_turn, second[row["name"]]["lane_a"]["host_ms_per_turn"])
+        per_turn = min(row["lane_a"]["host_ms_per_turn"],
+                       second[row["name"]]["lane_a"]["host_ms_per_turn"])
         assert per_turn < 80, row["name"]
 
 

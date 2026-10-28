@@ -215,13 +215,18 @@ async def test_soak_runs_and_helpers_leave_nothing_stale(monkeypatch, tmp_path) 
                 await finish(h, [run_id])
                 held.set()
             session_id = (await h.call("session.create", {"memory_mode": "on"}))["session_id"]
-            for n in range(8):  # a chat lead with two helpers each
+            for n in range(8):  # a chat lead with two helpers each (the app names the workspace)
                 rid = f"lead-{life}-{n}"
                 await h.server.handlers["prompt"](IncomingRequest(
-                    id=rid, method="prompt", params={"prompt": f"Lead {life}.{n}", "session_id": session_id}),
+                    id=rid, method="prompt", params={"prompt": f"Lead {life}.{n}", "session_id": session_id,
+                                                     "workspace_id": "general"}),
                     h.client)
                 await h.wait_for(lambda rid=rid: h.completed(rid), timeout=30)
+                answer, = [m["result"]["content"] for m in h.sent_for(rid, "result")]
+                assert answer == "Merged.", (rid, answer)
                 leads += 1
+            helpers = [run for run in h.run_manager.list() if run.spec.lead_session == session_id]
+            assert len(helpers) == 16 and all(str(run.state.value) == "done" for run in helpers)
             if life < LIVES - 1:  # ends with a run still working
                 held.clear()
                 left = (await h.call("run.start", {"task": f"Hold {life}.left"}))["run"]["id"]
@@ -246,9 +251,9 @@ async def _one_life(monkeypatch, tmp_path, script, body) -> None:
         await body(h)
 
 
-@pytest.mark.xfail(strict=True, reason="Session 1 (reported 2026-10-27): a run working when the "
-                   "backend stops never reaches mission/runs.json, so after a restart it is gone "
-                   "from the board and its report, instead of showing as stopped")
+@pytest.mark.xfail(strict=True, reason="Session 3 fixes this on feat/agent-mail (3a59e39c): a run "
+                   "working when the backend stops never reaches mission/runs.json, so its report and "
+                   "history are gone after a restart; remove this mark when that lands")
 @pytest.mark.asyncio
 async def test_a_run_working_at_shutdown_is_indexed_as_stopped(monkeypatch, tmp_path) -> None:
     held = threading.Event()
@@ -271,9 +276,6 @@ async def test_a_run_working_at_shutdown_is_indexed_as_stopped(monkeypatch, tmp_
     assert [(run["run_id"], run["state"]) for run in _archive(tmp_path)] == [(run_id, "stopped")]
 
 
-@pytest.mark.xfail(strict=True, reason="Sessions 1/3 (reported 2026-10-27): a chat lead's helper "
-                   "runs never reach mission/runs.json, so their reports and children_of are empty "
-                   "after a restart")
 @pytest.mark.asyncio
 async def test_a_chat_leads_helpers_are_indexed(monkeypatch, tmp_path) -> None:
     def script(model_call: ModelCall) -> dict[str, Any]:
@@ -291,7 +293,8 @@ async def test_a_chat_leads_helpers_are_indexed(monkeypatch, tmp_path) -> None:
     async def lead(h: RunHarness) -> None:
         session_id = (await h.call("session.create", {"memory_mode": "on"}))["session_id"]
         await h.server.handlers["prompt"](IncomingRequest(
-            id="lead", method="prompt", params={"prompt": "Lead the research", "session_id": session_id}),
+            id="lead", method="prompt", params={"prompt": "Lead the research", "session_id": session_id,
+                                                "workspace_id": "general"}),
             h.client)
         await h.wait_for(lambda: h.completed("lead"), timeout=30)
 
