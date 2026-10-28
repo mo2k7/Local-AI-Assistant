@@ -64,6 +64,17 @@ enum SidebarModel {
         newestFirst(chats.filter { $0.projectID == projectID })
     }
 
+    /// View all's search: titles containing the query (case and accents ignored), in list order.
+    static func search(_ chats: [SidebarChat], query: String) -> [SidebarChat] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return chats }
+        return chats.filter { $0.title.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+    }
+
+    static func noMatches(_ query: String) -> String {
+        "No chats match \u{201C}\(query.trimmingCharacters(in: .whitespacesAndNewlines))\u{201D}."
+    }
+
     private static func newestFirst(_ chats: [SidebarChat]) -> [SidebarChat] {
         chats.sorted { ($0.lastActivity, $1.id) > ($1.lastActivity, $0.id) }
     }

@@ -128,6 +128,19 @@ struct ProjectsWindowTests {
         #expect(heard == ["Deleted \u{201C}Groceries\u{201D}. Undo with Command-Z."])
     }
 
+    @Test func deleteOnTheSelectedRowInViewAllDeletesWithUndo() async {
+        let client = FakeProjectsClient()
+        let env = window(client, sessions: [session("s2", "Groceries", project: nil, at: 9)])
+        await env.connect()
+        env.deleteSelectedChat(nil)                                       // nothing selected: nothing happens
+        #expect(env.undo == nil)
+        env.deleteSelectedChat("missing")
+        #expect(env.undo == nil)
+        env.deleteSelectedChat("s2")
+        #expect(env.undo?.message == "Deleted \u{201C}Groceries\u{201D}.")
+        #expect(env.sidebarSections.recents.isEmpty)
+    }
+
     @Test func aDeletedChatIsHiddenAndComesBackOnUndo() async {
         let client = FakeProjectsClient()
         let env = window(client, sessions: [session("s2", "Groceries", project: nil, at: 9)])

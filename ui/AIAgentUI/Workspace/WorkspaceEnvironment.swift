@@ -360,6 +360,12 @@ final class WorkspaceEnvironment {
         }
     }
 
+    /// ⌫ / ⌘⌫ on View all's selected row: the same delete (with Undo) as its menu.
+    func deleteSelectedChat(_ id: String?) {
+        guard let id, let chat = sidebarChats.first(where: { $0.id == id }) else { return }
+        deleteChat(chat.id, title: chat.title)
+    }
+
     /// Edit › Undo <action> (⌘Z) runs the same Undo as the toast, only while it's on offer.
     private func registerWindowUndo(_ actionName: String) {
         guard let undoManager else { return }
