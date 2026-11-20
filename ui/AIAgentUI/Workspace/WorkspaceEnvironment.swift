@@ -196,16 +196,25 @@ final class WorkspaceEnvironment {
         guard let projects else { return }
         await projects.load()
         await projects.migrate(workspaces: workspaces.workspaces)
-        // Deletes the owner made before a quit or crash (mid-Undo) are finished now.
+        // Deletes the owner made before a quit or crash (mid-Undo) are finished now, once. Either
+        // way the id is forgotten: a failed retry brings the chat back and says so (it must never
+        // vanish on a later launch without Undo), and a chat that's gone is dropped quietly.
         for id in pendingDeletes?.load() ?? [] where pendingUndo == nil || !hiddenChats.contains(id) {
-            if await projects.deleteChat(id) { forgetPendingDelete(id) }
+            let deleted = await projects.deleteChat(id)
+            forgetPendingDelete(id)
+            if !deleted, let title = legacySessions.first(where: { $0.sessionId == id })?.title {
+                toast = "Couldn\u{2019}t delete \u{201C}\(title)\u{201D}. It\u{2019}s back in the list."
+            }
         }
     }
+
+    static let maxPendingDeletes = 200
 
     private func rememberPendingDelete(_ id: String) {
         guard let pendingDeletes else { return }
         var ids = pendingDeletes.load()
         if !ids.contains(id) { ids.append(id) }
+        if ids.count > Self.maxPendingDeletes { ids.removeFirst(ids.count - Self.maxPendingDeletes) }
         pendingDeletes.save(ids)
     }
 
@@ -384,6 +393,9 @@ final class WorkspaceEnvironment {
             toast = ProjectFolderCopy.message(for: error, projectName: projectName)
         }
     }
+
+    /// Project instructions being edited, per project (the page reads it on load).
+    @ObservationIgnored var instructionDrafts = InstructionsDraftBook()
 
     /// Which project each chat belongs to (the composer's `ChatProjects.shared` in the app).
     @ObservationIgnored private(set) var chatProjects = ChatProjects.shared

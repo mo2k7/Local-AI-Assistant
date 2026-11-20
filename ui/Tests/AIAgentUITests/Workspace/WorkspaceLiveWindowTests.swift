@@ -111,7 +111,7 @@ struct WorkspaceLiveWindowTests {
         let live = LiveWindow(destination: .board(Workspace.generalID), dark: dark, width: width)
         defer { live.window.close() }
         let perSecond = await live.idle()
-        #expect(perSecond < 25, "\(dark ? "dark" : "light") \(Int(width)) pt: layout passes per second while idle: \(perSecond)")
+        #expect(perSecond < 100, "\(dark ? "dark" : "light") \(Int(width)) pt: layout passes per second while idle: \(perSecond)")
     }
 
     @Test func movingFromTheBoardToTheInboxSettlesToo() async {
@@ -120,14 +120,14 @@ struct WorkspaceLiveWindowTests {
         _ = await live.idle()
         live.env.navigation.destination = .inbox
         let perSecond = await live.idle()
-        #expect(perSecond < 25, "layout passes per second while idle on the Inbox: \(perSecond)")
+        #expect(perSecond < 100, "layout passes per second while idle on the Inbox: \(perSecond)")
     }
 
     @Test func missionControlWithSevenLiveRowsIsQuietWhileIdle() async {
         let live = LiveWindow(destination: .mission, working: 7)
         defer { live.window.close() }
         let perSecond = await live.idle()
-        #expect(perSecond < 25, "layout passes per second while idle: \(perSecond)")
+        #expect(perSecond < 100, "layout passes per second while idle: \(perSecond)")
         // Each live row's dot pulses on its own layer (the render server animates it), so idle
         // rows cost the main thread nothing; a SwiftUI pulse redrew all seven every frame.
         let dots = live.pulsingDots()

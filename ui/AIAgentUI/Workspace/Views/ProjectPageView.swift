@@ -19,7 +19,6 @@ struct ProjectPageView: View {
 
     @Environment(\.staticSnapshotRendering) private var staticRendering
     @State private var draft = ""
-    @State private var loadedVersion: Int?
     @State private var history: [ProjectInstructionsWire] = []
     @State private var renaming = false
     @State private var newName = ""
@@ -53,7 +52,8 @@ struct ProjectPageView: View {
             .padding(Theme.Spacing.l)
             .frame(maxWidth: 760, alignment: .leading)
         }
-        .task(id: projectID) { await loadInstructions() }
+        .task(id: "\(projectID)#\(project?.instructions?.version ?? -1)") { await loadInstructions() }
+        .onChange(of: draft) { env.instructionDrafts.edit(projectID, text: draft, saved: project?.instructions) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(verbatim: "Project \(env.projectName(projectID))"))
     }
@@ -212,6 +212,7 @@ struct ProjectPageView: View {
                 Button("Save") {
                     Task {
                         if await env.projects?.saveInstructions(projectID, text: draft) == true {
+                            env.instructionDrafts.saved(projectID)
                             env.toast = "Saved. The next prompt in this project uses them."
                             await loadInstructions()
                         } else {
@@ -233,11 +234,8 @@ struct ProjectPageView: View {
     }
 
     private func loadInstructions() async {
-        let current = project?.instructions
-        if loadedVersion != current?.version {
-            draft = current?.text ?? ""
-            loadedVersion = current?.version
-        }
+        // A draft belongs to its project (InstructionsDraftBook): never another project's text.
+        draft = env.instructionDrafts.text(for: projectID, saved: project?.instructions)
         history = await env.projects?.history(projectID) ?? []
     }
 }
