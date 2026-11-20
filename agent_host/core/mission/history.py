@@ -27,7 +27,7 @@ from agent_host.contracts.types.runs import (
 )
 from agent_host.core.mission.facts import RunFacts, RunFactsBook
 from agent_host.core.mission.report import BUDGET_STOP_REASON, HelperResult
-from agent_host.core.runs.executor import RESTARTED_REASON
+from agent_host.core.runs.executor import RESTARTED_REASON, RESTORED_REASON
 
 UNKNOWN_TASK: Final = "Run report"
 _log = logging.getLogger(__name__)
@@ -39,7 +39,7 @@ def _cut_short(snap: RunSnapshot) -> bool:
 
 def _interrupted(snap: RunSnapshot) -> bool:
     """Stopped by the backend going down (Session 1's restart reason), not by anyone."""
-    return snap.state is RunState.STOPPED and snap.reason == RESTARTED_REASON
+    return snap.state is RunState.STOPPED and snap.reason in (RESTARTED_REASON, RESTORED_REASON)
 
 
 def _facts(run_id: RunId, conversation: RunConversation | None, *, approvals: int,

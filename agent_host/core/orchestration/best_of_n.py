@@ -30,7 +30,7 @@ from agent_host.contracts.ports.variant_lander import VariantLanderPort
 from agent_host.contracts.types.agent_environment import AccessMode
 from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.held_edits import HeldDiff, HeldLanding, held_workspace_id
-from agent_host.contracts.types.errors import SpendLimitReachedError
+from agent_host.contracts.types.errors import AdapterError, SpendLimitReachedError
 from agent_host.contracts.types.mission import (
     Approach, BestOfGroup, BestOfState, BestOfVariant, RunComparison,
 )
@@ -56,6 +56,7 @@ _GROUP_ID: Final = re.compile(r"^bestof-[0-9a-f]{32}$")
 _READY: Final = frozenset({RunState.DONE, RunState.NEEDS_YOU})
 #: How long choosing waits for the app to remove the losing copies before reporting any left.
 DISCARD_WAIT_S: Final = 10.0
+STOP_WAIT_S: Final = 10.0
 _NOT_READY: Final = frozenset({RunState.QUEUED, RunState.WORKING, RunState.PAUSED})
 
 
@@ -95,6 +96,7 @@ class _Group:
     edits: bool = False
     landing: HeldLanding | None = None
     clones_left: int = 0
+    review_candidate: RunId | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -110,7 +112,7 @@ class BestOfN:
         self._on_discarded, self._discard_wait_s = on_discarded, discard_wait_s
         self._groups: dict[str, _Group] = {}
         self._by_run: dict[str, tuple[str, str]] = {}
-        self._cleanup: set[asyncio.Task[tuple[str, ...]]] = set()
+        self._eviction_lock = asyncio.Lock()
 
     # -- starting ---------------------------------------------------------------------------
 
@@ -139,6 +141,7 @@ class BestOfN:
         check = self._spend.check()
         if not check.allowed:
             raise SpendLimitReachedError(check.status.spent_usd, check.status.limit_usd or 0.0)
+        group_id = "bestof-" + uuid.uuid4().hex
         variants: list[BestOfVariant] = []
         try:
             for letter, approach, model in zip(LETTERS, chosen_approaches, chosen_models):
@@ -150,14 +153,16 @@ class BestOfN:
                 variants.append(BestOfVariant(run_id, letter, approach, variant_spec.model))
         except BaseException:
             for variant in variants:
-                await self._stop_quietly(variant.run_id)
+                await self._stop_quietly(variant.run_id, wait=edits)
+            if edits and variants:
+                await self._discard(group_id, variants)
             raise
-        group = _Group("bestof-" + uuid.uuid4().hex, spec, tuple(variants),
+        group = _Group(group_id, spec, tuple(variants),
                        self._clock.wall_ms(), edits=edits)
         self._groups[group.group_id] = group
         for variant in variants:
             self._by_run[variant.run_id] = (group.group_id, variant.label)
-        self._evict()
+        await self._evict()
         return self._view(group)
 
     # -- reading ----------------------------------------------------------------------------
@@ -236,9 +241,13 @@ class BestOfN:
                 raise ValueError("not_in_group")
             if not expected_digest:
                 raise ValueError("review_first")
-            self._ready(self._runs.get(RunId(run_id)).state)
+            candidate = RunId(run_id)
+            state = self._runs.get(candidate).state
+            if state is not RunState.STOPPED or candidate != group.review_candidate:
+                self._ready(state)
+            group.review_candidate = candidate
             for variant in group.variants:   # every one, the winner too: no copy may change
-                await self._stop_quietly(variant.run_id)
+                await self._stop_quietly(variant.run_id, wait=True)
             winner = self._runs.get(RunId(run_id))
             landing = await self._held.release(
                 held_workspace_id(run_id), task_id=winner.task_id or held_workspace_id(run_id),
@@ -247,7 +256,7 @@ class BestOfN:
             group.chosen, group.landing = RunId(run_id), landing
             # Every copy goes, the winner's too now its changes are in the real folder (the
             # app would keep a held copy pinned); clones_left counts the others' still there.
-            clones = await self._discard(group, keep=None)
+            clones = await self._discard(group.group_id, group.variants)
             group.clones_left = len(await self._wait_gone(clones))
             return self._view(group)
 
@@ -264,23 +273,22 @@ class BestOfN:
     async def cancel(self, group_id: str) -> BestOfGroup:
         group = self._group(group_id)
         async with group.lock:
-            if group.chosen is None:
-                group.cancelled = True
+            if group.chosen is None and not group.cancelled:
                 for variant in group.variants:
-                    await self._stop_quietly(variant.run_id)
+                    await self._stop_quietly(variant.run_id, wait=group.edits)
                 if group.edits:   # nothing lands: every copy goes
-                    await self._discard(group, keep=None)
+                    await self._discard(group.group_id, group.variants)
+                group.cancelled = True
             return self._view(group)
 
-    async def _discard(self, group: _Group, *, keep: str | None) -> tuple[str, ...]:
-        """Forget every variant's copy but ``keep``'s, tell the app; returns the clones."""
+    async def _discard(self, group_id: str, variants: Sequence[BestOfVariant]) -> tuple[str, ...]:
+        """Release the copies and notify the app, which owns their disk cleanup."""
         if self._held is None:
             return ()
-        losers = tuple(held_workspace_id(v.run_id) for v in group.variants
-                       if v.run_id != keep)
+        losers = tuple(held_workspace_id(v.run_id) for v in variants)
         clones = tuple(c for ws in losers for c in self._held.discard(ws))
         if self._on_discarded is not None and losers:
-            await self._on_discarded(group.group_id, losers)
+            await self._on_discarded(group_id, losers)
         return clones
 
     # -- internals --------------------------------------------------------------------------
@@ -292,11 +300,22 @@ class BestOfN:
         if state not in _READY:
             raise ValueError("variant_failed")
 
-    async def _stop_quietly(self, run_id: RunId) -> None:
+    async def _stop_quietly(self, run_id: RunId, *, wait: bool = False) -> None:
         try:
             snap = self._runs.get(run_id)
             if not snap.state.is_terminal:
-                await self._runs.stop(run_id)
+                snap = await self._runs.stop(run_id)
+            if wait and not snap.state.is_terminal:
+                # Stop can return as soon as the executor acknowledges the request.
+                async with asyncio.timeout(STOP_WAIT_S):
+                    async for _ in self._runs.subscribe(run_id, from_seq=snap.last_seq):
+                        if self._runs.get(run_id).state.is_terminal:
+                            break
+                if not self._runs.get(run_id).state.is_terminal:
+                    raise TimeoutError
+        except TimeoutError:
+            raise AdapterError("a version is still stopping; try again once it stops",
+                               source="best_of_n") from None
         except (RunNotFoundError, RunEndedError):
             pass
 
@@ -328,16 +347,16 @@ class BestOfN:
             follow_up_run_id=group.follow_up, created_ms=group.created_ms, edits=group.edits,
             landing=group.landing, clones_left=group.clones_left)
 
-    def _evict(self) -> None:
-        while len(self._groups) > MAX_GROUPS:
-            finished = [gid for gid, g in self._groups.items()
-                        if g.chosen is not None or g.cancelled]
-            victim = finished[0] if finished else next(iter(self._groups))
-            evicted = self._groups.pop(victim)
-            for variant in evicted.variants:
-                self._by_run.pop(variant.run_id, None)
-            if evicted.edits and evicted.chosen is None and not evicted.cancelled:
-                # Never left pinned: an open edit group pushed out drops every copy.
-                task = asyncio.ensure_future(self._discard(evicted, keep=None))
-                self._cleanup.add(task)
-                task.add_done_callback(self._cleanup.discard)
+    async def _evict(self) -> None:
+        async with self._eviction_lock:
+            while len(self._groups) > MAX_GROUPS:
+                finished = [gid for gid, g in self._groups.items()
+                            if g.chosen is not None or g.cancelled]
+                victim = finished[0] if finished else next(iter(self._groups))
+                group = self._groups[victim]
+                if group.chosen is None and not group.cancelled:
+                    # Stop an open group's runs before releasing their copies.
+                    await self.cancel(victim)
+                self._groups.pop(victim)
+                for variant in group.variants:
+                    self._by_run.pop(variant.run_id, None)

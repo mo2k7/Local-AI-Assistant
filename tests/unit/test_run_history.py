@@ -281,6 +281,7 @@ async def test_at_start_a_run_left_working_by_an_abrupt_stop_reads_as_stopped():
     gone = archive.get(RID_A)
     assert gone.state is RunState.STOPPED and gone.interrupted
     assert archive.get(RID_B).state is RunState.STOPPED and archive.get(RID_B).ended_ms == AT + 9
+    assert archive.get(RID_B).interrupted
     assert await history.catch_up() == 0
 
 

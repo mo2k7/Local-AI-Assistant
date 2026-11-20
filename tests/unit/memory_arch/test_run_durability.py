@@ -181,6 +181,21 @@ def test_a_restored_chat_delegated_background_run_keeps_its_lead_and_inbox(tmp_p
     assert snapshot.state.value == "stopped" and manager._runs[run_id].attempts == 2
 
 
+def test_restored_edit_variant_keeps_its_isolation(tmp_path):
+    import json
+    from dataclasses import replace
+
+    from agent_host.contracts.types.runs import RunSpec
+
+    manager, durable = _manager_with(tmp_path)
+    wire = RunSpec(task="Review this version", held_edits=True).to_wire()
+    durable.on_checkpoint(replace(_state(1, _history()), spec_json=json.dumps(wire)))
+    durable.flush_now()
+    [run_id] = manager.restore(durable.restorable())
+    assert manager.get(run_id).spec.held_edits is True
+    assert manager.get(run_id).state.value == "stopped"
+
+
 def test_a_clean_stop_ends_the_pump_and_writes_the_last_checkpoint(store, tmp_path):
     """A checkpoint queued in the last second before the app quits is written by the stop, and
     the flush loop ends (no task left pending on a closed loop)."""

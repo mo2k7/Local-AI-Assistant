@@ -53,7 +53,7 @@ from agent_host.contracts.types.usage import Usage, current_usage_snapshot
 from agent_host.core.reliability import exempt_from_prompt_timeout
 from agent_host.core.knowledge.task_state import interruption_note
 from agent_host.core.runs.control import RESUME_TEXT, RunControl
-from agent_host.core.runs.executor import RESTARTED_REASON, RunExecutor, RunOutcome
+from agent_host.core.runs.executor import RESTARTED_REASON, RESTORED_REASON, RunExecutor, RunOutcome
 from agent_host.core.runs.pricing import estimate_cost_usd
 from agent_host.core.runs.rewind import changes_not_undoable, proposed_plans_after, undo_tokens_after
 from agent_host.core.tool_scheduler import ConcurrencyGovernor
@@ -72,7 +72,6 @@ MAX_SUBSCRIBER_BACKLOG: Final = 20_000
 BUDGET_REASON: Final = "Budget reached"
 DAILY_LIMIT_REASON: Final = "Daily limit reached"
 APPROVAL_REASON: Final = "Waiting for your approval"
-RESTORED_REASON: Final = "The app closed while this agent was working"
 PAUSING_REASON: Final = "Pauses after this step"
 _BUDGET_UNITS: Final = {BudgetLimit.TOKENS: "tokens", BudgetLimit.TIME: "seconds"}
 
@@ -596,11 +595,12 @@ class RunManager:
                 continue
             try:
                 wire = json.loads(record.spec_json)
-                # lead_session is host-set (Session 3): from_wire refuses it from the app.
+                # These fields are host-only. Reapply them only from the saved spec.
+                if not isinstance(wire, dict):
+                    raise ValueError("invalid saved run spec")
+                held = wire.pop("held_edits", False)
                 lead = wire.pop("lead_session", None) or record.lead_session or None
-                spec = RunSpec.from_wire(wire)
-                if lead:
-                    spec = replace(spec, lead_session=str(lead))
+                spec = replace(RunSpec.from_wire(wire), lead_session=lead, held_edits=held)
             except (ValueError, TypeError):
                 logger.warning("a saved run could not be read back")
                 continue

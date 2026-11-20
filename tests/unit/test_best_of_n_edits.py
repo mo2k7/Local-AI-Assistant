@@ -3,6 +3,8 @@ choosing stops every variant, lands the winner's reviewed changes and discards t
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from agent_host.contracts.ports.held_edits import (
@@ -148,6 +150,55 @@ async def test_a_waiting_winner_is_stopped_before_it_lands():
 
 
 @pytest.mark.asyncio
+async def test_waits_for_a_stopping_variant_before_releasing_its_copy():
+    best, runs, held, _ = make()
+    group = await best.start(SPEC, 2, edits=True)
+    a, b = (v.run_id for v in group.variants)
+    runs.finish(a)
+    runs.set_state(b, RunState.WORKING)
+    stopping = asyncio.Event()
+
+    async def stop(run_id):
+        stopping.set()
+        return runs.get(run_id)
+
+    runs.stop = stop
+    landing = asyncio.create_task(best.choose(group.group_id, a, expected_digest="sha256:aa"))
+    await asyncio.wait_for(stopping.wait(), 1)
+    assert held.released == [] and not landing.done()
+    runs.finish_with(b, "", state=RunState.STOPPED)
+    result = await asyncio.wait_for(landing, 1)
+    assert result.chosen_run_id == a and len(held.released) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_winner_can_be_reviewed_again_after_a_changed_diff():
+    best, runs, held, _ = make()
+    group = await best.start(SPEC, 2, edits=True)
+    a, b = (v.run_id for v in group.variants)
+    runs.set_state(a, RunState.NEEDS_YOU)
+    runs.finish(b)
+    held.fail = "the copy changed since you reviewed it"
+    with pytest.raises(AdapterError, match="changed"):
+        await best.choose(group.group_id, a, expected_digest="sha256:old")
+    assert runs.get(a).state is RunState.STOPPED
+    held.fail = None
+    assert (await best.choose(group.group_id, a, expected_digest="sha256:new")).chosen_run_id == a
+
+
+@pytest.mark.asyncio
+async def test_partial_start_releases_only_the_started_variants_copies():
+    best, runs, held, events = make()
+    runs.fail_start_after = 1
+    with pytest.raises(RuntimeError, match="too_many_runs"):
+        await best.start(SPEC, 3, edits=True)
+    only, = runs.stopped
+    assert held.discarded == [held_workspace_id(only)]
+    assert events[0][1] == (held_workspace_id(only),)
+    assert best.list() == []
+
+
+@pytest.mark.asyncio
 async def test_a_clone_left_behind_is_reported():
     best, runs, held, _ = make()
     group = await best.start(SPEC, 2, edits=True)
@@ -201,14 +252,12 @@ async def test_cancelling_an_edit_group_discards_every_copy():
 
 @pytest.mark.asyncio
 async def test_an_evicted_open_edit_group_discards_its_copies(monkeypatch):
-    import asyncio
-
     import agent_host.core.orchestration.best_of_n as module
     monkeypatch.setattr(module, "MAX_GROUPS", 1)
     best, runs, held, events = make()
     first = await best.start(SPEC, 2, edits=True)
     await best.start(SPEC, 2)                                # pushes the first group out
-    await asyncio.sleep(0)
+    assert runs.stopped == [variant.run_id for variant in first.variants]
     ids = tuple(held_workspace_id(v.run_id) for v in first.variants)
     assert held.discarded == list(ids) and events == [(first.group_id, ids)]
 
