@@ -431,7 +431,7 @@ final class WorkspaceEnvironment {
     }
 
     /// Project instructions being edited, per project (the page reads it on load).
-    @ObservationIgnored var instructionDrafts = InstructionsDraftBook()
+    var instructionDrafts = InstructionsDraftBook()
 
     /// Which project each chat belongs to (the composer's `ChatProjects.shared` in the app).
     @ObservationIgnored private(set) var chatProjects = ChatProjects.shared

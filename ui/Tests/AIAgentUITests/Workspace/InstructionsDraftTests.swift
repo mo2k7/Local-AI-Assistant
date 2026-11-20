@@ -43,9 +43,33 @@ struct InstructionsDraftTests {
         book.edit("ledger-app", text: "Cite sources.", saved: saved("Cite sources.", 1))
         #expect(!book.hasUnsaved("ledger-app"))
         book.edit("ledger-app", text: "Cite sources!", saved: saved("Cite sources.", 1))
-        book.saved("ledger-app")
+        #expect(book.beginSave("ledger-app", text: "Cite sources!"))
+        book.finishSave("ledger-app", saved: saved("Cite sources!", 2), succeeded: true)
         #expect(!book.hasUnsaved("ledger-app"))
         #expect(book.text(for: "ledger-app", saved: saved("Cite sources!", 2)) == "Cite sources!")
+    }
+
+    @Test func typingWhileSavingSurvivesTheReplyAndASecondSaveWaits() {
+        var book = InstructionsDraftBook()
+        let original = saved("Original", 1), committed = saved("First edit", 2)
+        book.edit("p", text: committed.text, saved: original)
+        #expect(book.beginSave("p", text: committed.text))
+        #expect(!book.beginSave("p", text: committed.text))
+        book.edit("p", text: original.text, saved: original)
+        #expect(book.text(for: "p", saved: committed) == original.text)
+        book.finishSave("p", saved: committed, succeeded: true)
+        #expect(book.hasUnsaved("p"))
+        #expect(book.text(for: "p", saved: committed) == original.text)
+        #expect(!book.isSaving("p"))
+    }
+
+    @Test func failedSaveKeepsTheDraftAndAllowsRetry() {
+        var book = InstructionsDraftBook()
+        book.edit("p", text: "Keep me", saved: nil)
+        #expect(book.beginSave("p", text: "Keep me"))
+        book.finishSave("p", saved: nil, succeeded: false)
+        #expect(book.text(for: "p", saved: nil) == "Keep me")
+        #expect(book.beginSave("p", text: "Keep me"))
     }
 
     @Test func aNewerSavedVersionReplacesADraftStartedOnAnOlderOne() {

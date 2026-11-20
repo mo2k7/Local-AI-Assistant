@@ -18,12 +18,18 @@ struct ProjectPageView: View {
     let projectID: String
 
     @Environment(\.staticSnapshotRendering) private var staticRendering
-    @State private var draft = ""
     @State private var history: [ProjectInstructionsWire] = []
     @State private var renaming = false
     @State private var newName = ""
 
     private var project: ProjectWire? { env.projects?.project(projectID) }
+
+    private var draft: Binding<String> {
+        Binding(
+            get: { env.instructionDrafts.text(for: projectID, saved: project?.instructions) },
+            set: { env.instructionDrafts.edit(projectID, text: $0, saved: project?.instructions) }
+        )
+    }
 
     var body: some View {
         let chats = SidebarModel.allChats(in: projectID, chats: env.sidebarChats)
@@ -52,8 +58,10 @@ struct ProjectPageView: View {
             .padding(Theme.Spacing.l)
             .frame(maxWidth: 760, alignment: .leading)
         }
-        .task(id: "\(projectID)#\(project?.instructions?.version ?? -1)") { await loadInstructions() }
-        .onChange(of: draft) { env.instructionDrafts.edit(projectID, text: draft, saved: project?.instructions) }
+        .task(id: "\(projectID)#\(project?.instructions?.version ?? -1)") {
+            let versions = await env.projects?.history(projectID) ?? []
+            if !Task.isCancelled { history = versions }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(verbatim: "Project \(env.projectName(projectID))"))
     }
@@ -179,11 +187,11 @@ struct ProjectPageView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Group {
                 if staticRendering {
-                    Text(verbatim: draft.isEmpty ? "For example: answer in British English, cite sources, never touch the vendor folder." : draft)
-                        .foregroundStyle(draft.isEmpty ? Theme.fg3 : Theme.fg1)
+                    Text(verbatim: draft.wrappedValue.isEmpty ? "For example: answer in British English, cite sources, never touch the vendor folder." : draft.wrappedValue)
+                        .foregroundStyle(draft.wrappedValue.isEmpty ? Theme.fg3 : Theme.fg1)
                         .frame(maxWidth: .infinity, minHeight: 90, alignment: .topLeading)
                 } else {
-                    TextEditor(text: $draft)
+                    TextEditor(text: draft)
                         .scrollContentBackground(.hidden)
                         .frame(minHeight: 120)
                         .accessibilityLabel("Project instructions")
@@ -200,7 +208,7 @@ struct ProjectPageView: View {
                 if !history.isEmpty {
                     Menu {
                         ForEach(history, id: \.version) { version in
-                            Button(Self.versionTitle(version)) { draft = version.text }
+                            Button(Self.versionTitle(version)) { draft.wrappedValue = version.text }
                         }
                     } label: {
                         Label("History", systemImage: "clock.arrow.circlepath")
@@ -209,19 +217,22 @@ struct ProjectPageView: View {
                     .fixedSize()
                     .help("Load an earlier version into the editor; Save makes it current")
                 }
-                Button("Save") {
+                Button(env.instructionDrafts.isSaving(projectID) ? "Saving…" : "Save") {
+                    let submitted = draft.wrappedValue
+                    guard env.instructionDrafts.beginSave(projectID, text: submitted) else { return }
                     Task {
-                        if await env.projects?.saveInstructions(projectID, text: draft) == true {
-                            env.instructionDrafts.saved(projectID)
+                        let succeeded = await env.projects?.saveInstructions(projectID, text: submitted) == true
+                        env.instructionDrafts.finishSave(projectID, saved: project?.instructions, succeeded: succeeded)
+                        if succeeded {
                             env.toast = "Saved. The next prompt in this project uses them."
-                            await loadInstructions()
                         } else {
                             env.toast = env.projects?.lastError
                         }
                     }
                 }
                 .buttonStyle(WorkspaceButtonStyle(kind: .accent, small: false))
-                .disabled(draft == (project?.instructions?.text ?? "") || draft.count > 20_000)
+                .disabled(env.instructionDrafts.isSaving(projectID) || draft.wrappedValue == (project?.instructions?.text ?? "")
+                          || draft.wrappedValue.count > 20_000)
             }
         }
     }
@@ -233,11 +244,7 @@ struct ProjectPageView: View {
         return "Version \(version.version) · \(date.formatted(date: .abbreviated, time: .shortened)) · \(short)"
     }
 
-    private func loadInstructions() async {
-        // A draft belongs to its project (InstructionsDraftBook): never another project's text.
-        draft = env.instructionDrafts.text(for: projectID, saved: project?.instructions)
-        history = await env.projects?.history(projectID) ?? []
-    }
+
 }
 
 /// View all: every chat of a project, or every normal chat, with a search over their titles.
