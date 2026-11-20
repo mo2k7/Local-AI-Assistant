@@ -29,7 +29,15 @@ extension WorkspaceEnvironment {
             landReview = nil
             toast = "That version's copy changed after you reviewed it. Nothing landed; review it again."
         } catch {
-            toast = "Nothing landed. The version's changes are still in its own copy."
+            await refreshBestOf()
+            if let group = bestOfGroups.first(where: { $0.groupID == review.groupID }),
+               group.chosenRunID == review.runID {
+                landReview = nil
+                toast = Self.landedToast(group)
+            } else {
+                toast = "Couldn't confirm whether the changes landed. Check this version before trying again."
+            }
+            return
         }
         await refreshBestOf()
     }
