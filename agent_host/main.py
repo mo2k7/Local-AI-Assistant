@@ -475,7 +475,9 @@ async def run_server(
     # Prompt orchestrator
     # ------------------------------------------------------------------
     from agent_host.core.orchestrator import PromptOrchestrator
-    from agent_host.composition import build_approval_wiring, register_shell
+    from agent_host.composition import (
+        build_approval_wiring, build_task_journal, register_shell, register_task_methods,
+    )
 
     async def record_approval_audit(event: str, data: dict[str, Any]) -> None:
         await runtime.run_blocking_with_timeout(
@@ -484,15 +486,20 @@ async def run_server(
             request_id=str(data["request_id"]), method="prompt",
         )
 
+    task_journal = build_task_journal(  # Phase 2 receipts: host facts per prompt
+        config=config, memory_manager=memory_manager, ipc_bridge=ipc_bridge,
+        audit_logger=audit_logger, operation_journal=operation_journal, clock=approval_clock)
     approval_port, approval_responses, permission_classifier = build_approval_wiring(
         ipc_bridge, pending_tool_confirmations, timeout_s=confirmation_timeout_seconds,
         clock=approval_clock, audit=audit_logger, timeout_exempt=exempt_from_prompt_timeout,
-        audit_record=record_approval_audit,
+        audit_record=record_approval_audit, outcome_sink=task_journal.record_approval_outcome,
     )
 
     if advertise_feature := getattr(server, "advertise_feature", None):
         advertise_feature("system.approval_events")
         advertise_feature("result.usage")
+        advertise_feature("system.task_events")  # Phase 2: task.started / updated / finished
+    register_task_methods(server=server, journal=task_journal, clock=approval_clock)
 
     from agent_host.adapters.runtime.resource_sampler import MacResourceSampler
 
@@ -503,6 +510,7 @@ async def run_server(
     spend_ledger = build_spend_ledger(config.memory_root.parent / "mission", approval_clock)
 
     orchestrator = PromptOrchestrator(
+        task_journal=task_journal,
         parallel_tools=os.environ.get("AI_AGENT_PARALLEL_TOOLS", "1").strip().lower()
         not in {"0", "false", "no", "off"},
         resource_sampler=MacResourceSampler(),
@@ -575,6 +583,7 @@ async def run_server(
     ) if callable(checkpoint_cipher) else None)
 
     infra = InfrastructureHandlers(
+        task_journal=task_journal,
         runtime=runtime,
         orchestrator=orchestrator,
         tool_executor=tool_executor,
@@ -730,6 +739,7 @@ async def run_server(
         await usage_meter.start()
         await background.start()
         socket_bind_started = time.perf_counter()
+        await task_journal.start()
         await server.start()
         socket_bind_ms = (time.perf_counter() - socket_bind_started) * 1000.0
         logger.info(
@@ -786,6 +796,7 @@ async def run_server(
                 task.cancel()
         if active_prompt_tasks:
             await asyncio.gather(*active_prompt_tasks.values(), return_exceptions=True)
+        await task_journal.shutdown()  # flushes; anything still running reads interrupted
         await reload_manager.stop()
         await server.stop()
         await mission_services.stop()

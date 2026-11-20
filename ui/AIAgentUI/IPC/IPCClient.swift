@@ -1093,6 +1093,23 @@ final class IPCClient: ObservableObject {
         )
     }
 
+    // MARK: - Tasks and receipts (BACKEND.md R5)
+
+    func taskList(sessionID: String?, beforeMs: Int64?, limit: Int) async throws -> IPCTaskListResult {
+        var params: [String: AnyCodable] = ["limit": AnyCodable(max(1, min(limit, 100)))]
+        if let sessionID { params["session_id"] = AnyCodable(sessionID) }
+        if let beforeMs { params["before_ms"] = AnyCodable(beforeMs) }
+        let content = try await sendRPC(method: "task.list", params: params)
+        return try decodeJSONPayload(content, as: IPCTaskListResult.self)
+    }
+
+    func taskReceipt(taskID: String, checkUndo: Bool) async throws -> IPCTaskReceipt {
+        let content = try await sendRPC(method: "task.receipt", params: [
+            "task_id": AnyCodable(taskID), "check_undo": AnyCodable(checkUndo),
+        ])
+        return try decodeJSONPayload(content, as: IPCTaskReceipt.self)
+    }
+
     // MARK: - Shell "always allow" list
 
     /// The exact shell commands the owner chose "Always allow" for.
@@ -1866,6 +1883,8 @@ final class IPCClient: ObservableObject {
         case "bridge.redeem":
             // The backend may ask the owner on a card first (auto-denied at 2:00).
             return bridgeRedeemRPCTimeoutNanoseconds
+        case "task.list", "task.receipt":
+            return 10_000_000_000
         default:
             return defaultRPCTimeoutNanoseconds
         }

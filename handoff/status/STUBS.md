@@ -10,7 +10,7 @@ Production views render an honest unavailable/empty state at each one — never 
 | R2 | 4 |
 | R3 | 5 |
 | R4 | 8 |
-| R5 | 10 |
+| R5 | 3 |
 | R6 | 2 |
 | R7 | 9 |
 | R8 | 4 |
@@ -37,18 +37,11 @@ Production views render an honest unavailable/empty state at each one — never 
 | `Views/DocumentViewer/DocCitationParser.swift:10` | T09 | R9 | nothing sends `result.doc` yet — BACKEND.md R9. The live chat therefore |
 | `Views/DocumentViewer/DocumentChatSession.swift:260` | T09 | R9 | nothing calls this until the backend sends `result.doc` — BACKEND.md R9. |
 | `Views/DocumentViewer/DocumentViewerModal.swift:39` | T09 | R9 | the host doesn't raise `doc.edit_proposed` yet — BACKEND.md R9. Nothing |
-| `Views/History/TaskHistoryModels.swift:6` | T10 | R5 | BACKEND.md R5 `task.list`, so |
-| `Views/History/TaskHistoryModels.swift:86` | T10 | R5 | BACKEND.md R5 — there is no `task.list` IPC yet, so |
-| `Views/History/TaskHistoryWindow.swift:8` | T10 | R5 | BACKEND.md R5) and says so. |
-| `Views/History/TaskHistoryWindow.swift:194` | T10 | R5 | BACKEND.md R5 (`task.list`, `task.receipt`). |
 | `Views/Notes/NotesDrawerModel.swift:323` | T08 | R11 | BACKEND.md R11 — notes have no group (course / project) field, so every |
 | `Views/Notes/NotesDrawerModel.swift:338` | T08 | R11 | BACKEND.md R11 — no `from_task_id` yet, so the "From:" link stays hidden. |
 | `Views/Notes/NotesDrawerView.swift:231` | T08 | R11 | drag to reorder or regroup — notes.update takes no tab_order and |
 | `Views/Onboarding/OnboardingModel.swift:81` | T12 | R10 | folder access has no IPC yet — BACKEND.md R10. The backend uses the folders it |
-| `Views/Onboarding/OnboardingModel.swift:124` | T12 | R5 | live tasks don't end with a receipt yet — BACKEND.md R5. Until they do, the |
 | `Views/Onboarding/OnboardingModel.swift:143` | T12 | R10 | the folder count isn't known to the app — BACKEND.md R10. |
-| `Views/Onboarding/OnboardingModel.swift:273` | T12 | R5 | tasks end with a receipt — BACKEND.md R5. |
-| `Views/Onboarding/OnboardingView.swift:184` | T12 | R5 | receipts aren't built for live tasks yet — BACKEND.md R5. |
 | `Views/Onboarding/OnboardingView.swift:204` | T12 | R10 | folder access has no IPC yet — BACKEND.md R10. The step shows what the |
 | `Views/PlanReview/PlanReviewModel.swift:137` | T04 | R4 | BACKEND.md R4); fixtures only. |
 | `Views/PlanReview/PlanReviewPanes.swift:38` | T04 | R4 | drag changes onto a folder / rename a folder — BACKEND.md R4. |
@@ -56,13 +49,13 @@ Production views render an honest unavailable/empty state at each one — never 
 | `Views/PlanReview/PlanReviewPanes.swift:457` | T04 | R4 | rename a change — BACKEND.md R4. |
 | `Views/PlanReview/PlanReviewPanes.swift:475` | T04 | R4 | pick another folder — BACKEND.md R4. |
 | `Views/PlanReview/PlanReviewPlan.swift:271` | T04 | R4 | per-op reasons — BACKEND.md R4 (`plan.ready` ops[].why). |
-| `Views/PlanReview/PlanReviewSheets.swift:120` | T04 | R5 | Undo All and Open Receipt for a plan — BACKEND.md R5 (`files.undo`, |
+| `Views/PlanReview/PlanReviewSheets.swift:120` | T04 | R5 | Undo All for a plan — BACKEND.md R5 (`files.undo`). Open Receipt is live (P2 R2). |
 | `Views/PlanReview/PlanReviewStyle.swift:158` | T04 | R4 | per-file and per-folder include/exclude — BACKEND.md R4 (`files.plan_update`). |
 | `Views/PlanReview/PlanReviewView.swift:360` | T04 | R4 | revise the plan in words — BACKEND.md R4 (`prompt.plan_ref` intent "revise"). |
 | `Views/Receipt/ReceiptPresentation.swift:32` | T10 | R6 | no per-task usage on the wire yet — BACKEND.md R6. The Usage tab |
 | `Views/Receipt/ReceiptPresentation.swift:547` | T10 | R6 | model, tokens, steps and mode aren't recorded per task yet — BACKEND.md R6. |
 | `Views/Settings/FoldersPane.swift:22` | T11 | R10 | folder access isn't available from the app yet — BACKEND.md R10. |
-| `Views/Settings/PrivacySettingsPane.swift:207` | T11 | R12 | receipts and their retention don't exist in the backend — BACKEND.md R5, R12. (Owned by R12: P2 WP2.3 narrows the marker to R12, P6 WP6.10 removes it; see `docs/backend-plan/99-traceability.md`.) |
+| `Views/Settings/PrivacySettingsPane.swift:242` | T11 | R12 | changing the retention needs privacy.set — BACKEND.md R12. (P2 R2 shows the live read-only value; P6 WP6.10 removes it.) |
 | `Views/Settings/PrivacySettingsPane.swift:212` | T11 | R12 | live status — BACKEND.md R12 `audit.status`. |
 | `Views/Settings/SettingsWindowView.swift:28` | T11 | R3 | no `rules.update` (BACKEND.md R3) or `folders.*` (BACKEND.md R10) IPC yet. |
 | `Views/Settings/ToolPermissionsModel.swift:109` | T11 | R2 | the backend doesn't send `max_level` yet (BACKEND.md R2); this is its |

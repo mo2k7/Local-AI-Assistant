@@ -395,8 +395,10 @@ class ResultMessage(IPCMessage):
         content: str,
         tool_calls: Optional[list[dict[str, Any]]] = None,
         *, usage: Optional[Mapping[str, Any]] = None,
+        extra: Optional[Mapping[str, Any]] = None,
     ) -> "ResultMessage":
-        """Creates a result message."""
+        """Creates a result message. ``extra`` adds host keys (``task_id``); it can never
+        replace the content, tool calls, usage or a document."""
         result_data: dict[str, Any] = {"content": content}
         if tool_calls:
             # The model's tool arguments never carry an approval_id to the app (Ruling 21).
@@ -407,6 +409,10 @@ class ResultMessage(IPCMessage):
             ]
         if usage is not None:
             result_data["usage"] = dict(usage)
+        if extra:
+            if set(extra) & {"content", "tool_calls", "usage", "doc"}:
+                raise ValueError("extra must not replace a result field")
+            result_data.update(extra)
         return cls(id=request_id, result=result_data)
 
 

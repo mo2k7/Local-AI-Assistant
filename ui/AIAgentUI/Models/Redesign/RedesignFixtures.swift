@@ -106,7 +106,6 @@ enum RedesignFixtures {
                 let source = group.kind == .rename ? "~/Downloads/\(group.was[i])" : "~/Downloads/\(name)"
                 ops.append(FileOperation(id: id(1000 + seq), kind: group.kind, source: source,
                                          destination: "\(group.destination)/\(name)",
-                                         inode: 8_400_000 + UInt64(seq), mtime: today(10, 41),
                                          status: status, note: note))
             }
         }

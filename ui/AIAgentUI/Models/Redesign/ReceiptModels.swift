@@ -13,10 +13,12 @@ struct FileOperation: Identifiable, Hashable, Codable, Sendable {
     let kind: Kind
     let source: String
     let destination: String
-    let inode: UInt64
-    let mtime: Date
     var status: Status
     var note: String?         // "Skipped: open in Preview"
+    /// The backend's op id (`op-<32 hex>`), sent back in `files.undo`. Nil in fixtures.
+    var wireID: String? = nil
+    /// The backend's undo state (BACKEND.md R5). Swift never derives it from the disk (C9).
+    var undo: OperationUndoState? = nil
 
     enum Kind: String, Codable, Hashable, Sendable, CaseIterable {
         case move, rename, copy, trash, create
@@ -24,6 +26,58 @@ struct FileOperation: Identifiable, Hashable, Codable, Sendable {
 
     enum Status: String, Codable, Hashable, Sendable, CaseIterable {
         case done, skipped, locked, kept, undone, cantUndo
+    }
+}
+
+/// The backend's undo answer for one operation (`operations[].undo`).
+struct OperationUndoState: Hashable, Codable, Sendable {
+    enum State: String, Codable, Hashable, Sendable {
+        case available, unavailable, undone, unknown
+    }
+    let state: State
+    let until: Date?
+    let reason: UndoReason?
+    let checkedAt: Date?
+}
+
+/// Why the backend can't undo a change. The copy is the app's; the reason is the host's.
+enum UndoReason: String, Codable, Hashable, Sendable, CaseIterable {
+    case changed, occupied, expired, outsideRoots = "outside_roots", blocked,
+         tooLarge = "too_large", cap, interrupted
+
+    var cantUndoText: String {
+        switch self {
+        case .changed: return "Can't undo: it changed after this task"
+        case .occupied: return "Can't undo: something else is in its old place"
+        case .expired: return "Can't undo: the 24-hour undo window has closed"
+        case .outsideRoots: return "Can't undo: its folder isn't one the agent may change now"
+        case .blocked: return "Can't undo: that place is protected"
+        case .tooLarge: return "Can't undo: it was too large to check"
+        case .cap: return "Can't undo: this task changed more than 2,000 items"
+        case .interrupted: return "Can't undo: the agent stopped before this change was saved"
+        }
+    }
+}
+
+/// Host counts (BACKEND.md R5 `counts`). The receipt sentence uses these when the backend
+/// listed fewer operations than it counted.
+struct ReceiptCounts: Hashable, Codable, Sendable {
+    let planned, performed, moved, renamed, copied, trashed, created: Int
+    let skipped, locked, kept, folders, undone, undoEligible: Int
+    let commands, commandsFailed, approvals, approvalsDenied, notesCreated, problems: Int
+    let failedCalls: Int
+}
+
+enum ReceiptRetention: String, Codable, Hashable, Sendable, CaseIterable {
+    case days7, days30, days90, forever
+
+    var label: String {
+        switch self {
+        case .days7: return "7 days"
+        case .days30: return "30 days"
+        case .days90: return "90 days"
+        case .forever: return "Until you delete them"
+        }
     }
 }
 
@@ -43,6 +97,8 @@ struct CommandRecord: Identifiable, Hashable, Codable, Sendable {
     let duration: TimeInterval
     let status: StepStatus
     let note: String
+    /// The backend's run id (`shell-<uuid>`), for "Open in Terminal Tab".
+    var runID: String? = nil
 }
 
 struct ApprovalRecord: Identifiable, Hashable, Codable, Sendable {
@@ -77,6 +133,14 @@ struct TaskReceipt: Identifiable, Hashable, Codable, Sendable {
     var endedAt: Date?
     /// When the owner undid the task (BACKEND.md R5); nil unless the outcome is `.undone`.
     var undoneAt: Date? = nil
+    /// The backend's task id (`task-<32 hex>`); nil in fixtures.
+    var wireID: String? = nil
+    /// Host counts; the only numbers the sentence may use when operations were truncated.
+    var counts: ReceiptCounts? = nil
+    /// True when the backend operations list is shorter than its counts.
+    var operationsTruncated: Bool = false
+    /// True when the backend recorded token usage for this task (P1 / R6 decide the display).
+    var usageRecorded: Bool = false
 }
 
 struct CreatedItem: Hashable, Codable, Sendable {
@@ -85,10 +149,17 @@ struct CreatedItem: Hashable, Codable, Sendable {
     let detail: String
     /// What was created (BACKEND.md R5 `created[].kind`).
     let kind: Kind
+    /// Where it is: the note, or the path the change made (Created › Open reveals it).
+    var ref: CreatedRef? = nil
 
     enum Kind: String, Codable, Hashable, Sendable, CaseIterable {
         case note, folder, file
     }
+}
+
+enum CreatedRef: Hashable, Codable, Sendable {
+    case note(id: String, sessionID: String?)
+    case path(String, opID: String?)
 }
 
 struct Usage: Hashable, Codable, Sendable {

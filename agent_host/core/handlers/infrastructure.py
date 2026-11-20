@@ -44,6 +44,7 @@ from agent_host.contracts.types.runs import MAX_SKILLS, run_id_of
 from agent_host.contracts.types.skills import (
     DEFAULT_SKILL_WORKSPACE, SkillContext, SkillMode, bind_skill_context, is_skill_name,
 )
+from agent_host.contracts.types.task_context import bind_task, reset_task
 from agent_host.contracts.ports.computer_checkpoints import ComputerCheckpoints
 from agent_host.contracts.ports.spend import SpendGatePort
 from agent_host.contracts.ports.owner_auth import (
@@ -190,8 +191,11 @@ class InfrastructureHandlers:
         owner_auth: OwnerAuthVerifier | None = None,
         # Session 3: the daily spend cap (None: no cap).
         spend_gate: SpendGatePort | None = None,
+        # Phase 2 receipts: every prompt is a task with a sealed receipt (None: not wired).
+        task_journal: Any = None,
         # The background preload task — set after construction
     ):
+        self._task_journal = task_journal
         self._spend_gate = spend_gate
         self._approval_responses = approval_responses
         self._owner_auth = owner_auth
@@ -759,6 +763,9 @@ class InfrastructureHandlers:
                 # Prevent a startup race where the task runs before it is indexed
                 # as in-flight for request-scoped status/result routing.
                 await task_start_gate.wait()
+                task_ctx: Any = None
+                task_token: Any = None
+                task_ending: Any = "completed"
                 running = asyncio.current_task()
                 if running is not None:
                     self._started_prompt_tasks.add(running)
@@ -783,6 +790,13 @@ class InfrastructureHandlers:
                         bind_workspace(access_workspace)  # likewise, for the access mode
                     if held_run:
                         bind_held_edits()  # a best-of-N variant edits only its own copy
+                    journal = self._task_journal
+                    if journal is not None:
+                        # Synchronous: nothing between here and the try below can be interrupted.
+                        task_ctx = journal.begin(
+                            request_id=request_id, session_id=session_id, client=client,
+                            prompt=prompt, mode=execution_mode.value, deep_think=deep_think)
+                        task_token = bind_task(task_ctx)
                     await run_with_prompt_timeout(
                         orchestrator.process_prompt(
                             request,
@@ -803,6 +817,7 @@ class InfrastructureHandlers:
                         timeout_budget.prompt_timeout_seconds,
                     )
                 except asyncio.TimeoutError:
+                    task_ending = "timed_out"
                     timeout_data = {
                         "code": "prompt_timeout",
                         "request_id": request_id,
@@ -822,7 +837,16 @@ class InfrastructureHandlers:
                         message=str(timeout_data["user_message"]),
                         data=timeout_data,
                     )
+                except asyncio.CancelledError:
+                    if self._task_journal is not None and task_ctx is not None:
+                        task_ending = self._task_journal.stop_reason(task_ctx.task_id)
+                    raise
                 finally:
+                    if task_token is not None:
+                        reset_task(task_token)
+                    if self._task_journal is not None and task_ctx is not None:
+                        # The receipt's end is saved even when this prompt was cancelled.
+                        await asyncio.shield(self._task_journal.finish(task_ctx.task_id, ending=task_ending))
                     # Retire counters only after the orchestrator (including its
                     # cancellation terminal sends) and host timeout error finish.
                     # Alternate bridge implementations may omit this extension.
@@ -888,6 +912,8 @@ class InfrastructureHandlers:
                 return
             task = self._active_prompt_tasks.get(request_id)
             if task and not task.done():
+                if self._task_journal is not None:
+                    self._task_journal.note_stop_requested(request_id, "owner")
                 self._runtime._mark_cancelled(request_id)
                 pending_confirmation = self._pending_tool_confirmations.pop(request_id, None)
                 if pending_confirmation is not None:
@@ -1939,6 +1965,9 @@ class InfrastructureHandlers:
         for session_task in session_tasks:
             if not session_task.done():
                 session_task.cancel()
+        if self._task_journal is not None:
+            for owned in set(self._client_prompt_index.get(address, set())):
+                self._task_journal.note_stop_requested(owned, "disconnected")
         cancelled = self._runtime.cancel_requests_for_client(address)
         # Standalone reverse operations may not belong to a prompt task. Settle
         # only this connection's futures before awaiting any task cleanup.

@@ -31,8 +31,7 @@ struct TaskHistoryTests {
     }
 
     @Test func productionHasNoFixtureReceipts() {
-        // STUB(T10): BACKEND.md R5. The live window lists nothing and says so.
-        #expect(TaskHistorySource.live.isEmpty)
+        // The live window lists only the backend's tasks (`task.list`); with none it says so.
         #expect(TaskHistoryView().items.isEmpty)
         #expect(TaskHistoryEmptyState.title == "No Receipts Yet")
         #expect(!TaskHistoryEmptyState.message.isEmpty)

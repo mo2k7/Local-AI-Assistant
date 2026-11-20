@@ -514,9 +514,9 @@ struct OnboardingSharedRuleTests {
     }
 
     @Test func copyKeepsTheRepoPromises() {
-        // C9: no "any time" undo; R5: the receipt row is replaced live.
+        // C9: no "any time" undo; R5: the receipt row shows only when the backend has receipts.
         #expect(!OnboardingCopy.welcomeReceiptText.contains("any time"))
-        #expect(!OnboardingCapabilities.live.receipts)
+        #expect(!OnboardingCapabilities.live.receipts)  // tests run without a backend
         // C21: screenshots go to Gemini; the design's "never stored" is not claimed.
         #expect(!MacPermission.screenRecording.why.contains("never stored"))
         #expect(MacPermission.allCases.map(\.name) == ["Accessibility", "Screen Recording", "Notifications"])
@@ -525,7 +525,9 @@ struct OnboardingSharedRuleTests {
     @Test func stubsNameTheirBackendItems() throws {
         let model = try onboardingSource("OnboardingModel.swift")
         #expect(model.contains("STUB(T12): folder access has no IPC yet — BACKEND.md R10"))
-        #expect(model.contains("STUB(T12): tasks end with a receipt — BACKEND.md R5"))
+        // R5 is live: the receipt row follows the backend's `task.receipt` (ReceiptFeatures).
+        #expect(!model.contains("BACKEND.md R5"))
+        #expect(model.contains("ReceiptFeatures.taskReceipt()"))
     }
 }
 #endif

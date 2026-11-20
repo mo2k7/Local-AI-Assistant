@@ -15,6 +15,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Mapping, TypeVar
 
+from agent_host.contracts.types.task_context import current_task as current_receipt_task
+
 _T = TypeVar("_T")
 
 
@@ -585,6 +587,9 @@ class OperationJournal:
 
     def record(self, event: Mapping[str, Any]) -> None:
         payload = {"event_id": str(uuid.uuid4()), "timestamp": time.time(), **dict(event)}
+        task = current_receipt_task()
+        if task is not None and "task_id" not in payload:  # P2: which task's receipt it belongs to
+            payload["task_id"] = task.task_id
         with self._lock:
             with self._path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(payload, sort_keys=True, default=str) + "\n")
@@ -598,6 +603,38 @@ class OperationJournal:
         tmp_path.write_text("".join(line + "\n" for line in newest), encoding="utf-8")
         tmp_path.replace(self._path)
         self._lines = len(newest)
+
+    def position(self) -> int:
+        """The journal's size in bytes (where a task's events begin); 0 when missing."""
+        with self._lock:
+            try:
+                return self._path.stat().st_size
+            except FileNotFoundError:
+                return 0
+
+    def read_from(self, offset: int, max_bytes: int) -> Iterator[dict[str, Any]]:
+        """Events from ``offset`` (a partial first line skipped), at most ``max_bytes`` read;
+        malformed lines are ignored. For receipt crash recovery."""
+        try:
+            stream = self._path.open("rb")
+        except FileNotFoundError:
+            return
+        with stream:
+            if offset > 0:
+                stream.seek(offset - 1)
+                if stream.read(1) != b"\n":
+                    stream.readline()  # inside a line: skip to the next whole one
+            read = 0
+            for raw in stream:
+                read += len(raw)
+                if read > max_bytes:
+                    break
+                try:
+                    event = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(event, dict):
+                    yield event
 
 
 class RuntimeSelfCheck:

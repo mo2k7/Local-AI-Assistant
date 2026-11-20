@@ -156,7 +156,7 @@ struct SurfaceWiringTests {
         let window = center.actions(for: receipt, placement: .window)
         #expect(window.openWindow == nil)
         #expect(window.selectWindowTab != nil)
-        #expect(window.selectHistoryItem == nil)      // BACKEND.md R5 `task.receipt`
+        #expect(window.selectHistoryItem != nil)      // opens that task's receipt (`task.receipt`)
     }
 
     @Test func exportsGoThroughASavePanel() throws {

@@ -121,8 +121,8 @@ enum OnboardingCopy {
     static let welcomeReceiptTitle = "Every task ends with a receipt"
     /// CONFLICTS C9: no "any time" undo promise; the backend's undo window expires.
     static let welcomeReceiptText = "Undo a change from its receipt while its undo window is open. If it can’t be undone, it says why."
-    /// STUB(T12): live tasks don't end with a receipt yet — BACKEND.md R5. Until they do, the
-    /// third row states a rule that holds today (shared rule 5).
+    /// A backend without receipts (older, or not connected yet): the third row states a rule
+    /// that always holds (shared rule 5).
     static let welcomeStopTitle = "You can stop it any time"
     static let welcomeStopText = "Stop stays visible while a task runs, and Esc denies any request."
 
@@ -270,10 +270,10 @@ protocol OnboardingPermissionServicing: AnyObject {
 
 /// What the live app can honestly show. Every `false` is a backend gap.
 struct OnboardingCapabilities: Equatable, Sendable {
-    /// STUB(T12): tasks end with a receipt — BACKEND.md R5.
+    /// Tasks end with a receipt (the backend advertises `task.receipt`).
     var receipts: Bool
 
-    static let live = OnboardingCapabilities(receipts: false)
+    @MainActor static var live: OnboardingCapabilities { .init(receipts: ReceiptFeatures.taskReceipt()) }
 }
 
 // MARK: - Model

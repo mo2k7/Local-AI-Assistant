@@ -138,9 +138,43 @@ def _build_async_plugins() -> dict[str, Any]:
     return async_plugins
 
 
+def build_task_journal(*, config: Config, memory_manager: Any, ipc_bridge: Any,
+                       audit_logger: Any, operation_journal: Any, clock: Any) -> Any:
+    """Phase 2 receipts (docs/backend-plan/03 §6.4): every prompt is a task whose receipt is
+    host facts only, sealed with the receipts purpose key in the always-blocked state root.
+    Without a purpose key the journal keeps receipts in memory only."""
+    from agent_host.adapters.storage.receipt_store import SealedReceiptStore
+    from agent_host.contracts.ports.receipt_retention import FixedReceiptRetention
+    from agent_host.core.services.task_journal import TaskJournal
+
+    store = None
+    key_source = getattr(getattr(memory_manager, "store", None), "purpose_key", None)
+    if callable(key_source):
+        store = SealedReceiptStore(config.memory_root.parent / "receipts", key_source("receipts"))
+    journal = TaskJournal(ipc_bridge=ipc_bridge, clock=clock, audit_logger=audit_logger,
+                          store=store, retention=FixedReceiptRetention(),
+                          oplog_position=operation_journal.position,
+                          oplog_reader=operation_journal.read_from)
+    return journal
+
+
+def register_task_methods(*, server: Any, journal: Any, clock: Any) -> None:
+    """Receipts R2: ``task.list`` / ``task.receipt`` (UI-only, the Mac's own app), each
+    advertised under its method name (backend-plan 03 §3 feature keys)."""
+    from agent_host.core.use_cases.manage_tasks import TASK_METHODS, TaskUseCases
+
+    use_cases = TaskUseCases(journal=journal, retention=journal.retention, clock=clock)
+    for method, handler in use_cases.handlers().items():
+        server.register_handler(method, handler)
+    if callable(advertise := getattr(server, "advertise_feature", None)):
+        for method in TASK_METHODS:
+            advertise(method)
+
+
 def build_approval_wiring(
     ipc_bridge: Any, pending_tool_confirmations: dict, *, timeout_s: float,
     clock: Any = None, audit: Any = None, timeout_exempt: Any = None, audit_record: Any = None,
+    outcome_sink: Any = None,
 ) -> tuple[Any, dict[str, tuple[str, bool]], Any]:
     """Owner approvals (T0): the port, its shared answer table and the per-action
     request_permission classifier. Tools register their classes on the classifier."""
@@ -150,7 +184,7 @@ def build_approval_wiring(
     approval_responses: dict[str, tuple[str, bool]] = {}
     port = IPCApprovalPort(
         ipc_bridge, pending_tool_confirmations, approval_responses, timeout_s=timeout_s,
-        clock=clock, audit=audit, audit_record=audit_record,
+        clock=clock, audit=audit, audit_record=audit_record, outcome_sink=outcome_sink,
         **({"timeout_exempt": timeout_exempt} if timeout_exempt is not None else {}),
     )
     classifier = PluginPermissionClassifier()

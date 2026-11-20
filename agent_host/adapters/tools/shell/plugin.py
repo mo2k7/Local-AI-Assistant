@@ -30,6 +30,7 @@ Wire contract: docs/shell-protocol.md.
 
 from __future__ import annotations
 
+import time
 import asyncio
 import contextlib
 import dataclasses
@@ -43,10 +44,11 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast, get_args
 from urllib.parse import urlsplit
 
 from agent_host.adapters.tools.shell.allow_store import _normalize
+from agent_host.contracts.types.receipts import CommandDecision, CommandEntry, CommandStatus, CommandUpdate
 from agent_host.contracts.types.audit import audit_digest
 from agent_host.adapters.tools.shell.classifier import (
     NETWORK_CARD_TEXT,
@@ -1613,7 +1615,7 @@ class ShellPlugin:
     ) -> bool:
         """Before anything runs: the hash of the command, never its text. Returns whether
         the record was written (a run must not start without it)."""
-        return self._log({
+        written = self._log({
             "phase": "decision",
             "request_id": str(ctx.request_id),
             "session_id": str(ctx.session_id),
@@ -1630,6 +1632,10 @@ class ShellPlugin:
             "background": background,
             "timeout_s": timeout_s,
         })
+        if written and run_id:
+            _record_command(command, decision, run_id=run_id, background=background,
+                            timeout_s=timeout_s)
+        return written
 
     @staticmethod
     def _outcome_name(outcome: RunOutcome) -> str:
@@ -1664,6 +1670,89 @@ class ShellPlugin:
             "output_truncated_bytes": outcome.output_truncated_bytes,
             "git_quarantined": outcome.git_quarantined,  # Ruling 77e
         })
+        _finish_command(outcome, outcome_name or self._outcome_name(outcome))
+
+
+# -- Receipts (docs/backend-plan/03 §6.3.4): the task's commands, as host facts --------------
+
+_RECEIPT_DECISIONS: frozenset[str] = frozenset(get_args(CommandDecision))
+_NOT_RUN_DECISIONS = frozenset({"refused", "plan_mode_blocked", "no_engine", "classifier_error"})
+# Runs that started in the background, until their end is recorded (bounded: a start without
+# an end never grows it past the cap).
+_BACKGROUND_RUNS: dict[str, None] = {}
+_BACKGROUND_RUNS_CAP = 256
+
+
+def _receipt_recorder() -> tuple[str, Any] | None:
+    task = current_task()
+    recorder = getattr(task, "recorder", None) if task is not None else None
+    return (task.task_id, recorder) if task is not None and recorder is not None else None
+
+
+def _receipt_decision(decision: str) -> CommandDecision:
+    if decision in _RECEIPT_DECISIONS:
+        return cast(CommandDecision, decision)
+    if decision == "sticky_deny":
+        return "deny"
+    if decision == "job_log_read":
+        return "auto_read_only"
+    return "refused"  # batch_refused, batch_stopped, batch_revalidation_refused: never ran
+
+
+def _record_command(command: str, decision: str, *, run_id: str, background: bool,
+                    timeout_s: int | None) -> None:
+    if (found := _receipt_recorder()) is None:
+        return
+    task_id, recorder = found
+    if background:
+        _BACKGROUND_RUNS[run_id] = None
+        while len(_BACKGROUND_RUNS) > _BACKGROUND_RUNS_CAP:
+            _BACKGROUND_RUNS.pop(next(iter(_BACKGROUND_RUNS)))
+    mapped = _receipt_decision(decision)
+    status: CommandStatus = ("denied" if mapped == "deny" else "notRun" if mapped in _NOT_RUN_DECISIONS
+                             else "running")
+    try:
+        recorder.record_command(task_id, CommandEntry(
+            run_id=run_id, command=command, command_truncated=False, cwd="", decision=mapped,
+            status=status, step=recorder.current_step(task_id),
+            started_at_ms=int(time.time() * 1000), background=background, timeout_s=timeout_s))
+    except Exception:  # a receipt must never stop a command's audit path
+        logger.warning("Command receipt entry was not recorded")
+
+
+def _finish_command(outcome: RunOutcome, name: str) -> None:
+    """How it ended, in host words only: the app's own refused or error text is never kept.
+    Only a completed run with exit 0, or a background start, reads ok: a cancel, a missing exit
+    code or an ending this code doesn't know never does (security review)."""
+    background = outcome.run_id in _BACKGROUND_RUNS
+    _BACKGROUND_RUNS.pop(outcome.run_id, None)
+    if (found := _receipt_recorder()) is None:
+        return
+    task_id, recorder = found
+    status: CommandStatus
+    note: str | None = None
+    if name == "completed" and background and outcome.exit_code is None:
+        status, note = "ok", "Started in the background"
+    elif name == "refused":
+        status, note = "notRun", "The app refused to run it"
+    elif name == "error":
+        status, note = "fail", "The app didn't return a result"
+    elif name == "timeout":
+        status, note = "fail", "Timed out"
+    elif name == "stopped":
+        status = "stopped"
+    elif name == "disconnected":
+        status, note = "stopped", "The app disconnected"
+    elif name == "completed":
+        status = "ok" if outcome.exit_code == 0 else "fail"
+    else:  # "cancelled", or an ending added later: stopped, never ok
+        status = "stopped"
+    try:
+        recorder.finish_command(task_id, outcome.run_id, CommandUpdate(
+            status=status, exit_code=outcome.exit_code, duration_ms=int(outcome.duration_ms or 0),
+            note=note, timed_out=name == "timeout"))
+    except Exception:
+        logger.warning("Command receipt end was not recorded")
 
 
 # Programs that behave the same in the agent's Linux VM (GNU/busybox) as the task expects

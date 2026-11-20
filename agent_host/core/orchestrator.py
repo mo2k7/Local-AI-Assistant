@@ -26,6 +26,7 @@ from agent_host.contracts.types.computer_scope import ComputerTaskRequest
 from agent_host.contracts.ports.llm_provider import AbortableCancellation
 from agent_host.contracts.ports.skills import SkillPromptSource
 from agent_host.contracts.types.skills import current_skill_context
+from agent_host.contracts.types.task_context import current_task
 from agent_host.contracts.types.approval import (
     ApprovalRequester, PermissionClass, grant_key, approval_wait_budget,
 )
@@ -247,7 +248,10 @@ class PromptOrchestrator:
         # id this is, or None for an ordinary chat prompt (which then behaves exactly as
         # before).
         run_hooks: Callable[[str], RunStepHooks | None] | None = None,
+        # Phase 2 receipts (docs/backend-plan/03 §6.2.4): host facts about each prompt.
+        task_journal: Any = None,
     ) -> None:
+        self._task_journal = task_journal
         self._run_hooks = run_hooks
         # Chat prompts get the same steering hooks (prompt.steer, BACKEND.md R7).
         self._chat_steering: Any = None
@@ -1045,8 +1049,15 @@ class PromptOrchestrator:
         approval_budget_context.__enter__()
 
         def _final_result(content: str, tool_calls: list[dict[str, Any]] | None = None) -> bytes:
-            return ResultMessage.create(request_id, content, tool_calls,
-                                        usage=usage_meter.freeze().to_wire()).to_bytes()
+            receipt_task = current_task()
+            return ResultMessage.create(
+                request_id, content, tool_calls, usage=usage_meter.freeze().to_wire(),
+                extra={"task_id": receipt_task.task_id} if receipt_task is not None else None).to_bytes()
+
+        def _note_terminal(code: str) -> None:
+            receipt_task = current_task()
+            if self._task_journal is not None and receipt_task is not None:
+                self._task_journal.note_terminal_error(receipt_task.task_id, code)
 
         # A failed delivery never loses the turn: its error is held until the turn is saved,
         # then raised (2026-10-27: a full outbox refused every result, and the owner's turns
@@ -1308,6 +1319,15 @@ class PromptOrchestrator:
                     clarification_state = None
                 elif clarification_state is not None:
                     _effective_root_prompt = clarification_state.root_prompt
+
+            # The task's receipt starts here, once its root prompt and plan turn are known.
+            if self._task_journal is not None and (receipt_task := current_task()) is not None:
+                parent = (self._task_journal.parent_for_approval_turn(session_id)
+                          if plan_mode_auto_execute else None)
+                await self._task_journal.announce(
+                    receipt_task.task_id, parent_task_id=parent[0] if parent else None,
+                    plan_id=parent[1] if parent else None,
+                    root_prompt=_effective_root_prompt, mode=execution_mode.value)
 
             plan_mode_requires_file_plan = (
                 execution_mode == ExecutionMode.PLAN
@@ -1698,6 +1718,9 @@ class PromptOrchestrator:
                     active_tools = self._tool_selector.after_history(
                         active_tools, mode_tools, conversation_history)
                 # A step boundary: the owner's notes land here, never mid-stream.
+                if self._task_journal is not None and (receipt_task := current_task()) is not None:
+                    self._task_journal.next_step(receipt_task.task_id)
+                    await self._task_journal.publish_progress(receipt_task.task_id)
                 turn_system_instruction = system_instruction
                 if run_hooks is not None:
                     owner_notes = await run_hooks.before_model_call(
@@ -3599,6 +3622,7 @@ class PromptOrchestrator:
             raise
         except self._RequestTimeoutError as e:
             _end_chat_steering()
+            _note_terminal("step_timeout")
             timeout_data = dict(getattr(e, "error_data", {}) or {})
             timeout_message = str(timeout_data.get("user_message", "")).strip() or _format_exception_message(
                 e,
@@ -3615,6 +3639,7 @@ class PromptOrchestrator:
             )
         except SpendLimitReachedError as e:
             _end_chat_steering()
+            _note_terminal("spend_limit")
             # Session 3: the daily spend cap stopped a model call before it started.
             turn_ending = ("failed", _FAILED_NOTES["spend_limit"])
             await self._ipc_bridge.send_request_error(
@@ -3639,6 +3664,7 @@ class PromptOrchestrator:
             )
         except GeminiRateLimitError as e:
             _end_chat_steering()
+            _note_terminal("rate_limited")
             turn_ending = ("failed", _FAILED_NOTES["rate_limit"])
             await self._ipc_bridge.send_request_error(
                 client=client,
@@ -3649,6 +3675,7 @@ class PromptOrchestrator:
             )
         except GeminiAPIError as e:
             _end_chat_steering()
+            _note_terminal("model_error")
             turn_ending = ("failed", _FAILED_NOTES["api"])
             await self._ipc_bridge.send_request_error(
                 client=client,
@@ -3659,6 +3686,7 @@ class PromptOrchestrator:
             )
         except MalformedResponseError as e:
             _end_chat_steering()
+            _note_terminal("malformed_response")
             turn_ending = ("failed", _FAILED_NOTES["malformed"])
             await self._ipc_bridge.send_request_error(
                 client=client,
@@ -3669,6 +3697,7 @@ class PromptOrchestrator:
             )
         except Exception as e:
             _end_chat_steering()
+            _note_terminal("internal")
             logger.exception(f"Error handling prompt: {e}")
             message = _format_exception_message(e)
             turn_ending = ("failed", _FAILED_NOTES["other"])
@@ -3696,7 +3725,10 @@ class PromptOrchestrator:
                 pass
             except Exception:
                 logger.warning("Memory request cleanup failed: request_id=%s", request_id)
-            usage_meter.freeze()
+            frozen_usage = usage_meter.freeze()
+            if self._task_journal is not None and (receipt_task := current_task()) is not None:
+                # Session 7's per-prompt snapshot, the same one the chat totals use.
+                self._task_journal.attach_usage(receipt_task.task_id, frozen_usage.to_wire())
             approval_budget_context.__exit__(None, None, None)
             reset_usage_attribution(attribution_token)
             reset_usage_sink(usage_token)

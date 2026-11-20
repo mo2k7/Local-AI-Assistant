@@ -18,7 +18,7 @@ TaskEnding = Literal[
 # Set by the orchestrator's error branches; "step_timeout" is RequestTimeoutError (a model,
 # tool or database call that ran past its own timeout).
 TerminalError = Literal["step_timeout", "rate_limited", "model_error", "malformed_response",
-                        "internal"]
+                        "internal", "spend_limit"]
 FileOpKind = Literal["move", "rename", "copy", "trash", "create"]
 FileOpStatus = Literal["done", "skipped", "locked", "kept", "undone"]          # persisted
 WireOpStatus = Literal["done", "skipped", "locked", "kept", "undone", "cantUndo"]  # on the wire
@@ -45,6 +45,7 @@ ProblemCode = Literal[
     "interrupted", "timed_out", "disconnected", "model_error", "rate_limited", "internal",
     "changed_since_plan", "not_found", "permission", "conflict", "trash_failed", "disk_full",
     "lost_access", "outside_roots", "op_failed", "receipt_not_saved", "ops_truncated",
+    "spend_limit",
 ]
 ReceiptRetention = Literal["days7", "days30", "days90", "forever"]
 

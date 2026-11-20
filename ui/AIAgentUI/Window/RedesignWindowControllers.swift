@@ -316,16 +316,20 @@ final class ReceiptWindowController: NSObject, NSWindowDelegate {
 
     private var window: NSWindow?
 
-    /// The receipt's window, or Task History when nil (the production state until R5).
+    /// The receipt's window with Task History beside it, or Task History alone when nil.
     func show(_ receipt: TaskReceipt?) {
         let center = ReceiptCenter.shared
+        let store = TaskHistoryStore.shared
         let content: AnyView
         if let receipt {
             content = AnyView(ReceiptView(receipt: receipt, placement: .window, journal: center.journal,
-                                          actions: center.actions(for: receipt, placement: .window)))
+                                          actions: center.actions(for: receipt, placement: .window),
+                                          history: store.items))
+            Task { await store.refresh() }
         } else {
-            // Task History's honest empty state (T10's own R5 stub: no `task.list` yet).
-            content = AnyView(TaskHistoryView())
+            var actions = ReceiptActions()
+            actions.selectHistoryItem = { id in Task { await ReceiptCenter.shared.openReceipt(taskID: id) } }
+            content = AnyView(LiveTaskHistoryView(store: store, actions: actions))
         }
         if let window {
             window.contentViewController = NSHostingController(rootView: content)

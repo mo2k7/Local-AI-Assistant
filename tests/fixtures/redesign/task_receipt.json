@@ -1,0 +1,122 @@
+{
+  "schema": 1,
+  "task_id": "task-6f1c2a9e4b7d4e0f8a1b2c3d4e5f6a7b",
+  "parent_task_id": "task-0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+  "plan_ids": [
+    "plan-4f2a9c1b7e3d"
+  ],
+  "session_id": "a1c4e2f0-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+  "request_id": "5B1F0C2E-8D4A-4C1B-9E2F-7A6B5C4D3E21",
+  "origin": "prompt",
+  "title": "Tidy Downloads",
+  "mode": "direct",
+  "deep_think": false,
+  "state": "finished",
+  "outcome": "succeeded",
+  "ending": "completed",
+  "started_at_ms": 1792746000000,
+  "ended_at_ms": 1792746134000,
+  "undone_at_ms": null,
+  "stopped_at_step": null,
+  "counts": {
+    "planned": 3,
+    "performed": 3,
+    "moved": 2,
+    "renamed": 0,
+    "copied": 0,
+    "trashed": 1,
+    "created": 0,
+    "skipped": 0,
+    "locked": 0,
+    "kept": 0,
+    "folders": 1,
+    "undone": 0,
+    "undo_eligible": 0,
+    "commands": 1,
+    "commands_failed": 0,
+    "approvals": 1,
+    "approvals_denied": 0,
+    "notes_created": 0,
+    "problems": 0,
+    "failed_calls": 0
+  },
+  "problems": [],
+  "operations": [
+    {
+      "op_id": "op-1f2e3d4c5b6a79880716253443526170",
+      "kind": "move",
+      "source": "/Users/owner/Downloads/Invoice-0412.pdf",
+      "destination": "/Users/owner/Documents/Invoices/Invoice-0412.pdf",
+      "status": "done",
+      "note": null,
+      "step": 2,
+      "plan_id": "plan-4f2a9c1b7e3d",
+      "cause": "op",
+      "at_ms": 1792746052000,
+      "undo": null
+    },
+    {
+      "op_id": "op-9a8b7c6d5e4f30211203f4e5d6c7b8a9",
+      "kind": "move",
+      "source": "/Users/owner/Downloads/Invoice-0413.pdf",
+      "destination": "/Users/owner/Documents/Invoices/Invoice-0413.pdf",
+      "status": "done",
+      "note": null,
+      "step": 2,
+      "plan_id": "plan-4f2a9c1b7e3d",
+      "cause": "op",
+      "at_ms": 1792746052000,
+      "undo": null
+    },
+    {
+      "op_id": "op-0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e",
+      "kind": "trash",
+      "source": "/Users/owner/Downloads/Setup.dmg",
+      "destination": "/Users/owner/.Trash/Setup.dmg",
+      "status": "done",
+      "note": null,
+      "step": 2,
+      "plan_id": "plan-4f2a9c1b7e3d",
+      "cause": "op",
+      "at_ms": 1792746053000,
+      "undo": null
+    }
+  ],
+  "operations_dropped": 0,
+  "commands": [
+    {
+      "run_id": "shell-0b7c1f6e-3d2a-4c55-9e1b-7a8f2d4c6e10",
+      "command": "ls -la ~/Downloads",
+      "command_truncated": false,
+      "cwd": "/Users/owner",
+      "exit_code": 0,
+      "duration_ms": 412,
+      "status": "ok",
+      "note": null,
+      "decision": "auto_read_only",
+      "step": 1,
+      "background": false,
+      "started_at_ms": 1792746010000
+    }
+  ],
+  "commands_dropped": 0,
+  "approvals": [
+    {
+      "approval_id": "approval-7c0e4b1a-2f3d-4e5c-8b9a-1d2e3f4a5b6c",
+      "tool": "files",
+      "risk": "high",
+      "what": "Apply file changes",
+      "decision": "once",
+      "auto_denied": false,
+      "via_owner_auth": false,
+      "via": "card",
+      "at_ms": 1792746050000,
+      "step": 2
+    }
+  ],
+  "approvals_dropped": 0,
+  "created": [],
+  "created_dropped": 0,
+  "saved": true,
+  "undo_checked_at_ms": null
+}

@@ -1152,6 +1152,8 @@ final class AppState: ObservableObject {
         ipcClient.onSystemEvent = { [weak router] event in
             router?.receive(event)
         }
+        ReceiptFeatures.taskReceipt = { [weak self] in self?.supportsBackendFeature("task.receipt") ?? false }
+        ReceiptFeatures.taskList = { [weak self] in self?.supportsBackendFeature("task.list") ?? false }
     }
 
     private func setupBackendCallbacks() {
@@ -2932,6 +2934,9 @@ final class AppState: ObservableObject {
     /// Backing service for the settings list of always-allowed shell commands.
     var shellAllowListService: any ShellAllowListing { ipcClient }
 
+    /// Backing service for Task History and receipts (`task.list` / `task.receipt`).
+    var taskService: any TaskListing { ipcClient }
+
     /// Optional features of the authenticated connection; empty while disconnected.
     var backendFeatures: Set<String> { ipcClient.backendFeatures }
     func supportsBackendFeature(_ name: String) -> Bool { ipcClient.supports(name) }
@@ -3400,6 +3405,8 @@ final class AppState: ObservableObject {
         }
         // Before the lifecycle `seq` guard: shell events have their own state and ordering.
         if Self.routeShellEvent(event) { return }
+        // Task events are request-scoped with their own `task_seq` (BACKEND.md R5).
+        if TaskEventRouter.shared.route(event) { return }
         if let seq = event.seq {
             guard seq > lastLifecycleSeq else { return }
             lastLifecycleSeq = seq

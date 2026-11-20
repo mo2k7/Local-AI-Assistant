@@ -131,3 +131,33 @@ hidden window: every formula typesets, no streaming prefix ever shows raw TeX or
 none, text contrast ≥ 4.5 (median), calm when idle. `SMOKE_DUMP_DIR=<folder>` keeps the captures.
 Deviation: the bubble's "lead paragraph" (first paragraph in title3 semibold) is gone with the
 old renderer; answers read like the rest of the chat.
+
+## Paused 2026-10-27 23:45 (owner's pause, relayed by the integrator)
+
+- **Landed today:** 29305d19 (approval countdown, undo-ledger release, blackboard temp clean);
+  31ba9476 (rich chat Markdown + LaTeX, above).
+- **R1a** `feat/receipts-r1` @3c1126e6 (worktree `~/Developer/ai-agent-receipts-r1a`): current
+  main merged (Session 2's `_send_final`/`_send_failure` kept beside the terminal notes), filtered
+  Python checks green. Ready to land; scope Python (full pytest -n 3, ruff, mypy). Deferred with
+  it: OperationJournal rotation (receipts read it by byte offset; rotation needs a generation in
+  the offset, with R3).
+- **R1b** `feat/receipts-r1b`: R1a + files/notes/shell recording; lands after R1a (merge main).
+- **R2** `feat/receipts-r2` (worktree `~/Developer/ai-agent-receipts`, R1a/R1b/main merged):
+  - backend (4d509082): `task.list` / `task.receipt` (UI-only, Mac app only), `receipt_wire`,
+    docs/redesign-protocol.md §15 with examples checked against the real projection and the
+    handlers, Swift fixture `tests/fixtures/redesign/task_receipt.json`. Python checks green.
+  - app (WIP): IPCTaskModels, WireID, TaskListing, ReceiptWireMapper, ReceiptBuilder (host
+    outcome wins, truncated counts, honest undone copy), TaskEventRouter (AppState routes `task`
+    events before the seq guard), ReceiptCenter (receipt at run end on its own run row,
+    refresh, open by id, reveal a created path), TaskHistoryStore + LiveTaskHistoryView,
+    ReceiptFeatures seam (AppState wires `task.receipt` / `task.list`), live Onboarding row,
+    Privacy retention row, plan sheet Open Receipt, notification click fetches by task id.
+    Last full build of these suites: 217 tests, 3 failing checks, 2 fixed since (stub-pinning
+    tests updated) and 1 a timing race in ChatHistorySmokeTests (light caught "Loading…"
+    before the failed view; dark passed). Not yet re-run after the fixes.
+  - Rulings: Task History leaves running tasks out (TaskHistoryItem.outcome isn't optional;
+    they're live in the timeline). Still to do in R2: "Open in Terminal" selecting the
+    receipt's command (`AppNavigation.openTerminal(selectingRun:)` + TerminalPanelView), and
+    the notes drawer selecting a created note. R3: `files.undo`, LiveUndoBackend, Journal.merge,
+    Undo All on the plan sheet.
+- **Audit slice** `feat/audit-archive`: still parked for the owner's own OK in Session 1's window.

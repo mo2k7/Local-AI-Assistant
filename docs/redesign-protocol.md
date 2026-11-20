@@ -449,3 +449,232 @@ is opt-in with `AIAGENT_UI_RECORD_OWNER_AUTH_VECTORS=1` and never writes files.
 This foundation advertises no owner-auth feature and changes no production approval
 authority. Signed verification, nonce/enrollment storage and live Secure Enclave service
 remain the later P8 work packages and their stated dependencies.
+
+## 15. Tasks and receipts (P2)
+
+Every prompt is a task (`task-<32 hex>`, minted by the backend). Its receipt is host facts only:
+counts come from engine results and host events, problem titles and texts are host templates,
+names are sanitised, and nothing in a receipt is model text. Feature keys (`auth.hello`):
+`system.task_events` (the events), `task.list` and `task.receipt` (the methods, UI-only: only the
+Mac's own app gets an answer, anything else `not_owner`). Undo (`files.undo`, `undo` objects,
+`undo_eligible`) arrives with R3: until then every op's `undo` is null, `undo_eligible` is 0 and
+`check_undo` is ignored.
+
+**Events** are request-scoped (`domain` `task`; envelope `id` is the prompt's request id), each
+with `task_id` and `task_seq`; a task's `started` comes first, `finished` once.
+
+<!-- example: event.task.started -->
+```json
+{"task_id": "task-6f1c2a9e4b7d4e0f8a1b2c3d4e5f6a7b", "task_seq": 1, "parent_task_id": null, "plan_id": null, "request_id": "5B1F0C2E-8D4A-4C1B-9E2F-7A6B5C4D3E21", "session_id": "a1c4e2f0-5b6d-4e7f-8a9b-0c1d2e3f4a5b", "origin": "prompt", "mode": "direct", "deep_think": false, "started_at_ms": 1792746000000}
+```
+
+<!-- example: event.task.updated -->
+```json
+{"task_id": "task-6f1c2a9e4b7d4e0f8a1b2c3d4e5f6a7b", "task_seq": 3, "counts": {"planned": 3, "performed": 3, "moved": 2, "renamed": 0, "copied": 0, "trashed": 1, "created": 0, "skipped": 0, "locked": 0, "kept": 0, "folders": 1, "undone": 0, "undo_eligible": 0, "commands": 1, "commands_failed": 0, "approvals": 1, "approvals_denied": 0, "notes_created": 0, "problems": 0, "failed_calls": 0}, "amended": false}
+```
+
+<!-- example: event.task.finished -->
+```json
+{"task_id": "task-6f1c2a9e4b7d4e0f8a1b2c3d4e5f6a7b", "task_seq": 4, "outcome": "succeeded", "ending": "completed", "counts": {"planned": 3, "performed": 3, "moved": 2, "renamed": 0, "copied": 0, "trashed": 1, "created": 0, "skipped": 0, "locked": 0, "kept": 0, "folders": 1, "undone": 0, "undo_eligible": 0, "commands": 1, "commands_failed": 0, "approvals": 1, "approvals_denied": 0, "notes_created": 0, "problems": 0, "failed_calls": 0}, "ended_at_ms": 1792746134000, "stopped_at_step": null, "problem_codes": [], "saved": true}
+```
+
+The prompt's final `result` carries its `task_id`:
+
+<!-- example: result.task_id -->
+```json
+{"content": "Moved 2 invoices into Invoices and moved the installer to the Trash.", "task_id": "task-6f1c2a9e4b7d4e0f8a1b2c3d4e5f6a7b"}
+```
+
+**`task.list`** (`session_id` 1–128 chars, `before_ms` ≥ 0 exclusive, `limit` 1–100, default 50):
+newest first; `next_before_ms` pages on; `retention` is the current policy, `store` `ok`,
+`damaged` or `unavailable`. Errors: `invalid_params`, `not_owner`.
+
+<!-- example: task.list.params -->
+```json
+{"limit": 50}
+```
+
+<!-- example: task.list.result -->
+```json
+{
+  "tasks": [
+    {
+      "task_id": "task-6f1c2a9e4b7d4e0f8a1b2c3d4e5f6a7b",
+      "origin": "prompt",
+      "parent_task_id": "task-0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+      "session_id": "a1c4e2f0-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+      "title": "Tidy Downloads",
+      "mode": "direct",
+      "state": "finished",
+      "outcome": "succeeded",
+      "started_at_ms": 1792746000000,
+      "ended_at_ms": 1792746134000,
+      "undone_at_ms": null,
+      "stopped_at_step": null,
+      "first_problem": null,
+      "first_problem_title": null,
+      "counts": {
+        "planned": 3,
+        "performed": 3,
+        "moved": 2,
+        "renamed": 0,
+        "copied": 0,
+        "trashed": 1,
+        "created": 0,
+        "skipped": 0,
+        "locked": 0,
+        "kept": 0,
+        "folders": 1,
+        "undone": 0,
+        "undo_eligible": 0,
+        "commands": 1,
+        "commands_failed": 0,
+        "approvals": 1,
+        "approvals_denied": 0,
+        "notes_created": 0,
+        "problems": 0,
+        "failed_calls": 0
+      }
+    }
+  ],
+  "next_before_ms": null,
+  "retention": "days30",
+  "store": "ok"
+}
+```
+
+**`task.receipt`** (`task_id`; `check_undo` a bool, ignored until R3): the whole receipt.
+Operations in recorded order with host `note`s; `saved` is false while the newest state isn't on
+disk. Errors: `invalid_params`, `not_found` (unknown or purged), `store_unavailable` (damaged or
+newer), `not_owner`.
+
+<!-- example: task.receipt.params -->
+```json
+{"task_id": "task-6f1c2a9e4b7d4e0f8a1b2c3d4e5f6a7b", "check_undo": true}
+```
+
+<!-- example: task.receipt.result -->
+```json
+{
+  "schema": 1,
+  "task_id": "task-6f1c2a9e4b7d4e0f8a1b2c3d4e5f6a7b",
+  "parent_task_id": "task-0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+  "plan_ids": [
+    "plan-4f2a9c1b7e3d"
+  ],
+  "session_id": "a1c4e2f0-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
+  "request_id": "5B1F0C2E-8D4A-4C1B-9E2F-7A6B5C4D3E21",
+  "origin": "prompt",
+  "title": "Tidy Downloads",
+  "mode": "direct",
+  "deep_think": false,
+  "state": "finished",
+  "outcome": "succeeded",
+  "ending": "completed",
+  "started_at_ms": 1792746000000,
+  "ended_at_ms": 1792746134000,
+  "undone_at_ms": null,
+  "stopped_at_step": null,
+  "counts": {
+    "planned": 3,
+    "performed": 3,
+    "moved": 2,
+    "renamed": 0,
+    "copied": 0,
+    "trashed": 1,
+    "created": 0,
+    "skipped": 0,
+    "locked": 0,
+    "kept": 0,
+    "folders": 1,
+    "undone": 0,
+    "undo_eligible": 0,
+    "commands": 1,
+    "commands_failed": 0,
+    "approvals": 1,
+    "approvals_denied": 0,
+    "notes_created": 0,
+    "problems": 0,
+    "failed_calls": 0
+  },
+  "problems": [],
+  "operations": [
+    {
+      "op_id": "op-1f2e3d4c5b6a79880716253443526170",
+      "kind": "move",
+      "source": "/Users/owner/Downloads/Invoice-0412.pdf",
+      "destination": "/Users/owner/Documents/Invoices/Invoice-0412.pdf",
+      "status": "done",
+      "note": null,
+      "step": 2,
+      "plan_id": "plan-4f2a9c1b7e3d",
+      "cause": "op",
+      "at_ms": 1792746052000,
+      "undo": null
+    },
+    {
+      "op_id": "op-9a8b7c6d5e4f30211203f4e5d6c7b8a9",
+      "kind": "move",
+      "source": "/Users/owner/Downloads/Invoice-0413.pdf",
+      "destination": "/Users/owner/Documents/Invoices/Invoice-0413.pdf",
+      "status": "done",
+      "note": null,
+      "step": 2,
+      "plan_id": "plan-4f2a9c1b7e3d",
+      "cause": "op",
+      "at_ms": 1792746052000,
+      "undo": null
+    },
+    {
+      "op_id": "op-0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e",
+      "kind": "trash",
+      "source": "/Users/owner/Downloads/Setup.dmg",
+      "destination": "/Users/owner/.Trash/Setup.dmg",
+      "status": "done",
+      "note": null,
+      "step": 2,
+      "plan_id": "plan-4f2a9c1b7e3d",
+      "cause": "op",
+      "at_ms": 1792746053000,
+      "undo": null
+    }
+  ],
+  "operations_dropped": 0,
+  "commands": [
+    {
+      "run_id": "shell-0b7c1f6e-3d2a-4c55-9e1b-7a8f2d4c6e10",
+      "command": "ls -la ~/Downloads",
+      "command_truncated": false,
+      "cwd": "/Users/owner",
+      "exit_code": 0,
+      "duration_ms": 412,
+      "status": "ok",
+      "note": null,
+      "decision": "auto_read_only",
+      "step": 1,
+      "background": false,
+      "started_at_ms": 1792746010000
+    }
+  ],
+  "commands_dropped": 0,
+  "approvals": [
+    {
+      "approval_id": "approval-7c0e4b1a-2f3d-4e5c-8b9a-1d2e3f4a5b6c",
+      "tool": "files",
+      "risk": "high",
+      "what": "Apply file changes",
+      "decision": "once",
+      "auto_denied": false,
+      "via_owner_auth": false,
+      "via": "card",
+      "at_ms": 1792746050000,
+      "step": 2
+    }
+  ],
+  "approvals_dropped": 0,
+  "created": [],
+  "created_dropped": 0,
+  "saved": true,
+  "undo_checked_at_ms": null
+}
+```

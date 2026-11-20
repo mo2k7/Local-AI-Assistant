@@ -340,6 +340,11 @@ final class RunEventStream {
 
     /// The host sends nothing when a card is answered, so whoever sent `tool.confirm`
     /// reports the owner's answer here. Never call this with `.timedOut` from the UI.
+    /// An event the app builds itself from backend data (the receipt `task.receipt` returned).
+    func yield(_ event: RunEvent) {
+        continuation.yield(event)
+    }
+
     func approvalAnswered(id: String, decision: ApprovalDecision) {
         continuation.yield(.approvalAnswered(id, decision))
     }

@@ -11,6 +11,8 @@ import SwiftUI
 
 struct PlanReviewSheetOverlay: View {
     @ObservedObject var model: PlanReviewModel
+    /// Re-renders when the apply's task finishes (Open Receipt).
+    @ObservedObject private var tasks = TaskEventRouter.shared
     let sheet: PlanReviewModel.Sheet
 
     var body: some View {
@@ -117,13 +119,16 @@ struct PlanReviewSheetOverlay: View {
             } else {
                 sheetText(PlanReviewCopy.countsUnread)
             }
-            // STUB(T04): Undo All and Open Receipt for a plan — BACKEND.md R5 (`files.undo`,
-            // `task.receipt`).
+            // STUB(T04): Undo All for a plan — BACKEND.md R5 (`files.undo`).
+            let receiptTask = Self.receiptTask(outcome, isFinished: tasks.isFinished)
             sheetButtons([
                 .init(id: "plan.undoAll", title: PlanReviewCopy.undoAll, icon: .undo, isEnabled: false,
                       help: PlanReviewCopy.undoUnavailable) {},
-                .init(id: "plan.receipt", title: PlanReviewCopy.openReceipt, icon: .receipt, isEnabled: false,
-                      help: PlanReviewCopy.receiptUnavailable) {},
+                .init(id: "plan.receipt", title: PlanReviewCopy.openReceipt, icon: .receipt,
+                      isEnabled: receiptTask != nil,
+                      help: receiptTask == nil ? PlanReviewCopy.receiptUnavailable : PlanReviewCopy.openReceipt) {
+                    if let receiptTask { Task { await ReceiptCenter.shared.openReceipt(taskID: receiptTask) } }
+                },
                 .init(id: "plan.close", title: PlanReviewCopy.close, role: .deny) { model.close() },
             ])
         case .failed(let message):
@@ -134,6 +139,12 @@ struct PlanReviewSheetOverlay: View {
                 .init(id: "plan.close", title: PlanReviewCopy.close, role: .deny) { model.close() },
             ])
         }
+    }
+
+    /// The task whose receipt Open Receipt shows: only once it finished, on a backend with receipts.
+    static func receiptTask(_ outcome: PlanReviewApplyOutcome, isFinished: (UUID) -> Bool) -> UUID? {
+        guard ReceiptFeatures.taskReceipt(), let id = outcome.taskID, isFinished(id) else { return nil }
+        return id
     }
 
     private func appliedFacts(_ counts: PlanReviewApplyOutcome.Counts) -> [(String, String, Color)] {

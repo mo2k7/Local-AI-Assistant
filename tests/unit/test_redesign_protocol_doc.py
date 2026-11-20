@@ -194,3 +194,44 @@ def test_admin_approval_example_requires_fresh_owner_auth():
     assert _decide(card, True, ("once", False)) == "deny"
     assert _decide(card, True, ("always", True)) == "deny"
     assert _decide(card, False, ("once", True)) == "deny"
+
+
+def test_task_examples_validate():
+    """§15: the receipt and list examples are exactly what the wire code projects from a real
+    record; the events carry only the fields the journal allows (the outbox is plaintext)."""
+    from agent_host.core.services.receipt_rules import summary
+    from agent_host.core.services.receipt_wire import receipt_wire, summary_wire
+    from agent_host.core.services.task_journal import TASK_EVENT_FIELDS
+    from tests.unit.redesign_task_examples import RECORD, T0
+
+    examples = doc_examples()
+    assert examples["task.receipt.result"] == receipt_wire(RECORD, now_ms=T0 + 200_000, saved=True)
+    assert examples["task.list.result"]["tasks"] == [summary_wire(summary(RECORD, now_ms=T0 + 200_000))]
+    for action in ("started", "updated", "finished"):
+        payload = dict(examples[f"event.task.{action}"])
+        assert payload.pop("task_id") == RECORD.task_id
+        assert isinstance(payload.pop("task_seq"), int)
+        assert set(payload) <= TASK_EVENT_FIELDS[action], action
+    assert examples["result.task_id"]["task_id"] == RECORD.task_id
+
+
+@pytest.mark.asyncio
+async def test_task_method_examples_round_trip_through_the_handlers():
+    from agent_host.contracts.ports.receipt_store import ReceiptLoad
+    from agent_host.core.services.receipt_rules import summary
+    from tests.unit.redesign_task_examples import RECORD, T0
+    from tests.unit.test_manage_tasks_ipc import _call, _Journal
+
+    examples = doc_examples()
+    journal = _Journal(ReceiptLoad("ok", RECORD), rows=[summary(RECORD, now_ms=T0 + 200_000)])
+    receipt = await _call(journal, "task.receipt", **examples["task.receipt.params"])
+    assert receipt.pop("ok") and receipt == examples["task.receipt.result"]
+    listed = await _call(journal, "task.list", **examples["task.list.params"])
+    assert listed["tasks"] == examples["task.list.result"]["tasks"]
+    assert (listed["next_before_ms"], listed["store"]) == (None, "ok")
+
+
+def test_swift_fixture_matches_receipt_example():
+    """The app's ReceiptWireMapperTests decode this file: it is the doc's example, byte for value."""
+    fixture = json.loads((DOC.parents[1] / "tests/fixtures/redesign/task_receipt.json").read_text())
+    assert fixture == doc_examples()["task.receipt.result"]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -10,6 +11,8 @@ from agent_host.adapters.tools._helpers import (
     _build_teacher_note_body,
     _normalize_note_tags,
 )
+from agent_host.contracts.types.receipts import CreatedEntry
+from agent_host.contracts.types.task_context import current_task
 from agent_host.tools.registry import (
     NoteToolContext,
     TEACHER_DEFAULT_NOTE_TAGS,
@@ -18,6 +21,23 @@ from agent_host.tools.registry import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _record_created_note(ctx: NoteToolContext, created: dict[str, Any]) -> None:
+    """Receipts (docs/backend-plan/03 §6.3.5): the new tab is something the task created. Its
+    title is the model's text, so it is only the item's sanitised name."""
+    task = current_task()
+    recorder = getattr(task, "recorder", None) if task is not None else None
+    if task is None or recorder is None:
+        return
+    try:
+        recorder.record_created(task.task_id, CreatedEntry(
+            kind="note", name=str(created.get("title") or "New Tab"), location="Notes",
+            detail="New note", at_ms=int(time.time() * 1000),
+            step=recorder.current_step(task.task_id), note_id=str(created.get("note_id") or ""),
+            session_id=ctx.session_id))
+    except Exception:  # a receipt must never break the note
+        logger.warning("Note receipt entry was not recorded")
 
 
 def _compose_tab_content(
@@ -127,6 +147,7 @@ async def _handle_create(ctx: NoteToolContext, arguments: dict[str, Any]) -> dic
             request_id=ctx.request_id,
             method=ctx.method,
         )
+        _record_created_note(ctx, created)
         return {
             "ok": True,
             "output": f"Created a new notes tab '{created['title']}' (id={created['note_id'][:8]}).",

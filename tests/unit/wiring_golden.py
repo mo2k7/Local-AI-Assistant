@@ -2,6 +2,8 @@
 helpers. test_main_wiring_pin compares the live wiring to these lists."""
 
 GOLDEN_METHODS = [
+    'task.list',
+    'task.receipt',
     'spend.status',
     'spend.set_limit',
     'spend.helper_caps',
@@ -134,6 +136,9 @@ GOLDEN_METHODS = [
 GOLDEN_FEATURES = [
     'system.approval_events',
     'result.usage',
+    'system.task_events',
+    'task.list',
+    'task.receipt',
     'usage.live',
     'model.warm',
     'prompt.prepare',

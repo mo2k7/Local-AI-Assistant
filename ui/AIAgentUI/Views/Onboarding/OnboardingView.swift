@@ -181,7 +181,7 @@ struct OnboardingWindowContent: View {
             SetupInfoRow(icon: .undo, tone: Theme.success,
                          title: OnboardingCopy.welcomeReceiptTitle, text: OnboardingCopy.welcomeReceiptText)
         } else {
-            // STUB(T12): receipts aren't built for live tasks yet — BACKEND.md R5.
+            // A backend without receipts: a rule that always holds.
             SetupInfoRow(icon: .hand, tone: Theme.success,
                          title: OnboardingCopy.welcomeStopTitle, text: OnboardingCopy.welcomeStopText)
         }
