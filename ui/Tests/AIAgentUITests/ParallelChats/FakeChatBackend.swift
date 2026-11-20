@@ -21,7 +21,9 @@ final class FakeChatBackend: @unchecked Sendable {
     private var connections: [NWConnection] = []
     private var requests: [Request] = []
     /// `result.content` (a JSON string) per RPC method; anything else gets `"ok"`.
-    private let rpcContent: [String: String]
+    private var rpcContent: [String: String]
+    /// RPC methods that answer with an error frame (this message) instead.
+    private var rpcFailures: [String: String] = [:]
 
     init(rpcContent: [String: String] = [:]) throws {
         self.rpcContent = rpcContent
@@ -64,6 +66,16 @@ final class FakeChatBackend: @unchecked Sendable {
     }
 
     func requests(_ method: String) -> [Request] { lock.withLock { requests.filter { $0.method == method } } }
+
+    /// From now on `method` answers `content` (and no longer fails).
+    func setRPC(_ method: String, content: String) {
+        lock.withLock { rpcContent[method] = content; rpcFailures[method] = nil }
+    }
+
+    /// From now on `method` answers with an error frame carrying `message`, as the backend does.
+    func failRPC(_ method: String, message: String) {
+        lock.withLock { rpcFailures[method] = message }
+    }
 
     // MARK: The backend's prompt frames
 
@@ -122,6 +134,15 @@ final class FakeChatBackend: @unchecked Sendable {
         let params = object["params"] as? [String: Any] ?? [:]
         lock.withLock { requests.append(Request(id: id, method: method, params: params)) }
         guard method != "prompt", method != "cancel" else { return }
+        if let failure = lock.withLock({ rpcFailures[method] }) {
+            let reply: [String: Any] = ["jsonrpc": "2.0", "id": id, "type": "error",
+                                        "error": ["code": -32603, "message": failure]]
+            guard let bytes = try? JSONSerialization.data(withJSONObject: reply) else { return }
+            let metadata = NWProtocolWebSocket.Metadata(opcode: .text)
+            let context = NWConnection.ContentContext(identifier: "message", metadata: [metadata])
+            connection.send(content: bytes, contentContext: context, isComplete: true, completion: .contentProcessed { _ in })
+            return
+        }
         let content: String
         if method == "auth.hello" {
             let hello: [String: Any] = ["authenticated": true, "protocol_version": "2.0.0",
@@ -130,7 +151,7 @@ final class FakeChatBackend: @unchecked Sendable {
                                         "rotation_token": NSNull()]
             content = String(decoding: (try? JSONSerialization.data(withJSONObject: hello)) ?? Data(), as: UTF8.self)
         } else {
-            content = rpcContent[method] ?? "ok"
+            content = lock.withLock { rpcContent[method] } ?? "ok"
         }
         let reply: [String: Any] = ["jsonrpc": "2.0", "id": id, "type": "result", "result": ["content": content]]
         guard let bytes = try? JSONSerialization.data(withJSONObject: reply) else { return }

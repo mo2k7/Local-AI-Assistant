@@ -2184,6 +2184,18 @@ class MemoryStore:
                 (json.dumps(vector, separators=(",", ":")), model, memory_id),
             )
 
+    def stale_semantic_ids(self, *, model: str, limit: int = 32) -> list[str]:
+        """Session 7 (ADR-0006): live memories whose index row another embedding generation
+        made, least recently refreshed first (the background pass re-embeds them)."""
+        with self._db_connection() as conn:
+            rows = conn.execute(
+                "SELECT si.memory_id FROM semantic_index si JOIN semantic_memories sm "
+                "ON sm.memory_id = si.memory_id WHERE si.embedding_model != ? "
+                "AND sm.is_deleted = 0 ORDER BY si.updated_at, si.memory_id LIMIT ?",
+                (model, max(1, min(int(limit), 500))),
+            ).fetchall()
+        return [str(row[0]) for row in rows]
+
     def has_semantic_fact(self, session_id: str, fact_key: str) -> bool:
         """Include tombstones so automatic backfill cannot undo Forget."""
         with self._db_connection() as conn:

@@ -38,6 +38,24 @@ logger = logging.getLogger(__name__)
 QUERY_EMBEDDING_BUDGET_S = 2.0
 _QUERY_EMBEDDINGS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="memory-query-embed")
 
+# How a turn ended (owner decision, 2026-10-27: never lose what the owner typed). A failed turn's
+# reply is a fixed host note and a stopped one's is the partial answer he saw; the model's later
+# context shows this marker in their place, so neither is mistaken for a real answer.
+TURN_OUTCOMES = ("answered", "failed", "stopped")
+_OUTCOME_MARKERS = {
+    "failed": "[This request ended with an error before an answer.]",
+    "stopped": "[The owner stopped this answer before it finished.]",
+}
+
+
+def context_text(message: Any) -> str:
+    """What the model is shown for a stored message: an unanswered turn's reply is its marker."""
+    if message.role == "assistant":
+        marker = _OUTCOME_MARKERS.get(str((message.meta or {}).get("outcome", "")))
+        if marker is not None:
+            return marker
+    return str(message.content)
+
 
 @dataclass(frozen=True)
 class PreparedPrompt:
@@ -99,6 +117,8 @@ class MemoryManager:
         self._ephemeral_lock = threading.RLock()
         self._retention_lock = threading.RLock()
         self._temporary_turns: dict[str, list[tuple[str, str]]] = {}
+        # Memory-off chats: requests already in the buffer (a turn is kept once, as on disk).
+        self._temporary_requests: dict[str, list[str]] = {}
         self._temporary_progress: dict[str, dict[tuple[str, str], str]] = {}
         self._request_retention: dict[tuple[str, str], _RequestRetention] = {}
         self._embedding_service: object | None = None
@@ -323,7 +343,7 @@ class MemoryManager:
                                            floor=self._window_floor(session_id))
         else:
             recent_messages = self.store.list_recent_messages(session_id, limit=20)
-        recent_turns = tuple((msg.role, msg.content) for msg in recent_messages)
+        recent_turns = tuple((msg.role, context_text(msg)) for msg in recent_messages)
         historical_turns = self._retrieve_historical_turns(
             session_id=session_id,
             query=prompt,
@@ -596,8 +616,12 @@ class MemoryManager:
         model_name: str,
         request_id: str | None = None,
         request_retention: object | None = None,
+        outcome: str = "answered",
     ) -> None:
+        if outcome not in TURN_OUTCOMES:
+            raise ValueError(f"Unknown turn outcome: {outcome}")
         lease = self._request_lease(session_id, request_id, request_retention)
+        unanswered = outcome != "answered"
         with self._retention_lock:
             memory_mode = self._effective_write_mode(session_id, memory_mode)
             if lease is not None:
@@ -606,26 +630,36 @@ class MemoryManager:
 
             if memory_mode == MemoryMode.OFF:
                 with self._ephemeral_lock:
+                    kept = self._temporary_requests.setdefault(session_id, [])
+                    if request_id is not None and request_id in kept:
+                        return
+                    if request_id is not None:
+                        kept.append(request_id)
+                        del kept[:-40]
                     buffer = self._temporary_turns.setdefault(session_id, [])
-                    buffer.extend((("user", user_prompt), ("assistant", assistant_response)))
+                    reply = _OUTCOME_MARKERS[outcome] if unanswered else assistant_response
+                    buffer.extend((("user", user_prompt), ("assistant", reply)))
                     del buffer[:-40]
                 return
 
             if request_id is not None and self.store.has_completed_request(session_id, request_id):
                 return
 
+            meta: dict[str, object] = {"model": model_name, "request_id": request_id}
+            if unanswered:
+                meta["outcome"] = outcome
             user_msg = self.store.append_message(
                 session_id,
                 role="user",
                 content=user_prompt,
-                meta={"model": model_name, "request_id": request_id},
+                meta=dict(meta),
                 message_key=request_id,
             )
             assistant_msg = self.store.append_message(
                 session_id,
                 role="assistant",
                 content=assistant_response,
-                meta={"model": model_name, "request_id": request_id},
+                meta=dict(meta),
                 message_key=request_id,
             )
 
@@ -647,18 +681,26 @@ class MemoryManager:
                 session_id,
             )
         else:
-            candidates = extract_semantic_memories(user_prompt=user_prompt, assistant_response=assistant_response)
+            if unanswered:
+                # A host note or a partial answer is never remembered; what the owner himself
+                # said in the turn still is.
+                candidates = [candidate for candidate in extract_semantic_memories(
+                    user_prompt=user_prompt, assistant_response="")
+                    if candidate.source_role == "user"]
+            else:
+                candidates = extract_semantic_memories(
+                    user_prompt=user_prompt, assistant_response=assistant_response)
             # Preserve ordinary conversation outcomes, not only regex-recognised preferences/paths.
-            outcome = (
+            outcome_text = (
                 f"User request: {sanitize_memory_snippet(user_prompt, max_chars=1600)}\n"
                 f"Assistant reported (not independently verified): "
                 f"{sanitize_memory_snippet(assistant_response, max_chars=3200)}"
             )
             outcome_flags = assess_text_for_policy_flags(user_prompt + "\n" + assistant_response).flags
-            if assistant_response.strip() and "secret_like" not in outcome_flags:
+            if not unanswered and assistant_response.strip() and "secret_like" not in outcome_flags:
                 candidates.append(MemoryCandidate(
                     kind=MemoryKind.TASK_STATE, fact_key=f"conversation_{user_msg.message_id}",
-                    content=outcome, confidence=0.6, source_role="assistant",
+                    content=outcome_text, confidence=0.6, source_role="assistant",
                     trust_flags=("assistant_reported",), policy_flags=outcome_flags,
                 ))
             saved: list[Any] = []
@@ -714,15 +756,17 @@ class MemoryManager:
             content = record.content
             if record.role == "assistant" and looks_like_json_payload(content):
                 content = sanitize_user_visible_response(content)
-            payload.append(
-                {
-                    "message_id": record.message_id,
-                    "role": record.role,
-                    "content": content,
-                    "created_at": record.created_at,
-                    "turn_index": record.turn_index,
-                }
-            )
+            row: dict[str, object] = {
+                "message_id": record.message_id,
+                "role": record.role,
+                "content": content,
+                "created_at": record.created_at,
+                "turn_index": record.turn_index,
+            }
+            outcome = (record.meta or {}).get("outcome")
+            if outcome in ("failed", "stopped"):
+                row["outcome"] = outcome  # how an unanswered turn ended (absent when answered)
+            payload.append(row)
         return payload
 
     def list_session_messages_page(
@@ -748,15 +792,17 @@ class MemoryManager:
             content = record.content
             if record.role == "assistant" and looks_like_json_payload(content):
                 content = sanitize_user_visible_response(content)
-            payload.append(
-                {
-                    "message_id": record.message_id,
-                    "role": record.role,
-                    "content": content,
-                    "created_at": record.created_at,
-                    "turn_index": record.turn_index,
-                }
-            )
+            row: dict[str, object] = {
+                "message_id": record.message_id,
+                "role": record.role,
+                "content": content,
+                "created_at": record.created_at,
+                "turn_index": record.turn_index,
+            }
+            outcome = (record.meta or {}).get("outcome")
+            if outcome in ("failed", "stopped"):
+                row["outcome"] = outcome  # how an unanswered turn ended (absent when answered)
+            payload.append(row)
 
         oldest_turn_index = payload[0]["turn_index"] if payload else None
         newest_turn_index = payload[-1]["turn_index"] if payload else None
@@ -1018,10 +1064,10 @@ class MemoryManager:
                 service = cast("EmbeddingService | None", self._embedding_service)
                 model = str(getattr(service, "model_name", "custom"))
                 if row.get("embedding_model") != model:
-                    if service is None:
-                        raise RuntimeError("Embedding service is not initialized")
-                    vector = service.embed(record.content, task_type="RETRIEVAL_DOCUMENT")
-                    self.store.replace_semantic_vector(memory_id, vector=vector, model=model)
+                    # ADR-0006: another generation's vector is never compared with today's,
+                    # and never re-embedded here (that was one call per row on the prompt
+                    # path): lexical-only now, re-embedded by the background pass.
+                    vector = ()
                 token_set = tuple(str(value) for value in json.loads(row["token_set_json"]))
             except Exception as exc:
                 logger.warning("Skipping malformed semantic index row %s: %s", memory_id, exc)
@@ -1035,10 +1081,10 @@ class MemoryManager:
             try:
                 prefetch.result(timeout=QUERY_EMBEDDING_BUDGET_S)
             except FutureTimeout:
-                logger.warning("Semantic memory retrieval skipped for session %s: the query "
-                               "embedding took longer than %.1fs", session_id,
+                logger.warning("Semantic ranking skipped for session %s: the query embedding "
+                               "took longer than %.1fs; ranking by words instead", session_id,
                                QUERY_EMBEDDING_BUDGET_S)
-                return []
+                return self._lexical_hits(query, session_id, candidates)
             except Exception:  # ranking embeds again and reports the outage itself
                 pass
         try:
@@ -1050,13 +1096,12 @@ class MemoryManager:
                 embedding_service=service,
             )
         except RuntimeError as exc:
-            # Embedding outage: answer without semantic recall instead of failing.
+            # Embedding outage (ADR-0006): recall by words instead of none at all.
             logger.warning(
-                "Semantic memory retrieval skipped for session %s (embeddings unavailable): %s",
-                session_id,
-                exc,
+                "Semantic ranking skipped for session %s (embeddings unavailable: %s); "
+                "ranking by words instead", session_id, exc,
             )
-            return []
+            return self._lexical_hits(query, session_id, candidates)
 
         filtered: list[MemoryHit] = []
         for hit in ranked:
@@ -1064,6 +1109,14 @@ class MemoryManager:
                 continue
             filtered.append(hit)
         return filtered
+
+    @staticmethod
+    def _lexical_hits(query: str, session_id: str, candidates: list[Candidate]) -> list[MemoryHit]:
+        from .retriever import rank_lexical
+
+        return [hit for hit in rank_lexical(query=query, query_session_id=session_id,
+                                            candidates=candidates, max_hits=8)
+                if not should_quarantine(hit.policy_flags)]
 
     @staticmethod
     def scope_may_read(reader: MemoryScope, source: MemoryScope | None, kind: MemoryKind) -> bool:
@@ -1084,6 +1137,10 @@ class MemoryManager:
         for session_id, user, assistant in self.store.list_conversation_recovery_pairs(limit=8):
             source = self.get_session(session_id)
             if source is None or source.memory_mode != MemoryMode.ON:
+                continue
+            if (assistant.meta or {}).get("outcome") in ("failed", "stopped"):
+                # A host note or a partial answer is never remembered as an outcome.
+                self.store.record_recovery_processed(session_id, user.message_id)
                 continue
             raw = user.content + "\n" + assistant.content
             flags = assess_text_for_policy_flags(raw).flags
@@ -1128,7 +1185,7 @@ class MemoryManager:
 
         turn_start = recent[0].turn_index
         turn_end = recent[-1].turn_index
-        lines = [f"{msg.role}: {sanitize_memory_snippet(msg.content)}" for msg in recent]
+        lines = [f"{msg.role}: {sanitize_memory_snippet(context_text(msg))}" for msg in recent]
         summary = "\n".join(lines)
         self.store.upsert_summary(
             session_id,
@@ -1161,7 +1218,7 @@ class MemoryManager:
         scored_rows: list[tuple[float, str, str, int]] = []
 
         for message in archive_messages:
-            content = message.content.strip()
+            content = context_text(message).strip()
             if not content:
                 continue
             content_tokens = self._query_tokens(content)
@@ -1181,7 +1238,7 @@ class MemoryManager:
         anchor_indexes = {item.turn_index for item in anchors}
         scored_rows.sort(key=lambda row: row[0], reverse=True)
         selected = [row for row in scored_rows if row[3] not in anchor_indexes][:6]
-        selected.extend((1.0, item.role, item.content, item.turn_index) for item in anchors)
+        selected.extend((1.0, item.role, context_text(item), item.turn_index) for item in anchors)
         selected.sort(key=lambda row: row[3])
         return tuple(
             (

@@ -349,8 +349,8 @@ async def github_import_client() -> AsyncIterator[Any]:
             yield client
 
 
-def build_background(config: Config, runs: Any, broadcast: Any, record_audit: Any, clock: Any
-                     ) -> tuple[Any, Any]:
+def build_background(config: Config, runs: Any, broadcast: Any, record_audit: Any, clock: Any,
+                     spend_gate: Any = None) -> tuple[Any, Any]:
     """Background tasks and the Inbox (Session 2) over the run manager. The Inbox is kept
     beside the audit log, in the always-blocked state folder."""
     from agent_host.adapters.background.inbox_store import JsonInboxStore
@@ -363,7 +363,10 @@ def build_background(config: Config, runs: Any, broadcast: Any, record_audit: An
             await record_audit(event, {**data, "request_id": str(data.get("run_id", "inbox"))})
 
     store = JsonInboxStore(Path(config.audit_log_path).parent / "inbox.json")
-    service = BackgroundService(runs, Inbox(clock=clock), store, clock=clock, audit=record)
+    # Session 3's daily cap: a task stopped by a restart never resumes on its own at the cap.
+    spend_allowed = (lambda: bool(spend_gate.check().allowed)) if spend_gate is not None else None
+    service = BackgroundService(runs, Inbox(clock=clock), store, clock=clock, audit=record,
+                                spend_allowed=spend_allowed)
     use_cases = BackgroundUseCases(service=service, broadcast=broadcast)
     service.set_publisher(use_cases.publish, running_changed=use_cases.publish_running)
     return service, use_cases
@@ -372,7 +375,7 @@ def build_background(config: Config, runs: Any, broadcast: Any, record_audit: An
 def register_skills_and_background(*, server: Any, skill_service: Any, run_manager: Any,
                                    orchestrator: Any, approval_port: Any, runtime: Any,
                                    ipc_bridge: Any, timeout_seconds: float, config: Config,
-                                   record_audit: Any, clock: Any) -> Any:
+                                   record_audit: Any, clock: Any, spend_gate: Any = None) -> Any:
     """Session 2 (docs/skills-inbox-protocol.md): the SKILLS prompt block and skill.* handlers;
     background tasks over the run manager with their 24 h approval window (owner decision) on
     every approval wait; run.background and inbox.*. Returns the BackgroundService, which
@@ -395,7 +398,7 @@ def register_skills_and_background(*, server: Any, skill_service: Any, run_manag
     for method in SKILL_METHODS:
         server.register_handler(method, getattr(skills, "handle_" + method.split(".", 1)[1]))
     background, inbox = build_background(config, run_manager, ipc_bridge.broadcast_lifecycle,
-                                         record_audit, clock)
+                                         record_audit, clock, spend_gate)
     approval_port.set_window_policy(background.approval_window_ms)
     orchestrator.set_approval_window(background.approval_window_ms)
     for method, handler in inbox.handlers().items():
@@ -939,6 +942,8 @@ class MemoryArchServices:
         self.usage_journal: Any = None
         self.knowledge: Any = None
         self.migration: Any = None           # the background L3 adoption of existing memories
+        self.reembed: Any = None             # ADR-0006: the background re-embedding pass
+        self.maintenance: Any = None         # arch.db retention sweeps (start, then every 6 h)
         self.cache_ratio: dict[str, float] = {}      # measured cached share per model
         self.finished_steps: list[int] = []          # model calls of finished runs (forecast)
 
@@ -955,6 +960,14 @@ class MemoryArchServices:
         if migration is not None:              # resumable: whatever is left runs next start
             migration.cancel()
             await asyncio.gather(migration, return_exceptions=True)
+        reembed, self.reembed = self.reembed, None
+        if reembed is not None:                # resumable too: stale rows stay stale until done
+            reembed.cancel()
+            await asyncio.gather(reembed, return_exceptions=True)
+        maintenance, self.maintenance = self.maintenance, None
+        if maintenance is not None:
+            maintenance.cancel()
+            await asyncio.gather(maintenance, return_exceptions=True)
         if self.durable is not None:
             try:
                 await self.durable.flush()
@@ -1254,9 +1267,13 @@ def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any,
                         gemini=gemini)
     if store is not None and runs is not None and services.flags.enabled("durable_runs"):
         _wire_durable_runs(services, store=store, runs=runs, gemini=gemini)
+    if store is not None and callable(getattr(store, "purge_ended_runs", None)):
+        _wire_store_maintenance(services, store)
     services.runs = runs
     if store is not None and hasattr(memory, "set_recall_governor"):
         _wire_knowledge(services, store=store, memory=memory)
+    if callable(getattr(getattr(memory, "store", None), "stale_semantic_ids", None)):
+        _wire_reembedding(services, memory)
     ledger: Any = getattr(usage, "ledger", None)
     if store is not None and callable(getattr(ledger, "attach_journal", None)):
         # M1 (ADR-0003): ONE usage ledger, two views. Session 6's totals and this per-call
@@ -1266,6 +1283,11 @@ def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any,
 
         services.usage_journal = UsageJournal(store, DEFAULT_CATALOG)
         ledger.attach_journal(services.usage_journal)
+    # A chat's usage includes its delegated agents (Session 3's lead + workers), rolled up.
+    if callable(getattr(ledger, "set_helper_sources", None)) and \
+            callable(getattr(runs, "lead_session_of", None)):
+        ledger.set_helper_sources(lead_of=runs.lead_session_of,
+                                  helpers_of=runs.helper_sessions_of)
 
     def fresh_window(session_id: str) -> bool:
         """Compact Now on an idle chat: its next window starts after its latest exchange."""
@@ -1302,6 +1324,32 @@ def build_memory_architecture(*, config: Config, memory: Any, orchestrator: Any,
     return services
 
 
+def _wire_reembedding(services: MemoryArchServices, memory: Any, *, batch: int = 32,
+                      busy_s: float = 20.0, idle_s: float = 300.0) -> None:
+    """ADR-0006: rows another embedding generation made are re-embedded here, off the prompt
+    path, ``batch`` at a time through the held and reported request path (the daily limit and
+    the meter see each call); a pass that finds nothing, or fails, waits ``idle_s``."""
+    import asyncio
+
+    from agent_host.memory.generations import rebuild_stale_vectors
+
+    async def loop() -> None:
+        pause = busy_s
+        while True:
+            await asyncio.sleep(pause)
+            try:
+                settled = await asyncio.to_thread(rebuild_stale_vectors, memory, max_rows=batch)
+            except Exception as exc:     # down, at the limit, or a store error: later
+                logger.info("re-embedding paused: %s", type(exc).__name__)
+                settled = 0
+            pause = busy_s if settled else idle_s
+
+    try:
+        services.reembed = asyncio.get_running_loop().create_task(loop())
+    except RuntimeError:                 # no loop (tests building the services directly)
+        services.reembed = None
+
+
 def _wire_knowledge(services: MemoryArchServices, *, store: Any, memory: Any) -> None:
     """M3: L3 over the existing memory store (recall governance, adoption, the move rule), and
     the one-time migration of what the store already holds, in the background."""
@@ -1327,6 +1375,35 @@ def _wire_knowledge(services: MemoryArchServices, *, store: Any, memory: Any) ->
         services.migration = None
 
 
+def _wire_store_maintenance(services: MemoryArchServices, store: Any, *,
+                            first_s: float = 30.0, every_s: float = 6 * 3600.0) -> None:
+    """arch.db retention (the integrator's store audit): aged captured tables and archived tool
+    results, usage journal rows past 13 months and long-ended runs, swept off the loop shortly
+    after start and then every few hours. A failed sweep just waits for the next one."""
+    import asyncio
+    import time
+
+    from agent_host.adapters.storage.arch_store import store_maintenance
+
+    async def loop() -> None:
+        pause = first_s
+        while True:
+            await asyncio.sleep(pause)
+            pause = every_s
+            try:
+                removed = await asyncio.to_thread(store_maintenance, store,
+                                                  now_ms=time.time_ns() // 1_000_000)
+                if any(removed.values()):
+                    logger.info("arch store retention: %s", removed)
+            except Exception as exc:
+                logger.warning("arch store retention skipped: %s", type(exc).__name__)
+
+    try:
+        services.maintenance = asyncio.get_running_loop().create_task(loop())
+    except RuntimeError:                 # no loop (tests building the services directly)
+        services.maintenance = None
+
+
 def _wire_durable_runs(services: MemoryArchServices, *, store: Any, runs: Any,
                        gemini: Any) -> None:
     """Session 7, M2 (ADR-0010): every run checkpoint is kept in L2 with its exact native
@@ -1349,8 +1426,14 @@ def _wire_durable_runs(services: MemoryArchServices, *, store: Any, runs: Any,
         # no receipt): the resumed run is told its outcome is unknown.
         unknown = journal.mark_unknown_after_restart(record.run_id)
         records.append(_replace(record, pending_calls=(*record.pending_calls, *unknown)))
-    for run_id in runs.restore(records):
-        durable.mark_restored(run_id)
+    restored = set(runs.restore(records))
+    for record in records:                    # every record read is released (Session 1's audit)
+        if record.run_id in restored:
+            durable.mark_restored(record.run_id)
+        else:
+            logger.info("a run couldn't come back after the restart (%s)",
+                        record.note or "its saved state couldn't be used")
+            durable.mark_lost(record.run_id)
     runs.set_durability(durable)
     services.durable = durable
 
@@ -1561,17 +1644,22 @@ def build_reliability(config: Any) -> tuple[Any, Any, Any, Any, Any, Any, Any]:
     reliability_root = config.memory_root / "reliability"
     active_request_store = ActiveRequestStore(reliability_root / "active_requests.json")
     request_lifecycle = RequestLifecycleTracker(active_request_store)
-    from agent_host.memory.outbox_journal import MetadataOutboxJournal
+    from agent_host.memory.outbox_journal import remove_retired_outbox_journal
 
-    outbound_queue = OutboundMessageQueue(MetadataOutboxJournal(
-        reliability_root / "ipc_outbox.jsonl", shared_roots=(config.memory_root,),
-    ))
+    # The outbox keeps no journal now; the first start removes the old one (never a backup).
+    try:
+        if remove_retired_outbox_journal(reliability_root):
+            logging.getLogger(__name__).info("Removed the retired outbox journal")
+    except (OSError, ValueError) as exc:
+        logging.getLogger(__name__).warning(
+            "Couldn't remove the retired outbox journal (%s); it is no longer used",
+            type(exc).__name__)
+    outbound_queue = OutboundMessageQueue()
     tool_circuit_breaker = ToolCircuitBreaker()
     tool_idempotency_store = ToolIdempotencyStore()
     operation_journal = OperationJournal(reliability_root / "operation_journal.jsonl")
     runtime_self_check = RuntimeSelfCheck(
         lifecycle=request_lifecycle,
-        outbox=outbound_queue,
         active_store=active_request_store,
         circuit_breaker=tool_circuit_breaker,
     )
@@ -1748,7 +1836,8 @@ def build_ipc_meta_handlers(*, reload_manager: Any, ipc_bridge: Any,
         await client.send(version_msg.to_bytes())
 
     async def handle_ipc_ack(request: IncomingRequest, client: ClientConnection) -> None:
-        """Record frontend acknowledgement for an outbound message."""
+        """Answer an older client's acknowledgement. Nothing tracks acks any more (2026-10-27),
+        so this changes nothing and always says so."""
         message_id = request.params.get("message_id")
         if not isinstance(message_id, str) or not message_id.strip():
             await client.send(
@@ -1758,11 +1847,10 @@ def build_ipc_meta_handlers(*, reload_manager: Any, ipc_bridge: Any,
                 ).to_bytes()
             )
             return
-        acked = await ipc_bridge.ack_message_async(message_id.strip())
         await client.send(
             ResultMessage.create(
                 request.id,
-                json.dumps({"acked": acked, "message_id": message_id.strip()}),
+                json.dumps({"acked": False, "message_id": message_id.strip()}),
             ).to_bytes()
         )
 

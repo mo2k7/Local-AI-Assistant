@@ -164,7 +164,9 @@ struct ShellWriteRootsSandboxTests {
             #expect((done["output"] as? String)?.contains("Operation not permitted") == true)
             #expect(!FileManager.default.fileExists(atPath: "\(h.home)/inside.txt"))
             #expect(h.handler.sessionCount == 1)
-            #expect(await processGone(pid_t(pid)))
+            // A generous window (the old session ends on a busy main actor); it returns as
+            // soon as the job is gone.
+            #expect(await processGone(pid_t(pid), within: 300))
         }
     }
 }

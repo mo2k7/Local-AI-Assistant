@@ -58,6 +58,12 @@ ordered by cost, most first, at most 200 each. Bad params: `invalid_params`.
 
 Reply: `{"session_id", "total"}`: the chat's lifetime total, including a call still streaming.
 
+When the chat delegated work (Session 3's `delegate`), the reply also carries `"helpers"` (a
+totals object: every helper agent's thread summed, a helper's streaming call included) and
+`"helper_count"` (helpers with any usage). `total` stays the chat's own; the app shows both
+together. A helper is a run whose `lead_session` is this chat, or whose `parent` run's thread is
+this session. The fields are absent when there are none, so an older app shows what it did.
+
 ## 3. Broadcast (backend → app)
 
 `system` lifecycle event, domain `usage`, action `changed`, at most four a second per chat
@@ -68,7 +74,9 @@ and only when something changed:
 ```
 
 `request` is the prompt's own usage so far (the meter under a streaming reply), `chat` the
-chat's lifetime total (its header), `today` everyone's total today. While a model call
+chat's lifetime total (its header), `today` everyone's total today. A chat with helpers also gets
+`helpers` and `helper_count` (as in `usage.chat`). A helper's call also sends its lead chat an
+event with `request_id: ""`, which moves the lead's header but never the meter under its reply. While a model call
 streams, its running counts (from the provider's per-chunk metadata) are included; they are
 display only and are replaced by the call's final count. The spend cap and the ledger's
 stored totals count final counts only.

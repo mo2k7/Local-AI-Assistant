@@ -26,8 +26,9 @@ logger = logging.getLogger(__name__)
 
 Broadcast = Callable[[str, str, dict[str, Any]], Awaitable[int]]
 Handler = Callable[[IncomingRequest, ClientConnection], Awaitable[None]]
-BACKGROUND_METHODS: tuple[str, ...] = ("run.background", "inbox.list", "inbox.act")
-_ACTIONS = frozenset({"answer", "dismiss", "run_again"})
+BACKGROUND_METHODS: tuple[str, ...] = ("run.background", "inbox.list", "inbox.act",
+                                       "inbox.quit")
+_ACTIONS = frozenset({"answer", "dismiss", "run_again", "resume"})
 
 
 class _BadParams(ValueError):
@@ -42,7 +43,8 @@ class BackgroundUseCases:
 
     def handlers(self) -> dict[str, Handler]:
         return {"run.background": self.handle_run_background,
-                "inbox.list": self.handle_inbox_list, "inbox.act": self.handle_inbox_act}
+                "inbox.list": self.handle_inbox_list, "inbox.act": self.handle_inbox_act,
+                "inbox.quit": self.handle_inbox_quit}
 
     # ---- publishing -------------------------------------------------------------------
 
@@ -129,7 +131,8 @@ class BackgroundUseCases:
                                 client: ClientConnection) -> None:
         async def work(service: BackgroundService) -> dict[str, Any]:
             return {"items": [item.to_wire() for item in service.items()],
-                    "running": [running_entry(run) for run in service.running_tasks()],
+                    "running": [{**running_entry(run), "note": service.note_for(run.id)}
+                                for run in service.running_tasks()],
                     **self._counts()}
         await self._reply(request, client, work)
 
@@ -138,9 +141,17 @@ class BackgroundUseCases:
             item_id, action = request.params.get("id"), request.params.get("action")
             choice = request.params.get("choice")
             if not isinstance(item_id, str) or action not in _ACTIONS:
-                raise _BadParams('id is required; action must be "answer", "dismiss" or '
-                                 '"run_again"')
+                raise _BadParams('id is required; action must be "answer", "dismiss", '
+                                 '"run_again" or "resume"')
             if choice is not None and not isinstance(choice, str):
                 raise _BadParams("choice must be a string")
             return await service.act(item_id, str(action), choice, client)
+        await self._reply(request, client, work)
+
+    async def handle_inbox_quit(self, request: IncomingRequest,
+                                client: ClientConnection) -> None:
+        """The owner chose Quit while background tasks ran: they never resume on their own
+        (protocol §2.1). Answers once the mark is saved; the app quits after it."""
+        async def work(service: BackgroundService) -> dict[str, Any]:
+            return {"ok": True, "marked": await service.owner_quit()}
         await self._reply(request, client, work)

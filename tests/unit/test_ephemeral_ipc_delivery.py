@@ -1,4 +1,8 @@
-"""Temporary answers and provider summaries never enter the durable outbox."""
+"""Temporary answers and provider summaries are marked ephemeral on the wire.
+
+Since 2026-10-27 the outbox writes nothing to disk for any frame; the ephemeral mark still tells
+the protocol trace (and any later store) that a frame's content must not be retained.
+"""
 
 import asyncio
 import json
@@ -7,11 +11,10 @@ import pytest
 
 from agent_host.core.reliability import OutboundMessageQueue
 from agent_host.core.services.ipc_bridge import IPCBridge
-from agent_host.memory.outbox_journal import MetadataOutboxJournal
 
 
-def queue(path, **kwargs):
-    return OutboundMessageQueue(MetadataOutboxJournal(path), **kwargs)
+def queue():
+    return OutboundMessageQueue()
 
 
 def payload(kind, text="EphemeralPayloadSentinel"):
@@ -19,36 +22,23 @@ def payload(kind, text="EphemeralPayloadSentinel"):
 
 
 @pytest.mark.parametrize("kind", ["stream", "thought"])
-def test_live_deltas_never_touch_journal_or_evict_critical_records(tmp_path, kind):
-    journal = tmp_path / "reliability/outbox.jsonl"
-    outbox = queue(journal, max_pending=2)
-    _, important = outbox.prepare_payload(request_id="request", client_address="owner",
-                                         payload_bytes=payload("tool_call", "reviewed action"))
-    previous = journal.read_bytes()
-    for _ in range(5):
+def test_live_deltas_are_always_marked_ephemeral(kind):
+    outbox = queue()
+    for sequence in range(1, 6):
         wire, record = outbox.prepare_payload(request_id="request", client_address="owner",
                                              payload_bytes=payload(kind))
-        assert json.loads(wire)["meta"]["ack_required"] is False
-        outbox.mark_sent(record.message_id)
-        outbox.mark_failed(record.message_id, "EphemeralFailureSentinel")
-        outbox.ack(record.message_id)
-    assert journal.read_bytes() == previous
-    assert outbox.ack(important.message_id)
+        meta = json.loads(wire)["meta"]
+        assert (meta["ephemeral"], meta["sequence"], record.durable) == (True, sequence, False)
 
 
-def test_ephemeral_final_result_keeps_runtime_ack_without_disk_retention(tmp_path):
-    journal = tmp_path / "reliability/outbox.jsonl"
-    outbox = queue(journal)
+def test_an_ephemeral_final_result_is_marked_and_delivered_whole(tmp_path):
+    outbox = queue()
     wire, record = outbox.prepare_payload(request_id="request", client_address="owner",
                                          payload_bytes=payload("result"), durable=False)
-    assert json.loads(wire)["meta"]["ack_required"] is True
-    outbox.mark_sent(record.message_id)
-    outbox.mark_failed(record.message_id, "EphemeralFailureSentinel")
-    assert len(outbox.pending_critical(older_than_seconds=0)) == 1
-    assert outbox.ack(record.message_id)
-    assert outbox.pending_critical(older_than_seconds=0) == []
-    assert not journal.exists()
-    assert queue(journal).pending_critical(older_than_seconds=0) == []
+    frame = json.loads(wire)
+    assert frame["delta"] == "EphemeralPayloadSentinel"
+    assert frame["meta"]["ephemeral"] is True and record.durable is False
+    assert list(tmp_path.iterdir()) == []
 
 
 class _Client:
@@ -62,26 +52,23 @@ class _Client:
 
 
 @pytest.mark.asyncio
-async def test_owner_ephemeral_policy_applies_to_delegated_delivery(tmp_path):
-    journal = tmp_path / "reliability/outbox.jsonl"
+async def test_owner_ephemeral_policy_applies_to_delegated_delivery():
     client = _Client()
     owner = asyncio.current_task()
     bridge = IPCBridge(server=None, active_tasks={"request": owner}, cancelled_requests=set(),
-                       outbox=queue(journal))
+                       outbox=queue())
     sender = bridge.bind_request_sender(client=client, request_id="request", require_in_flight=True)
     assert bridge.mark_request_ephemeral("request")
     assert await asyncio.create_task(sender(payload("result")))
     assert client.sent[0]["delta"] == "EphemeralPayloadSentinel"
-    assert bridge.ack_message(client.sent[0]["meta"]["message_id"])
-    assert not journal.exists()
+    assert client.sent[0]["meta"]["ephemeral"] is True
 
 
 @pytest.mark.asyncio
-async def test_other_task_cannot_change_owner_delivery_policy(tmp_path):
-    journal = tmp_path / "reliability/outbox.jsonl"
+async def test_other_task_cannot_change_owner_delivery_policy():
     client = _Client()
     bridge = IPCBridge(server=None, active_tasks={"request": asyncio.current_task()},
-                       cancelled_requests=set(), outbox=queue(journal))
+                       cancelled_requests=set(), outbox=queue())
 
     async def unrelated():
         return bridge.mark_request_ephemeral("request")
@@ -90,20 +77,15 @@ async def test_other_task_cannot_change_owner_delivery_policy(tmp_path):
     assert await bridge.send_request_message(client=client, request_id="request",
                                               payload=payload("result", "retained"),
                                               require_in_flight=True)
-    entries = MetadataOutboxJournal(journal).load()
-    assert len(entries) == 1
-    assert entries[0].message_id == client.sent[0]["meta"]["message_id"]
-    assert client.sent[0]["meta"]["ephemeral"] is False
-    assert b"retained" not in journal.read_bytes()
+    assert [(m["delta"], m["meta"]["ephemeral"]) for m in client.sent] == [("retained", False)]
 
 
 @pytest.mark.asyncio
-async def test_ephemeral_policy_does_not_follow_reused_request_id(tmp_path):
-    journal = tmp_path / "reliability/outbox.jsonl"
+async def test_ephemeral_policy_does_not_follow_reused_request_id():
     client = _Client()
     active = {}
     bridge = IPCBridge(server=None, active_tasks=active, cancelled_requests=set(),
-                       outbox=queue(journal))
+                       outbox=queue())
 
     async def old_request():
         active["request"] = asyncio.current_task()
@@ -114,16 +96,10 @@ async def test_ephemeral_policy_does_not_follow_reused_request_id(tmp_path):
         return sender
 
     stale_sender = await asyncio.create_task(old_request())
-    assert not journal.exists()
     active["request"] = asyncio.current_task()
     assert not await stale_sender(payload("result", "stale"))
     assert await bridge.send_request_message(client=client, request_id="request",
                                               payload=payload("result", "new retained response"),
                                               require_in_flight=True)
-    entries = MetadataOutboxJournal(journal).load()
-    assert len(entries) == 1
-    assert entries[0].message_id == client.sent[-1]["meta"]["message_id"]
-    assert client.sent[-1]["meta"]["ephemeral"] is False
-    assert b"new retained response" not in journal.read_bytes()
-    assert b"stale" not in journal.read_bytes()
-    assert b"EphemeralPayloadSentinel" not in journal.read_bytes()
+    assert [(m["delta"], m["meta"]["ephemeral"]) for m in client.sent] == [
+        ("EphemeralPayloadSentinel", True), ("new retained response", False)]

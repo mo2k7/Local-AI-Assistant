@@ -20,6 +20,7 @@ class FakeRunManager:
         self.clients: dict[RunId, object | None] = {}
         self.started: list[RunSpec] = []
         self.answers: list[tuple[RunId, str, str]] = []
+        self.resumed: list[RunId] = []
         self._watchers: list[asyncio.Queue[RunEvent]] = []
         self._seq: dict[RunId, int] = {}
         self._next = 0
@@ -87,6 +88,16 @@ class FakeRunManager:
         self.runs[run_id] = replace(snapshot, background=on)
         return self.runs[run_id]
 
+    async def resume(self, run_id: RunId) -> RunSnapshot:
+        """As RunManager.resume: only a stopped or failed run goes on, with its history."""
+        snapshot = self.get(run_id)
+        if snapshot.state not in (RunState.STOPPED, RunState.FAILED):
+            raise ValueError("Only a stopped or failed run can be resumed")
+        self.resumed.append(run_id)
+        await self.emit(run_id, RunEventKind.STATE, {"state": "working", "reason": "Resumed"},
+                        state=RunState.WORKING, ended_ms=None, reason="", error=None)
+        return self.runs[run_id]
+
     async def answer(self, run_id: RunId, question_id: str, choice: str) -> None:
         if self.get(run_id).state.is_terminal:
             raise RunEndedError(run_id)
@@ -117,6 +128,16 @@ class FakeRunManager:
             payload["sentence"] = sentence
         await self.emit(run_id, RunEventKind.FINISHED, payload, state=state, error=error,
                         ended_ms=9_000, **changes)
+
+    def restore(self, snapshot: RunSnapshot) -> RunId:
+        """As Session 7's durable restore at startup (before the Inbox starts): a run that was
+        working when the backend went down comes back STOPPED with the restore reason, with
+        its id, spec, spend and background flag."""
+        from agent_host.core.runs.run_manager import RESTORED_REASON
+
+        self.runs[snapshot.id] = replace(snapshot, state=RunState.STOPPED, ended_ms=9_000,
+                                         reason=RESTORED_REASON)
+        return snapshot.id
 
     async def disconnect(self, client: object) -> None:
         for run_id, snapshot in list(self.runs.items()):

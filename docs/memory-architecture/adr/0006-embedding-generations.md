@@ -26,5 +26,25 @@ report no usage and skip the spend guard; retrieval fails closed when embeddings
   are never mixed.
 - `gemini-embedding-001` (what the app uses): earliest shutdown 2028-05-14; replacement
   `gemini-embedding-2`. Not urgent.
-- Still to build: generation tracking, a bounded background rebuild (instead of re-embedding on the
-  prompt path) and the evaluation before promoting `gemini-embedding-2`.
+- Built (2026-10-27, Session 7):
+  - generation tracking by each index row's `embedding_model` label (today's generation keeps
+    the label rows already carry, so nothing is re-embedded just for the change);
+  - a row from another generation is lexical-only on the prompt path, never re-embedded there
+    (it used to be one blocking call per row) and never compared with today's vectors;
+  - a bounded, resumable background pass (`memory/generations.py`, 32 rows per 20 s while
+    there's work, 5 min otherwise) re-embeds them, once; a secret-looking memory is never sent
+    again (its row becomes lexical-only);
+  - lexical recall (`retriever.rank_lexical`) when embeddings are down or the query embedding
+    is slow, after the same scope, memory-mode and governance filters;
+  - every embedding request is held under the daily limit and reports its usage (about four
+    characters a token), and a failed one is possibly charged. `gemini-embedding-001` is no longer
+    on Google's pricing page (checked 2026-10-27), so the catalog prices it as an unknown
+    embedding model, at the family's highest rate in force ($0.20 per million, `gemini-embedding-2`'s),
+    marked estimated.
+- The promotion gate (`core/knowledge/embedding_eval.py`): each of the owner's records gets a
+  lexical anchor query (its rarest words). Both generations rank the anchors among what the
+  production pre-ranking filter offers, and every result is re-checked against the read rule.
+  The gate passes only with at least 20 anchors, recall@k no worse than today's beyond 2 points,
+  and zero leaks.
+- Waits for the owner: *running* it (it costs embedding calls over his records) and then
+  switching the model. Nothing promotes a generation without a passing evaluation.

@@ -160,7 +160,7 @@ struct ComposerView: View {
             #if os(macOS)
             voice.stopFnMonitor()
             #endif
-            voice.cancel()
+            voice.stopKeepingWords()
             toastTask?.cancel()
         }
         .onChange(of: text) { _, _ in
@@ -171,7 +171,12 @@ struct ComposerView: View {
         .onChange(of: state) { _, newState in
             if newState.isBusy { isEditing = false }
         }
-        .onChange(of: isHovering && isEditable) { _, armed in voiceArmed = armed }
+        .onChange(of: isHovering && isEditable) { _, armed in
+            voiceArmed = armed
+            // The pointer over the field always comes before fn or the mic can talk: the
+            // check for SpeechAnalyzer's model starts now, once per process.
+            if armed { voice.prepare() }
+        }
         .onChange(of: externalFocusRequest) { _, request in
             guard let request else { return }
             focusCaret = request.caretUTF16Offset
@@ -215,7 +220,7 @@ struct ComposerView: View {
 
     @ViewBuilder
     private var textArea: some View {
-        if voice.isTalking {
+        if voice.showsLiveWords {
             SwiftUI.TimelineView(.periodic(from: .now, by: 0.5)) { context in
                 // The caret blinks once a second (steady under Reduce Motion).
                 let caretOn = reduceMotion || Int(context.date.timeIntervalSinceReferenceDate * 2) % 2 == 0
@@ -230,7 +235,7 @@ struct ComposerView: View {
             }
             .padding(EdgeInsets(top: 4, leading: 4, bottom: 2, trailing: 4))
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: ComposerCopy.hintTalking))
+            .accessibilityLabel(Text(verbatim: voice.isFinishing ? ComposerCopy.hintFinishing : ComposerCopy.hintTalking))
             .accessibilityValue(Text(verbatim: voice.partial))
         } else if staticText {
             // Snapshot rendering: AppKit text views don't draw in ImageRenderer.
@@ -545,7 +550,7 @@ struct ComposerView: View {
         }
         switch key {
         case .escape:
-            if voice.isTalking {
+            if voice.showsLiveWords {
                 voice.cancel()
                 flash(.muted(ComposerCopy.voiceCancelled))
                 return true
