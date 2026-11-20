@@ -3,31 +3,29 @@
 import re
 
 
-def needs_live_web_audit(prompt: str) -> bool:
-    """Skip the extra generation only for clearly context-local requests.
+_CONTEXT_ONLY = re.compile(
+    r"\b(?:do not|don't|without|no)\s+(?:(?:use|using)\s+)?(?:any\s+)?tools\b|"
+    r"\b(?:do not|don't)\s+(?:browse|search (?:online|the web))\b|"
+    r"\bwithout\s+(?:browsing|searching (?:online|the web))\b|"
+    r"\b(?:only\s+(?:from\s+)?(?:saved memory|our conversation|earlier conversation)|"
+    r"(?:saved memory|our conversation|earlier conversation)\s+only)\b"
+)
+_EXTERNAL_INTENT = re.compile(
+    r"\b(?:latest|current(?:ly)?|today|news|prices?|availability|weather|stocks?|"
+    r"president|ceo|elections?|recent(?:ly)?|look up|lookup|search|browse|online|"
+    r"verify|recommend(?:ations?)?|suggest(?:ions?)?|best|this week|this month|this year)\b"
+    r"|https?://"
+)
 
-    Tools and their normal authorization still apply. Ambiguous requests keep
-    the existing audit, and explicit freshness/search intent takes precedence.
+
+def needs_live_web_audit(prompt: str) -> bool:
+    """Audit an unaided draft only when the owner asks for fresh facts, lookup or advice.
+
+    A suggestion is a recommendation. An explicit local-only constraint applies to either.
+    On every request the selected model can still choose tools on its first call.
     """
-    text = " ".join(prompt.lower().split())
-    if re.search(r"\b(?:do not|don't|without|no)\s+(?:use\s+)?tools\b", text):
-        return False
-    if re.search(r"\b(?:saved memory|our conversation|earlier conversation)\s+only\b", text):
-        return False
-    if re.search(
-        r"\b(?:latest|current|today|news|prices?|availability|weather|stocks?|"
-        r"president|ceo|election|recent|look up|lookup|search|browse|online|"
-        r"verify|recommend|best|this week|this month|this year)\b|https?://", text,
-    ):
-        return True
-    if re.fullmatch(r"(?:hi|hello|hey|thanks|thank you)[!.? ]*", text):
-        return False
-    return not bool(re.search(
-        r"\b(?:rewrite|rephrase|translate|summarize|shorten|proofread|"
-        r"fictional|poem|story|our conversation|saved memory|initial task|"
-        r"previous message|earlier message|what (?:did|have) (?:we|you)|"
-        r"did you (?:finish|complete)|explain (?:how|why|what))\b", text,
-    ))
+    text = " ".join(prompt.lower().replace("’", "'").split())
+    return not _CONTEXT_ONLY.search(text) and bool(_EXTERNAL_INTENT.search(text))
 
 
 class AnswerDeliveryBuffer:

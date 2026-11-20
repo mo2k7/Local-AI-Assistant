@@ -135,7 +135,11 @@ class PromptComposer:
                                        "memory_policy", _POLICY_TEXT, source_version="1")]
         candidates += self._owner_items(owner_knowledge)
         candidates += self._note_items(notes, note_cleaner)
-        candidates += self._recent_items(recent_turns)
+        recent_items = self._recent_items(recent_turns)
+        candidates += recent_items
+        # Match only text that the request will actually show, including excerpt boundaries.
+        visible = [(item.item_id, role, sanitize_memory_snippet(item.text))
+                   for (role, _), item in zip(recent_turns, recent_items, strict=True)]
         candidates += [ContextCandidate(f"unsaved:{i}", S.C_CONTINUATION, R.OPTIONAL,
                                         "unsaved_turn", f"- {role}: "
                                         f"{sanitize_memory_snippet(text, max_chars=2400)}",
@@ -150,9 +154,8 @@ class PromptComposer:
             candidates.append(ContextCandidate(
                 "summary", S.D_EVIDENCE, R.OPTIONAL, "session_summary",
                 sanitize_memory_snippet(summary, max_chars=4000), verbatim=False, priority=20,
-                omit_reason="duplicate_of_recent_turns"
-                if _summary_is_redundant(summary, recent_turns) else ""))
-        candidates += self._hit_items(semantic_hits, recent_turns)
+                duplicated_by=_summary_sources(summary, visible)))
+        candidates += self._hit_items(semantic_hits, visible)
         candidates += self._progress_items(progress)
         if self.discourse:
             state = render_discourse(derive_discourse(recent_turns, prompt))
@@ -237,7 +240,7 @@ class PromptComposer:
 
     @staticmethod
     def _hit_items(hits: Sequence[Any],
-                   recent: Sequence[tuple[str, str]] = ()) -> list[ContextCandidate]:
+                   visible: Sequence[tuple[str, str, str]]) -> list[ContextCandidate]:
         out = []
         for hit in hits:
             flags = sorted(set(hit.policy_flags) | set(assess_text_for_policy_flags(
@@ -251,8 +254,7 @@ class PromptComposer:
                                         "cross_session_memory", text,
                                         source_id=f"memory:{hit.memory_id}", verbatim=False,
                                         priority=40 + int(min(1.0, max(0.0, hit.score)) * 10),
-                                        omit_reason="duplicate_of_recent_turns"
-                                        if _hit_is_redundant(hit.content, recent) else ""))
+                                        duplicated_by=_hit_sources(hit.content, visible)))
         return out
 
     @staticmethod
@@ -334,32 +336,33 @@ def _digest(text: str) -> str:
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:24]
 
 
-def _hit_is_redundant(content: str, recent: Sequence[tuple[str, str]]) -> bool:
-    """Session 7: a recalled memory whose request (or whole text) is already one of the recent
-    turns: every exchange is also saved as a history memory, so in a long chat recall returned
-    the chat's own recent exchanges beside them (~3K tokens sent twice)."""
-    if not recent:
-        return False
-    key = content
-    for line in content.splitlines():
-        if line.startswith("User request:"):
-            key = line[len("User request:"):]
-            break
-    key = sanitize_memory_snippet(key)
-    if len(key) < 12:
-        return False
-    return any(key in sanitize_memory_snippet(text) for _, text in recent)
+def _hit_sources(content: str, visible: Sequence[tuple[str, str, str]]) -> tuple[str, ...]:
+    """An outcome duplicates a recent exchange only when both sides are present together."""
+    request, sep, answer = content.partition("\nAssistant reported (not independently verified): ")
+    if request.startswith("User request: ") and sep:
+        question = request.removeprefix("User request: ")
+        for user, reply in zip(visible, visible[1:]):
+            if (user[1] == "user" and reply[1] == "assistant" and question and answer
+                    and question in user[2] and answer in reply[2]):
+                return (user[0], reply[0])
+        return ()
+    body = sanitize_memory_snippet(content)
+    if len(body) >= 12:
+        for item_id, _, text in visible:
+            if body in text:
+                return (item_id,)
+    return ()
 
 
-def _summary_is_redundant(summary: str, recent: Sequence[tuple[str, str]]) -> bool:
-    """True when every line of the mechanical summary repeats a turn already shown."""
-    shown = [sanitize_memory_snippet(text) for _, text in recent]
-    lines = [line for line in summary.splitlines() if line.strip()]
-    if not lines or not shown:
-        return False
-    for line in lines:
-        _, _, body = line.partition(": ")
-        body = sanitize_memory_snippet(body)
-        if not body or not any(body == turn or body in turn for turn in shown):
-            return False
-    return True
+def _summary_sources(summary: str, visible: Sequence[tuple[str, str, str]]) -> tuple[str, ...]:
+    """All lines of a mechanical summary must have visible, role-matched source turns."""
+    sources = []
+    for line in summary.splitlines():
+        role, _, body = line.partition(": ")
+        snippet = sanitize_memory_snippet(body)
+        source = next((item_id for item_id, speaker, text in visible
+                       if speaker == role and snippet and snippet in text), None)
+        if source is None:
+            return ()
+        sources.append(source)
+    return tuple(sources)

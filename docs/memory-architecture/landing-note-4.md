@@ -27,11 +27,17 @@ Model turns dominate, and each one re-sent a large fixed prefix.
 | Budget pin | A trivial turn stays ≤ 10K tokens with ≤ 7 tools, and a tool chain keeps one tool set with ≥ 85% repeated prefix. | `test_prompt_budget` |
 | Usage journal | Per-call detail is kept 3 months (~2 KB a call, from Session 2's soak). Session 6's ledger keeps the totals. | `test_store_retention` |
 
-## Not in this landing
+## Delivery and context follow-up
 
-- The second "audit the draft" model call (`needs_live_web_audit`) still runs for any prompt it can't
-  prove is context-local, which doubles the calls on most chat turns. Whether to audit only on explicit
-  freshness intent is the owner's decision; it has been asked.
-- Trimming the tool declarations' own descriptions (other sessions' schemas).
+Ordinary chat uses one generation when the model answers directly. A request for fresh external
+facts, a lookup, or a recommendation can trigger a draft audit if the model has not browsed.
+“Suggest” counts as a recommendation. An explicit tools-off or conversation-only request suppresses
+the audit. The recording-provider test counts calls through the ordinary chat entry point.
 
-Check scope: Python only (full suite, ruff, mypy).
+Tool declarations retain their validation and describe their actions once. Owner steering and
+captured table results refresh the tool roster for the next step. New mode-eligible tools stay
+available until given an explicit routing rule. Helper mail is available in team tasks and runs.
+
+A conversation memory is omitted as a duplicate only when both its question and its answer appear
+together in the visible, selected recent turns. Evidence outside an excerpt or the token budget
+remains eligible for retrieval.
