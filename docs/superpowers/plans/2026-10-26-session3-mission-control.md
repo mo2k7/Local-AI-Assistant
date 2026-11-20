@@ -483,6 +483,74 @@ Tests: `test_mission_rows_carry_parent_and_lead_session`, `test_lead_report_incl
 
 Tests: `test_report_survives_a_backend_restart_with_exact_answer_and_steps`, `test_report_for_a_run_older_than_the_facts_window`, `test_compare_across_restart`, `test_archive_holds_no_text`.
 
+## Addendum 3 (2026-10-27): Landing 2, Best-of-N with real edits (item 2)
+
+The design is agreed with Session 5 (review 2026-10-27; its binding rulings are kept in Session 3's notes). Each variant edits its own APFS clone. Nothing reaches the real folder until the owner chooses; the winner lands only through `lander.py`; the losers' clones are discarded and checked gone.
+
+### Task 24: Held workspaces (Session 5's lane, additive, Session 5 reviews)
+
+**`WorkspaceRegistry` gains:**
+- `hold(ws)` and `is_held(ws)`.
+- `record_held(ws, clones, changes)`:
+  - It checks the 20,000-path cap BEFORE recording.
+  - At first sight it records each clone root's `(st_dev, st_ino)`.
+- `release(ws, clones, task_id, request_id) -> reports`:
+  - It refuses (lands nothing) if a clone root's `(dev, ino)` differs or is missing.
+  - It builds the change list from one fd-relative `lstat` walk (O_NOFOLLOW) over the touched paths. `is_dir`, `is_symlink`, `executable` and `size` all come from that stat; a missing path is a delete.
+  - It then calls `self.land(...)`.
+- `pending(ws)` returns the touched paths for the diff.
+- `discard` also drops the held state.
+
+**`ShellPlugin`:**
+- `_land` records instead of landing while the workspace is held.
+- `vm_workspace` carries `held: true`.
+- A held edit that can't run in the VM is refused with the new `HELD_EDIT_TEXT`, never on the host.
+- A held run's `install` and host `mac` are refused. So is its `mac` when the bridge would share real folders.
+
+**Tests:**
+- `test_held_workspace_records_instead_of_landing`
+- `test_release_lands_only_through_land_with_final_clone_state`
+- `test_release_refuses_a_replaced_or_missing_clone`
+- `test_release_walk_sends_symlinks_as_symlinks`
+- `test_cap_is_checked_before_recording`
+- `test_held_edit_never_runs_on_the_host`
+
+### Task 25: The held-edits flag (contracts, plus Session 1's RunSpec)
+
+- `RunSpec.held_edits` is host-only, like `lead_session`, so `from_wire` refuses it.
+- `contracts/ports/access.py` gets `bind_held_edits` and `held_edits()`. The prompt pipeline binds it for runs whose spec is held.
+- While held:
+  - `files` change actions (direct changes and apply) are refused; reads still work.
+  - `computer_use` is refused.
+  - `delegate` is refused, keyed on the contextvar.
+
+**Tests:** `test_held_variant_delegate_never_starts_a_child`, `test_held_files_changes_refused_reads_allowed`, `test_held_edits_is_host_only`.
+
+### Task 26: Best-of-N edit mode (Session 3)
+
+- `bestof.start{edits: true}`:
+  - Variants run in the group's mode with `held_edits`, each in its own workspace (its task).
+  - A Read Only workspace is refused (`read_only`).
+- `bestof.estimate{task, n, model}` returns `{low, typical, high}`.
+  - It uses the median cost of the last 20 ended runs on that model, from the run index.
+  - Without that history, it uses a per-model default via `pricing.call_cost`.
+- `bestof.diff{group_id, run_id}` returns the touched paths and kinds. A text diff is included when the file is ≤256 KB and UTF-8; otherwise it says binary/large.
+- `bestof.land{group_id, run_id, owner_authenticated}`, in order:
+  1. Stop the rest.
+  2. Release the winner with its request_id.
+  3. Discard each loser's registry state.
+  4. Broadcast `bestof.discarded` (ids only).
+  5. The app deletes the losers' clones.
+  6. The backend checks under `workspaces_base(home)` that no loser clone is left.
+  7. The group is marked chosen, with its undo tokens.
+- Audit records: `mission.bestof_land {group_id, run_id, landed, refused, conflicts}`.
+
+### Task 27: The app (Swift)
+
+- `prepareWorkspace` pins held workspaces: never evicted, never re-cloned; a changed root set refuses the run. This is Session 5's file and they review it.
+- On `bestof.discarded`, the app discards those clones.
+- Best-of-N sheet: an "Make real changes" toggle, the estimate, and a diff review with Land (Touch ID) and Cancel.
+
 ## Status (2026-10-27, paused by the owner)
 
 Landed on main this evening:

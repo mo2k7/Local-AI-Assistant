@@ -19,7 +19,7 @@ ALL = SPEND | {"mission.snapshot", "mission.helpers_continue", "mission.helpers_
                "layout.get", "layout.pin", "layout.unpin", "layout.undo",
                "layout.set", "run.compare", "run.report", "bestof.start", "bestof.get",
                "bestof.list", "bestof.choose", "bestof.cancel", "bestof.compare",
-               "bestof.report"}
+               "bestof.report", "bestof.diff", "bestof.estimate"}
 
 
 class Server:
@@ -210,3 +210,51 @@ async def test_helper_caps_without_a_run_manager_are_still_editable(tmp_path):
         await services.stop()
     stored = json.loads((tmp_path / "mission" / "helper_caps.json").read_text())
     assert stored == {"version": 1, "per_helper_usd": 0.2, "per_request_usd": 1.5}
+
+
+def _build_with_plugins(tmp_path, plugins):
+    clock, server, bridge = Clock(), Server(), Bridge()
+    spend = build_spend_ledger(tmp_path / "mission", clock)
+    services = build_mission_control(
+        spend=spend, state_dir=tmp_path / "mission", server=server, ipc_bridge=bridge,
+        audit_logger=Audit(), gemini_client=None, clock=clock, owner_auth=None,
+        run_manager=FakeRuns(), plugins=plugins)
+    services.register(server)
+    return services, server, bridge
+
+
+@pytest.mark.asyncio
+async def test_edit_variants_need_the_shell_plugin_found_when_used(tmp_path, monkeypatch):
+    from agent_host.contracts.types.runs import RunSpec as Spec
+
+    plugins: dict = {}
+    services, server, bridge = _build_with_plugins(tmp_path, plugins)
+    with pytest.raises(ValueError, match="edits_unavailable"):
+        await services.best_of.start(Spec("Fix it"), 2, edits=True)
+
+    class Access:
+        def mode_for(self, workspace_id):
+            from agent_host.contracts.types.agent_environment import AccessMode
+            return AccessMode.READ_ONLY
+
+    class Shell:                                   # registered after composition, like main
+        def _registry(self):
+            return None
+
+    class Files:                                   # holds the access store (composition 253)
+        access = Access()
+
+    plugins["shell"], plugins["files"] = Shell(), Files()
+    with pytest.raises(ValueError, match="read_only"):
+        await services.best_of.start(Spec("Fix it"), 2, edits=True)
+    monkeypatch.setenv("AI_AGENT_VM_EDIT", "0")    # the launch flag keeps edits on the host
+    with pytest.raises(ValueError, match="edits_unavailable"):
+        await services.best_of.start(Spec("Fix it"), 2, edits=True)
+
+
+@pytest.mark.asyncio
+async def test_discarded_copies_are_announced_with_ids_only(tmp_path):
+    services, server, bridge = _build_with_plugins(tmp_path, {})
+    await services.best_of._on_discarded("bestof-" + "1" * 32, ("held-run-a", "held-run-b"))
+    assert bridge.lifecycle == [("mission", "bestof_discarded", {
+        "group_id": "bestof-" + "1" * 32, "workspace_ids": ["held-run-a", "held-run-b"]})]

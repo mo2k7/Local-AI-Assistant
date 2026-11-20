@@ -115,6 +115,7 @@ no method or backend feature.
 | `cap` | -32600 | A count or size cap was reached. |
 | `spend_limit_reached` | -32600 | Today's model spend reached the owner's daily limit (Session 3, [mission-protocol.md](mission-protocol.md)). |
 | `chat_busy` | -32600 | The chat is still answering an earlier prompt: one prompt per chat at a time (Session 6). Correct it with `prompt.steer`, stop it, or wait. A prompt sent after the earlier one's answer went out is never refused for this: it waits until that prompt finishes saving, then runs (Stop cancels the wait); only a save still running after 120 s is refused, saying the last answer is still being saved. |
+| `read_only` | -32600 | The workspace is Read Only, so nothing may change its files (Session 3: best-of-N versions with real edits). |
 
 Extra `data` fields by reason:
 

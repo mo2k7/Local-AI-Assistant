@@ -106,6 +106,8 @@ final class WorkspaceEnvironment {
     private(set) var bestOfGroups: [BestOfGroup] = []
     /// A comparison the owner opened (two runs, or a Best-of-N group's variants).
     var review: RunReview?
+    /// Session 3, landing 2: the chosen version's exact changes, waiting for Land (Touch ID).
+    var landReview: LandReview?
 
     init(store: RunStore, client: RunsClient, workspaces: WorkspaceStore,
          skillSource: SkillRowSource? = nil,
@@ -579,6 +581,9 @@ final class WorkspaceEnvironment {
         switch note {
         case .layout(let layout):
             (self.layout as? MissionLayoutProvider)?.apply(layout)
+        case .bestOfDiscarded(_, let ids):
+            // Session 3: the backend checks these copies are gone (its clones_left).
+            Task { await AgentVMRunner.shared.discardWorkspaces(ids) }
         case .changed(_, _, let change):
             let next = SpendInfo(spentUSD: change.spentUSD, limitUSD: change.limitUSD, blocked: change.blocked)
             if next != spend { spend = next }
@@ -592,6 +597,15 @@ final class WorkspaceEnvironment {
 
     func chooseVariant(group: String, run: RunID) async {
         guard let mission else { return }
+        if let edits = bestOfGroups.first(where: { $0.groupID == group }), edits.edits {
+            // Session 3: a version that changed files lands only after its changes are reviewed.
+            await perform {
+                let diff = try await mission.bestOfDiff(group, run: run)
+                let label = edits.variants.first { $0.runID == run }?.label ?? "This version"
+                self.landReview = LandReview(groupID: group, runID: run, label: label, task: edits.task, diff: diff)
+            }
+            return
+        }
         await perform {
             _ = try await mission.bestOfChoose(group, run: run)
             self.toast = "Kept that version. The others were stopped."
@@ -796,7 +810,8 @@ final class WorkspaceEnvironment {
             let spec = draft.spec(workspaceID: currentWorkspaceID)
             await perform {
                 let group = try await mission.bestOfStart(task: spec.task, n: draft.bestOf, workspaceID: spec.workspaceID,
-                                                          mode: spec.mode, deepThink: spec.deepThink)
+                                                          mode: spec.mode, deepThink: spec.deepThink,
+                                                          edits: draft.bestOfEdits)
                 self.toast = "Started \(group.variants.count) versions. Compare them in Mission Control."
                 self.newRunDraft = NewRunDraft()
                 await self.load()

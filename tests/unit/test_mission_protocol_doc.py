@@ -99,7 +99,7 @@ def build_examples() -> dict[str, Any]:
         mode=ExecutionMode.DIRECT, state=BestOfState.COMPARING,
         variants=(BestOfVariant(RID_A, "A", Approach.DIRECT, "gemini-3-flash"),
                   BestOfVariant(RID_B, "B", Approach.THOROUGH, "gemini-3-flash")),
-        chosen_run_id=None, follow_up_run_id=None, created_ms=AT - 60_000)
+        chosen_run_id=None, follow_up_run_id=None, created_ms=AT - 60_000, edits=True)
     a, b = _compare_sides()
     report = render_report(a[0], a[1], paths=a[2], now_ms=AT)
     return {

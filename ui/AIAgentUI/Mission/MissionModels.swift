@@ -256,13 +256,84 @@ struct BestOfGroup: Codable, Hashable, Sendable, Identifiable {
     let chosenRunID: RunID?
     let followUpRunID: RunID?
     let createdMs: Int
+    /// Landing 2: the versions changed files, each in its own copy (landed only when chosen).
+    var edits: Bool = false
+    var landing: HeldLanding? = nil
+    /// Losing copies the app hadn't removed yet when the winner landed.
+    var clonesLeft: Int = 0
 
     var id: String { groupID }
 
     enum CodingKeys: String, CodingKey {
         case groupID = "group_id", task, workspaceID = "workspace_id", mode, state, variants
         case chosenRunID = "chosen_run_id", followUpRunID = "follow_up_run_id"
-        case createdMs = "created_ms"
+        case createdMs = "created_ms", edits, landing, clonesLeft = "clones_left"
+    }
+}
+
+extension BestOfGroup {
+    /// A backend from before landing 2 sends none of `edits`, `landing`, `clones_left`.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        groupID = try c.decode(String.self, forKey: .groupID)
+        task = try c.decode(String.self, forKey: .task)
+        workspaceID = try c.decode(String.self, forKey: .workspaceID)
+        mode = try c.decode(AgentMode.self, forKey: .mode)
+        state = try c.decode(BestOfState.self, forKey: .state)
+        variants = try c.decode([BestOfVariant].self, forKey: .variants)
+        chosenRunID = try c.decodeIfPresent(RunID.self, forKey: .chosenRunID)
+        followUpRunID = try c.decodeIfPresent(RunID.self, forKey: .followUpRunID)
+        createdMs = try c.decode(Int.self, forKey: .createdMs)
+        edits = try c.decodeIfPresent(Bool.self, forKey: .edits) ?? false
+        landing = try c.decodeIfPresent(HeldLanding.self, forKey: .landing)
+        clonesLeft = try c.decodeIfPresent(Int.self, forKey: .clonesLeft) ?? 0
+    }
+}
+
+// MARK: - Best-of-N with real edits (landing 2)
+
+/// One file a version changed in its own copy (`bestof.diff`).
+struct HeldChange: Codable, Hashable, Sendable {
+    let root: String
+    let relative: String
+    /// added, changed, deleted or link (links never land).
+    let kind: String
+    let diff: String?
+    let note: String?
+
+    /// One row per (folder, path): the same path in two folders is two changes.
+    var key: String { root + "\u{0}" + relative }
+}
+
+/// What a version changed; `digest` is exactly what the owner reviews and lands.
+struct HeldDiff: Codable, Hashable, Sendable {
+    let changes: [HeldChange]
+    let digest: String
+    let truncated: Bool
+}
+
+struct HeldLanding: Codable, Hashable, Sendable {
+    let landed: Int
+    let refused: Int
+    let conflicts: Int
+    let undoTokens: [String]
+    let summary: String
+
+    enum CodingKeys: String, CodingKey {
+        case landed, refused, conflicts, undoTokens = "undo_tokens", summary
+    }
+}
+
+/// `bestof.estimate`: what a group may cost, before it starts.
+struct BestOfEstimate: Codable, Hashable, Sendable {
+    let lowUSD: Double
+    let typicalUSD: Double
+    let highUSD: Double
+    /// "recent" (the owner's own runs on that model) or "typical".
+    let basis: String
+
+    enum CodingKeys: String, CodingKey {
+        case lowUSD = "low_usd", typicalUSD = "typical_usd", highUSD = "high_usd", basis
     }
 }
 
@@ -281,6 +352,14 @@ enum MissionNotification: Hashable, Sendable {
     case layout(RunLayout)
     /// `mission.changed`: lifecycle domain "mission", action "changed". Numbers only.
     case changed(version: Int, totals: MissionTotals, spend: SpendChange)
+    /// `mission.bestof_discarded`: the copies of a best-of-N group's versions to remove (ids).
+    case bestOfDiscarded(groupID: String, workspaceIDs: [String])
+
+    private struct Discarded: Decodable {
+        let groupID: String
+        let workspaceIDs: [String]
+        enum CodingKeys: String, CodingKey { case groupID = "group_id", workspaceIDs = "workspace_ids" }
+    }
 
     private struct Changed: Decodable {
         let version: Int
@@ -298,6 +377,11 @@ enum MissionNotification: Hashable, Sendable {
             return (try? decoder.decode(Changed.self, from: payload)).map {
                 .changed(version: $0.version, totals: $0.totals, spend: $0.spend)
             }
+        case ("mission", "bestof_discarded"):
+            guard let note = try? decoder.decode(Discarded.self, from: payload),
+                  note.groupID.hasPrefix("bestof-") else { return nil }
+            return .bestOfDiscarded(groupID: note.groupID,
+                                    workspaceIDs: Array(note.workspaceIDs.filter(ClonedWorkspace.isValidID).prefix(8)))
         default:
             return nil
         }

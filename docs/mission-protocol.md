@@ -29,7 +29,7 @@ are write-free.
 | Agent budgets (lead + workers, §10) | `spend.helper_caps`, `spend.set_helper_caps` | — |
 | Run report | `run.report` | — |
 | Compare two runs | `run.compare` | — |
-| Best-of-N | `bestof.start`, `bestof.get`, `bestof.list`, `bestof.choose`, `bestof.cancel`, `bestof.compare`, `bestof.report` | (variants are ordinary runs) |
+| Best-of-N | `bestof.start`, `bestof.get`, `bestof.list`, `bestof.choose`, `bestof.cancel`, `bestof.compare`, `bestof.report`, `bestof.diff`, `bestof.estimate` | `mission.bestof_discarded` (variants are ordinary runs) |
 
 Replies are `result` messages whose `result.content` is a JSON **string** holding the object
 shown. Errors are `error` messages with `error.data.reason` (§9). Times are Unix epoch
@@ -352,6 +352,7 @@ window. A run in neither is `not_found`; one whose conversation isn't kept repor
 | `models` | list | One model id or `null` per variant. |
 | `approaches` | list | One of `direct`, `thorough`, `cautious`, `inventive` per variant (default in that order). |
 | `deep_think`, `budget` | | As for `run.start`; each variant gets the full budget. |
+| `edits` | bool | `true`: each variant makes real changes, only in its own copy of the workspace's folders (it runs in `mode`, held: §6). Default `false`: variants plan and propose. Refused with `read_only` in a Read Only workspace, `capability_missing` without the agent's environment. |
 
 Starts `n` runs at once (§6). Refused with `spend_limit_reached` when today's cap is reached.
 Result: `BestOfGroup` (§4.5).
@@ -387,7 +388,10 @@ Result: `BestOfGroup` (§4.5).
   ],
   "chosen_run_id": null,
   "follow_up_run_id": null,
-  "created_ms": 1793059269000
+  "created_ms": 1793059269000,
+  "edits": true,
+  "landing": null,
+  "clones_left": 0
 }
 ```
 
@@ -406,6 +410,24 @@ No params → `{"groups": [BestOfGroup]}` (oldest first, at most 50).
 variant was already chosen). Every other live variant is stopped first, then the winner lands
 once (§6). Choosing the same winner again returns the same group.
 
+For a group with `edits`, choosing **lands the winner's changes in the real folder**, so it
+also needs `digest` (from `bestof.diff`: exactly what the owner reviewed; else
+`invalid_params`) and `owner_authenticated: true` (Touch ID; else `owner_auth_required`).
+Every variant is stopped, the winner too, so no copy can change; the winner's changes land
+through the shell's lander (its rules, undo tokens, conflicts and `shell.landed` event sent to
+the owner, under the winner's run id) only if the diff still has that digest (else
+`version_conflict`, nothing lands, the group stays open). Then every copy is discarded (the
+winner's too, its changes now in the real folder): `mission.bestof_discarded`
+`{group_id, workspace_ids}` (ids only) tells the app to remove them, and the result's
+`clones_left` counts any of the others' still there after 10 s. The result's
+`landing` is `{landed, refused, conflicts, undo_tokens, summary}`. `bestof.cancel` on an edit
+group discards every copy. The landing's receipt is this group record (its undo tokens) and
+the `shell.landed` undo controls; it isn't written to the variant's task journal (no recorder
+outlives its run). The lander verifies every reviewed path's end state as it lands: a file's
+bytes are hashed while copied and must match the reviewed sha256, a delete or folder must have
+been reviewed as one, an unlisted path is refused, and the clone it opens must be the reviewed
+one; any difference puts back the whole landing ("nothing was applied", `version_conflict`).
+
 ### `bestof.cancel`
 
 `{"group_id"}` → `BestOfGroup` with `state: "cancelled"`; every live variant is stopped.
@@ -414,6 +436,24 @@ once (§6). Choosing the same winner again returns the same group.
 
 `{"group_id"}` → `{"group_id", "comparisons": [RunComparison]}`: variant A against each other
 variant.
+
+### `bestof.diff`
+
+`{"group_id", "run_id"}` → `{"changes": [{root, relative, kind, diff, note}], "digest",
+"truncated"}`: what one variant of a group started with `edits: true` changed in its own
+copy. `kind` is `added`, `changed`, `deleted` or `link` (links never land); `diff` is a unified
+diff when both sides are UTF-8 text of at most 256 KB, else `note` says why there is none.
+At most 500 changes are listed (`truncated`); `digest` covers every change and every changed
+file's whole content. A group without edits is `invalid_params`.
+
+### `bestof.estimate`
+
+`{"n", "model"?}` → `{"low_usd", "typical_usd", "high_usd", "basis"}`, shown before a group
+starts. `basis: "recent"`: n × the 25th percentile, median and highest cost of the owner's
+last 20 done runs on that model, or on any model when none is named (at least 3, from the run
+index); `"typical"`: a typical run
+(60,000 tokens in, 4,000 out, priced by `pricing.call_cost`), half to three times. An
+estimate only; the daily cap and each run's budget still apply.
 
 ### `bestof.report`
 
@@ -647,6 +687,7 @@ ends, its final layout is remembered for its workspace (at most 500 workspaces).
   the encrypted conversation store.
 - Audit records hold ids, enums, amounts and `sha256:` digests, never task or answer text:
   `mission.spend_limit {from, to, loosening, owner_authenticated, …}`,
+  `mission.bestof_land {group_id, run_id, landed, refused, conflicts, clones_left}`,
   `mission.helper_caps {from, to, loosening, owner_authenticated, …}`,
   `mission.bestof_start {group_id, n, task_digest}`, `mission.bestof_choose {group_id, run_id}`.
 - The layout hint sends at most the first 2,000 characters of the task to the cheapest model;

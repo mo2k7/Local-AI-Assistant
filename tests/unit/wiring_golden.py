@@ -23,6 +23,8 @@ GOLDEN_METHODS = [
     'bestof.choose',
     'bestof.cancel',
     'bestof.compare',
+    'bestof.diff',
+    'bestof.estimate',
     'bestof.report',
     'usage.summary',
     'usage.chat',

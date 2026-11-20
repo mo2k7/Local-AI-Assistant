@@ -35,7 +35,9 @@ from agent_host.contracts.types.domain import ExecutionMode, MemoryMode
 from agent_host.contracts.types.audit import audit_digest
 from agent_host.contracts.types.computer_scope import TaskScope
 from agent_host.contracts.types.computer_shell import ComputerShellContext
-from agent_host.contracts.ports.access import AccessModes, bind_workspace, current_workspace
+from agent_host.contracts.ports.access import (
+    AccessModes, bind_held_edits, bind_workspace, current_workspace, held_edits,
+)
 from agent_host.contracts.types.agent_environment import AccessMode
 from agent_host.contracts.types.ipc_errors import reason_error
 from agent_host.contracts.types.runs import MAX_SKILLS, run_id_of
@@ -381,6 +383,8 @@ class InfrastructureHandlers:
             # Agent runs (core/runs) are admitted by the RunManager's governor: they count
             # toward the global cap but never against the owner's own chat prompts.
             run_admitted = getattr(client, "run_admitted", False) is True
+            # Host-only (a RunClient property from the run's spec): never from params.
+            held_run = run_admitted and getattr(client, "held_edits", False) is True
             # Session 3's daily cap refuses the owner's new chat prompts here; a run instead
             # waits on the owner through the run manager's spend gate ("Daily limit reached").
             spend = (self._spend_gate.check()
@@ -777,6 +781,8 @@ class InfrastructureHandlers:
                     bind_skill_context(skill_context)  # this prompt task's own context
                     if access_workspace is not None:
                         bind_workspace(access_workspace)  # likewise, for the access mode
+                    if held_run:
+                        bind_held_edits()  # a best-of-N variant edits only its own copy
                     await run_with_prompt_timeout(
                         orchestrator.process_prompt(
                             request,
@@ -1410,6 +1416,9 @@ class InfrastructureHandlers:
         from agent_host.computer_use.types import SessionPolicy
         from agent_host.contracts.types.ipc_messages import SystemMessage
 
+        if held_edits():   # a best-of-N variant never drives the Mac (the orchestrator refuses first)
+            return await self._computer_refused(client, envelope_request_id, require_in_flight,
+                                               "A Best-of-N version can't use the computer")
         approved_scope = TaskScope.from_mapping(scope)
         if (save_progress and self._computer_checkpoints is None) or (resume_id and not save_progress):
             return await self._computer_refused(client, envelope_request_id, require_in_flight,

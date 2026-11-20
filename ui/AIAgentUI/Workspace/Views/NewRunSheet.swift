@@ -19,6 +19,14 @@ struct NewRunSheet: View {
     var backgroundAvailable = false
     let onCancel: () -> Void
     let onStart: (NewRunDraft) -> Void
+    /// Session 3: what a Best-of-N group may cost (`bestof.estimate`), shown before it starts.
+    var estimate: ((Int) async -> BestOfEstimate?)? = nil
+    @State private var estimated: BestOfEstimate?
+
+    static func estimateLine(_ estimate: BestOfEstimate) -> String {
+        String(format: "About $%.2f (from $%.2f to $%.2f), ", estimate.typicalUSD, estimate.lowUSD, estimate.highUSD)
+            + (estimate.basis == "recent" ? "from your recent runs" : "for a typical run")
+    }
 
     @Environment(\.staticSnapshotRendering) private var staticRendering
 
@@ -55,6 +63,21 @@ struct NewRunSheet: View {
                 .disabled(!bestOfAvailable)
                 .help(bestOfAvailable ? "Run the task up to 4 ways and keep the best"
                                       : "Best-of-N needs mission control on the backend")
+            }
+            if draft.bestOf > 1 {   // Session 3, landing 2
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Make real changes, each version in its own copy", isOn: $draft.bestOfEdits)
+                        .toggleStyle(.checkbox)
+                        .help("Each version edits its own copy of the folder; you review the one you pick and land it with Touch ID. Off: versions only propose changes.")
+                    if let estimated {
+                        Text(verbatim: Self.estimateLine(estimated))
+                            .font(Theme.Fonts.caption)
+                            .foregroundStyle(Theme.fg2)
+                    }
+                }
+                .font(Theme.Fonts.secondaryBody)
+                .padding(.top, 8)
+                .task(id: draft.bestOf) { estimated = await estimate?(draft.bestOf) }
             }
             HStack(spacing: 16) {
                 Toggle("Deep Think", isOn: $draft.deepThink)

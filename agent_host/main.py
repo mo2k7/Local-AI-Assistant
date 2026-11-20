@@ -628,6 +628,7 @@ async def run_server(
         ipc_bridge=ipc_bridge, audit_logger=audit_logger, gemini_client=gemini_client,
         clock=approval_clock, owner_auth=build_owner_auth_verifier(),
         run_manager=session3_run_manager, memory_store=memory_manager.store,
+        plugins=_async_plugins,  # landing 2: the shell's clone-and-land, found when used
         # Lead + workers: the chat agent's delegate/collect tools.
         orchestrator=orchestrator, permission_classifier=permission_classifier,
     )

@@ -188,6 +188,13 @@ class RunHistory:
                 cut_short=archived.cut_short)))
         return tuple(helper for _, _, helper in sorted(found, key=lambda item: item[:2]))
 
+    def recent_costs(self, model: str | None, limit: int = 20) -> list[float]:
+        """The costs of the last ``limit`` runs on ``model`` (any model when None: the owner's
+        default) that finished done (estimates)."""
+        done = [run.cost_usd for run in self._archive.all()
+                if (model is None or run.model == model) and run.state is RunState.DONE]
+        return done[-limit:]
+
     @staticmethod
     def _snapshot(archived: ArchivedRun, conversation: RunConversation | None) -> RunSnapshot:
         task = (conversation.task if conversation else "")[:MAX_TASK_CHARS] or UNKNOWN_TASK
