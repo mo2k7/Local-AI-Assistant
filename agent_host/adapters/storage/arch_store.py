@@ -43,7 +43,9 @@ KEEP_CHECKPOINT_VERSIONS: Final = 2
 _DAY_MS: Final = 86_400_000
 AGED_EVIDENCE_KINDS: Final = ("artifact", "compaction_input")   # captured tables, archives
 AGED_EVIDENCE_MS: Final = 30 * _DAY_MS
-USAGE_JOURNAL_MS: Final = 395 * _DAY_MS                          # 13 months of bills
+# Per-call detail for 3 months (~2 KB a call, Session 2's soak); Session 6's ledger keeps the
+# daily and per-chat totals far longer.
+USAGE_JOURNAL_MS: Final = 92 * _DAY_MS
 ENDED_RUN_MS: Final = 7 * _DAY_MS
 
 _SCHEMA: Final = """
@@ -724,7 +726,7 @@ class ArchStore:
 
 def store_maintenance(store: ArchStore, *, now_ms: int) -> dict[str, int]:
     """One retention sweep (the composition root runs it at start and every few hours): aged
-    captured tables and archived tool results, usage journal rows past 13 months, and runs that
+    captured tables and archived tool results, usage journal rows past 3 months, and runs that
     ended more than a week ago. Owner evidence of other kinds is never touched here."""
     removed = {"evidence": 0, "usage_calls": 0, "runs": 0}
     placeholders = ",".join("?" for _ in AGED_EVIDENCE_KINDS)

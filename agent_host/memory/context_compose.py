@@ -152,7 +152,7 @@ class PromptComposer:
                 sanitize_memory_snippet(summary, max_chars=4000), verbatim=False, priority=20,
                 omit_reason="duplicate_of_recent_turns"
                 if _summary_is_redundant(summary, recent_turns) else ""))
-        candidates += self._hit_items(semantic_hits)
+        candidates += self._hit_items(semantic_hits, recent_turns)
         candidates += self._progress_items(progress)
         if self.discourse:
             state = render_discourse(derive_discourse(recent_turns, prompt))
@@ -236,7 +236,8 @@ class PromptComposer:
         return out
 
     @staticmethod
-    def _hit_items(hits: Sequence[Any]) -> list[ContextCandidate]:
+    def _hit_items(hits: Sequence[Any],
+                   recent: Sequence[tuple[str, str]] = ()) -> list[ContextCandidate]:
         out = []
         for hit in hits:
             flags = sorted(set(hit.policy_flags) | set(assess_text_for_policy_flags(
@@ -249,7 +250,9 @@ class PromptComposer:
             out.append(ContextCandidate(f"hit:{hit.memory_id}", S.D_EVIDENCE, R.OPTIONAL,
                                         "cross_session_memory", text,
                                         source_id=f"memory:{hit.memory_id}", verbatim=False,
-                                        priority=40 + int(min(1.0, max(0.0, hit.score)) * 10)))
+                                        priority=40 + int(min(1.0, max(0.0, hit.score)) * 10),
+                                        omit_reason="duplicate_of_recent_turns"
+                                        if _hit_is_redundant(hit.content, recent) else ""))
         return out
 
     @staticmethod
@@ -329,6 +332,23 @@ class PromptComposer:
 
 def _digest(text: str) -> str:
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:24]
+
+
+def _hit_is_redundant(content: str, recent: Sequence[tuple[str, str]]) -> bool:
+    """Session 7: a recalled memory whose request (or whole text) is already one of the recent
+    turns: every exchange is also saved as a history memory, so in a long chat recall returned
+    the chat's own recent exchanges beside them (~3K tokens sent twice)."""
+    if not recent:
+        return False
+    key = content
+    for line in content.splitlines():
+        if line.startswith("User request:"):
+            key = line[len("User request:"):]
+            break
+    key = sanitize_memory_snippet(key)
+    if len(key) < 12:
+        return False
+    return any(key in sanitize_memory_snippet(text) for _, text in recent)
 
 
 def _summary_is_redundant(summary: str, recent: Sequence[tuple[str, str]]) -> bool:

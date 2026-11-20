@@ -14,7 +14,11 @@ from agent_host.system_prompt import (
 )
 
 
-def test_format_tool_belt_lists_required_and_optional_args() -> None:
+def test_the_tool_belt_names_tools_without_restating_their_declarations() -> None:
+    """Session 7 (owner: tool calls take ages; every call carried ~19K fixed tokens): each tool's
+    description and arguments already reach the model in its function declaration, so the
+    system prompt names the tools and keeps only the routing guidance (about 5K tokens fewer
+    on every model call)."""
     tools = [
         {
             "name": "files",
@@ -34,8 +38,8 @@ def test_format_tool_belt_lists_required_and_optional_args() -> None:
 
     assert "ACTIVE TOOL BELT" in text
     assert "`files`" in text
-    assert "Required args: query" in text
-    assert "Optional args: path" in text
+    assert "Find files based on metadata or content" not in text      # in the declaration
+    assert "Required args" not in text and "Optional args" not in text
 
 
 def test_format_tool_belt_includes_tool_routing_playbook_for_loaded_tools() -> None:
@@ -291,3 +295,20 @@ def test_ios_device_block_says_files_runs_on_the_mac() -> None:
     assert "`files` runs on the **Mac**" in block
     assert "files` finds and reads files on the **iPhone**" not in block
     assert "never 'on your Mac'" not in block
+
+
+def _tool(name: str) -> dict:
+    return {"name": name, "description": name, "parameters": {"type": "object"}}
+
+
+def test_sections_for_a_tool_ride_only_with_that_tool() -> None:
+    """Session 7: the notes guidance (~1.8K tokens) reaches the model only when `manage_notes`
+    is offered; the search practices appear once (the tool belt's), not twice."""
+    with_notes = build_system_prompt([_tool("files"), _tool("manage_notes")])
+    without = build_system_prompt([_tool("files"), _tool("shell")])
+    assert "## NOTES TOOL USAGE" in with_notes and "## STUDY MODE" in with_notes
+    assert "## NOTES TOOL USAGE" not in without and "## STUDY MODE" not in without
+    assert without.count("## SEARCH TOOL BEST PRACTICES") == 1
+    assert "## OUTPUT FORMAT" in without and "## TOOL ROUTING CONTRACT" in without
+    legacy = build_system_prompt(None)                       # no tool list: everything, as before
+    assert "## NOTES TOOL USAGE" in legacy

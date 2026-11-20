@@ -555,6 +555,7 @@ async def run_server(
         approval_port=approval_port,
         permission_classifier=permission_classifier,
     )
+    orchestrator.set_system_for_tools(build_system_prompt)   # Session 7: per-request tools
 
     # ------------------------------------------------------------------
     # Infrastructure handlers

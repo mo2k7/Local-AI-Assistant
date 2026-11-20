@@ -220,9 +220,9 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | ID | Requirement | Status | Evidence |
 |---|---|---|---|
 | 17.1 | Four reuse mechanisms kept distinct | planned | ADR-0007 |
-| 17.2 | Provider caching: stable prefixes, measured reads/writes, storage/TTL, model-specific, no warming rare prefixes, no early-block telemetry, no cross-scope sharing | in progress | implicit caching on stable prefixes (`cache_prefix_identity_covers_only_the_stable_sections`, `consecutive_prompts_share_a_growing_prefix`); reads measured (`cached_content_token_count` → compaction economics); explicit caching not built (flag `available: false`) |
-| 17.3 | Cache scheduling: group by prefix, deadlines, fairness, never reorder dependent turns, no blanket delay | in progress | `prefix_affinity_only_breaks_ties`, `a_due_deadline_goes_first`, `a_runs_own_calls_keep_their_order` (scheduler; wiring M9) |
-| 17.4 | Concurrency: bounded queues, limits, no duplicate dispatch after crash, single-flight only for identical reusable work, never Best-of-N, cancel obsolete, record unpreventable charges | in progress | `core/execution/scheduler.py` tested (test_scheduler, 7); wiring M9 |
+| 17.2 | Provider caching: stable prefixes, measured reads/writes, storage/TTL, model-specific, no warming rare prefixes, no early-block telemetry, no cross-scope sharing | in progress | implicit caching: the system instruction now starts with the byte-stable base and per-request blocks follow it, tools fixed per request (`test_prompt_budget`: a tool chain repeats >= 85% of its prefix); explicit cache resources stay off (provider_caching flag) |
+| 17.3 | Cache scheduling: group by prefix, deadlines, fairness, never reorder dependent turns, no blanket delay | disabled pending evidence | prefix scheduling (`core/execution/scheduler.py`, tested) is available: false until a live measurement shows a gain without delaying a request the owner waits on |
+| 17.4 | Concurrency: bounded queues, limits, no duplicate dispatch after crash, single-flight only for identical reusable work, never Best-of-N, cancel obsolete, record unpreventable charges | tested | bounded queues and limits in the scheduler (test_scheduler); runs: no duplicate dispatch after a crash (durable runs, the effect journal reconcile-first rule) |
 | 17.5 | Batch/Flex optional, reported separately, no stacking | tested | Flex priced separately and never stacked (`flex_tier_is_priced_separately_and_never_stacks`); SDK 1.62.0 has no service_tier: stated in the catalog |
 
 ### §18 Unified price catalog and usage ledger
@@ -243,7 +243,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 ### §19 Cost optimization policy
 | ID | Requirement | Status | Evidence |
 |---|---|---|---|
-| 19.1 | 6-step enablement policy | planned | `core/accounting/policy.py` |
+| 19.1 | 6-step enablement policy | completed | the 6-step policy is applied per optimization as net-benefit gates, never a weighted score: compaction (Economics), procedures (amortization), semantic reuse (off pending evidence), prefix scheduling (off pending evidence) |
 | 19.2 | Never spend more optimizing a one-off than it saves | tested | `small_results_never_pay_for_a_stub`, `a_compilation_that_never_amortizes_is_not_promoted` |
 | 19.3 | Procedure economics formula | tested | `promotion_needs_amortization_and_a_failed_postcondition_invalidates` |
 | 19.4 | Compaction economics include lost cache reuse | tested | `a_warm_prefix_is_kept_when_rewriting_it_costs_more` |
@@ -298,7 +298,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | 23G | Recovery and concurrency (9 cases) | in progress | test_run_durability, test_durable_runs_e2e, test_effect_journal, test_scheduler; wiring M9 |
 | 23H | Dynamic UX (6 cases) | in progress | offline cases tested (follow-ups skip setup and repetition is honored: `test_discourse_state`; corrected preferences take effect: `test_knowledge_rpcs`, `test_owner_knowledge_prompt`); writing and novel-reasoning quality need the owner-supervised M11 run |
 | 23I | Cost (10 cases) | tested | test_price_catalog (17), test_reservations (10), test_usage_convergence (11), test_usage_journal (7); one ledger landed (M1) |
-| 23S | Existing security + architecture tests green throughout | planned | full suite per landing |
+| 23S | Existing security + architecture tests green throughout | tested | full Python and Swift suites at each landing (95fd9e47, 9df54f36, dd28ae0d); load-only timing failures re-run alone and recorded in the landing notes |
 
 ### §24 Evaluation and release criteria
 | ID | Requirement | Status | Evidence |
@@ -327,7 +327,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | 1 | Repository-specific implementation plan | completed | `docs/memory-architecture/integration-plan.md` |
 | 2 | ADRs | completed | 12 ADRs in `docs/memory-architecture/adr/` (0001–0012), each updated with what shipped |
 | 3 | Contracts, services, adapters | in progress | `contracts/types/memory_arch.py`, `core/{accounting,context,knowledge,execution}`, `adapters/storage/arch_store.py`, `adapters/llm/gemini_*`, `adapters/tools/artifact/` |
-| 4 | Storage migrations + migration tests | planned | |
+| 4 | Storage migrations + migration tests | completed | arch.db schema v2 (task_checkpoints.continuation_id, dated evidence) migrates v1 files in place, never down; `test_durable_store_lifecycle`, `test_store_retention` migration tests |
 | 5 | Provider capability documentation | in progress | `docs/memory-architecture/provider-capabilities.md` |
 | 6 | Unified pricing and usage accounting | completed | one PriceCatalog behind `pricing.call_cost`, one UsageLedger with the journal as its second view (M1), reservations (M9), embeddings held and reported; on main 9df54f36 plus this slice |
 | 7 | Compaction with validation and rollback | tested | `core/context/compaction.py`, `adapters/llm/gemini_compaction.py`; UI `ui/AIAgentUI/Memory/ContextCompaction.swift` |
@@ -435,3 +435,27 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
   (RunUsage 5, inspector 10, flags 3); ruff and mypy clean.
 
 - 2026-10-27 (evening): helpers usage roll-up (owner-visible), ADR-0006 embedding generations + promotion gate, embeddings held and reported under the cap (closing a CLAUDE.md gap; security review caught forgotten-memory re-embedding, fixed), `request_usage_wire` for Session 1's receipts. Branch `feat/memory-arch-helpers`; queued 6th for the lock.
+- 2026-10-27 (night): landed dd28ae0d (helpers roll-up, embedding generations + gate, embeddings under the cap, new-chat usage fix, durable-runs lifecycle + conversation leak, retention, manifests capped, Google 429s). Then feat/prompt-size: per-call input halved (trivial 18.9K -> 9.5K, tool chains 90-98% repeated prefix, long chat 27K -> 14.1K); landing note 4. Open: the owner decision on the second "audit the draft" call.
+## PAUSED by the owner, 2026-10-27 23:45: exactly what's left
+
+State: `feat/prompt-size` (worktree `~/Developer/ai-agent-prompt-size`) is committed, with main merged
+at 23:25. It is verified on targeted runs (unit, regression and golden: 9441 passed; ruff and mypy
+clean) but NOT landed. The lock was not taken. The landing script is `/tmp/s7/land4.sh` (Python-only
+scope: ruff, mypy, pytest -n 3; no Swift).
+
+1. Land feat/prompt-size. Queue (integrator, 23:44): Session 2, Session 6, Session 3, then Session 7,
+   then Session 1's R1a. Merge main first, then take the lock, run `/tmp/s7/land4.sh`, fast-forward,
+   release, ping the next session, then the integrator.
+2. Option (a), chosen by the owner: the second "audit the draft" model call
+   (`core/services/response_delivery.needs_live_web_audit`) runs only on explicit time-sensitive intent
+   (latest/current/today/news/prices/weather/stocks/search/look up/URLs, best/recommend); ambiguous
+   prompts get ONE call. RED tests are needed for three things: an ambiguous prompt makes exactly 1 model
+   call (decide and document whether "Suggest …" counts as recommend), each freshness trigger still
+   audits, and context-local prompts still skip. Update `tests/unit/test_response_delivery.py`, which
+   pins the old "ambiguous keeps audit" behaviour. Land it with prompt-size if green before the slot,
+   else right after.
+3. Then whatever isn't owner-gated: the rest of the honest-labels audit of this doc (about 25 rows
+   still "in progress" or "planned" that may understate what's built), and trimming the tool
+   declarations' own descriptions (other sessions' schemas: coordinate first).
+Owner-gated: M11's live run; promoting gemini-embedding-2 (a paid evaluation); prefix scheduling
+(needs live evidence).
