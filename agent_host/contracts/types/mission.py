@@ -12,6 +12,7 @@ from enum import StrEnum
 from typing import Any, Final, Literal, get_args
 
 from agent_host.contracts.types.domain import ExecutionMode
+from agent_host.contracts.types.held_edits import HeldLanding
 from agent_host.contracts.types.runs import RunId, RunState
 from agent_host.contracts.types.workspace_layout import LayoutIntent
 
@@ -244,6 +245,9 @@ class BestOfGroup:
     chosen_run_id: RunId | None
     follow_up_run_id: RunId | None
     created_ms: int
+    edits: bool = False                    # variants changed files, each in its own copy
+    landing: HeldLanding | None = None     # how the chosen version's changes landed
+    clones_left: int = 0                   # losing copies the app hadn't removed yet
 
     def to_wire(self) -> dict[str, Any]:
         return {"group_id": self.group_id, "task": self.task,
@@ -251,7 +255,10 @@ class BestOfGroup:
                 "state": self.state.value,
                 "variants": [variant.to_wire() for variant in self.variants],
                 "chosen_run_id": self.chosen_run_id,
-                "follow_up_run_id": self.follow_up_run_id, "created_ms": self.created_ms}
+                "follow_up_run_id": self.follow_up_run_id, "created_ms": self.created_ms,
+                "edits": self.edits,
+                "landing": None if self.landing is None else self.landing.to_wire(),
+                "clones_left": self.clones_left}
 
 
 LandKind = Literal["awaiting_approval", "follow_up", "landed"]
@@ -330,6 +337,7 @@ class ArchivedRun:
     lead_session: str | None
     task_id: str | None
     cut_short: bool               # stopped at its budget (lead + workers)
+    interrupted: bool = False     # still working when the backend stopped: shown as stopped
 
     def to_record(self) -> dict[str, Any]:
         return {"run_id": self.run_id, "session_id": self.session_id,
@@ -339,4 +347,4 @@ class ArchivedRun:
                 "approvals": self.approvals, "approvals_denied": self.approvals_denied,
                 "model": self.model, "workspace_id": self.workspace_id, "parent": self.parent,
                 "lead_session": self.lead_session, "task_id": self.task_id,
-                "cut_short": self.cut_short}
+                "cut_short": self.cut_short, "interrupted": self.interrupted}

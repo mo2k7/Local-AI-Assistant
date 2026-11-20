@@ -614,6 +614,8 @@ class MissionServices:
             await asyncio.to_thread(self.helper_caps.load)
         if self.archive is not None:
             await asyncio.to_thread(self.archive.load)
+            if self.history is not None:
+                await self.history.catch_up()   # runs Session 7 restored as stopped
         if self._layout_store is not None:
             await asyncio.to_thread(self._layout_store.load)
         if self._runs is not None:
@@ -642,6 +644,9 @@ class MissionServices:
             self._pump.cancel()
             await asyncio.gather(self._pump, return_exceptions=True)
             self._pump = None
+        if self.history is not None:
+            # Runs still going are indexed as stopped, so a restart doesn't lose them.
+            await self.history.close_out()
         if self.delegation is not None:
             await self.delegation.close()
         if self.layouts is not None:
@@ -660,7 +665,7 @@ def build_mission_control(*, spend: Any, state_dir: Path, server: Any, ipc_bridg
                           audit_logger: Any, gemini_client: Any, clock: Any, owner_auth: Any,
                           run_manager: Any = None, orchestrator: Any = None,
                           permission_classifier: Any = None,
-                          memory_store: Any = None) -> MissionServices:
+                          memory_store: Any = None, plugins: Any = None) -> MissionServices:
     """Wire Session 3. Without a run manager only ``spend.*`` is registered; the cap still
     refuses prompts and stops model calls."""
     from agent_host.adapters.storage.helper_caps_store import JsonHelperCapsStore
@@ -699,7 +704,15 @@ def build_mission_control(*, spend: Any, state_dir: Path, server: Any, ipc_bridg
     hint = GeminiLayoutHint(gemini_client) if gemini_client is not None else None
     facts = RunFactsBook()
     layouts = LayoutService(run_manager, layout_store, hint, publish_layout, clock=clock)
-    best_of = BestOfN(run_manager, spend, FollowUpLander(run_manager), facts, clock)
+    async def bestof_discarded(group_id: str, workspace_ids: tuple[str, ...]) -> None:
+        # Ids only: the app removes those copies (ClonedWorkspace) and the backend checks.
+        await ipc_bridge.broadcast_lifecycle("mission", "bestof_discarded", {
+            "group_id": group_id, "workspace_ids": list(workspace_ids)})
+
+    shell_found = _ShellPluginRef(plugins)
+    best_of = BestOfN(run_manager, spend, FollowUpLander(run_manager), facts, clock,
+                      held=_LazyHeldEdits(shell_found), access=_LazyAccess(shell_found),
+                      on_discarded=bestof_discarded)
     mission = MissionControl(run_manager, spend, clock, broadcast=ipc_bridge.broadcast_lifecycle,
                              layouts=layouts, groups=best_of)
     spend.on_change(mission.on_spend)
@@ -711,14 +724,110 @@ def build_mission_control(*, spend: Any, state_dir: Path, server: Any, ipc_bridg
                                   audit_logger=audit_logger, orchestrator=orchestrator,
                                   permission_classifier=permission_classifier,
                                   helper_caps=helper_caps)
+    agent_mail = _wire_agent_mail(delegation, clock=clock, audit_logger=audit_logger,
+                                  orchestrator=orchestrator, ipc_bridge=ipc_bridge,
+                                  permission_classifier=permission_classifier)
     uc = MissionUseCases(spend=spend, owner_auth=owner_auth, audit=audit_logger, clock=clock,
                          runs=run_manager, layouts=layouts, mission=mission, facts=facts,
                          best_of=best_of, helper_caps=helper_caps, history=history,
-                         delegation=delegation)
+                         delegation=delegation, agent_mail=agent_mail)
     return MissionServices(spend=spend, handlers=uc.handlers(), runs=run_manager,
                            layout_store=layout_store, layouts=layouts, mission=mission,
                            facts=facts, best_of=best_of, delegation=delegation,
                            helper_caps=helper_caps, archive=archive, history=history)
+
+
+def _wire_agent_mail(delegation: Any, *, clock: Any, audit_logger: Any, orchestrator: Any,
+                     ipc_bridge: Any, permission_classifier: Any) -> Any:
+    """A team's messages (Session 3): the model tools, the step-boundary notice and the app's
+    hint (``mission.agent_message``: ids only; the owner reads the text by RPC)."""
+    import asyncio
+
+    from agent_host.contracts.types.approval import PermissionClass
+    from agent_host.core.orchestration.agent_mail import MAIL_TOOLS, AgentMail
+
+    hints: set[asyncio.Task[Any]] = set()
+
+    def notify(hint: dict[str, Any]) -> None:
+        try:
+            task = asyncio.get_running_loop().create_task(
+                ipc_bridge.broadcast_lifecycle("mission", "agent_message", hint))
+        except RuntimeError:
+            return
+        hints.add(task)
+        task.add_done_callback(hints.discard)
+
+    mail = AgentMail(delegation, clock=clock,
+                     audit=lambda event, data: audit_logger.log_event(event, data),
+                     notify=notify)
+    if orchestrator is not None:
+        orchestrator.set_agent_mail(mail)
+    if permission_classifier is not None:
+        for name in sorted(MAIL_TOOLS):
+            permission_classifier.register(name, lambda _request, name=name: PermissionClass(
+                required=False, note=f"{name} reaches only the agents on this task and needs "
+                                     f"no permission. Call {name} now."))
+    return mail
+
+
+class _ShellPluginRef:
+    """The shell plugin, found when first needed: main registers it after Session 3."""
+
+    def __init__(self, plugins: Any) -> None:
+        self._plugins = plugins
+
+    def get(self, name: str = "shell") -> Any:
+        return None if self._plugins is None else self._plugins.get(name)
+
+
+class _LazyHeldEdits:
+    """``HeldEditsPort`` over the shell plugin's clone-and-land, once it is registered."""
+
+    def __init__(self, shell: _ShellPluginRef) -> None:
+        self._shell = shell
+
+    def _port(self) -> Any:
+        from agent_host.adapters.tools.shell.held_edits import ShellHeldEdits
+        from agent_host.contracts.types.errors import AdapterError
+
+        plugin = self._shell.get()
+        if plugin is None or not callable(getattr(plugin, "_registry", None)):
+            raise AdapterError("the agent's environment isn't available", source="held_edits")
+        return ShellHeldEdits(plugin)
+
+    def available(self) -> bool:
+        plugin = self._shell.get()
+        if plugin is None or not callable(getattr(plugin, "_registry", None)):
+            return False
+        from agent_host.adapters.tools.shell.plugin import _vm_edit_enabled
+        return _vm_edit_enabled()
+
+    def diff(self, workspace_id: str) -> Any:
+        return self._port().diff(workspace_id)
+
+    async def release(self, workspace_id: str, **kwargs: Any) -> Any:
+        return await self._port().release(workspace_id, **kwargs)
+
+    def discard(self, workspace_id: str) -> tuple[str, ...]:
+        return self._port().discard(workspace_id) if self.available() else ()
+
+    def remaining(self, clones: tuple[str, ...]) -> tuple[str, ...]:
+        return self._port().remaining(clones) if self.available() else ()
+
+
+class _LazyAccess:
+    """The owner's access modes (``access.*``), the store the files plugin enforces."""
+
+    def __init__(self, plugins: _ShellPluginRef) -> None:
+        self._plugins = plugins
+
+    def mode_for(self, workspace_id: str) -> Any:
+        access = getattr(self._plugins.get("files"), "access", None)
+        return None if access is None else access.mode_for(workspace_id)
+
+    def folders_for(self, workspace_id: str) -> list[Any]:
+        access = getattr(self._plugins.get("files"), "access", None)
+        return [] if access is None else access.folders_for(workspace_id)
 
 
 class _NoConversation:

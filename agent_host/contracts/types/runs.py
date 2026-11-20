@@ -210,6 +210,9 @@ class RunSpec:
     # host only, never by run.start; a child has one lead (this or ``parent``).
     lead_session: str | None = None
     input_paths: tuple[str, ...] = ()  # files attached to the task (checked at prompt time)
+    # A best-of-N variant with real edits (Session 3): it changes files only in its own clone
+    # until the owner chooses it. Set by the host only, never by run.start.
+    held_edits: bool = False
 
     def __post_init__(self) -> None:
         _check_task_text("task", self.task, MAX_TASK_CHARS)
@@ -251,6 +254,8 @@ class RunSpec:
         if not isinstance(self.input_paths, tuple):
             raise ValueError("input_paths must be a tuple of paths")
         _check_input_paths(self.input_paths)
+        if not isinstance(self.held_edits, bool):
+            raise ValueError("held_edits must be a boolean")
 
     def to_wire(self) -> dict[str, Any]:
         wire: dict[str, Any] = {
@@ -265,6 +270,8 @@ class RunSpec:
             wire["lead_session"] = self.lead_session
         if self.input_paths:  # only when set, so snapshots without attachments don't change
             wire["input_paths"] = list(self.input_paths)
+        if self.held_edits:   # only on best-of-N variants with real edits
+            wire["held_edits"] = True
         return wire
 
     @classmethod

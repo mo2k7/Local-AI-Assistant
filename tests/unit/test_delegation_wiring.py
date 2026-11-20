@@ -68,9 +68,13 @@ class _Bridge:
 class _Orchestrator:
     def __init__(self) -> None:
         self.delegation = None
+        self.agent_mail = None
 
     def set_delegation(self, delegation) -> None:
         self.delegation = delegation
+
+    def set_agent_mail(self, mail) -> None:
+        self.agent_mail = mail
 
 
 class _Audit:
@@ -93,6 +97,10 @@ def test_delegate_needs_no_permission_card(tmp_path):
     permission = classifier.classify("delegate", {"task": "t"})
     assert permission.required is False and "asks" in (permission.note or "")
     assert orchestrator.delegation is services.delegation is not None
+    # Session 3: a team's mail is wired with it, and its tools need no card either.
+    assert orchestrator.agent_mail is not None
+    for name in ("send_message", "read_messages", "wait_for_message"):
+        assert classifier.classify(name, {}).required is False
 
 
 def test_no_delegation_without_a_run_manager(tmp_path):

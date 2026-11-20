@@ -29,6 +29,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import fcntl
+import hashlib
 import os
 import stat
 import sys
@@ -59,6 +60,11 @@ SNAPSHOT_MAX_ENTRIES = 200_000
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _COPY_CHUNK = 1 << 20
 SYMLINK_REFUSAL = "symlinks are not created"
+#: Session 3 (best-of-N with real edits): a file's bytes differ from what the owner reviewed.
+CHANGED_AFTER_REVIEW = "the chosen version changed after you reviewed it; nothing was applied"
+HELD_CLONE_GONE = "this version's own copy is gone or was replaced, so nothing landed"
+#: A reviewed path's end state when it isn't a file's sha256 (Session 5's review).
+EXPECTED_DELETED, EXPECTED_DIR, EXPECTED_LINK, EXPECTED_SPECIAL = "deleted", "dir", "link", "special"
 READ_ONLY_REASON = "inside a Read Only workspace's folder"
 
 
@@ -454,7 +460,16 @@ class Lander:
 
     def land(self, *, real_root: Path, clone_root: Path, changes: Sequence[Change],
              baseline: Mapping[str, Fingerprint], task_id: str,
+             expected_content: Mapping[str, str] | None = None,
+             clone_identity: tuple[int, int] | None = None,
              request_id: str = "") -> LandingReport:
+        """``expected_content`` (Session 3: a reviewed best-of-N version) maps every reviewed
+        path to its end state: a file's sha256, or "deleted", "dir", "link" or "special". A
+        path not in it, or in another state, is "changed after review": each file is hashed as
+        it is copied and checked before its rename, and on any mismatch the whole landing is
+        put back (all or nothing). ``clone_identity`` is checked on the clone folder actually
+        opened. ``request_id`` (Session 5) files the undo records under the prompt that made
+        them, so a run's rewind finds them."""
         real = os.path.realpath(real_root)
         if real not in self._granted():
             raise LandingError(f"{real_root} is not a granted folder")
@@ -467,10 +482,19 @@ class Lander:
             raise LandingError("the workspace is not a folder owned by this user")
         real_fd = os.open(real, _DIR_FLAGS)
         clone_fd = os.open(clone, _DIR_FLAGS)
+        if clone_identity is not None:
+            opened_clone = os.fstat(clone_fd)
+            if (opened_clone.st_dev, opened_clone.st_ino) != tuple(clone_identity):
+                os.close(real_fd)
+                os.close(clone_fd)
+                return LandingReport(refused=tuple(
+                    Refused(c.relative, HELD_CLONE_GONE, False) for c in changes))
         landed: list[Landed] = []
         refused: list[Refused] = []
         conflicts: list[Conflict] = []
         bulk: dict[str, LandingRecord] = {}
+        opened: list[LandingRecord] = []
+        changed_after_review = False
         read_only = self._read_only_folders()
         try:
             # Folders first (shallow to deep), then files, then deletes (deep to shallow):
@@ -505,16 +529,25 @@ class Lander:
                 if self.is_blocked is not None and self.is_blocked(real_path):
                     refused.append(Refused(change.relative, "an always-blocked location", False))
                     continue
+                if expected_content is not None and change.kind == "delete" \
+                        and expected_content.get(change.relative) != EXPECTED_DELETED:
+                    changed_after_review = True   # a delete the owner didn't review
+                    break
                 group = _bulk_key(parts)
                 record = bulk.get(group) if group else None
                 if group and record is None:
                     record = bulk[group] = self.undo.open_record(task_id, request_id)
+                    opened.append(record)
                 try:
                     outcome = self._land_one(change, parts, real_fd, clone_fd, real, baseline,
-                                             task_id, record, request_id)
+                                             task_id, record, request_id, expected_content,
+                                             opened)
                 except OSError as exc:
                     refused.append(Refused(change.relative, _os_reason(exc), False))
                     continue
+                if isinstance(outcome, Refused) and outcome.reason == CHANGED_AFTER_REVIEW:
+                    changed_after_review = True
+                    break
                 if isinstance(outcome, Landed):
                     landed.append(outcome)
                 elif isinstance(outcome, Conflict):
@@ -524,12 +557,34 @@ class Lander:
         finally:
             os.close(real_fd)
             os.close(clone_fd)
+        if changed_after_review:
+            # All or nothing: put back what this landing applied, latest first, as on a stop.
+            stuck = self.put_back([r.token for r in opened if r.steps])
+            return LandingReport(refused=tuple(
+                Refused(c.relative, CHANGED_AFTER_REVIEW, False) for c in changes) + stuck)
         return LandingReport(tuple(landed), tuple(refused), tuple(conflicts))
+
+    def put_back(self, tokens: Sequence[str]) -> tuple[Refused, ...]:
+        """Reverses these landing records, latest first. Anything that can't be put back is
+        reported (never silently left), so the owner can undo it by hand."""
+        stuck: list[Refused] = []
+        for token in reversed(tokens):
+            try:
+                self.undo.reverse(token)
+            except (ValueError, OSError) as exc:
+                stuck.append(Refused(f"({token})", f"couldn't be put back: {exc}", False))
+        return tuple(stuck)
 
     def _land_one(self, change: Change, parts: tuple[str, ...], real_fd: int, clone_fd: int,
                   real: str, baseline: Mapping[str, Fingerprint], task_id: str,
-                  shared: LandingRecord | None, request_id: str = "") -> Landed | Refused | Conflict:
-        record = shared or self.undo.open_record(task_id, request_id)
+                  shared: LandingRecord | None, request_id: str = "",
+                  expected_content: Mapping[str, str] | None = None,
+                  opened: list[LandingRecord] | None = None) -> Landed | Refused | Conflict:
+        record = shared
+        if record is None:
+            record = self.undo.open_record(task_id, request_id)
+            if opened is not None:
+                opened.append(record)
         name = parts[-1]
         real_path = os.path.join(real, *parts)
         if change.kind == "delete":
@@ -567,6 +622,17 @@ class Lander:
         source_parent = _open_chain(clone_fd, parts[:-1], create=False)
         try:
             source = _stat_at(name, source_parent)
+            if expected_content is not None:
+                # Every reviewed path must still be in its reviewed state, whatever it is.
+                want = expected_content.get(change.relative)
+                state = (None if source is None
+                         else EXPECTED_LINK if stat.S_ISLNK(source.st_mode) or change.is_symlink
+                         else EXPECTED_DIR if stat.S_ISDIR(source.st_mode)
+                         else EXPECTED_SPECIAL if not stat.S_ISREG(source.st_mode) else "file")
+                sentinels = (EXPECTED_DELETED, EXPECTED_DIR, EXPECTED_LINK, EXPECTED_SPECIAL)
+                if want is None or state is None or (
+                        want != state if state != "file" else want in sentinels):
+                    return Refused(change.relative, CHANGED_AFTER_REVIEW, False)
             if source is None:
                 return Refused(change.relative, "no longer in the workspace", False)
             if stat.S_ISLNK(source.st_mode) or change.is_symlink:
@@ -584,7 +650,9 @@ class Lander:
                 if not stat.S_ISREG(source.st_mode):
                     return Refused(change.relative, "only files and folders land", False)
                 return self._copy_in(change, name, real_path, source_parent, parent, baseline,
-                                     task_id, record, real)
+                                     task_id, record, real,
+                                     verify=expected_content is not None,
+                                     want=(expected_content or {}).get(change.relative))
             finally:
                 os.close(parent)
         finally:
@@ -592,7 +660,8 @@ class Lander:
 
     def _copy_in(self, change: Change, name: str, real_path: str, source_parent: int, parent: int,
                  baseline: Mapping[str, Fingerprint], task_id: str, record: LandingRecord,
-                 real: str) -> Landed | Refused | Conflict:
+                 real: str, *, verify: bool = False,
+                 want: str | None = None) -> Landed | Refused | Conflict:
         current = _stat_at(name, parent)
         expected = baseline.get(change.relative)
         if current is not None and (stat.S_ISDIR(current.st_mode) or stat.S_ISLNK(current.st_mode)):
@@ -617,8 +686,10 @@ class Lander:
                 stripped = bool(src_status.st_mode & 0o111) and not old_mode & 0o111
             dst = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                           0o600, dir_fd=parent)
+            copied = hashlib.sha256()
             try:
                 while chunk := os.read(src, _COPY_CHUNK):
+                    copied.update(chunk)
                     view = memoryview(chunk)
                     while view:
                         view = view[os.write(dst, view):]
@@ -626,6 +697,10 @@ class Lander:
                 os.fsync(dst)
             finally:
                 os.close(dst)
+            if verify and copied.hexdigest() != want:
+                # The staged bytes aren't what the owner reviewed: never renamed into place.
+                os.unlink(temp, dir_fd=parent)
+                return Refused(change.relative, CHANGED_AFTER_REVIEW, False)
         except BaseException:
             with contextlib.suppress(OSError):
                 os.unlink(temp, dir_fd=parent)

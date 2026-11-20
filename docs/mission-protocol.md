@@ -29,7 +29,7 @@ are write-free.
 | Agent budgets (lead + workers, §10) | `spend.helper_caps`, `spend.set_helper_caps` | — |
 | Run report | `run.report` | — |
 | Compare two runs | `run.compare` | — |
-| Best-of-N | `bestof.start`, `bestof.get`, `bestof.list`, `bestof.choose`, `bestof.cancel`, `bestof.compare`, `bestof.report` | (variants are ordinary runs) |
+| Best-of-N | `bestof.start`, `bestof.get`, `bestof.list`, `bestof.choose`, `bestof.cancel`, `bestof.compare`, `bestof.report`, `bestof.diff`, `bestof.estimate` | `mission.bestof_discarded` (variants are ordinary runs) |
 
 Replies are `result` messages whose `result.content` is a JSON **string** holding the object
 shown. Errors are `error` messages with `error.data.reason` (§9). Times are Unix epoch
@@ -214,6 +214,14 @@ run's reason is "Stopped by you" (or "Stopped by you with its chat"), and each s
 `mission.helper_stop {by: "owner", lead, run_id, reason: "owner_stop" | "chat_stopped"}`. Steer
 and Pause on a helper are Session 1's `run.steer` / `run.pause` (runs-protocol).
 
+### `mission.agent_messages`
+
+`{ids: [run id, …]}` (agents of one lead) → `{messages: [{id, from, to, text, written_by: "agent",
+at_ms}, …]}`: every message of that team, oldest first (at most the last 500), so the owner sees
+them all. `from`/`to` are `"lead"`, a run id or `"team"`. The text is agent-written: the app shows
+it as plain, escaped, capped text. `not_found` unless the ids are one lead's agents. The app fetches
+it when `mission.agent_message` (§3) says a team has a new one.
+
 ### `layout.get`
 
 `{"run_id"}` → `RunLayout` (§4.1). Opens the run's layout if its first event hasn't arrived.
@@ -306,10 +314,17 @@ section before the result: a table of each agent's task, state ("Stopped, cut sh
 budget" for one stopped at its budget) and cost, oldest first, then each agent's answer as quoted,
 escaped text (at most 2,000 characters; a longer one says so).
 
-**After a restart.** Reports and comparisons don't need the run in memory. When a run ends, its
-ids and numbers go to the run index (`mission/runs.json`: run and session ids, state, times,
-tokens, cost, files changed, approval counts, model, workspace, lead and task ids; at most
-2,000 runs, newest kept; **no text**). For a run the run manager no longer holds, `run.report`
+**After a restart.** Reports and comparisons don't need the run in memory. A run's ids and
+numbers go to the run index (`mission/runs.json`: run and session ids, state, times, tokens,
+cost, files changed, approval counts, model, workspace, lead and task ids, `cut_short`,
+`interrupted`; at most 2,000 runs, newest kept; **no text**) when it is first seen and again
+when it ends, so a run still working when the backend stops is never lost:
+- **at shutdown** every run still going is indexed `stopped`, `interrupted: true`;
+- **at start**, an entry a previous life left working (the backend stopped abruptly) becomes the
+  restored run's state if Session 7 brought it back, else `stopped`, `interrupted: true`; and
+  every ended run the run manager holds that the index lacks is added (a run working when the app
+  closed comes back stopped without ending again, and isn't restored on the launch after).
+An interrupted run's report reads "Stopped when the agent restarted". For a run the run manager no longer holds, `run.report`
 and `run.compare` rebuild it from the index, and its task, answer and steps (the tools it ran, in
 order) from its own prompts in the encrypted conversation store (the session's last 200
 messages and 200 progress events, its own request ids only; the answer at most 64,000
@@ -337,6 +352,7 @@ window. A run in neither is `not_found`; one whose conversation isn't kept repor
 | `models` | list | One model id or `null` per variant. |
 | `approaches` | list | One of `direct`, `thorough`, `cautious`, `inventive` per variant (default in that order). |
 | `deep_think`, `budget` | | As for `run.start`; each variant gets the full budget. |
+| `edits` | bool | `true`: each variant makes real changes, only in its own copy of the workspace's folders (it runs in `mode`, held: §6). Default `false`: variants plan and propose. Refused with `read_only` in a Read Only workspace, `capability_missing` without the agent's environment. |
 
 Starts `n` runs at once (§6). Refused with `spend_limit_reached` when today's cap is reached.
 Result: `BestOfGroup` (§4.5).
@@ -372,7 +388,10 @@ Result: `BestOfGroup` (§4.5).
   ],
   "chosen_run_id": null,
   "follow_up_run_id": null,
-  "created_ms": 1793059269000
+  "created_ms": 1793059269000,
+  "edits": true,
+  "landing": null,
+  "clones_left": 0
 }
 ```
 
@@ -391,6 +410,24 @@ No params → `{"groups": [BestOfGroup]}` (oldest first, at most 50).
 variant was already chosen). Every other live variant is stopped first, then the winner lands
 once (§6). Choosing the same winner again returns the same group.
 
+For a group with `edits`, choosing **lands the winner's changes in the real folder**, so it
+also needs `digest` (from `bestof.diff`: exactly what the owner reviewed; else
+`invalid_params`) and `owner_authenticated: true` (Touch ID; else `owner_auth_required`).
+Every variant is stopped, the winner too, so no copy can change; the winner's changes land
+through the shell's lander (its rules, undo tokens, conflicts and `shell.landed` event sent to
+the owner, under the winner's run id) only if the diff still has that digest (else
+`version_conflict`, nothing lands, the group stays open). Then every copy is discarded (the
+winner's too, its changes now in the real folder): `mission.bestof_discarded`
+`{group_id, workspace_ids}` (ids only) tells the app to remove them, and the result's
+`clones_left` counts any of the others' still there after 10 s. The result's
+`landing` is `{landed, refused, conflicts, undo_tokens, summary}`. `bestof.cancel` on an edit
+group discards every copy. The landing's receipt is this group record (its undo tokens) and
+the `shell.landed` undo controls; it isn't written to the variant's task journal (no recorder
+outlives its run). The lander verifies every reviewed path's end state as it lands: a file's
+bytes are hashed while copied and must match the reviewed sha256, a delete or folder must have
+been reviewed as one, an unlisted path is refused, and the clone it opens must be the reviewed
+one; any difference puts back the whole landing ("nothing was applied", `version_conflict`).
+
 ### `bestof.cancel`
 
 `{"group_id"}` → `BestOfGroup` with `state: "cancelled"`; every live variant is stopped.
@@ -399,6 +436,24 @@ once (§6). Choosing the same winner again returns the same group.
 
 `{"group_id"}` → `{"group_id", "comparisons": [RunComparison]}`: variant A against each other
 variant.
+
+### `bestof.diff`
+
+`{"group_id", "run_id"}` → `{"changes": [{root, relative, kind, diff, note}], "digest",
+"truncated"}`: what one variant of a group started with `edits: true` changed in its own
+copy. `kind` is `added`, `changed`, `deleted` or `link` (links never land); `diff` is a unified
+diff when both sides are UTF-8 text of at most 256 KB, else `note` says why there is none.
+At most 500 changes are listed (`truncated`); `digest` covers every change and every changed
+file's whole content. A group without edits is `invalid_params`.
+
+### `bestof.estimate`
+
+`{"n", "model"?}` → `{"low_usd", "typical_usd", "high_usd", "basis"}`, shown before a group
+starts. `basis: "recent"`: n × the 25th percentile, median and highest cost of the owner's
+last 20 done runs on that model, or on any model when none is named (at least 3, from the run
+index); `"typical"`: a typical run
+(60,000 tokens in, 4,000 out, priced by `pricing.call_cost`), half to three times. An
+estimate only; the daily cap and each run's budget still apply.
 
 ### `bestof.report`
 
@@ -496,6 +551,12 @@ spend change. Numbers only: the snapshot `version`, the totals and today's spend
   }
 }
 ```
+
+### 3.3 `mission.agent_message`
+
+A lifecycle event (domain `mission`) when an agent of a team sends a message: `{lead: "chat" |
+"run", message_id, from, to}` — `from`/`to` are `"lead"`, a run id or `"team"`. Ids and enums only:
+the app reads the text with `mission.agent_messages` (§2), for a team whose agents it shows.
 
 ## 4. Objects
 
@@ -626,6 +687,7 @@ ends, its final layout is remembered for its workspace (at most 500 workspaces).
   the encrypted conversation store.
 - Audit records hold ids, enums, amounts and `sha256:` digests, never task or answer text:
   `mission.spend_limit {from, to, loosening, owner_authenticated, …}`,
+  `mission.bestof_land {group_id, run_id, landed, refused, conflicts, clones_left}`,
   `mission.helper_caps {from, to, loosening, owner_authenticated, …}`,
   `mission.bestof_start {group_id, n, task_digest}`, `mission.bestof_choose {group_id, run_id}`.
 - The layout hint sends at most the first 2,000 characters of the task to the cheapest model;
@@ -696,10 +758,28 @@ merged results. These are **model tools**, not UI methods: `schemas/delegate.jso
   "Stopped an agent", and the stop is audited as `mission.helper_stop {by: "lead", lead, run_id,
   reason_digest, reason_chars}`. A child already ended isn't stopped again.
 - `agent_status` and `stop_agent` need no permission card (they reach only the caller's own agents); their names never collide with an IPC method such as `cancel`.
-- **The owner** stops a helper with `run.stop` (runs-protocol; reason "Stopped by you"), steers or
-  pauses it the same way, and can end a waiting `collect` early with `mission.helpers_continue`.
-  `collect`'s `cut_short` is `"budget"` or `"owner"`; its card adds "N stopped when you went on
-  without them".
+- **The owner** stops helpers from the chat with `mission.helpers_stop` (audited; reason "Stopped by
+  you"), steers or pauses them with `run.steer` / `run.pause`, and can end a waiting `collect` early
+  with `mission.helpers_continue`. `collect`'s `cut_short` is `"budget"` or `"owner"`; its card adds
+  "N stopped when you went on without them".
+- **Messages within a team** (a lead and the agents it started; nothing else is reachable):
+  - `send_message {to, text}`: `to` is `"lead"`, a teammate's run id or `"team"` (everyone else);
+    `text` 1–2,000 characters. A send to anyone outside the team, or to itself, is refused.
+  - Delivery: at the recipient's next step boundary it gets one fixed host line, "[Agent mail] N new
+    messages from other agents on this task. Call read_messages…" (never the text, never the
+    owner's "[Owner steering]" prefix), once per new arrival. The text comes only as
+    `read_messages {}` / `wait_for_message {timeout_s ≤ 120}` output: `{messages: [{from, to,
+    text, written_by: "agent", at_ms}], note}`, fenced as agent-written. A message can't approve a
+    card, grant access or change a budget: the mail service touches none of them.
+  - Limits, each refused with a plain reason the model reads: 8 messages per sender per minute, 40
+    per sender per task, 20 between any two agents, 100 unread per recipient.
+  - Every send is audited as `mission.agent_message {team: chat|run, from: lead|agent, to:
+    lead|agent|team, chars, text_digest}` and announced to the app as the lifecycle event
+    `mission.agent_message {lead, message_id, from, to}` (ids and enums only); the owner reads the
+    text with `mission.agent_messages`. Messages are kept in memory only.
+  - The team's lasting notes page is the workspace `blackboard` (Session 1).
+  - The steps read "Messaged the team" / "Messaged its lead" / "Messaged an agent" and "Read N
+    messages from other agents" (a read step never shows the text).
 - **In the chat:**
   - Each call is a tool step (`tool_call` messages, name `delegate`/`collect`).
   - **Every** `tool_call` message (any tool) carries `tool.call_id`, an id the backend gives each invocation (16 hex characters) and repeats on each of its updates (executing, success, failed). The app matches a call's updates on it first, so a completion whose arguments gain keys, or two identical calls in parallel, stay one step each. An owner-approval card (`approval_id`) is not a call and carries none. Without `call_id` (an older backend) the app falls back to name and arguments, ignoring the host's own keys below.

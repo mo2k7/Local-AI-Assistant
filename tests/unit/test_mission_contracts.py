@@ -77,8 +77,18 @@ def test_best_of_group_wire():
         "variants": [{"run_id": RID, "letter": "A", "approach": "direct", "model": None,
                       "label": "A · Direct"}],
         "chosen_run_id": None, "follow_up_run_id": None, "created_ms": 7,
+        "edits": False, "landing": None, "clones_left": 0,
     }
     assert group.variants[0].label == "A · Direct"
+    from dataclasses import replace
+
+    from agent_host.contracts.types.held_edits import HeldLanding
+    landed = replace(group, edits=True, clones_left=1,
+                     landing=HeldLanding(2, 1, 0, ("land-a",), "Changes to your folders: 2"))
+    assert landed.to_wire()["landing"] == {"landed": 2, "refused": 1, "conflicts": 0,
+                                           "undo_tokens": ["land-a"],
+                                           "summary": "Changes to your folders: 2"}
+    assert landed.to_wire()["edits"] is True and landed.to_wire()["clones_left"] == 1
 
 
 def test_comparison_wire():

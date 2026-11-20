@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from agent_host.contracts.ports.clock import Clock
+from agent_host.contracts.ports.access import held_edits
 from agent_host.contracts.ports.runs import (
     RunEndedError, RunManagerPort, RunNotFoundError, TooManyRunsError, UnknownQuestionError,
 )
@@ -45,6 +46,8 @@ STOPPED_WITH_CHAT: Final = "Stopped by you with its chat"
 MAX_CANCEL_REASON_CHARS: Final = 300
 MAX_LIVE_CHILDREN: Final = 6
 MAX_TOTAL_CHILDREN: Final = 24
+HELD_DELEGATE_TEXT: Final = ("A Best-of-N version works alone in its own copy, so it can't "
+                              "start agents. Do this part yourself.")
 # Per-request agent budget totals kept (a request older than the last 512 has long ended).
 MAX_TRACKED_REQUESTS: Final = 512
 DEFAULT_COLLECT_S: Final = 600
@@ -108,6 +111,15 @@ class DelegationService:
     def children_of(self, lead_key: str) -> tuple[RunId, ...]:
         return tuple(self._children.get(lead_key, ()))
 
+    def member(self, caller: DelegationCaller) -> tuple[str, str] | None:
+        """The caller's team (its lead's key) and who it is in it: ``"lead"`` or its own run
+        id. None for a prompt that neither started agents nor was started as one."""
+        run = self._run_id_of(caller.request_id)
+        if run is not None and run in self._lead_of:
+            return self._lead_of[run], run
+        lead = f"chat:{caller.session_id}" if run is None else f"run:{run}"
+        return (lead, "lead") if self._children.get(lead) else None
+
     # -- tools ------------------------------------------------------------------------------
 
     async def handle(self, name: str, arguments: Mapping[str, Any],
@@ -138,6 +150,8 @@ class DelegationService:
 
     async def delegate(self, arguments: Mapping[str, Any],
                        caller: DelegationCaller) -> dict[str, Any]:
+        if held_edits():   # the bound flag, not the spec: no path into a child skips it
+            return _fail(HELD_DELEGATE_TEXT)
         lead = self._lead(caller)
         if isinstance(lead, dict):
             return lead

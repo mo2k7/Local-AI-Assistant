@@ -296,9 +296,6 @@ async def _one_life(monkeypatch, tmp_path, script, body) -> None:
         await body(h)
 
 
-@pytest.mark.xfail(strict=True, reason="Session 3 fixes this on feat/agent-mail (3a59e39c): a run "
-                   "working when the backend stops never reaches mission/runs.json, so its report and "
-                   "history are gone after a restart; remove this mark when that lands")
 @pytest.mark.asyncio
 async def test_a_run_working_at_shutdown_is_indexed_as_stopped(monkeypatch, tmp_path) -> None:
     held = threading.Event()
@@ -318,7 +315,9 @@ async def test_a_run_working_at_shutdown_is_indexed_as_stopped(monkeypatch, tmp_
         await _one_life(monkeypatch, tmp_path, script, start)
     finally:
         held.set()
-    assert [(run["run_id"], run["state"]) for run in _archive(tmp_path)] == [(run_id, "stopped")]
+    entry, = _archive(tmp_path)
+    assert entry["run_id"] == run_id and entry["state"] == "stopped"
+    assert entry["interrupted"] is True
 
 
 @pytest.mark.asyncio

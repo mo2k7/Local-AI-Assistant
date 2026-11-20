@@ -65,7 +65,12 @@ struct WorkspaceRootView: View {
                         bestOfAvailable: env.bestOfAvailable,
                         backgroundAvailable: env.skillsInboxAvailable,
                         onCancel: { env.isNewRunSheetPresented = false },
-                        onStart: { draft in Task { await env.startNewRun(draft) } })
+                        onStart: { draft in Task { await env.startNewRun(draft) } },
+                        estimate: { n in try? await env.mission?.bestOfEstimate(n: n, model: nil) })
+        }
+        .sheet(item: $env.landReview) { review in   // Session 3: land a version's changes
+            BestOfLandSheet(review: review, onLand: { Task { await env.landVariant(review) } },
+                            onCancel: { env.landReview = nil })
         }
         .sheet(item: $env.review) { review in
             RunReviewSheet(review: review,

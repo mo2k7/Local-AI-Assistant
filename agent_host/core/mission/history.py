@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections import Counter
+from dataclasses import replace
 from types import MappingProxyType
 from typing import Final
 
@@ -25,6 +27,7 @@ from agent_host.contracts.types.runs import (
 )
 from agent_host.core.mission.facts import RunFacts, RunFactsBook
 from agent_host.core.mission.report import BUDGET_STOP_REASON, HelperResult
+from agent_host.core.runs.executor import RESTARTED_REASON
 
 UNKNOWN_TASK: Final = "Run report"
 _log = logging.getLogger(__name__)
@@ -32,6 +35,11 @@ _log = logging.getLogger(__name__)
 
 def _cut_short(snap: RunSnapshot) -> bool:
     return snap.state is RunState.STOPPED and snap.reason == BUDGET_STOP_REASON
+
+
+def _interrupted(snap: RunSnapshot) -> bool:
+    """Stopped by the backend going down (Session 1's restart reason), not by anyone."""
+    return snap.state is RunState.STOPPED and snap.reason == RESTARTED_REASON
 
 
 def _facts(run_id: RunId, conversation: RunConversation | None, *, approvals: int,
@@ -53,15 +61,72 @@ class RunHistory:
     # -- recording --------------------------------------------------------------------------
 
     async def on_event(self, event: RunEvent) -> None:
-        """Run after the facts book, so the run's approval counts are in."""
-        if event.kind is not RunEventKind.FINISHED:
+        """Run after the facts book, so the run's approval counts are in. A run is indexed
+        when it is first seen (so one still working when the backend stops isn't lost) and
+        again when it ends."""
+        indexed = self._archive.get(event.id) is not None
+        if event.kind is not RunEventKind.FINISHED and indexed:
             return
         try:
             snap = self._runs.get(event.id)
         except RunNotFoundError:
             return
+        await self._save([self._entry(snap)])
+
+    async def catch_up(self) -> int:
+        """At start, before the event pump. Records every ended run the index lacks: Session
+        7's restore brings a run that was working at quit back STOPPED without a FINISHED event
+        and doesn't restore it again on the next launch. And corrects every entry a previous
+        life left working (the backend stopped abruptly): the restored run's state when it came
+        back, else stopped, marked interrupted."""
+        held = {snap.id: snap for snap in self._runs.list()}
+        entries = [self._entry(snap) for snap in held.values()
+                   if snap.state.is_terminal and self._archive.get(snap.id) is None]
+        for archived in self._archive.all():
+            if archived.state.is_terminal:
+                continue
+            snap = held.get(archived.run_id)
+            if snap is None:
+                entries.append(self._interrupted(archived))
+            elif snap.state.is_terminal:
+                entries.append(self._entry(snap))
+        return await self._save(entries)
+
+    async def close_out(self) -> int:
+        """At shutdown: every run still going is indexed as stopped, marked interrupted, so
+        after the restart its report says "Stopped when the agent restarted"; a run that ended
+        without its FINISHED reaching the index (stopped by the shutdown itself) gets its end."""
+        entries = []
+        for snap in self._runs.list():
+            if not snap.state.is_terminal:
+                entries.append(self._interrupted(self._entry(snap)))
+            elif (archived := self._archive.get(snap.id)) is None or not archived.state.is_terminal:
+                entries.append(self._entry(snap))
+        return await self._save(entries)
+
+    def _interrupted(self, entry: ArchivedRun) -> ArchivedRun:
+        ended = entry.ended_ms if entry.ended_ms is not None else max(
+            entry.started_ms, int(time.time() * 1000))
+        return replace(entry, state=RunState.STOPPED, ended_ms=ended, interrupted=True)
+
+    async def _save(self, entries: list[ArchivedRun]) -> int:
+        if not entries:
+            return 0
+
+        def record_all() -> int:
+            for entry in entries:
+                self._archive.record(entry)
+            return len(entries)
+
+        try:
+            return await asyncio.to_thread(record_all)
+        except AdapterError:
+            _log.warning("the run index couldn't be saved")
+            return 0
+
+    def _entry(self, snap: RunSnapshot) -> ArchivedRun:
         facts = self._facts.get(snap.id)
-        entry = ArchivedRun(
+        return ArchivedRun(
             run_id=snap.id, session_id=self._runs.session_of(snap.id), state=snap.state,
             started_ms=snap.started_ms, ended_ms=snap.ended_ms, tokens=snap.tokens,
             cost_usd=snap.cost_usd, files_touched=snap.files_touched,
@@ -69,11 +134,7 @@ class RunHistory:
             approvals_denied=facts.approvals_denied if facts else 0,
             model=snap.spec.model, workspace_id=snap.spec.workspace_id, parent=snap.spec.parent,
             lead_session=snap.spec.lead_session, task_id=snap.task_id,
-            cut_short=_cut_short(snap))
-        try:
-            await asyncio.to_thread(self._archive.record, entry)
-        except AdapterError:
-            _log.warning("the run index couldn't be saved")
+            cut_short=_cut_short(snap), interrupted=_interrupted(snap))
 
     # -- reading ----------------------------------------------------------------------------
 
@@ -127,6 +188,13 @@ class RunHistory:
                 cut_short=archived.cut_short)))
         return tuple(helper for _, _, helper in sorted(found, key=lambda item: item[:2]))
 
+    def recent_costs(self, model: str | None, limit: int = 20) -> list[float]:
+        """The costs of the last ``limit`` runs on ``model`` (any model when None: the owner's
+        default) that finished done (estimates)."""
+        done = [run.cost_usd for run in self._archive.all()
+                if (model is None or run.model == model) and run.state is RunState.DONE]
+        return done[-limit:]
+
     @staticmethod
     def _snapshot(archived: ArchivedRun, conversation: RunConversation | None) -> RunSnapshot:
         task = (conversation.task if conversation else "")[:MAX_TASK_CHARS] or UNKNOWN_TASK
@@ -140,4 +208,6 @@ class RunHistory:
             started_ms=archived.started_ms, tokens=archived.tokens, cost_usd=archived.cost_usd,
             files_touched=archived.files_touched, approvals_waiting=0,
             ended_ms=archived.ended_ms,
-            reason=BUDGET_STOP_REASON if archived.cut_short else "", task_id=archived.task_id)
+            reason=(BUDGET_STOP_REASON if archived.cut_short
+                    else RESTARTED_REASON if archived.interrupted else ""),
+            task_id=archived.task_id)

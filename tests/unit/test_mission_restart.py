@@ -103,3 +103,26 @@ async def test_report_and_compare_survive_a_backend_restart(monkeypatch, tmp_pat
 
         unknown = await h2.call("run.report", {"run_id": "run-" + "0" * 32})
         assert unknown["error"]["data"]["reason"] == "not_found"
+
+
+@pytest.mark.asyncio
+async def test_a_run_still_working_at_shutdown_is_indexed_as_stopped(monkeypatch, tmp_path):
+    # Session 2's soak gate: a run working when the backend stopped never reached the index,
+    # so after a restart it was gone from reports instead of reading as stopped.
+    import threading
+
+    held = threading.Event()
+
+    def hold(model_call: ModelCall) -> dict[str, Any]:
+        held.wait(20)
+        return text("Too late.")
+
+    try:
+        async with RunHarness(monkeypatch, tmp_path, hold) as h:
+            run_id = (await h.call("run.start", {"task": "Hold the line"}))["run"]["id"]
+            await h.wait_for(lambda: _state(h, run_id) == "working", timeout=20)
+    finally:
+        held.set()
+    index = json.loads((tmp_path / "mission" / "runs.json").read_text())
+    assert [(entry["run_id"], entry["state"], entry["interrupted"])
+            for entry in index["runs"]] == [(run_id, "stopped", True)]

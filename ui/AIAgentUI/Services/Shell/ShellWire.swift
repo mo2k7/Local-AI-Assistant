@@ -88,7 +88,9 @@ enum ShellWire {
             roots = list
         }
         let required = object["required"] as? Bool ?? false
-        return VMEditRequest(workspaceId: id, refresh: refresh, roots: roots, required: required, fresh: fresh)
+        let held = object["held"] as? Bool ?? false
+        return VMEditRequest(workspaceId: id, refresh: refresh, roots: roots, required: required,
+                             held: held, fresh: fresh)
     }
 
     /// Host-owned A-17 policy. A missing policy must never enable an older sandbox.

@@ -25,6 +25,7 @@ enum MissionClientError: Error, Equatable {
 
 private struct GroupsReply: Decodable { let groups: [BestOfGroup] }
 private struct StoppedReply: Decodable { let stopped: Int }
+private struct MessagesReply: Decodable { let messages: [AgentMessage] }
 private struct ComparisonsReply: Decodable { let comparisons: [RunComparison] }
 
 @MainActor
@@ -59,6 +60,11 @@ final class MissionClient {
     /// Ends the lead's waiting collect now: finished answers return, the rest are stopped.
     func helpersContinue(_ ids: [RunID]) async throws -> Int {
         try await call("mission.helpers_continue", ["ids": ids], as: StoppedReply.self).stopped
+    }
+
+    /// Every message of these agents' team (agent-written text; shown plain and escaped).
+    func agentMessages(_ ids: [RunID]) async throws -> [AgentMessage] {
+        try await call("mission.agent_messages", ["ids": ids], as: MessagesReply.self).messages
     }
 
     // MARK: Mission control and spend
@@ -160,9 +166,10 @@ final class MissionClient {
     func bestOfStart(task: String, n: Int, workspaceID: String = "general",
                      mode: AgentMode = .direct, model: String? = nil,
                      approaches: [Approach]? = nil, models: [String?]? = nil,
-                     deepThink: Bool = false) async throws -> BestOfGroup {
+                     deepThink: Bool = false, edits: Bool = false) async throws -> BestOfGroup {
         var params: [String: Any] = ["task": task, "n": n, "workspace_id": workspaceID,
                                      "mode": mode.rawValue, "deep_think": deepThink]
+        if edits { params["edits"] = true }   // only when asked: older backends refuse it
         if let model { params["model"] = model }
         if let approaches { params["approaches"] = approaches.map(\.rawValue) }
         if let models { params["models"] = models.map { $0.map { $0 as Any } ?? NSNull() } }
@@ -187,6 +194,26 @@ final class MissionClient {
 
     func bestOfCompare(_ group: String) async throws -> [RunComparison] {
         try await call("bestof.compare", ["group_id": group], as: ComparisonsReply.self).comparisons
+    }
+
+    /// What one version changed in its own copy (landing 2).
+    func bestOfDiff(_ group: String, run: RunID) async throws -> HeldDiff {
+        try await call("bestof.diff", ["group_id": group, "run_id": run], as: HeldDiff.self)
+    }
+
+    /// What a group may cost, before it starts.
+    func bestOfEstimate(n: Int, model: String?) async throws -> BestOfEstimate {
+        var params: [String: Any] = ["n": n]
+        if let model { params["model"] = model }
+        return try await call("bestof.estimate", params, as: BestOfEstimate.self)
+    }
+
+    /// Lands the chosen version's reviewed changes: Touch ID first, then exactly the reviewed
+    /// diff (its digest); the backend refuses if the copy changed since.
+    func bestOfLand(_ group: String, run: RunID, digest: String) async throws -> BestOfGroup {
+        try await ownerAuth()
+        return try await call("bestof.choose", ["group_id": group, "run_id": run, "digest": digest,
+                                                "owner_authenticated": true], as: BestOfGroup.self)
     }
 
     /// The whole group as one report: every variant's answer and which one was chosen.

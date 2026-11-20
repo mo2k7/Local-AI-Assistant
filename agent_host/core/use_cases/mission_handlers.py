@@ -21,14 +21,17 @@ from agent_host.contracts.ports.owner_auth import (
 from agent_host.contracts.ports.runs import RunManagerPort, RunNotFoundError, TooManyRunsError
 from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.errors import AdapterError, SpendLimitReachedError
-from agent_host.contracts.types.ipc_errors import RequestRefused, reason_error, refusal_error
-from agent_host.contracts.types.ipc_messages import ResultMessage
+from agent_host.contracts.types.ipc_errors import (
+    ErrorReason, RequestRefused, reason_error, refusal_error,
+)
+from agent_host.contracts.types.ipc_messages import ResultMessage, SystemMessage
 from agent_host.contracts.types.mission import Approach, HelperCaps
 from agent_host.contracts.types.runs import (
     DEFAULT_WORKSPACE_ID, RunBudget, RunId, RunSpec, is_run_id,
 )
 from agent_host.contracts.types.workspace_layout import LayoutIntent
 from agent_host.core.mission.compare import compare_runs
+from agent_host.core.mission.estimate import estimate_variants
 from agent_host.core.mission.facts import RunFactsBook
 from agent_host.core.mission.helper_caps import HelperCapsSettings
 from agent_host.core.mission.history import RunHistory
@@ -36,6 +39,7 @@ from agent_host.core.mission.report import HelperResult, render_group_report, re
 from agent_host.core.mission.service import MissionControl
 from agent_host.core.mission.spend import SpendLedger, spend_limit_error_data
 from agent_host.core.orchestration.best_of_n import BestOfN, GroupNotFoundError, is_group_id
+from agent_host.core.orchestration.agent_mail import AgentMail
 from agent_host.core.orchestration.delegation import MAX_TOTAL_CHILDREN, DelegationService
 from agent_host.core.workspace.service import LayoutService
 
@@ -43,7 +47,9 @@ Handler = Callable[[Any, Any], Awaitable[None]]
 ReceiptPaths = Callable[[str], Awaitable[tuple[str, ...] | None]]
 _BEST_OF_REFUSALS: Final = {"variant_not_ready": "busy", "variant_failed": "superseded",
                             "already_chosen": "superseded", "cancelled": "superseded",
-                            "not_in_group": "not_found"}
+                            "not_in_group": "not_found", "read_only": "read_only",
+                            "edits_unavailable": "capability_missing",
+                            "review_first": "invalid_params", "not_edits": "invalid_params"}
 _log = logging.getLogger(__name__)
 
 
@@ -85,9 +91,11 @@ class MissionUseCases:
                  receipt_paths: ReceiptPaths | None = None,
                  helper_caps: HelperCapsSettings | None = None,
                  history: RunHistory | None = None,
-                 delegation: DelegationService | None = None) -> None:
+                 delegation: DelegationService | None = None,
+                 agent_mail: AgentMail | None = None) -> None:
         self._spend, self._owner_auth, self._audit, self._clock = spend, owner_auth, audit, clock
         self._helper_caps, self._history, self._delegation = helper_caps, history, delegation
+        self._agent_mail = agent_mail
         self._runs, self._layouts, self._mission = runs, layouts, mission
         self._facts, self._best_of, self._receipt_paths = facts, best_of, receipt_paths
 
@@ -102,6 +110,8 @@ class MissionUseCases:
         if self._delegation is not None:
             table.update({"mission.helpers_continue": self._helpers_continue,
                           "mission.helpers_stop": self._helpers_stop})
+        if self._agent_mail is not None:
+            table["mission.agent_messages"] = self._agent_messages
         if self._layouts is not None:
             table.update({"layout.get": self._layout_get, "layout.pin": self._layout_pin,
                           "layout.unpin": self._layout_unpin, "layout.undo": self._layout_undo,
@@ -112,7 +122,9 @@ class MissionUseCases:
             table.update({"bestof.start": self._bestof_start, "bestof.get": self._bestof_get,
                           "bestof.list": self._bestof_list, "bestof.choose": self._bestof_choose,
                           "bestof.cancel": self._bestof_cancel,
-                          "bestof.compare": self._bestof_compare})
+                          "bestof.compare": self._bestof_compare,
+                          "bestof.diff": self._bestof_diff,
+                          "bestof.estimate": self._bestof_estimate})
             if self._runs is not None and self._facts is not None:
                 table["bestof.report"] = self._bestof_report
         return {name: self._wrap(method) for name, method in table.items()}
@@ -322,6 +334,9 @@ class MissionUseCases:
                        workspace_id=params.get("workspace_id", DEFAULT_WORKSPACE_ID), mode=mode,
                        model=params.get("model"), deep_think=params.get("deep_think", False),
                        budget=RunBudget.from_wire(params.get("budget")))
+        edits = params.get("edits", False)
+        if not isinstance(edits, bool):
+            raise _invalid("edits must be true or false")
         approaches = params.get("approaches")
         models = params.get("models")
         if approaches is not None and not isinstance(approaches, list):
@@ -329,10 +344,16 @@ class MissionUseCases:
         if models is not None and (not isinstance(models, list) or not all(
                 m is None or isinstance(m, str) for m in models)):
             raise _invalid("models must be a list of model ids or nulls")
-        group = await self._best().start(
-            spec, params.get("n"),  # type: ignore[arg-type]
-            approaches=None if approaches is None else [Approach(a) for a in approaches],
-            models=models, client=client)
+        try:
+            group = await self._best().start(
+                spec, params.get("n"),  # type: ignore[arg-type]
+                approaches=None if approaches is None else [Approach(a) for a in approaches],
+                models=models, client=client, edits=edits)
+        except ValueError as exc:
+            reason = _BEST_OF_REFUSALS.get(str(exc))
+            if reason is None:
+                raise
+            raise RequestRefused(reason, _choose_message(str(exc))) from None  # type: ignore[arg-type]
         self._audit_event("mission.bestof_start", {"group_id": group.group_id,
                                                    "n": len(group.variants),
                                                    "task_digest": digest(spec.task)})
@@ -346,15 +367,78 @@ class MissionUseCases:
 
     async def _bestof_choose(self, params: Mapping[str, Any], client: Any) -> Any:
         group_id, run_id = _group_id(params), _run_id(params)
+        edits = self._best().get(group_id).edits
+        auth_fields: dict[str, Any] = {}
+        if edits:
+            # Landing a version's changes writes the real folder: the owner's Touch ID first,
+            # on the exact diff they reviewed (its digest).
+            result = self._verify("bestof.choose", params, client)
+            reason = owner_auth_error_reason(result)
+            if reason is not None:
+                raise RequestRefused(reason, "Landing a version's changes needs Touch ID.")
+            auth_fields = result.audit_fields()
+            digest_param = params.get("digest")
+            if digest_param is not None and not isinstance(digest_param, str):
+                raise _invalid("digest must be the reviewed diff's digest")
+            if not digest_param:   # refused before it is audited as a choice
+                raise RequestRefused("invalid_params", _choose_message("review_first"))
+            # Audit before act: the owner's choice and the exact diff reviewed (its digest).
+            if not self._audit_event("mission.bestof_choose",
+                                     {"group_id": group_id, "run_id": run_id,
+                                      "digest": digest_param, **auth_fields}):
+                raise RequestRefused("store_unavailable", "The audit log couldn't record this.")
+
+        async def send_shell(action: str, payload: Mapping[str, Any]) -> bool:
+            # The owner's landed-changes controls (undo, conflicts), as a run's own would be.
+            message = SystemMessage.lifecycle_event(run_id, domain="shell", action=action,
+                                                    payload=dict(payload))
+            await client.send(message.to_bytes())
+            return True
+
         try:
-            group = await self._best().choose(group_id, run_id, client=client)
+            group = await self._best().choose(
+                group_id, run_id, client=client,
+                expected_digest=params.get("digest") if edits else None,
+                send=send_shell if edits else None)
+        except ValueError as exc:
+            code = _BEST_OF_REFUSALS.get(str(exc))
+            if code is None:
+                raise
+            raise RequestRefused(code, _choose_message(str(exc))) from None  # type: ignore[arg-type]
+        except AdapterError as exc:
+            message = str(exc.args[0]) if exc.args else "The chosen version couldn't land."
+            refusal: ErrorReason = "version_conflict" \
+                if "you reviewed" in message else "store_unavailable"
+            raise RequestRefused(refusal, message[:1].upper() + message[1:] + ".") from None
+        if edits and group.landing is not None:
+            self._audit_event("mission.bestof_land", {
+                "group_id": group_id, "run_id": run_id, "landed": group.landing.landed,
+                "refused": group.landing.refused, "conflicts": group.landing.conflicts,
+                "clones_left": group.clones_left})
+        else:
+            self._audit_event("mission.bestof_choose", {"group_id": group_id, "run_id": run_id})
+        return group.to_wire()
+
+    async def _bestof_diff(self, params: Mapping[str, Any], client: Any) -> Any:
+        try:
+            return self._best().diff(_group_id(params), _run_id(params)).to_wire()
         except ValueError as exc:
             reason = _BEST_OF_REFUSALS.get(str(exc))
             if reason is None:
                 raise
             raise RequestRefused(reason, _choose_message(str(exc))) from None  # type: ignore[arg-type]
-        self._audit_event("mission.bestof_choose", {"group_id": group_id, "run_id": run_id})
-        return group.to_wire()
+        except AdapterError:
+            raise RequestRefused("store_unavailable",
+                                 "That version's copy can't be read.") from None
+
+    async def _bestof_estimate(self, params: Mapping[str, Any], client: Any) -> Any:
+        n, model = params.get("n"), params.get("model")
+        if isinstance(n, bool) or not isinstance(n, int) or not 2 <= n <= 4:
+            raise _invalid("n must be 2 to 4")
+        if model is not None and (not isinstance(model, str) or not model.strip()):
+            raise _invalid("model must be a model id or null")
+        costs = self._history.recent_costs(model) if self._history is not None else []
+        return estimate_variants(n, model, costs).to_wire()
 
     async def _helpers_continue(self, params: Mapping[str, Any], client: Any) -> Any:
         """The owner's "Continue without the rest" on a lead's waiting collect (§10)."""
@@ -364,6 +448,15 @@ class MissionUseCases:
         if stopped is None:
             raise RequestRefused("not_found", "No answer is being waited for from these agents.")
         return {"stopped": stopped}
+
+    async def _agent_messages(self, params: Mapping[str, Any], client: Any) -> Any:
+        """Every message of the team these agents belong to: the owner sees them all (§10)."""
+        ids = _helper_ids(params)
+        assert self._agent_mail is not None
+        messages = self._agent_mail.for_owner(ids)
+        if messages is None:
+            raise RequestRefused("not_found", "These aren't one lead's agents.")
+        return {"messages": messages}
 
     async def _helpers_stop(self, params: Mapping[str, Any], client: Any) -> Any:
         """The owner stops helpers: one card's Stop, collect's Stop All, or the lead chat's
@@ -405,4 +498,10 @@ def _choose_message(code: str) -> str:
         "already_chosen": "Another variant was already picked.",
         "cancelled": "This comparison was cancelled.",
         "not_in_group": "That run isn't one of this comparison's variants.",
+        "read_only": ("This workspace is Read Only, so versions can't change its files. Start "
+                      "them as proposals instead."),
+        "edits_unavailable": ("Versions that change files need the agent's environment, "
+                              "which isn't available."),
+        "review_first": "Review this version's changes before landing them.",
+        "not_edits": "These versions only proposed changes; there is nothing to review.",
     }[code]

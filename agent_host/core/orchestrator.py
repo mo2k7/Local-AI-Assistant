@@ -20,6 +20,7 @@ from agent_host.contracts.types.runs import run_id_of
 
 from google.genai import types
 
+from agent_host.contracts.ports.access import held_edits
 from agent_host.contracts.types.domain import ExecutionMode
 from agent_host.contracts.types.computer_scope import ComputerTaskRequest
 from agent_host.contracts.ports.llm_provider import AbortableCancellation
@@ -116,6 +117,9 @@ _DEVICE_PROXY_TIMEOUT_SECONDS = 30.0
 # ``computer_use`` hands the real mouse/keyboard/shell to an autonomous loop
 # driven by an untrusted model, so a system-prompt instruction is not a gate.
 ALWAYS_CONFIRM_TOOL_NAMES: frozenset[str] = frozenset({"computer_use"})
+# Session 3: a best-of-N variant changes files only in its own copy; it never drives the Mac.
+HELD_COMPUTER_TEXT = ("A Best-of-N version works only in its own copy of the files, so it can't "
+                      "use the computer. Nothing was done; finish the task with files and shell.")
 
 _COMPUTER_USE_DENIED_TEXT = (
     "The user DENIED permission to operate the computer for this task, so no "
@@ -815,6 +819,26 @@ class PromptOrchestrator:
         """Session 3, lead + workers: the ``delegate``/``collect`` tools (composition root)."""
         self._delegation = delegation
 
+    def set_agent_mail(self, mail: Any | None) -> None:
+        """Session 3: a team's ``send_message``/``read_messages``/``wait_for_message`` and
+        the host's mail notice at each step boundary (composition root)."""
+        self._agent_mail = mail
+
+    def _mail_notice(self, request_id: str, session_id: str) -> str | None:
+        mail = getattr(self, "_agent_mail", None)
+        if mail is None:
+            return None
+        from agent_host.core.orchestration.delegation import DelegationCaller
+
+        try:
+            notice: str | None = mail.notice_for(DelegationCaller(
+                request_id=str(request_id), session_id=session_id, client=None,
+                mode=ExecutionMode.DIRECT))
+            return notice
+        except Exception:
+            logger.warning("agent mail notice skipped", exc_info=True)
+            return None
+
     async def _run_delegation_tool(
         self, tool_call: Any, *, client: Any, request_id: str, session_id: str,
         execution_mode: ExecutionMode, model: Optional[str], deep_think: bool,
@@ -845,9 +869,18 @@ class PromptOrchestrator:
                                       deep_think=deep_think,
                                       # Its agents run bound to the same workspace and mode.
                                       workspace_id=current_workspace())
+            from agent_host.core.orchestration.agent_mail import MAIL_TOOLS
+
+            mail = getattr(self, "_agent_mail", None)
             try:
                 async with self._step_scope(run_hooks):
-                    result = await delegation.handle(tool_call.name, arguments, caller)
+                    if tool_call.name in MAIL_TOOLS:
+                        result = (await mail.handle(tool_call.name, arguments, caller)
+                                  if mail is not None else
+                                  {"ok": False, "error": "Messages between agents aren't "
+                                                         "available here."})
+                    else:
+                        result = await delegation.handle(tool_call.name, arguments, caller)
             except StepInterrupted:
                 result = {"ok": False, "error": INTERRUPTED_TEXT}
         card_arguments = arguments
@@ -865,6 +898,15 @@ class PromptOrchestrator:
         elif tool_call.name == "agent_status":
             count = len(result.get("agents") or [])
             summary = f"Checked {count} agent{'s' if count != 1 else ''}"
+        elif tool_call.name == "send_message":
+            target = arguments.get("to")
+            summary = ("Messaged its lead" if target == "lead" else "Messaged the team"
+                       if target == "team" else "Messaged an agent")
+        elif tool_call.name in ("read_messages", "wait_for_message"):
+            # The messages are agent-written: the step says how many, never their text.
+            count = len(result.get("messages") or [])
+            summary = ("No new messages" if not count else
+                       f"Read {count} message{'s' if count != 1 else ''} from other agents")
         else:
             summary, card_arguments = collect_card(arguments, result)
         if show_tool_call_card:
@@ -1665,6 +1707,11 @@ class PromptOrchestrator:
                         history_modified = True
                     if pinned_block := run_hooks.pinned_block():
                         turn_system_instruction = f"{system_instruction}\n\n{pinned_block}"
+                # Team mail (Session 3): a fixed host line that mail is waiting, never its text
+                # and never the owner's prefix; the text comes only through read_messages.
+                if (mail_notice := self._mail_notice(request_id, session_id)) is not None:
+                    inject_owner_notes(conversation_history, [mail_notice])
+                    history_modified = True
 
                 provider_cancel = AbortableCancellation()
                 delivery = AnswerDeliveryBuffer()
@@ -2395,8 +2442,9 @@ class PromptOrchestrator:
                     continue
 
                 # ── delegate / collect: lead + workers (Session 3) ──
+                from agent_host.core.orchestration.agent_mail import MAIL_TOOLS
                 from agent_host.core.orchestration.delegation import DELEGATION_TOOLS
-                if tool_call.name in DELEGATION_TOOLS:
+                if tool_call.name in DELEGATION_TOOLS or tool_call.name in MAIL_TOOLS:
                     _delegated, _delegated_summary = await self._run_delegation_tool(
                         tool_call, client=client, request_id=request_id, session_id=session_id,
                         execution_mode=execution_mode, model=model, deep_think=deep_think,
@@ -2452,6 +2500,9 @@ class PromptOrchestrator:
                         )
                         continue
 
+                if _is_computer_use and computer_use_refusal is None and held_edits():
+                    # A held best-of-N variant: refused before any card reaches the owner.
+                    computer_use_refusal = HELD_COMPUTER_TEXT
                 if _is_computer_use and computer_use_refusal is None:
                     # Refuse up front, before asking the owner to approve a task the
                     # selected model can't run (never substitute another model).

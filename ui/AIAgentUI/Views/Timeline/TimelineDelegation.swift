@@ -135,6 +135,8 @@ enum DelegatedAgentLinks {
     static var togglePause: ((String) -> Void)?
     /// Continue Without the Rest on a waiting collect.
     static var continueWithout: (([String]) -> Void)?
+    /// The messages of these agents' team (`mission.agent_messages`).
+    static var messages: (([String]) async -> [AgentMessage])?
 }
 
 private struct DelegatedAgentStoreKey: EnvironmentKey {

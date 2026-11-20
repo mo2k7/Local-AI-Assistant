@@ -194,6 +194,20 @@ final class ClonedWorkspace: @unchecked Sendable {
         try? FileManager.default.removeItem(at: folder)
     }
 
+    /// Session 3: removes the workspace folder `id` under `base` (a link there goes, never what
+    /// it points to). True when it is gone; false for an id that isn't a plain name.
+    @discardableResult
+    static func discardFolder(id: String, base: URL = ClonedWorkspace.defaultBase) -> Bool {
+        guard isValidID(id) else { return false }
+        let folder = base.appendingPathComponent(id, isDirectory: false)
+        var info = stat()
+        guard lstat(folder.path, &info) == 0 else { return true }   // already gone
+        if (info.st_mode & S_IFMT) == S_IFLNK {
+            return unlink(folder.path) == 0
+        }
+        return (try? FileManager.default.removeItem(at: folder)) != nil
+    }
+
     static func isPlainRelative(_ path: String) -> Bool {
         !path.isEmpty && !path.hasPrefix("/") && !path.contains("\0")
             && !path.split(separator: "/", omittingEmptySubsequences: false)

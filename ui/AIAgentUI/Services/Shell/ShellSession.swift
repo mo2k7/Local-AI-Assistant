@@ -68,6 +68,9 @@ struct VMEditRequest: Sendable, Equatable {
     /// A card-free Edit Approved Files run: refused when the VM is unavailable, never run
     /// on the host engine (it would have no undo).
     var required: Bool = false
+    /// Session 3: a best-of-N variant's own copy. Pinned: never evicted, never re-cloned (a
+    /// changed folder set refuses the run); its changes land only if the owner picks it.
+    var held: Bool = false
     /// The folders whose baseline the backend took just now (`refresh[].fresh`).
     var fresh: Set<String> = []
 }

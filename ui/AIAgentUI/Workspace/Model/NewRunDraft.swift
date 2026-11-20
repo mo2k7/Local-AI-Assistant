@@ -22,6 +22,8 @@ struct NewRunDraft: Equatable {
     var skillMode: String = "assistant"
     var background = false
     var deepThink = false
+    /// Session 3: Best-of-N versions make real changes, each in its own copy (landed when picked).
+    var bestOfEdits = false
     private var bestOfValue = 1
 
     /// Run the task 1–4 ways and keep the best (Session 3's Best-of-N).
