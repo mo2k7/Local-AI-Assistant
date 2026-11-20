@@ -840,6 +840,9 @@ struct TimelineToolContent: View {
                     .lineLimit(2)
             }
 
+            // Session 4 (Projects): the past chats a search used open from here (same scope only).
+            if node.status == .done { TimelinePastChatsLinks(call: node.call) }
+
             // Session 3's Lead + workers: each child agent's live state, linked to the Run Board.
             if let child = TimelineDelegation.childRunID(node.call) {
                 DelegatedAgentRow(runID: child, budgetUSD: TimelineDelegation.budgetUSD(node.call),

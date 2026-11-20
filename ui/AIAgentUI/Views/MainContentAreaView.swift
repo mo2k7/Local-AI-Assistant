@@ -101,6 +101,12 @@ struct MainContentAreaView: View {
                         await appState.restoreLatestMessagesWindow()
                     }
                 )
+                // Session 4 (Projects): a search step's past chats open here, checked against the app's own
+                // sessions and this chat's project (TimelinePastChats.openable).
+                .environment(\.pastChatOpener, PastChatOpener(current: appState.activeSessionId, chats: .shared) { id in
+                    guard let session = appState.sessions.first(where: { $0.sessionId == id }) else { return }
+                    Task { await appState.switchSession(session) }
+                })
                 .transition(.opacity)
             }
         }

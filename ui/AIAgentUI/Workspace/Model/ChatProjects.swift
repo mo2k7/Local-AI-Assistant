@@ -28,6 +28,8 @@ final class ChatProjects {
     static let shared = ChatProjects()
 
     private var projectBySession: [String: String] = [:]
+    /// Every chat the app knows (normal ones too): only these ever open from a timeline step.
+    private var known: Set<String> = []
     /// Whether the backend enforces a project's access; unknown fails closed to General.
     var enforced: @MainActor (String) -> Bool = { _ in false }
 
@@ -35,11 +37,15 @@ final class ChatProjects {
     func update(_ sessions: [SessionListItem]) {
         projectBySession = Dictionary(sessions.compactMap { item in item.projectID.map { (item.sessionId, $0) } },
                                       uniquingKeysWith: { first, _ in first })
+        known = Set(sessions.map(\.sessionId))
     }
 
     func set(_ sessionID: String, project: String?) {
         projectBySession[sessionID] = project
+        known.insert(sessionID)
     }
+
+    func isKnown(_ sessionID: String) -> Bool { known.contains(sessionID) }
 
     /// The project a chat belongs to (nil for a normal chat or one the app doesn't know).
     func project(for sessionID: String?) -> String? {

@@ -72,6 +72,75 @@ struct ProjectsWindowTests {
         #expect(env.toast == "Moved to Recents.")
     }
 
+    // The window's Undo is also Edit › Undo (⌘Z), and VoiceOver hears the toast: the button alone
+    // disappears after 8 s and can't be reached from the keyboard.
+    @Test func commandZUndoesADeleteThroughTheWindowsUndoManager() async {
+        let client = FakeProjectsClient()
+        let env = window(client, sessions: [session("s2", "Groceries", project: nil, at: 9)])
+        let undoManager = UndoManager()
+        undoManager.groupsByEvent = false
+        env.undoManager = undoManager
+        await env.connect()
+        env.deleteChat("s2", title: "Groceries")
+        #expect(undoManager.canUndo)
+        #expect(undoManager.undoActionName == "Delete Chat")
+        undoManager.undo()
+        #expect(env.sidebarSections.recents.map(\.id) == ["s2"])
+        #expect(env.undo == nil)
+        await env.settlePendingUndo()
+        #expect(!client.calls.contains { $0.hasPrefix("session.delete") })
+    }
+
+    @Test func commandZUndoesMovingAProjectToTheTrash() async {
+        let client = FakeProjectsClient()
+        let env = window(client)
+        let undoManager = UndoManager()
+        undoManager.groupsByEvent = false
+        env.undoManager = undoManager
+        await env.connect()
+        await env.trashProject("ledger-app")
+        #expect(undoManager.undoActionName == "Move Project to Trash")
+        undoManager.undo()
+        await env.settlePendingUndo()
+        #expect(client.calls.contains("project.restore ledger-app"))
+    }
+
+    @Test func onceAChangeGoesThroughThereIsNothingLeftToUndo() async {
+        let client = FakeProjectsClient()
+        let env = window(client, sessions: [session("s2", "Groceries", project: nil, at: 9)])
+        let undoManager = UndoManager()
+        undoManager.groupsByEvent = false
+        env.undoManager = undoManager
+        await env.connect()
+        env.deleteChat("s2", title: "Groceries")
+        await env.settlePendingUndo()
+        #expect(client.calls.contains { $0.hasPrefix("session.delete") })
+        #expect(!undoManager.canUndo)
+    }
+
+    @Test func voiceOverHearsTheUndoToastAndItsShortcut() async {
+        let client = FakeProjectsClient()
+        let env = window(client, sessions: [session("s2", "Groceries", project: nil, at: 9)])
+        var heard: [String] = []
+        env.announce = { heard.append($0) }
+        await env.connect()
+        env.deleteChat("s2", title: "Groceries")
+        #expect(heard == ["Deleted \u{201C}Groceries\u{201D}. Undo with Command-Z."])
+    }
+
+    @Test func deleteOnTheSelectedRowInViewAllDeletesWithUndo() async {
+        let client = FakeProjectsClient()
+        let env = window(client, sessions: [session("s2", "Groceries", project: nil, at: 9)])
+        await env.connect()
+        env.deleteSelectedChat(nil)                                       // nothing selected: nothing happens
+        #expect(env.undo == nil)
+        env.deleteSelectedChat("missing")
+        #expect(env.undo == nil)
+        env.deleteSelectedChat("s2")
+        #expect(env.undo?.message == "Deleted \u{201C}Groceries\u{201D}.")
+        #expect(env.sidebarSections.recents.isEmpty)
+    }
+
     @Test func aDeletedChatIsHiddenAndComesBackOnUndo() async {
         let client = FakeProjectsClient()
         let env = window(client, sessions: [session("s2", "Groceries", project: nil, at: 9)])

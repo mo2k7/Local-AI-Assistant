@@ -240,32 +240,69 @@ struct ProjectPageView: View {
     }
 }
 
-/// View all: every chat of a project, or every normal chat.
+/// View all: every chat of a project, or every normal chat, with a search over their titles.
+/// ⌫ or ⌘⌫ deletes the selected chat (with Undo, ⌘Z); Return or a double-click opens it.
 struct AllChatsView: View {
     @Bindable var env: WorkspaceEnvironment
     let projectID: String?
 
+    @Environment(\.staticSnapshotRendering) private var staticRendering
+    @State private var query = ""
+    @State private var selection: String?
+
     var body: some View {
-        let chats = SidebarModel.allChats(in: projectID, chats: env.sidebarChats)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text(verbatim: projectID.map { env.projectName($0) } ?? "Recents")
-                        .font(Theme.Fonts.panelTitle).foregroundStyle(Theme.fg1)
-                    Spacer()
-                    Button { Task { await env.newChat(in: projectID) } } label: {
-                        Label("New Chat", systemImage: "square.and.pencil")
-                    }
-                    .buttonStyle(WorkspaceButtonStyle(fill: false))
+        let all = SidebarModel.allChats(in: projectID, chats: env.sidebarChats)
+        let chats = SidebarModel.search(all, query: query)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(verbatim: projectID.map { env.projectName($0) } ?? "Recents")
+                    .font(Theme.Fonts.panelTitle).foregroundStyle(Theme.fg1)
+                Spacer()
+                Button { Task { await env.newChat(in: projectID) } } label: {
+                    Label("New Chat", systemImage: "square.and.pencil")
                 }
-                if chats.isEmpty {
-                    Text("No chats yet.").font(Theme.Fonts.secondaryBody).foregroundStyle(Theme.fg2)
-                }
-                ForEach(chats) { chat in ChatListRow(chat: chat, env: env) }
+                .buttonStyle(WorkspaceButtonStyle(fill: false))
             }
-            .padding(Theme.Spacing.l)
-            .frame(maxWidth: 760, alignment: .leading)
+            if !all.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(Theme.fg3)
+                    TextField("Search chats", text: $query)
+                        .textFieldStyle(.plain)
+                        .accessibilityLabel("Search chats")
+                }
+                .font(Theme.Fonts.body)
+                .padding(.horizontal, 8)
+                .frame(height: Theme.Size.button)
+                .background(Theme.insetFill, in: RoundedRectangle(cornerRadius: Theme.Radius.field))
+            }
+            if all.isEmpty {
+                Text("No chats yet.").font(Theme.Fonts.secondaryBody).foregroundStyle(Theme.fg2)
+            } else if chats.isEmpty {
+                Text(verbatim: SidebarModel.noMatches(query)).font(Theme.Fonts.secondaryBody).foregroundStyle(Theme.fg2)
+            }
+            if staticRendering {
+                ForEach(chats) { chat in ChatListRow(chat: chat, env: env) }
+            } else if !chats.isEmpty {
+                List(selection: $selection) {
+                    ForEach(chats) { chat in ChatListRow(chat: chat, env: env).tag(chat.id) }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .onDeleteCommand { env.deleteSelectedChat(selection) }
+                .contextMenu(forSelectionType: String.self, menu: { _ in }, primaryAction: { ids in
+                    if let id = ids.first { env.openChat(id) }
+                })
+                .background {
+                    Button("Delete Chat") { env.deleteSelectedChat(selection) }
+                        .keyboardShortcut(.delete, modifiers: .command)
+                        .opacity(0)
+                        .frame(width: 0, height: 0)
+                        .accessibilityHidden(true)
+                }
+            }
         }
+        .padding(Theme.Spacing.l)
+        .frame(maxWidth: 760, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("All chats")
     }

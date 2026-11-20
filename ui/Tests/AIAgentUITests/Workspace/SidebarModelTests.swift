@@ -59,5 +59,16 @@ struct SidebarModelTests {
         let sections = SidebarModel.sections(projects: [], chats: [chat("b", nil, 1), chat("a", nil, 1)])
         #expect(sections.recents.map(\.id) == ["a", "b"])
     }
+
+    // View all: a search over the list's own titles (case and accents ignored), in its order.
+    @Test func viewAllSearchMatchesTitlesIgnoringCaseAndAccents() {
+        let chats = [SidebarChat(id: "a", title: "Résumé for Q3", projectID: nil, lastActivity: 9),
+                     SidebarChat(id: "b", title: "Groceries", projectID: nil, lastActivity: 8),
+                     SidebarChat(id: "c", title: "resume draft", projectID: nil, lastActivity: 7)]
+        #expect(SidebarModel.search(chats, query: "RESUME").map(\.id) == ["a", "c"])
+        #expect(SidebarModel.search(chats, query: "  ").map(\.id) == ["a", "b", "c"])
+        #expect(SidebarModel.search(chats, query: "invoice").isEmpty)
+        #expect(SidebarModel.noMatches("invoice") == "No chats match \u{201C}invoice\u{201D}.")
+    }
 }
 #endif
