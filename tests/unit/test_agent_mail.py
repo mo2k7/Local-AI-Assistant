@@ -141,6 +141,17 @@ async def test_caps_end_loops_with_a_plain_reason():
 
 
 @pytest.mark.asyncio
+async def test_team_messages_count_toward_each_recipients_pair_limit():
+    mail, delegation, runs, *_ = make(max_pair=1)
+    a, b = await team(delegation, runs, chat())
+    assert (await mail.handle("send_message", {"to": a, "text": "first"}, helper(b)))["ok"]
+    assert not (await mail.handle("send_message", {"to": "team", "text": "broadcast"}, helper(a)))["ok"]
+    assert (await mail.handle("read_messages", {}, chat()))["messages"] == []
+    assert (await mail.handle("send_message", {"to": "team", "text": "from lead"}, chat()))["ok"]
+    assert not (await mail.handle("send_message", {"to": "lead", "text": "reply"}, helper(b)))["ok"]
+
+
+@pytest.mark.asyncio
 async def test_wait_for_message_is_bounded_and_wakes_on_mail():
     mail, delegation, runs, *_ = make()
     a, b = await team(delegation, runs, chat())
@@ -149,7 +160,9 @@ async def test_wait_for_message_is_bounded_and_wakes_on_mail():
     assert not (await mail.handle("wait_for_message", {"timeout_s": 999}, helper(b)))["ok"]
     waiting = asyncio.ensure_future(
         mail.handle("wait_for_message", {"timeout_s": 60}, helper(b)))
-    await asyncio.sleep(0.05)
+    await asyncio.sleep(0)
+    duplicate = await mail.handle("wait_for_message", {"timeout_s": 1}, helper(b))
+    assert not duplicate["ok"]
     await mail.handle("send_message", {"to": b, "text": "Here it is."}, helper(a))
     woke = await asyncio.wait_for(waiting, 5)
     assert [m["text"] for m in woke["messages"]] == ["Here it is."] and not woke["timed_out"]

@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 # A stop the owner didn't ask for (the backend shut down or restarted under a working agent):
 # never "Stopped by you". The run can be resumed.
 RESTARTED_REASON: Final = "Stopped when the agent restarted"
+RESTORED_REASON: Final = "The app closed while this agent was working"
 
 
 @dataclass(frozen=True)

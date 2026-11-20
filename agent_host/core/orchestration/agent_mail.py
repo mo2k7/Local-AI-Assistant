@@ -135,7 +135,8 @@ class AgentMail:
         if self._sent_total[(team, me)] >= self._max_per_sender:
             return _fail(f"You've sent {self._max_per_sender} messages on this task. Finish your "
                          "part and report it in your answer.")
-        if to != "team" and self._pairs[(team, frozenset((me, to)))] >= self._max_pair:
+        pairs = [(team, frozenset((me, recipient))) for recipient in recipients]
+        if any(self._pairs[pair] >= self._max_pair for pair in pairs):
             return _fail(f"You and that agent have exchanged {self._max_pair} messages. Stop "
                          "messaging and finish your own part; the lead decides.")
         if any(len(self._unread[(team, r)]) >= self._max_unread for r in recipients):
@@ -145,8 +146,8 @@ class AgentMail:
                                text=text, at_ms=self._clock.wall_ms())
         sent.append(now)
         self._sent_total[(team, me)] += 1
-        if to != "team":
-            self._pairs[(team, frozenset((me, to)))] += 1
+        for pair in pairs:
+            self._pairs[pair] += 1
         self._kept[team].append(message)
         for recipient in recipients:
             self._unread[(team, recipient)].append(message)
@@ -178,6 +179,8 @@ class AgentMail:
                 or not 0 < timeout <= MAX_WAIT_S:
             return _fail(f"timeout_s must be 1 to {MAX_WAIT_S}.")
         if not self._unread.get((team, me)):
+            if (team, me) in self._arrived:
+                return _fail("Already waiting for a message to this agent.")
             event = self._arrived[(team, me)] = asyncio.Event()
             try:
                 with exempt_from_prompt_timeout():
@@ -222,8 +225,7 @@ class AgentMail:
     def _forget(self, team: str) -> None:
         """Release everything kept for a team (its messages, unread lists and counters)."""
         self._kept.pop(team, None)
-        for store in (self._unread, self._received, self._noticed, self._sent, self._sent_total,
-                      self._arrived):
+        for store in (self._unread, self._received, self._noticed, self._sent, self._sent_total):
             for key in [k for k in store if k[0] == team]:
                 del store[key]
         for pair in [k for k in self._pairs if k[0] == team]:

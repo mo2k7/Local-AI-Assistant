@@ -26,6 +26,7 @@ struct BestOfLandSheet: View {
     let onLand: () -> Void
     let onCancel: () -> Void
     @State private var selected: String?
+    @State private var expandedDiff: String?
 
     /// At most this many lines of one file's diff are shown (the rest is summarised).
     static let maxDiffLines = 400
@@ -46,8 +47,11 @@ struct BestOfLandSheet: View {
     /// The path as shown: with its folder's name whenever the changes span more than one folder,
     /// so two files with the same path never look like one.
     static func displayPath(_ change: HeldChange, in diff: HeldDiff) -> String {
-        guard Set(diff.changes.map(\.root)).count > 1 else { return change.relative }
-        return (change.root as NSString).lastPathComponent + "/" + change.relative
+        let roots = Set(diff.changes.map(\.root))
+        guard roots.count > 1 else { return ApprovalDisplayText.visible(change.relative) }
+        let folder = (change.root as NSString).lastPathComponent
+        let sharedName = roots.contains { $0 != change.root && ($0 as NSString).lastPathComponent == folder }
+        return ApprovalDisplayText.visible((sharedName ? change.root : folder) + "/" + change.relative)
     }
 
     static func symbol(_ kind: String) -> String {
@@ -81,7 +85,7 @@ struct BestOfLandSheet: View {
                         Text(verbatim: path).font(Theme.Fonts.caption).lineLimit(1)
                             .truncationMode(.middle)
                     }
-                    .help(change.root + "/" + change.relative)
+                    .help(ApprovalDisplayText.visible(change.root + "/" + change.relative))
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel(Text(verbatim: "\(change.kind), \(path)"))
                 }
@@ -113,12 +117,20 @@ struct BestOfLandSheet: View {
         ScrollView {
             if let change, let diff = change.diff {
                 let lines = diff.split(separator: "\n", omittingEmptySubsequences: false)
-                Text(verbatim: lines.prefix(Self.maxDiffLines).joined(separator: "\n")
-                     + (lines.count > Self.maxDiffLines ? "\n… \(lines.count - Self.maxDiffLines) more lines" : ""))
-                    .font(Theme.Fonts.monoTimer)
-                    .foregroundStyle(Theme.fg1)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                let isExpanded = expandedDiff == change.key
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(verbatim: ApprovalDisplayText.visible(isExpanded ? diff : lines.prefix(Self.maxDiffLines).joined(separator: "\n")))
+                        .font(Theme.Fonts.monoTimer)
+                        .foregroundStyle(Theme.fg1)
+                        .textSelection(.enabled)
+                    if lines.count > Self.maxDiffLines {
+                        Button(isExpanded ? "Show fewer lines" : "Show \(lines.count - Self.maxDiffLines) more lines") {
+                            expandedDiff = isExpanded ? nil : change.key
+                        }
+                        .buttonStyle(WorkspaceButtonStyle(small: true))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 Text(verbatim: change?.note ?? "Pick a file to see its changes.")
                     .font(Theme.Fonts.caption)
