@@ -4,8 +4,7 @@ Every model call carried all 16 tools' declarations (~7.4K tokens) and their rou
 request now gets a core set plus the groups it calls for: its own words, a tool the owner names,
 or a group this chat already used. The choice is made once per request and kept for every step
 of its tool chain, in a fixed order, so the chain repeats the same prefix (Gemini's implicit
-cache); only a captured table adds ``artifact`` mid-request, because the capture's note tells the
-model to use it. Selection never grants anything: it only narrows what the model is offered,
+cache); a captured table adds ``artifact`` and owner steering can add the tools the new direction needs. Selection never grants anything: it only narrows what the model is offered,
 after the mode's own filter, and every call still meets the tool's checks and cards.
 """
 
@@ -20,10 +19,11 @@ from typing import Any, Final
 CORE_TOOLS: Final = ("browse_web", "files", "grant_folder_access", "request_permission",
                      "search_past_chats", "shell")
 _I = re.IGNORECASE
+TEAM_MAIL: Final = ("send_message", "read_messages", "wait_for_message")
 GROUPS: Final[dict[str, tuple[tuple[str, ...], re.Pattern[str]]]] = {
-    "agents": (("agent_status", "collect", "delegate", "stop_agent"), re.compile(
+    "agents": (("agent_status", "collect", "delegate", "stop_agent", *TEAM_MAIL), re.compile(
         r"\b(agents?|helpers?|sub-?agents?|in parallel|parallel|delegate|at the same time|"
-        r"research|compare|several (?:sites|products|sources|options)|each of)\b", _I)),
+        r"teammates?|team|research|compare|several (?:sites|products|sources|options)|each of)\b", _I)),
     "screen": (("computer_use", "read_screen"), re.compile(
         r"\b(screen|on[- ]screen|click|tap|window|menu|button|dock|desktop|scroll|"
         r"open (?:safari|mail|finder|notes|messages|music|photos|settings|the app|an app|app)|"
@@ -39,6 +39,9 @@ GROUPS: Final[dict[str, tuple[tuple[str, ...], re.Pattern[str]]]] = {
         r"group by|pivot|per (?:region|month|category|day|year|customer|person|product))\b",
         _I)),
 }
+# Keep any new mode-eligible declaration available until it has a routing rule.
+CONDITIONAL_TOOLS: Final = {"skill", "blackboard"}.union(
+    *(names for names, _ in GROUPS.values()))
 MAX_CHATS: Final = 500
 
 
@@ -66,10 +69,12 @@ class ToolSelector:
                 self._chat_groups.popitem(last=False)
 
     def select(self, tools: Sequence[Mapping[str, Any]], *, prompt: str, session_id: str,
-               has_skills: bool = False, in_run: bool = False) -> list[Any]:
+               has_skills: bool = False, in_run: bool = False,
+               keep: Sequence[Mapping[str, Any]] = ()) -> list[Any]:
         """``tools`` is what the mode already allows; the result is a subset, in name order."""
         offered = {_name(tool) for tool in tools}
-        wanted = set(CORE_TOOLS)
+        wanted = offered - CONDITIONAL_TOOLS
+        wanted.update(_name(tool) for tool in keep)
         with self._lock:
             used = set(self._chat_groups.get(session_id, ()))
         for group, (names, words) in GROUPS.items():
@@ -80,7 +85,7 @@ class ToolSelector:
         if has_skills:
             wanted.add("skill")
         if in_run:
-            wanted.add("blackboard")
+            wanted.update(("blackboard", *TEAM_MAIL))
         chosen = [tool for tool in tools if _name(tool) in wanted]
         if not chosen:                    # nothing matched (an unusual tool set): offer all
             chosen = list(tools)
@@ -93,7 +98,8 @@ class ToolSelector:
         if tool != "files" or "artifact" in {_name(t) for t in chosen}:
             return chosen
         output = result.get("output") if isinstance(result, Mapping) else None
-        if not (isinstance(output, Mapping) and output.get("as_table")):
+        if not (isinstance(output, Mapping) and isinstance(output.get("as_table"), Mapping)
+                and output["as_table"].get("artifact")):
             return chosen
         extra = [t for t in tools if _name(t) == "artifact"]
         return sorted([*chosen, *extra], key=_name) if extra else chosen
@@ -107,8 +113,8 @@ class ToolSelector:
         for content in history:
             for part in getattr(content, "parts", None) or []:
                 response = getattr(part, "function_response", None)
-                if response is not None and getattr(response, "name", "") == "files" \
-                        and "as_table" in str(getattr(response, "response", "")):
-                    return self.after_result(chosen, tools, tool="files",
-                                             result={"output": {"as_table": True}})
+                if response is not None and getattr(response, "name", "") == "files":
+                    grown = self.after_result(chosen, tools, tool="files", result=response.response)
+                    if grown is not chosen:
+                        return grown
         return chosen

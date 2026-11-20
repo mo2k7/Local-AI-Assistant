@@ -37,6 +37,7 @@ class ModelCall:
     contents: list[types.Content] | None
     system_instruction: str
     index: int = 0
+    tool_names: tuple[str, ...] = ()
 
     @property
     def task_text(self) -> str:
@@ -116,7 +117,7 @@ class RunHarness:
                 kind=kind, prompt=kwargs.get("prompt"),
                 contents=list(contents) if contents is not None else None,
                 system_instruction=str(kwargs.get("system_instruction") or ""),
-                index=next(counter))
+                index=next(counter), tool_names=tuple(t["name"] for t in kwargs["tools"]))
             with lock:
                 harness.model_calls.append(model_call)
             return harness.script(model_call)

@@ -6,6 +6,10 @@ from agent_host.core.services.response_delivery import AnswerDeliveryBuffer, nee
 @pytest.mark.parametrize("prompt", [
     "Hello", "Did you finish the initial task?", "Rewrite the previous message",
     "Recall Cedar Lantern using saved memory only", "Do not use tools. Explain recursion.",
+    "A question with unclear intent", "Help me figure out a puzzle",
+    "Recommend something from our conversation only", "Without tools, explain the weather",
+    "Recommend a book but don't use any tools", "Suggest a title without browsing",
+    "Use only our conversation to suggest a title", "Don’t use tools: summarize today’s news",
 ])
 def test_local_conversation_does_not_need_a_second_model_call(prompt):
     assert not needs_live_web_audit(prompt)
@@ -13,9 +17,13 @@ def test_local_conversation_does_not_need_a_second_model_call(prompt):
 
 @pytest.mark.parametrize("prompt", [
     "Which model tops the latest leaderboard?", "Recommend a restaurant",
-    "Summarize today's news", "Who is the president?", "A question with unclear intent",
+    "Summarize today's news", "Who is the president?", "What is the current version?",
+    "Any updates today?", "News about the railway", "What are the prices?",
+    "How is the weather in Toronto?", "How are stocks doing?", "Search for trail maps",
+    "Look up the bus timetable", "Read https://example.org/trails", "Which laptop is best?",
+    "Suggest one museum in Porto", "Any recommendations for dinner?",
 ])
-def test_external_or_ambiguous_requests_keep_audit(prompt):
+def test_explicit_external_requests_keep_audit(prompt):
     assert needs_live_web_audit(prompt)
 
 

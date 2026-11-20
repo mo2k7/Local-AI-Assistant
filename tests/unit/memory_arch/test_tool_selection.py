@@ -86,3 +86,30 @@ def test_the_order_is_stable_and_tools_outside_the_set_never_appear():
     assert [t["name"] for t in first] == [t["name"] for t in again]     # same bytes, same order
     mode_filtered = [t for t in _tools() if t["name"] != "shell"]       # e.g. Plan mode's filter
     assert "shell" not in _names(selector.select(mode_filtered, prompt="run ls", session_id="s"))
+
+def test_new_tools_are_offered_until_they_have_an_explicit_routing_rule():
+    tools = [*_tools(), {"name": "transcribe", "description": "Transcribe an audio file"}]
+    assert "transcribe" in _names(ToolSelector().select(
+        tools, prompt="Read this recording", session_id="s"))
+
+
+def test_only_a_structured_captured_table_expands_the_tools():
+    from google.genai import types
+
+    selector = ToolSelector()
+    chosen = selector.select(_tools(), prompt="read the manual", session_id="s")
+    for output in ({"content": "The manual calls this as_table."}, {"as_table": None}):
+        history = [types.Content(role="user", parts=[types.Part.from_function_response(
+            name="files", response={"ok": True, "output": output})])]
+        assert selector.after_history(chosen, _tools(), history) is chosen
+    history = [types.Content(role="user", parts=[types.Part.from_function_response(
+        name="files", response={"ok": True, "output": {"as_table": {"artifact": {"id": "t"}}}})])]
+    assert "artifact" in _names(selector.after_history(chosen, _tools(), history))
+
+def test_team_mail_is_available_to_helpers_and_to_their_lead():
+    selector = ToolSelector()
+    names = {"send_message", "read_messages", "wait_for_message"}
+    tools = [*_tools(), *({"name": n} for n in names)]
+    assert names.isdisjoint(_names(selector.select(tools, prompt="hello", session_id="solo")))
+    assert names <= set(_names(selector.select(tools, prompt="Compare with helpers", session_id="s")))
+    assert names <= set(_names(selector.select(tools, prompt="Read this", session_id="w", in_run=True)))

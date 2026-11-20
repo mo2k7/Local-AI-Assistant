@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "browse_web",
   "title": "browse_web",
-  "description": "Browse and extract content from web pages. Supports single or batch URL fetching with security-hardened SSRF prevention, content extraction (HTML/JSON/text), robots.txt compliance, rate limiting, and caching. Returns extracted text, metadata, and security audit info.",
+  "description": "Search the web or fetch one or more public pages. Returns extracted text, metadata and security audit information.",
   "type": "object",
   "properties": {
     "url": {

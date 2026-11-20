@@ -1548,12 +1548,16 @@ class PromptOrchestrator:
 
             mode_tools = mode_handler.filter_active_tools(self._tools)
             active_tools = mode_tools
-            if self._system_for_tools is not None:
-                active_tools = self._tool_selector.select(
-                    mode_tools, prompt=str(resolved_user_prompt or ""), session_id=session_id,
+
+            def _select_tools(text: str, *, keep: Sequence[Any] = ()) -> list[Any]:
+                return self._tool_selector.select(
+                    mode_tools, prompt=text, session_id=session_id, keep=keep,
                     has_skills=bool(_skill_block), in_run=run_id_of(str(request_id)) is not None)
-            system_instruction = "\n\n".join(
-                [self._system_base_for(active_tools), *request_tail])
+
+            if self._system_for_tools is not None:
+                active_tools = _select_tools(str(resolved_user_prompt or ""))
+            instruction_tools = active_tools
+            system_instruction = "\n\n".join([self._system_base_for(instruction_tools), *request_tail])
             # Session 7: the manifest, once, with the final system instruction (the real start
             # of the cacheable prefix) and the project's instructions as mandatory items.
             if memory_arch is not None and getattr(prepared, "manifest", None) is not None:
@@ -1652,19 +1656,28 @@ class PromptOrchestrator:
                 if status_msg:
                     await _send_mode_status(status_msg)
 
-                if self._system_for_tools is not None and chain_depth > 1:
+                if self._system_for_tools is not None and (chain_depth > 1 or history_modified):
                     active_tools = self._tool_selector.after_history(
                         active_tools, mode_tools, conversation_history)
                 # A step boundary: the owner's notes land here, never mid-stream.
-                turn_system_instruction = system_instruction
+                pinned_block = ""
                 if run_hooks is not None:
                     owner_notes = await run_hooks.before_model_call(
                         step=chain_depth, history=conversation_history)
                     if owner_notes:
                         inject_owner_notes(conversation_history, owner_notes)
                         history_modified = True
-                    if pinned_block := run_hooks.pinned_block():
-                        turn_system_instruction = f"{system_instruction}\n\n{pinned_block}"
+                    pinned_block = run_hooks.pinned_block()
+                    if self._system_for_tools is not None and (owner_notes or pinned_block):
+                        active_tools = _select_tools("\n".join([*owner_notes, pinned_block]),
+                                                     keep=active_tools)
+                # The roster and routing instructions must describe the declarations on this step.
+                if instruction_tools != active_tools:
+                    instruction_tools = active_tools
+                    system_instruction = "\n\n".join(
+                        [self._system_base_for(instruction_tools), *request_tail])
+                turn_system_instruction = (f"{system_instruction}\n\n{pinned_block}"
+                                           if pinned_block else system_instruction)
 
                 provider_cancel = AbortableCancellation()
                 delivery = AnswerDeliveryBuffer()
@@ -2064,6 +2077,8 @@ class PromptOrchestrator:
                                 conversation_history.append(types.Content(
                                     role="model", parts=[types.Part.from_text(text=raw_text)]))
                                 inject_owner_notes(conversation_history, owner_notes)
+                                if self._system_for_tools is not None:
+                                    active_tools = _select_tools("\n".join(owner_notes), keep=active_tools)
                                 continue
                         text = _decorate_mode_result(text)
                         await mode_handler.post_generation_hook(response_text=text)

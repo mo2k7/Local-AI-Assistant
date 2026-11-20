@@ -51,11 +51,15 @@ async def test_a_chat_correction_lands_at_the_next_step(monkeypatch, tmp_path):
                           plugins={"manage_notes": notes}) as h:
         await h.prompt(_RID, "Summarize this into a note")
         await asyncio.wait_for(notes.entered.wait(), 5)
-        reply = await _steer(h, "Only the last week")
+        assert "artifact" not in h.model_calls[0].tool_names
+        reply = await _steer(h, "Now total the sales per region")
         steer_id = reply["steer_id"]
         notes.release.set()
         await h.wait_for(lambda: h.completed(_RID))
-        assert h.model_calls[1].user_texts()[-1] == "[Owner steering] Only the last week"
+        assert h.model_calls[1].user_texts()[-1] == "[Owner steering] Now total the sales per region"
+        assert "artifact" in h.model_calls[1].tool_names
+        roster = h.model_calls[1].system_instruction.partition("Tools for this request: ")[2]
+        assert "`artifact`" in roster.partition(".")[0]
         assert _statuses(h, steer_id) == [("sent", None), ("applied", 2)]
 
 

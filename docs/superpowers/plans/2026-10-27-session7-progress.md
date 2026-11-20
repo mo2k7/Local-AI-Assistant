@@ -50,20 +50,20 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | ID | Requirement | Status | Evidence |
 |---|---|---|---|
 | 3.1a | Complete original user message preserved; optimizer never summarizes/rewrites/truncates/paraphrases it | tested | `tests/unit/memory_arch/test_prompt_preservation.py` (40k-char messy prompt byte-exact) |
-| 3.1b | Every new natural-language request interpreted by the selected model | in progress | no router call; semantic reuse covers intermediate results only and is off; `independent_reconsideration_bypasses_reuse` |
+| 3.1b | Every new natural-language request interpreted by the selected model | tested | The selected model sees the original request even on a one-call turn. The recording-provider budget test counts generations. Semantic reuse is limited to intermediate results and gated per family. |
 | 3.1c | Active task prompts and steering verbatim in model-visible context or verified continuation | tested | stored request no longer cut (6,000+1,800), replay no longer cut (4,000); fenced, marker-neutralized; current request not duplicated |
 | 3.1d | Compaction never silently replaces active instructions with a lossy summary | tested | structural only (tool-result stubs, never summaries); model turns, instructions and steering untouched: `old_finished_results_are_archived_exactly_and_everything_protected_stays` |
 | 3.1e | Archiving a prompt ≠ the model still has it | tested | stub names the id and `artifact action=read_archived`; `finished_results_are_archived_and_read_back_exactly` (e2e), `rehydrate_restores_the_originals_exactly`; the app shows the marker |
 | 3.1f | Security redactions stay security behavior | completed | the archive stores only what was already in model-visible history (post-redaction); no dedicated test yet |
 | 3.1g | Oversize prompt: never truncate; surface the limitation; only an evaluated full-coverage strategy | tested | `ContextTooLarge` + plain-words refusal in `process_prompt`; request closed so it isn't replayed |
-| 3.2a | Preserve provider, model snapshot, reasoning config | in progress | continuation stamp: `model_or_provider_change_starts_a_new_continuation`, `a_different_model_never_reuses_the_stored_continuation`; M1 journal `model_version` pending |
+| 3.2a | Preserve provider, model snapshot, reasoning config | tested | Continuation stamps reject a different provider or model. The adapter records the provider-reported model version with usage (test_gemini_continuation, test_usage_convergence), and reuse invalidates on an effort or version change (test_semantic_reuse). |
 | 3.2b | No cheaper-model routing for planning/validation/compaction/synthesis | in progress | compaction makes no model call; plan semantic steps use the run's `ModelConfig`; test pending in M1 |
 | 3.2c | Deterministic code only for mechanical work | tested | test_table_ops, test_plans (exact Decimal, joins, nulls) |
 | 3.2d | Embeddings find candidates only; never judgment, never exclude mandatory evidence | tested | outage and slow-query fallback to lexical ranking wired in `_retrieve_semantic_hits` (`test_embedding_generations`); retrieval service (M3) on main |
 | 3.2e | No output-limit reductions that truncate | completed | nothing lowers an output limit: reservations hold room or refuse, BudgetedClient refuses rather than shrink a request (test_spend_reservations_wired, test_m11_budget_client) |
-| 3.2f | Model version changes are explicit configuration changes | planned | M1 capability registry, M7 alias drift |
+| 3.2f | Model version changes are explicit configuration changes | in progress | The registry records capabilities, the journal records the observed version, and alias drift invalidates reuse. The owner’s selection may refer to a provider-managed alias. |
 | 3.2g | Preserve native continuation objects; never fabricate/decode/rewrite/expose hidden reasoning | tested | test_gemini_continuation; wired: durable runs restore the exact native history (test_run_durability) |
-| 3.2h | Measure outcomes, not just effort parity | planned | M11 |
+| 3.2h | Measure outcomes, not just effort parity | in progress | M11 graders compare outcomes in test_m11_runner_report. Live comparative outcomes await the owner-supervised run. |
 | 3.3a | Model untrusted; memory/procedures/approvals create no authority | in progress | `document_instructions_are_data_never_policy`, `malicious_instructions_in_stored_text_stay_data`, `procedures_stay_in_their_project_and_publishing_needs_review` |
 | 3.3b | Every effect through the executor + current authorization | tested | `run_effects_are_journaled_through_the_executor`, test_effect_journal; artifact tool registered behind the executor (schema-validated) |
 | 3.3c | Revocation affects retrieval, reuse, execution, delivery | tested | artifacts re-check every source (test_security_review_fixes), reuse `a_deleted_or_revoked_source_invalidates_what_it_supported`, knowledge `revoking_a_scope_hides_its_records_and_invalidates_reuse`; retrieval wiring M3 |
@@ -73,8 +73,8 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | 3.4a | Distinguish user requests, runs, nodes, HTTP requests, billed operations | tested | journal entries carry call_id (per HTTP attempt), request, run, session and BilledOperation (test_usage_journal) |
 | 3.4b | Include maintenance, validation, retries, failed charged attempts, speculative work | tested | every try is a call_id; failed/cancelled attempts recorded possibly charged (test_usage_convergence); maintenance ops billed (`test_maintenance_operations_are_billed_like_any_other`) |
 | 3.4c | Missing usage = unknown, never zero | tested | attempts are UNKNOWN and kept out of the meter's dollars (`test_a_failed_attempt_is_possibly_charged_and_never_shown_as_free`) |
-| 3.4d | Latency/payload/HTTP-count wins are not bill wins | planned | M11 report |
-| 3.4e | Response IDs / artifact refs do not make processing free | planned | M1/M5 economics |
+| 3.4d | Latency/payload/HTTP-count wins are not bill wins | tested | The M11 report uses cost and quality per case and separates measured spend from modeled projections (test_m11_runner_report). |
+| 3.4e | Response IDs / artifact refs do not make processing free | completed | The ledger prices calls using reported tokens and retains possibly charged attempts. See ADR-0003 and test_usage_convergence. |
 | 3.4f | Never multiply independent savings percentages | tested | the report shows paired ratios per family, never a product of savings (test_m11_runner_report) |
 
 ### §4 Repository discovery and first deliverable
@@ -114,7 +114,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 |---|---|---|---|
 | 7.1 | Gemini first; actual endpoint and SDK version | completed | GenerateContent, google-genai 1.62.0 |
 | 7.2 | Capability record with all 15 fields | tested | `adapters/llm/gemini_capabilities.py`; used for the context limit |
-| 7.3 | Documentation and verification dates pinned | completed | `DocRef`s in the registry; `docs/memory-architecture/provider-capabilities.md` (M1) |
+| 7.3 | Documentation and verification dates pinned | completed | `DocRef`s in the registry; `agent_host/adapters/llm/gemini_capabilities.py` |
 | 7.4 | Thought signatures + response structure preserved exactly; never flatten to text history | tested | durable runs keep the native history across restart (`a_restart_restores_the_exact_native_history_and_attempts`) |
 | 7.5 | OpenAI/Anthropic adapters: not present → marked unsupported, no compatibility claimed from mocks | tested | `UNSUPPORTED_PROVIDERS` |
 | 7.6 | No generic summary-string interface discarding provider objects | tested | compaction rewrites only function_response payloads; native model parts untouched (test_compaction) |
@@ -132,7 +132,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | 8.6 | Token/evidence budgeting, not universal top-k | tested | `ContextPolicy` budgets |
 | 8.7 | Exhaustive tasks: full enumeration or explicit coverage | in progress | `an_exhaustive_request_enumerates_and_says_when_it_doesnt_fit` (retrieval); artifacts report completeness |
 | 8.8 | Enough original material for nuance; IDs/summaries ≠ evidence | in progress | retrieval returns record text + supporting records; M3 wiring |
-| 8.9 | Incomplete retrieval marked and expanded/fallback | in progress | manifest `coverage=partial` + `evidence_gaps` (tested); retrieval lexical fallback tested |
+| 8.9 | Incomplete retrieval marked and expanded/fallback | in progress | The manifest records gaps and the retrieval service has a lexical fallback. Budget and excerpt regressions in test_prompt_budget cover preservation of otherwise-lost recalled evidence. |
 | 8.10 | Embedding migration: provider/model/dims/generation tracked, never mix, lexical during migration, incremental resumable costed rebuild, eval before promotion, no re-embedding unchanged content | completed (running the promotion eval waits for the owner: paid) | row labels = generation; `memory/generations.py`; `retriever.rank_lexical`; held and reported embedding calls; `core/knowledge/embedding_eval.py` gate; tests `test_embedding_generations` (7), `test_embedding_accounting` (5), `test_embedding_eval` (5) |
 
 ### §9 Dynamic behavior without repetitive answers
@@ -141,9 +141,9 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | 9.1 | A stable preference persists until corrected | tested | owner preferences are mandatory in every memory-on prompt until forgotten or corrected (test_owner_knowledge_prompt) |
 | 9.2 | Task-specific choice never becomes global preference | tested | `test_a_past_request_is_history_never_a_preference`; only the owner makes a preference (test_knowledge_rpcs) |
 | 9.3 | Verified intermediate results reusable under contract | disabled pending evidence | exact-contract reuse tested (test_semantic_reuse); flag `semantic_reuse` off until M11 evidence (ADR-0007) |
-| 9.4 | Final answers never replayed for similar prompts | in progress | reuse stores intermediate results only; test in M7 follow-up |
-| 9.5 | Exact delivery retry allowed | planned | existing delivery replay; test |
-| 9.6 | Fresh interpretation per new task, folded into first semantic call (no router call) | planned | test: no extra model call |
+| 9.4 | Final answers never replayed for similar prompts | completed | SemanticResultService supports validated intermediate results only. Chat always invokes its selected model. |
+| 9.5 | Exact delivery retry allowed | in progress | The current transport prioritizes persisted chat history and retires live delivery frames. The superseded acknowledgement journal is removed (test_outbox_no_journal). |
+| 9.6 | Fresh interpretation per new task, folded into first semantic call (no router call) | tested | test_prompt_budget counts one generation for an ordinary direct answer. Explicit freshness intent may cause a later audit. |
 | 9.7 | Fresh synthesis when interpretation is needed; receipts/exports need no extra model call | planned | M4 |
 | 9.8 | Discourse state (explained, depth/format, corrections, referent) | completed | `core/context/discourse.py`, composer block after the stable prefix, flag `discourse_state`; `test_discourse_state` (9) |
 | 9.9 | No randomness/synonyms/temperature to fake novelty | planned | test |
@@ -219,7 +219,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 ### §17 Caching and concurrency
 | ID | Requirement | Status | Evidence |
 |---|---|---|---|
-| 17.1 | Four reuse mechanisms kept distinct | planned | ADR-0007 |
+| 17.1 | Four reuse mechanisms kept distinct | completed | ADR-0007 defines separate rollout flags. The provider prefix, validated semantic results, materialized artifacts and reusable procedures have distinct implementations. |
 | 17.2 | Provider caching: stable prefixes, measured reads/writes, storage/TTL, model-specific, no warming rare prefixes, no early-block telemetry, no cross-scope sharing | in progress | implicit caching: the system instruction now starts with the byte-stable base and per-request blocks follow it, tools fixed per request (`test_prompt_budget`: a tool chain repeats >= 85% of its prefix); explicit cache resources stay off (provider_caching flag) |
 | 17.3 | Cache scheduling: group by prefix, deadlines, fairness, never reorder dependent turns, no blanket delay | disabled pending evidence | prefix scheduling (`core/execution/scheduler.py`, tested) is available: false until a live measurement shows a gain without delaying a request the owner waits on |
 | 17.4 | Concurrency: bounded queues, limits, no duplicate dispatch after crash, single-flight only for identical reusable work, never Best-of-N, cancel obsolete, record unpreventable charges | tested | bounded queues and limits in the scheduler (test_scheduler); runs: no duplicate dispatch after a crash (durable runs, the effect journal reconcile-first rule) |
@@ -328,7 +328,7 @@ off until the evidence the spec requires exists), **blocked** (genuinely blocked
 | 2 | ADRs | completed | 12 ADRs in `docs/memory-architecture/adr/` (0001–0012), each updated with what shipped |
 | 3 | Contracts, services, adapters | in progress | `contracts/types/memory_arch.py`, `core/{accounting,context,knowledge,execution}`, `adapters/storage/arch_store.py`, `adapters/llm/gemini_*`, `adapters/tools/artifact/` |
 | 4 | Storage migrations + migration tests | completed | arch.db schema v2 (task_checkpoints.continuation_id, dated evidence) migrates v1 files in place, never down; `test_durable_store_lifecycle`, `test_store_retention` migration tests |
-| 5 | Provider capability documentation | in progress | `docs/memory-architecture/provider-capabilities.md` |
+| 5 | Provider capability documentation | tested | Dated references and SDK capabilities in `agent_host/adapters/llm/gemini_capabilities.py` (test_gemini_continuation) |
 | 6 | Unified pricing and usage accounting | completed | one PriceCatalog behind `pricing.call_cost`, one UsageLedger with the journal as its second view (M1), reservations (M9), embeddings held and reported; on main 9df54f36 plus this slice |
 | 7 | Compaction with validation and rollback | tested | `core/context/compaction.py`, `adapters/llm/gemini_compaction.py`; UI `ui/AIAgentUI/Memory/ContextCompaction.swift` |
 | 8 | Dependency invalidation and reuse | disabled pending evidence | `core/execution/{dependencies,semantic_results}.py` (reuse flag off) |
@@ -459,3 +459,10 @@ scope: ruff, mypy, pytest -n 3; no Swift).
    declarations' own descriptions (other sessions' schemas: coordinate first).
 Owner-gated: M11's live run; promoting gemini-embedding-2 (a paid evaluation); prefix scheduling
 (needs live evidence).
+
+## 2026-11-19 offline follow-up
+
+Implemented the owner-selected draft-audit rule and shortened repeated tool descriptions.
+The latest source audit corrected the checklist entries for model snapshots, usage reporting,
+retrieval, one-call interpretation and transport. M11's live comparison, embedding promotion
+and enabling prefix scheduling still require their recorded external evidence.

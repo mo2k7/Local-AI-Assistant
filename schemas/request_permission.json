@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "request_permission",
   "title": "request_permission",
-  "description": "Tool for the LLM to request user permission before running a gated tool call at tier T1 or higher. The user sees the purpose and consequence verbatim before approving or denying.",
+  "description": "Request owner approval for a gated tool action. The owner sees your purpose and consequence verbatim.",
   "type": "object",
   "required": [
     "tool",

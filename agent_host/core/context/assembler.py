@@ -38,6 +38,7 @@ class ContextCandidate:
     verbatim: bool = True            # False: the text is a marked excerpt of a longer original
     priority: int = 0                # optional items: higher is kept first
     omit_reason: str = ""            # set by the caller when it already knows to leave it out
+    duplicated_by: tuple[str, ...] = ()  # higher-priority items that contain this evidence
 
 
 @dataclass(frozen=True)
@@ -133,6 +134,9 @@ def assemble(candidates: Sequence[ContextCandidate], policy: ContextPolicy,
     for group in (evidence, optional):
         for c in group:
             cost = tokens[c.item_id]
+            if c.duplicated_by and chosen.issuperset(c.duplicated_by):
+                omitted.append(OmittedItem(c.item_id, c.label, "duplicate_of_recent_turns", cost))
+                continue
             fits = available is None or used + cost <= available
             within_optional = (c.reason != InclusionReason.OPTIONAL
                                or policy.optional_budget_tokens is None

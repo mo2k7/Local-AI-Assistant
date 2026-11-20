@@ -2,7 +2,7 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "$id": "artifact",
     "title": "artifact",
-    "description": "Exact work on tables the app keeps for you (a CSV/TSV or spreadsheet you read with `files` comes back as an artifact id with its columns and first rows). Use it instead of reading a whole table or redoing arithmetic yourself: read exact rows, filter, project/sort, join two tables, total or count by group, diff two versions, patch values, render as a Markdown/CSV table or bar chart, or run a typed plan of these steps. Results are new artifacts with exact values. A plan step that needs judgment (SEMANTIC_CLASSIFY) comes back to you as a list of distinct values to decide; answer with action=resume. To save a table to Notes, call manage_notes with from_artifact.",
+    "description": "Use a table id from files for exact row and column operations, arithmetic, charts or a typed pipeline. Results have new ids. For SEMANTIC_CLASSIFY, judge the distinct values and resume. To save a table to Notes, use manage_notes with from_artifact.",
     "type": "object",
     "properties": {
         "action": {
