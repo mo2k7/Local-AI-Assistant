@@ -28,10 +28,13 @@ struct TimelineAnimationScopeTests {
             .components(separatedBy: "struct TimelineSpinner:")[0]
         let spinner = nodes.components(separatedBy: "struct TimelineSpinner:")[1]
             .components(separatedBy: "struct TimelineDots:")[0]
+        // Their loops run on Core Animation layers (TimelineLoopLayer): no SwiftUI animation
+        // transaction at all, so nothing repeating reaches the hosting view's layout or siblings
+        // (a repeatForever re-laid out the whole thread every frame).
         for visual in [ring, halo, spinner] {
             #expect(!visual.contains("withAnimation"))
-            #expect(visual.contains(".animation("))
-            #expect(visual.contains("repeatForever"))
+            #expect(!visual.contains("repeatForever"))
+            #expect(visual.contains("TimelineLoopLayer("))
         }
     }
 

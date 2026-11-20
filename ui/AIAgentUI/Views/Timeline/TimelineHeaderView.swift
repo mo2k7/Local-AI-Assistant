@@ -18,20 +18,17 @@ struct TimelineRing: View {
     let color: Color
     let isActive: Bool
     @ReducedMotion private var reduceMotion
-    @State private var pulsing = false
+    @Environment(\.staticSnapshotRendering) private var staticRendering
 
     var body: some View {
         let inset = (size * 0.14).rounded()
         ZStack {
-            Circle()
-                .strokeBorder(color, lineWidth: 1.5)
-                .scaleEffect(animates && pulsing ? 1.15 : 1)
-                .opacity(animates && pulsing ? 0.7 : 0.35)
-                // Only this ring animates; lifecycle updates carry no repeating
-                // transaction into the hosting view's layout or its siblings.
-                .animation(animates
-                    ? .easeInOut(duration: 0.8).repeatForever(autoreverses: true) : nil,
-                    value: pulsing)
+            if isActive && !reduceMotion && !staticRendering {
+                // Core Animation pulses it: no SwiftUI update or layout per frame (Session 4).
+                TimelineLoopLayer(loop: .ring, color: color)
+            } else {
+                Circle().strokeBorder(color, lineWidth: 1.5).opacity(0.35)
+            }
             Circle()
                 .strokeBorder(color, lineWidth: 1.2)
                 .opacity(0.55)
@@ -40,16 +37,7 @@ struct TimelineRing: View {
                 .foregroundStyle(color)
         }
         .frame(width: size, height: size)
-        .onAppear { startPulse() }
-        .onChange(of: animates) { _, _ in startPulse() }
-        .onDisappear { pulsing = false }
         .accessibilityHidden(true)
-    }
-
-    private var animates: Bool { isActive && !reduceMotion }
-
-    private func startPulse() {
-        pulsing = animates
     }
 }
 
