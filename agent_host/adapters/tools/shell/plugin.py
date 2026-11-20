@@ -1180,7 +1180,10 @@ class ShellPlugin:
     async def _land(self, workspace_id: str, outcome: RunOutcome, *, run_id: str,
                     ctx: Any = None) -> str:
         registry = self._registry()
-        if registry.is_held(workspace_id):  # Session 3: recorded; lands only if chosen
+        held_workspace = registry.is_held(workspace_id)
+        if held_edits() and not held_workspace:
+            return "This version's copy has been closed. Its changes were not applied."
+        if held_workspace:  # Session 3: recorded; lands only if chosen
             try:
                 count = await asyncio.to_thread(
                     registry.record_held, workspace_id, outcome.vm_clones,
