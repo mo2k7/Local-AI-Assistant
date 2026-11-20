@@ -50,6 +50,8 @@ enum ComposerCopy {
     static let hintEditLast = "↑ Edit last message · / Commands · @ Files"
     static let hintMenu = "↑↓ Choose · ⏎ Insert · Esc Close"
     static let hintTalking = "Listening · release to stop · Esc cancels"
+    /// Released: the words heard stay while the last of them are recognized.
+    static let hintFinishing = "Finishing… · Esc cancels"
     static let menuFiles = "Files and Folders"
     static let menuQuickActions = "Quick Actions"
     static let menuCommands = "Commands"

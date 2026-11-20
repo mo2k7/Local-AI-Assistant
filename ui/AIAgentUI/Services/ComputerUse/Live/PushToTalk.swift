@@ -21,8 +21,10 @@ import Foundation
 // (`LiveOverlayInputFilter.isApprovalEvent`), the mic button needs the real
 // mouse-down being dispatched, and nothing starts while the agent injects
 // input. A lost release must never leave the mic hot: a 200 ms poll, a 60 s
-// cap, a 3 s final timeout and explicit cancels all end capture and send
-// nothing. Voice never approves a guard.
+// cap, a 3 s final timeout (computer use's; the composer waits longer) and
+// explicit cancels all end capture and send nothing. Voice never approves a
+// guard. What hears the words (SpeechAnalyzer or dictation, voice processing,
+// following a microphone switch) is `OnDeviceSpeech.swift`.
 //
 // Threading (fix C1): AVFoundation and Speech call their blocks on their own
 // queues. Every such block is built in a `nonisolated` helper (never inferred
@@ -54,8 +56,8 @@ protocol SpeechRecognizing: AnyObject {
     /// Start capturing and recognising, on-device only. Results and errors
     /// arrive on the main actor; a result with `isFinal` ends the session.
     /// Idempotent: tears down any previous session first.
-    /// `onInterrupted` fires when the audio route changes under the session
-    /// (e.g. a microphone switch, `AVAudioEngineConfigurationChange`).
+    /// `onInterrupted` fires when the audio route changes under the session and
+    /// capture can't follow it to the new input (`AVAudioEngineConfigurationChange`).
     func start(
         onResult: @escaping @MainActor (_ text: String, _ isFinal: Bool) -> Void,
         onError: @escaping @MainActor (_ message: String) -> Void,
@@ -85,6 +87,7 @@ final class PushToTalk {
     private let onPartial: @MainActor (String) -> Void
     private let onFinal: @MainActor (String) -> Void
     private let onUnavailable: @MainActor (String) -> Void
+    private let onDropped: @MainActor () -> Void
     private let recognizer: any SpeechRecognizing
     private let authorization: any SpeechAuthorizing
     private let microphone: any MicrophoneAuthorizing
@@ -93,6 +96,8 @@ final class PushToTalk {
     private let isSuspended: @MainActor () -> Bool
     private let pollInterval: Duration?
     private let releaseTail: Duration?
+    private let finalTimeout: TimeInterval
+    private let maxSession: TimeInterval
 
     /// Capturing right now.
     private(set) var isListening = false
@@ -122,10 +127,14 @@ final class PushToTalk {
     ///   - isSuspended: true while the agent injects input (nothing starts; a
     ///     running capture is cancelled).
     ///   - pollInterval / releaseTail: nil in tests (no timers; drive `tick()`).
+    ///   - onDropped: the utterance ended without final words on its own (an error, a timeout,
+    ///     a lost release); never for `cancel()`. Nothing is sent either way.
+    ///   - finalTimeout / maxSession: computer use keeps 3 s and 60 s; the composer waits longer.
     init(
         onPartial: @escaping @MainActor (String) -> Void,
         onFinal: @escaping @MainActor (String) -> Void,
         onUnavailable: @escaping @MainActor (String) -> Void = { _ in },
+        onDropped: @escaping @MainActor () -> Void = {},
         recognizer: (any SpeechRecognizing)? = nil,
         authorization: (any SpeechAuthorizing)? = nil,
         microphone: (any MicrophoneAuthorizing)? = nil,
@@ -133,12 +142,15 @@ final class PushToTalk {
         isHeld: (@MainActor (TalkSource) -> Bool)? = nil,
         isSuspended: @escaping @MainActor () -> Bool,
         pollInterval: Duration? = .milliseconds(200),
-        releaseTail: Duration? = .milliseconds(250)
+        releaseTail: Duration? = .milliseconds(250),
+        finalTimeout: TimeInterval = PushToTalk.finalTimeoutSeconds,
+        maxSession: TimeInterval = PushToTalk.maxSessionSeconds
     ) {
         self.onPartial = onPartial
         self.onFinal = onFinal
         self.onUnavailable = onUnavailable
-        self.recognizer = recognizer ?? AppleSpeechRecognizer()
+        self.onDropped = onDropped
+        self.recognizer = recognizer ?? OnDeviceSpeechRecognizer()
         self.authorization = authorization ?? AppleSpeechAuthorization()
         self.microphone = microphone ?? AppleMicrophoneAuthorization()
         self.now = now ?? { ProcessInfo.processInfo.systemUptime }
@@ -146,6 +158,8 @@ final class PushToTalk {
         self.isSuspended = isSuspended
         self.pollInterval = pollInterval
         self.releaseTail = releaseTail
+        self.finalTimeout = finalTimeout
+        self.maxSession = maxSession
     }
 
     static func reason(_ detail: String) -> String { "\(unavailablePrefix) (\(detail))." }
@@ -220,20 +234,26 @@ final class PushToTalk {
         cancelAll(reason: reason)
     }
 
+    /// The utterance ended on its own without final words: cancelled, and the owner told.
+    private func drop() {
+        cancel()
+        onDropped()
+    }
+
     // MARK: Safety poll (I3)
 
     /// One safety check (every 200 ms while capturing; tests call it).
     func tick() {
         guard isListening else { return }
-        if isSuspended() { return cancel() }
+        if isSuspended() { return drop() }
         let t = now()
-        if t - startedAt > Self.maxSessionSeconds { return cancel() }
+        if t - startedAt > maxSession { return drop() }
         if ended {
-            if t - endedAt > Self.finalTimeoutSeconds { cancel() }
+            if t - endedAt > finalTimeout { drop() }
         } else if !isHeldProbe(source) {
             // The release was lost: the key / button is no longer down (after a grace poll).
             missedPolls += 1
-            if missedPolls >= Self.lostReleasePolls { cancel() }
+            if missedPolls >= Self.lostReleasePolls { drop() }
         } else {
             missedPolls = 0
         }
@@ -347,7 +367,7 @@ final class PushToTalk {
             stopPolling()
             recognizer.cancel()
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { onFinal(trimmed) }
+            if trimmed.isEmpty { onDropped() } else { onFinal(trimmed) }
         } else {
             onPartial(text)
         }
@@ -357,7 +377,7 @@ final class PushToTalk {
     /// never promoted to a final.
     private func failed(session current: Int) {
         guard current == session, isListening else { return }
-        cancel()
+        drop()
     }
 
     /// The microphone changed under the session: drop it and say so.
@@ -665,26 +685,41 @@ final class AppleMicrophoneAuthorization: MicrophoneAuthorizing {
 @MainActor
 final class AppleSpeechRecognizer: SpeechRecognizing {
     private let recognizer: SFSpeechRecognizer?
-    private let engine = AVAudioEngine()
+    private let vocabulary: @MainActor () -> [String]
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
-    private var tapInstalled = false
-    private var configObserver: NSObjectProtocol?
+    private var capture: SpeechAudioCapture?
 
-    init(locale: Locale = .current) {
+    init(locale: Locale = .current, vocabulary: @escaping @MainActor () -> [String] = { [] }) {
         recognizer = SFSpeechRecognizer(locale: locale)
+        self.vocabulary = vocabulary
     }
 
     var isAvailable: Bool { recognizer?.isAvailable ?? false }
     var supportsOnDeviceRecognition: Bool { recognizer?.supportsOnDeviceRecognition ?? false }
 
-    /// The request every session uses: on-device only, partial results on.
-    static func makeRequest() -> SFSpeechAudioBufferRecognitionRequest {
+    /// The request every session uses: on-device only, partial results on, tuned for
+    /// dictation, with the app's words as context (Session 6).
+    static func makeRequest(
+        contextualStrings: [String] = SpeechVocabulary.product
+    ) -> SFSpeechAudioBufferRecognitionRequest {
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.requiresOnDeviceRecognition = true  // audio never leaves this Mac
         request.shouldReportPartialResults = true
         request.addsPunctuation = true
+        request.taskHint = .dictation
+        request.contextualStrings = contextualStrings
         return request
+    }
+
+    /// What the recognizer prefers to hear (else 16 kHz mono): every buffer is converted to
+    /// it, so a microphone switch mid-utterance never changes the request's format.
+    static func audioFormat(for request: SFSpeechAudioBufferRecognitionRequest) -> AVAudioFormat? {
+        let native = request.nativeAudioFormat
+        if AudioTapInstaller.isUsable(sampleRate: native.sampleRate, channelCount: native.channelCount) {
+            return native
+        }
+        return AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)
     }
 
     func start(
@@ -697,60 +732,29 @@ final class AppleSpeechRecognizer: SpeechRecognizing {
         guard let recognizer, recognizer.supportsOnDeviceRecognition else {
             throw Self.error("on-device speech recognition isn't available")
         }
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard AudioTapInstaller.isUsable(sampleRate: format.sampleRate, channelCount: format.channelCount) else {
-            throw Self.error("No microphone available")
-        }
-        let request = Self.makeRequest()
-        try AudioTapInstaller.install(on: input, bufferSize: 1024, format: format,
-                                      sink: Self.appendSink(for: request))
-        tapInstalled = true
-        engine.prepare()
-        do {
-            try engine.start()
-        } catch {
-            teardownAudio()
-            throw Self.error("the microphone couldn't start (\(error.localizedDescription))")
-        }
+        let request = Self.makeRequest(contextualStrings: SpeechVocabulary.merged(vocabulary()))
+        guard let format = Self.audioFormat(for: request) else { throw Self.error("No microphone available") }
+        let capture = SpeechAudioCapture(target: format, sink: Self.appendSink(for: request),
+                                         onLost: onInterrupted)
+        try capture.start()
+        self.capture = capture
         self.request = request
         task = recognizer.recognitionTask(with: request, resultHandler: Self.resultHandler(
             onResult: onResult, onError: onError))
-        configObserver = Self.observeConfigurationChange(of: engine, onInterrupted)
-    }
-
-    /// A device switch reconfigures the engine (the tap's format is now wrong).
-    /// The observer block is built nonisolated and hops to the main actor.
-    nonisolated static func observeConfigurationChange(
-        of engine: AVAudioEngine, _ onInterrupted: @escaping @MainActor (String) -> Void
-    ) -> NSObjectProtocol {
-        NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
-        ) { @Sendable _ in
-            Task { @MainActor in onInterrupted("audio configuration changed") }
-        }
     }
 
     func finish() {
-        teardownAudio()
+        capture?.stop()
+        capture = nil
         request?.endAudio()
     }
 
     func cancel() {
         task?.cancel()
         task = nil
-        teardownAudio()
+        capture?.stop()
+        capture = nil
         request = nil
-    }
-
-    private func teardownAudio() {
-        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
-        configObserver = nil
-        if engine.isRunning { engine.stop() }
-        if tapInstalled {
-            engine.inputNode.removeTap(onBus: 0)
-            tapInstalled = false
-        }
     }
 
     private static func error(_ message: String) -> NSError {
