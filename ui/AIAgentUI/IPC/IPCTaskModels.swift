@@ -25,6 +25,39 @@ struct IPCReceiptCounts: Decodable, Hashable, Sendable {
     }
 }
 
+/// The reply to an owner-requested reversal. Per-operation failures can coexist with successes.
+struct IPCFilesUndoResult: Decodable, Sendable {
+    struct Entry: Decodable, Sendable {
+        let opID: String
+        let status: String
+        let reason: String?
+        let error: String?
+
+        enum CodingKeys: String, CodingKey {
+            case opID = "op_id"
+            case status, reason, error
+        }
+    }
+
+    let taskID: String
+    let results: [Entry]
+    let outcome: String
+    let undoneAtMs: Int64?
+    let counts: IPCReceiptCounts
+
+    enum CodingKeys: String, CodingKey {
+        case taskID = "task_id", undoneAtMs = "undone_at_ms"
+        case results, outcome, counts
+    }
+}
+
+@MainActor
+protocol ReceiptUndoService: TaskListing {
+    func filesUndo(taskID: String, opIDs: [String]) async throws -> IPCFilesUndoResult
+}
+
+extension IPCClient: ReceiptUndoService {}
+
 struct IPCTaskSummary: Decodable, Sendable {
     let taskID: String
     let origin: String

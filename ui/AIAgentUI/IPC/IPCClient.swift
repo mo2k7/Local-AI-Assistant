@@ -1110,6 +1110,32 @@ final class IPCClient: ObservableObject {
         return try decodeJSONPayload(content, as: IPCTaskReceipt.self)
     }
 
+    /// P2 accepts an explicit owner gesture over the authenticated Mac connection. P8
+    /// additionally binds an owner signature to these exact IDs (architecture A-22).
+    /// A host advertising any signing surface needs the signed transport before it can undo.
+    static func supportsReceiptUndo(features: Set<String>) -> Bool {
+        features.contains("files.undo") && features.isDisjoint(with: OwnerAuthMethods.features)
+    }
+
+    var supportsReceiptUndo: Bool { Self.supportsReceiptUndo(features: backendFeatures) }
+
+    func filesUndo(taskID: String, opIDs: [String]) async throws -> IPCFilesUndoResult {
+        guard isAuthenticatedTransport else { throw IPCRequestError.notConnected }
+        guard supports("files.undo") else { throw IPCRequestError.missingFeatures(["files.undo"]) }
+        guard supportsReceiptUndo else {
+            throw IPCRequestError.refused(reason: "owner_auth_required",
+                                          message: "This backend requires signed owner confirmation for undo.")
+        }
+        let content = try await sendRPC(method: "files.undo", params: [
+            "task_id": AnyCodable(taskID), "op_ids": AnyCodable(opIDs),
+        ])
+        let reply = try decodeJSONPayload(content, as: IPCFilesUndoResult.self)
+        guard reply.taskID == taskID else {
+            throw IPCRequestError.invalidPayload("The undo reply belongs to a different task.")
+        }
+        return reply
+    }
+
     // MARK: - Shell "always allow" list
 
     /// The exact shell commands the owner chose "Always allow" for.
@@ -1830,8 +1856,9 @@ final class IPCClient: ObservableObject {
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
             pendingRPCContinuations[requestId] = continuation
             scheduleRPCTimeout(requestId: requestId, method: method)
-            // Register continuation before write to avoid fast-response races.
+            // A disconnect or timeout can retire this request before its write task runs.
             Task { @MainActor in
+                guard pendingRPCContinuations[requestId] != nil else { return }
                 do {
                     try await socketManager.send(payload)
                 } catch {
@@ -1885,6 +1912,8 @@ final class IPCClient: ObservableObject {
             return bridgeRedeemRPCTimeoutNanoseconds
         case "task.list", "task.receipt":
             return 10_000_000_000
+        case "files.undo":
+            return 120_000_000_000
         default:
             return defaultRPCTimeoutNanoseconds
         }
