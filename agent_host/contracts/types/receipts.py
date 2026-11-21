@@ -103,6 +103,7 @@ class UndoFingerprint:
     child_count: int | None = None         # folders; .DS_Store excluded
     child_names_sha256: str | None = None  # folders; sha256("\0".join(sorted(names)))
     link_target_sha256: str | None = None  # symlinks
+    tree_sha256: str | None = None         # recursive directory digest; absent in older receipts
 
 
 @dataclass(frozen=True)
@@ -122,6 +123,7 @@ class UndoSpec:
     until_ms: int                  # change time + UNDO_WINDOW_MS (wall clock)
     # Set at record time only: changed / blocked / too_large / cap / interrupted.
     not_undoable: UndoReason | None = None
+    workspace_id: str | None = None        # host binding at the time of the change
 
 
 @dataclass(frozen=True)

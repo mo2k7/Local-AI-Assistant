@@ -4,7 +4,8 @@ them through the real wire code and requires the doc to match exactly."""
 from __future__ import annotations
 
 from agent_host.contracts.types.receipts import (
-    ApprovalEntry, CommandEntry, FileOpEntry, ReceiptRecord, TaskCounts,
+    ApprovalEntry, CommandEntry, FileOpEntry, ReceiptRecord, TaskCounts, UndoFingerprint,
+    UndoSpec, UNDO_WINDOW_MS,
 )
 
 T0 = 1792746000000
@@ -15,7 +16,10 @@ COUNTS = TaskCounts(planned=3, performed=3, moved=2, trashed=1, folders=1, comma
 
 def _op(op_id: str, seq: int, kind: str, source: str, destination: str, at_ms: int) -> FileOpEntry:
     return FileOpEntry(op_id=op_id, seq=seq, kind=kind, source=source, destination=destination,  # type: ignore[arg-type]
-                       status="done", at_ms=at_ms, step=2, plan_id=PLAN, plan_index=seq - 1)
+                       status="done", at_ms=at_ms, step=2, plan_id=PLAN, plan_index=seq - 1,
+                       undo=UndoSpec(action="put_back" if kind == "trash" else "move_back",
+                                     path=destination, original=source, until_ms=at_ms + UNDO_WINDOW_MS,
+                                     fingerprint=UndoFingerprint("file", 1, seq, 10, 10, sha256="a" * 64)))
 
 
 RECORD = ReceiptRecord(
@@ -34,7 +38,7 @@ RECORD = ReceiptRecord(
         _op("op-0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e", 3, "trash", "/Users/owner/Downloads/Setup.dmg",
             "/Users/owner/.Trash/Setup.dmg", T0 + 53000),
     ),
-    ops_dropped=0, undo_records=0,
+    ops_dropped=0, undo_records=3,
     commands=(CommandEntry(run_id="shell-0b7c1f6e-3d2a-4c55-9e1b-7a8f2d4c6e10", command="ls -la ~/Downloads",
                            command_truncated=False, cwd="/Users/owner", decision="auto_read_only",
                            status="ok", step=1, started_at_ms=T0 + 10000, exit_code=0, duration_ms=412),),

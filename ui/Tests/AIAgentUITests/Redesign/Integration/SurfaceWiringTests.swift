@@ -165,7 +165,9 @@ struct SurfaceWiringTests {
         #expect(!center.contains("documentDirectory"))
         #expect(!center.contains("\"~/Documents\""))
         // Undo stays the backend's (C9).
-        #expect(center.contains("Journal(undoBackend: UnavailableUndoBackend())"))
+        #expect(center.contains("Journal(undoBackend: LiveUndoBackend("))
+        let app = try IntegrationSource.read("State/AppState.swift")
+        #expect(app.contains("ipcClient.supportsReceiptUndo ? ipcClient : nil"))
     }
 
     // MARK: Settings (T11)

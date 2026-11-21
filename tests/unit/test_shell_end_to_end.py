@@ -395,6 +395,34 @@ async def test_wiring_allows_shell_in_plan_mode_and_registers_permission_classes
 
 
 @pytest.mark.anyio
+async def test_project_access_is_enforced_by_the_executing_files_plugin(harness) -> None:
+    from agent_host.contracts.ports.access import bind_workspace, reset_workspace
+    from agent_host.contracts.types.errors import ToolExecutionError
+
+    run_task, server, client, _ = await _start(harness)
+    try:
+        await server.handlers["access.set"](IncomingRequest(
+            id="restrict", method="access.set",
+            params={"workspace_id": "project", "mode": "read_only"},
+        ), client)
+        assert json.loads(client.sent[-1]["result"]["content"])["mode"] == "read_only"
+
+        orchestrator = server.handlers["prompt"].__self__._orchestrator
+        files = orchestrator._tool_executor.get("files")
+        target = harness.home / "proj" / "new"
+        token = bind_workspace("project")
+        try:
+            with pytest.raises(ToolExecutionError, match="Read Only"):
+                await files.execute_scoped({"action": "create_folder", "path": str(target)},
+                                           ctx=None)
+        finally:
+            reset_workspace(token)
+        assert not target.exists()
+    finally:
+        await _stop(run_task)
+
+
+@pytest.mark.anyio
 async def test_model_args_never_mint_an_approval_card_end_to_end(harness) -> None:
     """Ruling 21: a model call carrying approval_id reaches the app without it."""
     _ScriptedModel.script = [_call({"action": "run", "command": "ls",

@@ -41,6 +41,33 @@ import Testing
         }
     }
 
+    @Test func undoAllNeedsAFinishedReceiptAndAChange() {
+        let id = UUID()
+        #expect(PlanReviewSheetOverlay.undoTask(receiptTask: nil, appliedCount: 2, supportsUndo: true) == nil)
+        #expect(PlanReviewSheetOverlay.undoTask(receiptTask: id, appliedCount: 2, supportsUndo: false) == nil)
+        #expect(PlanReviewSheetOverlay.undoTask(receiptTask: id, appliedCount: 0, supportsUndo: true) == nil)
+        #expect(PlanReviewSheetOverlay.undoTask(receiptTask: id, appliedCount: 2, supportsUndo: true) == id)
+        // Legacy apply replies may omit counts. The receipt still checks each operation.
+        #expect(PlanReviewSheetOverlay.undoTask(receiptTask: id, appliedCount: nil, supportsUndo: true) == id)
+    }
+
+    @Test func openingTheUndoConfirmationIsScopedToOneReceiptPresentation() {
+        let navigation = AppNavigation()
+        let receipt = RedesignFixtures.tidyDownloadsReceipt(.succeeded)
+        var ids: [UUID?] = []
+        var confirms: [Bool] = []
+        navigation.openReceiptWindowHandler = { receipt, state in
+            ids.append(receipt?.id)
+            confirms.append(state.confirmingUndoAll)
+        }
+
+        navigation.openReceiptWindow(receipt, state: .init(confirmingUndoAll: true))
+        navigation.openReceiptWindow(receipt)
+        navigation.openReceiptWindow(nil, state: .init(confirmingUndoAll: true))
+        #expect(ids == [receipt.id, receipt.id, nil])
+        #expect(confirms == [true, false, false])
+    }
+
     @Test func theAppWiresTheFeaturesFromTheBackend() throws {
         let source = try IntegrationSource.read("State/AppState.swift")
         #expect(source.contains(#"ReceiptFeatures.taskReceipt = { [weak self] in self?.supportsBackendFeature("task.receipt") ?? false }"#))

@@ -486,9 +486,12 @@ async def run_server(
             request_id=str(data["request_id"]), method="prompt",
         )
 
+    files_plugin = tool_executor.get("files")
+    receipt_undo = getattr(getattr(files_plugin, "changes", None), "undo_engine", None)
     task_journal = build_task_journal(  # Phase 2 receipts: host facts per prompt
         config=config, memory_manager=memory_manager, ipc_bridge=ipc_bridge,
-        audit_logger=audit_logger, operation_journal=operation_journal, clock=approval_clock)
+        audit_logger=audit_logger, operation_journal=operation_journal, clock=approval_clock,
+        undo_reporting=receipt_undo is not None)
     approval_port, approval_responses, permission_classifier = build_approval_wiring(
         ipc_bridge, pending_tool_confirmations, timeout_s=confirmation_timeout_seconds,
         clock=approval_clock, audit=audit_logger, timeout_exempt=exempt_from_prompt_timeout,
@@ -499,7 +502,8 @@ async def run_server(
         advertise_feature("system.approval_events")
         advertise_feature("result.usage")
         advertise_feature("system.task_events")  # Phase 2: task.started / updated / finished
-    register_task_methods(server=server, journal=task_journal, clock=approval_clock)
+    register_task_methods(server=server, journal=task_journal, clock=approval_clock,
+                          undo=receipt_undo, audit_logger=audit_logger)
 
     from agent_host.adapters.runtime.resource_sampler import MacResourceSampler
 
@@ -638,7 +642,7 @@ async def run_server(
         ipc_bridge=ipc_bridge, audit_logger=audit_logger, gemini_client=gemini_client,
         clock=approval_clock, owner_auth=build_owner_auth_verifier(),
         run_manager=session3_run_manager, memory_store=memory_manager.store,
-        plugins=_async_plugins,  # landing 2: the shell's clone-and-land, found when used
+        plugins={**_async_plugins, "files": files_plugin},
         # Lead + workers: the chat agent's delegate/collect tools.
         orchestrator=orchestrator, permission_classifier=permission_classifier,
     )
@@ -693,7 +697,8 @@ async def run_server(
     register_shell(server, config, memory_manager, audit_logger, event_bus, _async_plugins,
                    permission_classifier, plan_mode_allowed_tools, handle_client_disconnect,
                    computer_shell=infra.set_computer_shell,
-                   computer_access=infra.set_computer_access, blocked=blocked_paths)
+                   computer_access=infra.set_computer_access, files_plugin=files_plugin,
+                   blocked=blocked_paths)
     server.register_handler("device.register", infra.handle_device_register)
     server.register_handler("tool.execute_response", infra.handle_tool_execute_response)
     server.register_handler("ping", infra.handle_ping)

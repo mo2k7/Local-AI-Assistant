@@ -39,7 +39,7 @@ final class AppNavigation: ObservableObject {
     /// Opens the full window on a tab (Timeline | Terminal).
     var openFullWindowHandler: (@MainActor (TerminalWindowTab) -> Void)?
     /// Opens the receipt window: a receipt, or Task History when nil.
-    var openReceiptWindowHandler: (@MainActor (TaskReceipt?) -> Void)?
+    var openReceiptWindowHandler: (@MainActor (TaskReceipt?, ReceiptViewState) -> Void)?
 
     init() {}
 
@@ -79,9 +79,9 @@ final class AppNavigation: ObservableObject {
         openFullWindowHandler?(tab)
     }
 
-    func openReceiptWindow(_ receipt: TaskReceipt? = nil) {
+    func openReceiptWindow(_ receipt: TaskReceipt? = nil, state: ReceiptViewState = .init()) {
         ReceiptCenter.shared.cancelPendingOpen()
-        openReceiptWindowHandler?(receipt)
+        openReceiptWindowHandler?(receipt, receipt == nil ? .init() : state)
     }
 
     func showLog() {

@@ -456,9 +456,8 @@ Every prompt is a task (`task-<32 hex>`, minted by the backend). Its receipt is 
 counts come from engine results and host events, problem titles and texts are host templates,
 names are sanitised, and nothing in a receipt is model text. Feature keys (`auth.hello`):
 `system.task_events` (the events), `task.list` and `task.receipt` (the methods, UI-only: only the
-Mac's own app gets an answer, anything else `not_owner`). Undo (`files.undo`, `undo` objects,
-`undo_eligible`) arrives with R3: until then every op's `undo` is null, `undo_eligible` is 0 and
-`check_undo` is ignored.
+Mac's own app gets an answer, anything else `not_owner`). A host with the receipt undo engine also advertises `files.undo`. Older hosts
+return null operation undo details and zero eligible operations.
 
 **Events** are request-scoped (`domain` `task`; envelope `id` is the prompt's request id), each
 with `task_id` and `task_seq`; a task's `started` comes first, `finished` once.
@@ -470,12 +469,12 @@ with `task_id` and `task_seq`; a task's `started` comes first, `finished` once.
 
 <!-- example: event.task.updated -->
 ```json
-{"task_id": "task-6f1c2a9e4b7d4e0f8a1b2c3d4e5f6a7b", "task_seq": 3, "counts": {"planned": 3, "performed": 3, "moved": 2, "renamed": 0, "copied": 0, "trashed": 1, "created": 0, "skipped": 0, "locked": 0, "kept": 0, "folders": 1, "undone": 0, "undo_eligible": 0, "commands": 1, "commands_failed": 0, "approvals": 1, "approvals_denied": 0, "notes_created": 0, "problems": 0, "failed_calls": 0}, "amended": false}
+{"task_id": "task-6f1c2a9e4b7d4e0f8a1b2c3d4e5f6a7b", "task_seq": 3, "counts": {"planned": 3, "performed": 3, "moved": 2, "renamed": 0, "copied": 0, "trashed": 1, "created": 0, "skipped": 0, "locked": 0, "kept": 0, "folders": 1, "undone": 0, "undo_eligible": 3, "commands": 1, "commands_failed": 0, "approvals": 1, "approvals_denied": 0, "notes_created": 0, "problems": 0, "failed_calls": 0}, "amended": false}
 ```
 
 <!-- example: event.task.finished -->
 ```json
-{"task_id": "task-6f1c2a9e4b7d4e0f8a1b2c3d4e5f6a7b", "task_seq": 4, "outcome": "succeeded", "ending": "completed", "counts": {"planned": 3, "performed": 3, "moved": 2, "renamed": 0, "copied": 0, "trashed": 1, "created": 0, "skipped": 0, "locked": 0, "kept": 0, "folders": 1, "undone": 0, "undo_eligible": 0, "commands": 1, "commands_failed": 0, "approvals": 1, "approvals_denied": 0, "notes_created": 0, "problems": 0, "failed_calls": 0}, "ended_at_ms": 1792746134000, "stopped_at_step": null, "problem_codes": [], "saved": true}
+{"task_id": "task-6f1c2a9e4b7d4e0f8a1b2c3d4e5f6a7b", "task_seq": 4, "outcome": "succeeded", "ending": "completed", "counts": {"planned": 3, "performed": 3, "moved": 2, "renamed": 0, "copied": 0, "trashed": 1, "created": 0, "skipped": 0, "locked": 0, "kept": 0, "folders": 1, "undone": 0, "undo_eligible": 3, "commands": 1, "commands_failed": 0, "approvals": 1, "approvals_denied": 0, "notes_created": 0, "problems": 0, "failed_calls": 0}, "ended_at_ms": 1792746134000, "stopped_at_step": null, "problem_codes": [], "saved": true}
 ```
 
 The prompt's final `result` carries its `task_id`:
@@ -526,7 +525,7 @@ newest first; `next_before_ms` pages on; `retention` is the current policy, `sto
         "kept": 0,
         "folders": 1,
         "undone": 0,
-        "undo_eligible": 0,
+        "undo_eligible": 3,
         "commands": 1,
         "commands_failed": 0,
         "approvals": 1,
@@ -543,7 +542,10 @@ newest first; `next_before_ms` pages on; `retention` is the current policy, `sto
 }
 ```
 
-**`task.receipt`** (`task_id`; `check_undo` a bool, ignored until R3): the whole receipt.
+**`task.receipt`** returns the whole receipt for `task_id`. Set `check_undo` to true for
+a bounded eligibility check on a finished task. Each recorded undo carries a state, a reason
+when unavailable, and its expiration time. An unfinished check returns `unknown`.
+The host rechecks every selected operation at mutation time.
 Operations in recorded order with host `note`s; `saved` is false while the newest state isn't on
 disk. Errors: `invalid_params`, `not_found` (unknown or purged), `store_unavailable` (damaged or
 newer), `not_owner`.
@@ -588,7 +590,7 @@ newer), `not_owner`.
     "kept": 0,
     "folders": 1,
     "undone": 0,
-    "undo_eligible": 0,
+    "undo_eligible": 3,
     "commands": 1,
     "commands_failed": 0,
     "approvals": 1,
@@ -610,7 +612,12 @@ newer), `not_owner`.
       "plan_id": "plan-4f2a9c1b7e3d",
       "cause": "op",
       "at_ms": 1792746052000,
-      "undo": null
+      "undo": {
+        "state": "available",
+        "reason": null,
+        "until_ms": 1792832452000,
+        "checked_at_ms": 1792746200000
+      }
     },
     {
       "op_id": "op-9a8b7c6d5e4f30211203f4e5d6c7b8a9",
@@ -623,7 +630,12 @@ newer), `not_owner`.
       "plan_id": "plan-4f2a9c1b7e3d",
       "cause": "op",
       "at_ms": 1792746052000,
-      "undo": null
+      "undo": {
+        "state": "available",
+        "reason": null,
+        "until_ms": 1792832452000,
+        "checked_at_ms": 1792746200000
+      }
     },
     {
       "op_id": "op-0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e",
@@ -636,7 +648,12 @@ newer), `not_owner`.
       "plan_id": "plan-4f2a9c1b7e3d",
       "cause": "op",
       "at_ms": 1792746053000,
-      "undo": null
+      "undo": {
+        "state": "available",
+        "reason": null,
+        "until_ms": 1792832453000,
+        "checked_at_ms": 1792746200000
+      }
     }
   ],
   "operations_dropped": 0,
@@ -675,6 +692,46 @@ newer), `not_owner`.
   "created": [],
   "created_dropped": 0,
   "saved": true,
-  "undo_checked_at_ms": null
+  "undo_checked_at_ms": 1792746200000
 }
+```
+
+**`files.undo`** reverses recorded changes after the owner chooses operations in the receipt.
+Send the task ID and either `"all"` or 1–2,000 distinct operation IDs. The host audits the
+request, processes the selection newest first, and reports each outcome. A missing task
+returns `not_found`. A running task or concurrent undo returns `busy`. An unavailable
+receipt or failed pre-action audit returns `store_unavailable`.
+
+The 24-hour window starts when each change is recorded. A changed fingerprint, an occupied
+destination or loss of write access can prevent reversal. The host uses Trash for reversals
+that remove an item. A repeat request for an explicitly selected, already reversed operation
+returns `already_undone`. Receipts created without undo records cannot be reversed through this method.
+
+<!-- example: files.undo.params -->
+```json
+{"task_id": "task-6f1c2a9e4b7d4e0f8a1b2c3d4e5f6a7b",
+ "op_ids": ["op-1f2e3d4c5b6a79880716253443526170", "op-9a8b7c6d5e4f30211203f4e5d6c7b8a9"]}
+```
+
+<!-- example: files.undo.result -->
+```json
+{
+  "task_id": "task-6f1c2a9e4b7d4e0f8a1b2c3d4e5f6a7b",
+  "results": [
+    {"op_id": "op-9a8b7c6d5e4f30211203f4e5d6c7b8a9", "status": "cant_undo", "reason": "occupied"},
+    {"op_id": "op-1f2e3d4c5b6a79880716253443526170", "status": "undone"}
+  ],
+  "outcome": "succeeded",
+  "undone_at_ms": null,
+  "counts": {"planned": 3, "performed": 3, "moved": 2, "renamed": 0, "copied": 0,
+             "trashed": 1, "created": 0, "skipped": 0, "locked": 0, "kept": 0, "folders": 1,
+             "undone": 1, "undo_eligible": 2, "commands": 1, "commands_failed": 0,
+             "approvals": 1, "approvals_denied": 0, "notes_created": 0, "problems": 0,
+             "failed_calls": 0}
+}
+```
+
+<!-- example: error.busy.files_undo -->
+```json
+{"code": -32600, "message": "This task is still running.", "data": {"reason": "busy"}}
 ```

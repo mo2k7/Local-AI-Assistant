@@ -348,9 +348,9 @@ struct LiveTaskHistoryView: View {
         }
         .onReceive(center.finished) { store.recordFinished($0) }
         .alert("Couldn’t open this receipt", isPresented: Binding(
-            get: { store.failedReceiptID != nil }, set: { if !$0 { store.failedReceiptID = nil } }
-        ), presenting: store.failedReceiptID) { id in
-            Button("Try Again") { Task { await center.openReceipt(taskID: id) } }
+            get: { store.failedOpen != nil }, set: { if !$0 { store.failedOpen = nil } }
+        ), presenting: store.failedOpen) { request in
+            Button("Try Again") { Task { await center.openReceipt(taskID: request.taskID, state: request.state) } }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
             Text("The receipt may have expired or the agent may be disconnected.")

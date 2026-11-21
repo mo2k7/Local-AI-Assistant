@@ -29,7 +29,11 @@ final class TaskHistoryStore: ObservableObject {
     @Published private(set) var selectedReceipt: TaskReceipt?
     private(set) var presentationState = ReceiptViewState()
     @Published private(set) var presentationID = 0
-    @Published var failedReceiptID: UUID?
+    struct FailedOpen {
+        let taskID: UUID
+        let state: ReceiptViewState
+    }
+    @Published var failedOpen: FailedOpen?
     private var generation = 0
     private var finishedDuringRefresh: [UUID: TaskHistoryItem] = [:]
 

@@ -22,5 +22,6 @@ extension IPCClient: TaskListing {}
 @MainActor
 enum ReceiptFeatures {
     static var taskReceipt: () -> Bool = { false }
+    static var filesUndo: () -> Bool = { false }
     static var taskList: () -> Bool = { false }
 }

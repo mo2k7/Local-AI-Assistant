@@ -331,11 +331,11 @@ final class ReceiptWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
 
     /// The receipt's window with Task History beside it, or Task History alone when nil.
-    func show(_ receipt: TaskReceipt?) {
+    func show(_ receipt: TaskReceipt?, state: ReceiptViewState = .init()) {
         let center = ReceiptCenter.shared
         let store = TaskHistoryStore.shared
-        store.failedReceiptID = nil
-        store.present(receipt)
+        store.failedOpen = nil
+        store.present(receipt, state: state)
         if window == nil {
             let content = AnyView(LiveTaskHistoryView(store: store, center: center))
             let made = RedesignWindow.make(title: "Task History", size: Self.size, minSize: Self.minSize,

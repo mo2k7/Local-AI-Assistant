@@ -139,7 +139,8 @@ def _build_async_plugins() -> dict[str, Any]:
 
 
 def build_task_journal(*, config: Config, memory_manager: Any, ipc_bridge: Any,
-                       audit_logger: Any, operation_journal: Any, clock: Any) -> Any:
+                       audit_logger: Any, operation_journal: Any, clock: Any,
+                       undo_reporting: bool = False) -> Any:
     """Phase 2 receipts (docs/backend-plan/03 §6.4): every prompt is a task whose receipt is
     host facts only, sealed with the receipts purpose key in the always-blocked state root.
     Without a purpose key the journal keeps receipts in memory only."""
@@ -154,20 +155,22 @@ def build_task_journal(*, config: Config, memory_manager: Any, ipc_bridge: Any,
     journal = TaskJournal(ipc_bridge=ipc_bridge, clock=clock, audit_logger=audit_logger,
                           store=store, retention=FixedReceiptRetention(),
                           oplog_position=operation_journal.position,
-                          oplog_reader=operation_journal.read_from)
+                          oplog_reader=operation_journal.read_from, undo_reporting=undo_reporting)
     return journal
 
 
-def register_task_methods(*, server: Any, journal: Any, clock: Any) -> None:
-    """Receipts R2: ``task.list`` / ``task.receipt`` (UI-only, the Mac's own app), each
-    advertised under its method name (backend-plan 03 §3 feature keys)."""
-    from agent_host.core.use_cases.manage_tasks import TASK_METHODS, TaskUseCases
+def register_task_methods(*, server: Any, journal: Any, clock: Any,
+                          undo: Any, audit_logger: Any) -> None:
+    """Advertise only the receipt methods that have a backend on this Mac."""
+    from agent_host.core.use_cases.manage_tasks import TaskUseCases
 
-    use_cases = TaskUseCases(journal=journal, retention=journal.retention, clock=clock)
+    use_cases = TaskUseCases(journal=journal, retention=journal.retention, clock=clock,
+                             undo=undo, audit_logger=audit_logger,
+                             owner_auth=build_owner_auth_verifier())
+    advertise = getattr(server, "advertise_feature", None)
     for method, handler in use_cases.handlers().items():
         server.register_handler(method, handler)
-    if callable(advertise := getattr(server, "advertise_feature", None)):
-        for method in TASK_METHODS:
+        if callable(advertise):
             advertise(method)
 
 
@@ -203,6 +206,7 @@ def register_shell(
     plan_mode_allowed_tools: set[str],
     disconnect_handler: Any,
     *,
+    files_plugin: Any,
     developer_bin: Callable[[], str | None] | None = None,
     owner_path: str | None = None,
     computer_shell: Callable[[Any], None] | None = None,
@@ -283,7 +287,6 @@ def register_shell(
         server.register_handler("access.remove_folder", access.handle_remove_folder)
         server.register_handler("access.set_folder", access.handle_set_folder)
         plugin.configure(access=access_store)
-        files_plugin = async_plugins.get("files")
         if files_plugin is not None:
             files_plugin.access = access_store  # Read Only refuses every files change
         if computer_access is not None:

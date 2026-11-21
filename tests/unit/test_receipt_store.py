@@ -111,3 +111,25 @@ def test_real_usage_wire_round_trip(tmp_path, receipt):
     record = replace(receipt, usage=usage)
     store.save(record)
     assert store.load(record.task_id).record.usage == usage
+
+
+def test_older_undo_specs_load_without_a_workspace_or_tree_digest(tmp_path, receipt):
+    from agent_host.adapters.storage.receipt_store import encode
+    from agent_host.contracts.types.receipts import FileOpEntry, UndoFingerprint, UndoSpec, new_op_id
+
+    store = SealedReceiptStore(tmp_path / 'receipts', bytes(32))
+    spec = UndoSpec('to_trash', '/work/item', None, UndoFingerprint(
+        'dir', 1, 2, 3, 4, child_count=1, child_names_sha256='a' * 64), 500)
+    op = FileOpEntry(new_op_id(), 1, 'copy', '/work/original', '/work/item',
+                     'done', 10, 1, undo=spec)
+    stored = replace(receipt, ops=(op,))
+    wire = encode(stored)
+    old_spec = wire['ops'][0]['undo']
+    del old_spec['workspace_id']
+    del old_spec['fingerprint']['tree_sha256']
+    store._document(stored.task_id).save(wire)
+    assert store.load(stored.task_id).record == stored
+
+    old_spec['fingerprint']['unexpected'] = 'field'
+    store._document(stored.task_id).save(wire)
+    assert store.load(stored.task_id).state == 'damaged'

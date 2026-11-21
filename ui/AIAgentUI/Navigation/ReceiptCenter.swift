@@ -10,7 +10,7 @@
 //  - The receipt's actions are wired to the app's existing paths (`actions(for:)`).
 //  - The backend's receipt (`task.receipt`, BACKEND.md R5) arrives when its task finishes
 //    (`TaskEventRouter` → `fetchFinished`); a failed fetch shows nothing made up.
-//  - Undo goes through `Journal` → `UnavailableUndoBackend` until `files.undo` (C9): Swift
+//  - Undo goes through `Journal` and the authenticated backend (C9): Swift
 //    never moves a file back.
 //  - Export writes only the file the owner picks in a save panel.
 //
@@ -46,7 +46,7 @@ final class ReceiptCenter: ObservableObject {
     }
 
     /// The app's journal (read model; undo is the backend's, C9).
-    let journal = Journal(undoBackend: UnavailableUndoBackend())
+    let journal = Journal(undoBackend: LiveUndoBackend(service: { AppState.shared.receiptUndoService }))
 
     #if os(macOS)
     /// Posts when the panel is hidden. Never requests notification permission (T12 does).
@@ -79,7 +79,7 @@ final class ReceiptCenter: ObservableObject {
     }
 
     /// Opens a task's receipt in the window, fetching it when it isn't here yet.
-    func openReceipt(taskID: UUID) async {
+    func openReceipt(taskID: UUID, state: ReceiptViewState = .init()) async {
         cancelPendingOpen()
         let generation = openGeneration
         var found = receipts[taskID]
@@ -88,12 +88,12 @@ final class ReceiptCenter: ObservableObject {
             found = fetched
         }
         guard generation == openGeneration else { return }
-        if let found {
-            AppNavigation.shared.openReceiptWindow(found)
+        if let found, found.id == taskID {
+            AppNavigation.shared.openReceiptWindow(found, state: state)
         } else {
             let history = TaskHistoryStore.shared
             AppNavigation.shared.openReceiptWindow(history.selectedReceipt)
-            history.failedReceiptID = taskID
+            history.failedOpen = .init(taskID: taskID, state: state)
         }
     }
 

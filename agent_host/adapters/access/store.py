@@ -8,7 +8,8 @@ to one workspace: no two workspaces' folders are the same or nested in each othe
 Full Access never survives a relaunch: loading returns every Full workspace to its last
 mode below Full and saves that at once. A file that is missing, tampered with or malformed
 is treated as empty (no workspace has a chosen mode, so today's card-based behaviour
-applies everywhere); it can never grant a mode.
+applies everywhere); it can never grant a mode. A receipt reversal also needs a complete
+policy, so unreadable or partially decoded settings disable it.
 """
 
 from __future__ import annotations
@@ -88,28 +89,36 @@ class AccessStateStore:
         self._doc = SealedDocument(path, key, AAD, self.MAX_BYTES, source="access_state",
                                    description="access modes file", shared_roots=shared_roots)
         self._lock = threading.Lock()
-        self._entries = self._load()
+        self._entries, self._complete_policy = self._load()
         reset = {ws: replace(e, mode=e.last_non_full_mode)
                  for ws, e in self._entries.items() if e.mode == AccessMode.FULL}
         if reset:  # owner decision: Full Access resets to the last mode on relaunch
             self._entries.update(reset)
-            try:
-                self._save(self._entries)
-            except Exception:  # noqa: BLE001 - the in-memory state is already reset
-                logger.warning("access modes: could not save the relaunch reset")
+            # A relaunch must not rewrite a partial policy as a valid, less restrictive one.
+            if self._complete_policy:
+                try:
+                    self._save(self._entries)
+                except Exception:  # noqa: BLE001 - the in-memory state is already reset
+                    logger.warning("access modes: could not save the relaunch reset")
 
-    def _load(self) -> dict[str, AccessEntry]:
+    @property
+    def receipt_undo_policy_available(self) -> bool:
+        """Every workspace's restrictions were readable, or no policy was saved yet."""
+        return self._complete_policy
+
+    def _load(self) -> tuple[dict[str, AccessEntry], bool]:
         loaded = self._doc.load()
         document = loaded.document
         if document is None:
             if loaded.problem is not None:
                 logger.warning("access modes file unusable (%s); no workspace has a mode",
                                loaded.problem)
-            return {}
+            return {}, loaded.state == "missing"
         schema = document.get("schema_version")
         if schema not in (1, SCHEMA_VERSION) or not isinstance(document.get("workspaces"), dict):
             logger.warning("access modes file has an unknown shape; no workspace has a mode")
-            return {}
+            return {}, False
+        complete = type(schema) is int
         out: dict[str, AccessEntry] = {}
         for ws, raw in list(document["workspaces"].items())[:MAX_WORKSPACES]:
             if not is_workspace_id(ws) or not isinstance(raw, dict):
@@ -118,8 +127,11 @@ class AccessStateStore:
             folders = _folders(raw, schema)
             if mode is None or last is None or last == AccessMode.FULL or folders is None:
                 continue
+            if (schema == SCHEMA_VERSION and "folders" not in raw) or (
+                    ws == GENERAL_WORKSPACE_ID and folders):
+                complete = False
             out[ws] = AccessEntry(mode, last, () if ws == GENERAL_WORKSPACE_ID else folders)
-        return out
+        return out, complete and len(out) == len(document["workspaces"])
 
     def _save(self, entries: dict[str, AccessEntry]) -> None:
         self._doc.save({"schema_version": SCHEMA_VERSION, "workspaces": {

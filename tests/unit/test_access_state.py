@@ -26,6 +26,38 @@ def _store(tmp_path: Path) -> AccessStateStore:
     return AccessStateStore(tmp_path / "access" / "modes.bin", KEY)
 
 
+@pytest.mark.parametrize("policy", ["fresh", "valid", "damaged", "unsupported", "partial"])
+def test_receipt_reversal_requires_all_workspace_rules_to_be_readable(tmp_path, policy) -> None:
+    from agent_host.adapters.storage.in_memory_plan_store import InMemoryPlanStore
+    from agent_host.adapters.tools.files import FilesPlugin
+
+    root = tmp_path / "files"
+    root.mkdir()
+    store = _store(tmp_path)
+    if policy != "fresh":
+        store.set("site", AccessMode.EDIT, str(root))
+    if policy == "damaged":
+        (tmp_path / "access" / "modes.bin").write_bytes(b"corrupt")
+    elif policy == "unsupported":
+        store._doc.save({"schema_version": 99, "workspaces": {}})
+    elif policy == "partial":
+        # Relaunch also downgrades Full. That housekeeping must preserve evidence of
+        # the unreadable workspace across a second restart.
+        store._doc.save({"schema_version": 2, "workspaces": {
+            "site": {"mode": "full", "last_non_full_mode": "edit",
+                     "folders": [{"path": str(root), "read_only": False}]},
+            "references": {"mode": "read_only", "last_non_full_mode": "read_only",
+                           "folders": "corrupt"},
+        }})
+    plugin = FilesPlugin(allowed_roots=[root], plan_store=InMemoryPlanStore(), home=root)
+    for _ in range(2):
+        plugin.access = _store(tmp_path)
+        for workspace in ("site", None):
+            refused = plugin._undo_access(workspace, [str(root / "scratch")])
+            assert refused == ("blocked" if policy in {"damaged", "unsupported", "partial"}
+                               else None)
+
+
 def test_sealed_roundtrip(tmp_path) -> None:
     store = _store(tmp_path)
     store.set("site", AccessMode.EDIT, "/Users/o/site")

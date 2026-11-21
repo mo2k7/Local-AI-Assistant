@@ -19,9 +19,9 @@ from agent_host.memory.sealed_file import SealedDocument
 
 # Only these value objects and their declared fields may ever reach the encoder.
 _FIELDS: dict[type, tuple[str, ...]] = {
-    value_types.UndoFingerprint: ('kind', 'dev', 'ino', 'size', 'mtime_ns', 'sha256', 'child_count', 'child_names_sha256', 'link_target_sha256'),
+    value_types.UndoFingerprint: ('kind', 'dev', 'ino', 'size', 'mtime_ns', 'sha256', 'child_count', 'child_names_sha256', 'link_target_sha256', 'tree_sha256'),
     value_types.UndoRefusal: ('reason', 'at_ms'),
-    value_types.UndoSpec: ('action', 'path', 'original', 'fingerprint', 'until_ms', 'not_undoable'),
+    value_types.UndoSpec: ('action', 'path', 'original', 'fingerprint', 'until_ms', 'not_undoable', 'workspace_id'),
     value_types.FileOpEntry: ('op_id', 'seq', 'kind', 'source', 'destination', 'status', 'at_ms', 'step', 'cause', 'plan_id', 'plan_index', 'direct_action', 'problem', 'undo', 'refusal', 'undone_at_ms', 'undone_by', 'trashed_to'),
     value_types.CommandEntry: ('run_id', 'command', 'command_truncated', 'cwd', 'decision', 'status', 'step', 'started_at_ms', 'background', 'exit_code', 'duration_ms', 'note', 'timeout_s', 'timed_out', 'rerun_of'),
     value_types.CommandUpdate: ('status', 'exit_code', 'duration_ms', 'note', 'timed_out'),
@@ -67,6 +67,12 @@ def _decode(kind: Any, value: Any) -> Any:
             return value
         raise ValueError('Invalid enum')
     if kind in _FIELDS:
+        # Existing sealed v1 records predate workspace binding and recursive digests.
+        # Only these two absent fields are tolerated. Eligibility still verifies both.
+        if kind is value_types.UndoSpec and isinstance(value, Mapping):
+            value = {"workspace_id": None, **value}
+        if kind is value_types.UndoFingerprint and isinstance(value, Mapping):
+            value = {"tree_sha256": None, **value}
         if not isinstance(value, Mapping) or set(value) != set(_FIELDS[kind]):
             raise ValueError('Invalid receipt fields')
         hints = get_type_hints(kind)

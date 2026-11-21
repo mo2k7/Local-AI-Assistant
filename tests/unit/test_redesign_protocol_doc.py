@@ -199,14 +199,19 @@ def test_admin_approval_example_requires_fresh_owner_auth():
 def test_task_examples_validate():
     """§15: the receipt and list examples are exactly what the wire code projects from a real
     record; the events carry only the fields the journal allows (the outbox is plaintext)."""
+    from agent_host.contracts.ports.file_undo import UndoCheck
     from agent_host.core.services.receipt_rules import summary
     from agent_host.core.services.receipt_wire import receipt_wire, summary_wire
     from agent_host.core.services.task_journal import TASK_EVENT_FIELDS
     from tests.unit.redesign_task_examples import RECORD, T0
 
     examples = doc_examples()
-    assert examples["task.receipt.result"] == receipt_wire(RECORD, now_ms=T0 + 200_000, saved=True)
-    assert examples["task.list.result"]["tasks"] == [summary_wire(summary(RECORD, now_ms=T0 + 200_000))]
+    now = T0 + 200_000
+    checks = {op.op_id: UndoCheck("available") for op in RECORD.ops}
+    assert examples["task.receipt.result"] == receipt_wire(
+        RECORD, now_ms=now, saved=True, include_undo=True, checks=checks, checked_at_ms=now)
+    assert examples["task.list.result"]["tasks"] == [
+        summary_wire(summary(RECORD, now_ms=now, include_undo=True))]
     for action in ("started", "updated", "finished"):
         payload = dict(examples[f"event.task.{action}"])
         assert payload.pop("task_id") == RECORD.task_id
@@ -216,19 +221,41 @@ def test_task_examples_validate():
 
 
 @pytest.mark.asyncio
-async def test_task_method_examples_round_trip_through_the_handlers():
-    from agent_host.contracts.ports.receipt_store import ReceiptLoad
-    from agent_host.core.services.receipt_rules import summary
-    from tests.unit.redesign_task_examples import RECORD, T0
-    from tests.unit.test_manage_tasks_ipc import _call, _Journal
+async def test_task_method_examples_round_trip_through_the_handlers(tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from agent_host.adapters.storage.receipt_store import SealedReceiptStore
+    from agent_host.contracts.ports.file_undo import FileUndoPort, UndoAttempt, UndoCheck
+    from agent_host.contracts.ports.receipt_retention import FixedReceiptRetention
+    from agent_host.core.services.task_journal import TaskJournal
+    from agent_host.core.use_cases.manage_tasks import TaskUseCases
+    from tests.unit.redesign_task_examples import RECORD
+    from tests.unit.test_manage_tasks_ipc import _Client, _Clock
 
     examples = doc_examples()
-    journal = _Journal(ReceiptLoad("ok", RECORD), rows=[summary(RECORD, now_ms=T0 + 200_000)])
-    receipt = await _call(journal, "task.receipt", **examples["task.receipt.params"])
-    assert receipt.pop("ok") and receipt == examples["task.receipt.result"]
-    listed = await _call(journal, "task.list", **examples["task.list.params"])
-    assert listed["tasks"] == examples["task.list.result"]["tasks"]
-    assert (listed["next_before_ms"], listed["store"]) == (None, "ok")
+    clock, retention = _Clock(), FixedReceiptRetention("days30")
+    store = SealedReceiptStore(tmp_path / "receipts", bytes(32))
+    store.save(RECORD)
+    audit, engine = Mock(), Mock(spec=FileUndoPort)
+    engine.quick_check_many.return_value = {op.op_id: UndoCheck("available") for op in RECORD.ops}
+    engine.undo.side_effect = [UndoAttempt("cant_undo", reason="occupied"), UndoAttempt("undone")]
+    journal = TaskJournal(ipc_bridge=None, clock=clock, audit_logger=audit, store=store,
+                          retention=retention, undo_reporting=True)
+    handlers = TaskUseCases(journal=journal, clock=clock, retention=retention,
+                            undo=engine, audit_logger=audit).handlers()
+    await journal.start()
+    try:
+        await journal.wait_ready()
+        for method in ("task.list", "task.receipt", "files.undo"):
+            client = _Client()
+            request = SimpleNamespace(id="fixture", method=method, params=examples[method + ".params"])
+            await handlers[method](request, client)
+            [reply] = client.sent
+            assert json.loads(reply["result"]["content"]) == examples[method + ".result"]
+        assert store.load(RECORD.task_id).record.counts.undone == 1
+    finally:
+        await journal.shutdown()
 
 
 def test_swift_fixture_matches_receipt_example():
