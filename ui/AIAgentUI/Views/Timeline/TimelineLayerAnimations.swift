@@ -234,7 +234,10 @@ final class TimelineLoopView: NSView {
         fade.frame = CGRect(origin: .zero, size: size)
         fade.startPoint = CGPoint(x: 0, y: 0.5)
         fade.endPoint = CGPoint(x: 1, y: 0.5)
-        fade.colors = [NSColor.clear.cgColor, NSColor.white.cgColor, NSColor.white.cgColor, NSColor.clear.cgColor]
+        // A layer mask uses only alpha. Keep the wave's theme color and fade its edges.
+        let transparent = colors.main.withAlphaComponent(0).cgColor
+        let opaque = colors.main.withAlphaComponent(1).cgColor
+        fade.colors = [transparent, opaque, opaque, transparent]
         fade.locations = [0, 0.15, 0.85, 1]
         layer.mask = fade
     }
