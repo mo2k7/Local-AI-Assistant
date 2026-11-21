@@ -19,13 +19,18 @@ struct PaletteLiveCatalogTests {
         var settings: [SettingsDeepLink] = []
         var terminal = 0
         var notes = 0
+        var openedNoteIDs: [String] = []
+        var openedNoteSessions: [String] = []
         var newSessions = 0
         var cleared = 0
     }
 
     func actions(_ r: Recorder, settings: Bool = true) -> PaletteActions {
         var a = PaletteActions()
-        a.ask = { (text: String, mode: ExecutionMode?) in r.asked.append((text, mode)) }
+        a.ask = { text, mode, done in
+            r.asked.append((text, mode))
+            done(true)
+        }
         a.stop = { r.stops += 1 }
         a.setMode = { (mode: ExecutionMode) in r.modes.append(mode) }
         a.setDeepThink = { (on: Bool) in r.deep.append(on) }
@@ -33,6 +38,10 @@ struct PaletteLiveCatalogTests {
         a.newSession = { r.newSessions += 1 }
         a.switchSession = { (session: SessionListItem) in r.switched.append(session.sessionId) }
         a.openNotes = { r.notes += 1 }
+        a.openNote = { id, session in
+            r.openedNoteIDs.append(id)
+            r.openedNoteSessions.append(session)
+        }
         a.noteFromReply = { (done: @escaping @MainActor (String) -> Void) in done("Downloads cleanup") }
         a.openTerminal = { r.terminal += 1 }
         a.clearMessages = { r.cleared += 1 }
@@ -110,6 +119,10 @@ struct PaletteLiveCatalogTests {
         let note = model.flatItems(in: catalog).first { $0.group == .notes }
         #expect(note?.title == "Thermodynamics guide")
         _ = run(note, in: catalog)
+        #expect(r.openedNoteIDs == ["n1"])
+        #expect(r.openedNoteSessions == [live.activeSessionId])
+        #expect(r.notes == 0)
+        _ = run(catalog.items.first { $0.id == "notes" }, in: catalog)
         #expect(r.notes == 1)
         #expect(catalog.items.first { $0.id == "notes" }?.subtitle == "1 note · 1 pinned")
     }
@@ -126,6 +139,26 @@ struct PaletteLiveCatalogTests {
         #expect(model.toast?.text == "New task: find my tax return from last year")
         _ = run(ask, alt: true, in: catalog)
         #expect(r.asked.last?.1 == .plan)
+    }
+
+    @Test func failedAskKeepsTheSearchForRetryAndWaitsForAcceptance() {
+        var completion: (@MainActor (Bool) -> Void)?
+        var actions = PaletteActions()
+        actions.ask = { _, _, done in completion = done }
+        let catalog = PaletteLiveCatalog.build(input(), actions: actions)
+        let text = "organize my tax receipts"
+        let model = PaletteModel(isOpen: true, query: text)
+
+        model.handle(.enter, in: catalog)
+        #expect(model.isOpen && model.toast == nil)
+        completion?(false)
+        #expect(model.isOpen && model.query == text)
+        #expect(model.toast?.text.contains("wasn’t sent") == true)
+
+        model.handle(.enter, in: catalog)
+        completion?(true)
+        #expect(!model.isOpen)
+        #expect(model.toast?.text == PaletteCopy.toastNewTask(text))
     }
 
     @Test func whileRunningAskIsAnHonestStubAndSendsNothing() {

@@ -34,6 +34,9 @@ struct PaletteLiveHost: View {
             .onChange(of: model.isOpen && isWaitingOnApproval, initial: true) { _, covering in
                 if covering { model.close() }
             }
+            .onChange(of: appState.activeSessionId) { previous, _ in
+                if !previous.isEmpty, model.isOpen { model.close() }
+            }
     }
 
     /// An approval card or the legacy confirmation alert is waiting for the owner.
@@ -191,9 +194,10 @@ enum PaletteLiveSource {
                                     recorder: TimelineRunRecorder?,
                                     openSettings: (@MainActor (SettingsDeepLink) -> Void)?) -> PaletteActions {
         PaletteActions(
-            ask: { text, mode in
+            ask: { [sessionID = appState.activeSessionId] text, mode, done in
                 Task { @MainActor in
-                    await send(text, mode: mode, appState: appState, chatState: chatState)
+                    guard appState.activeSessionId == sessionID else { return done(false) }
+                    done(await send(text, mode: mode, appState: appState, chatState: chatState))
                 }
             },
             stop: {
@@ -209,6 +213,9 @@ enum PaletteLiveSource {
             openNotes: {
                 if !appState.isNotesPanelVisible { appState.toggleNotesPanel() }
             },
+            openNote: { noteID, sessionID in
+                NotesPanelController.shared.show(selectingNote: noteID, in: sessionID)
+            },
             noteFromReply: { done in
                 guard let reply = chatState.messageRows.last(where: { $0.role == .assistant }), !reply.isStreaming
                 else { return }
@@ -223,20 +230,11 @@ enum PaletteLiveSource {
             openSettings: openSettings)
     }
 
-    /// "Ask the Agent": the composer's own call (`AppState.sendPrompt`, which reads the
-    /// field). The owner's unsent draft is put back once the sentence is on its way.
-    static func send(_ text: String, mode: ExecutionMode?, appState: AppState, chatState: ChatState) async {
-        // Never as a new prompt while a run is active (that is a correction: `actions.correct`).
-        guard !chatState.status.isBusy, !appState.isSendingPrompt else { return }
+    /// Uses the normal prompt checks and attachments while keeping the owner's composer draft intact.
+    static func send(_ text: String, mode: ExecutionMode?, appState: AppState, chatState: ChatState) async -> Bool {
+        guard !chatState.status.isBusy, !appState.isSendingPrompt else { return false }
         if let mode { appState.setExecutionMode(mode) }
-        let draft = chatState.currentInput
-        chatState.currentInput = text
-        await appState.sendPrompt()
-        if chatState.currentInput.isEmpty || !draft.isEmpty {
-            // Sent (the field was cleared), or not sent and the owner had a draft: keep the draft.
-            chatState.currentInput = draft
-        }
-        // Not sent with no draft: the sentence stays in the field so nothing is lost.
+        return await appState.sendPrompt(text: text, extraInputPaths: [])
     }
 }
 #endif

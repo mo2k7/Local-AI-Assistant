@@ -61,8 +61,9 @@ struct PaletteLivePathTests {
 
     @Test func askNeverSendsWhileARunIsActive() throws {
         let host = try Self.source("PaletteLiveHost.swift")
-        #expect(host.contains("guard !chatState.status.isBusy, !appState.isSendingPrompt else { return }"))
-        #expect(host.contains("await appState.sendPrompt()"))
+        #expect(host.contains("guard !chatState.status.isBusy, !appState.isSendingPrompt else { return false }"))
+        #expect(host.contains("await appState.sendPrompt(text: text, extraInputPaths: [])"))
+        #expect(!host.contains("chatState.currentInput ="))
     }
 
     @Test func thePaletteNeverCoversAPendingApproval() throws {

@@ -71,7 +71,7 @@ struct T03SnapshotRenderTests {
         input.shell.latestCommand = "du -sh ~/Downloads/* | sort -rh | head -5"
         input.shell.latestDetail = "Exit 0 · 2.4 s"
         var actions = PaletteActions()
-        actions.ask = { _, _ in }
+        actions.ask = { _, _, done in done(true) }
         actions.stop = {}
         actions.setMode = { _ in }
         actions.setDeepThink = { _ in }
