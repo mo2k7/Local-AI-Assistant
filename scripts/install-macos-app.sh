@@ -30,6 +30,15 @@ fi
 ditto --noextattr "$product" "$app"
 info="$app/Contents/Info.plist"
 plutil -replace AIAgentBundledBackend -bool YES "$info"
+resources="$app/Contents/Resources"
+math="$resources/SwiftMath_SwiftMath.bundle/Contents/Resources"
+for asset in "$resources/AppIcon.icns" "$resources/secrets.json" \
+        "$math/mathFonts.bundle/latinmodern-math.otf" "$math/SwiftMath-LICENSE.txt"; do
+    if [[ ! -s "$asset" ]]; then
+        echo "Missing application resource: $asset" >&2
+        exit 1
+    fi
+done
 
 python3.13 scripts/package_macos_backend.py --bundle "$app"
 helpers="$cache/native-helpers"
