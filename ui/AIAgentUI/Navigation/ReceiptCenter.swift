@@ -10,7 +10,7 @@
 //  - The receipt's actions are wired to the app's existing paths (`actions(for:)`).
 //  - The backend's receipt (`task.receipt`, BACKEND.md R5) arrives when its task finishes
 //    (`TaskEventRouter` → `fetchFinished`); a failed fetch shows nothing made up.
-//  - Undo goes through `Journal` → `UnavailableUndoBackend` until `files.undo` (C9): Swift
+//  - Undo goes through `Journal` and the authenticated backend (C9): Swift
 //    never moves a file back.
 //  - Export writes only the file the owner picks in a save panel.
 //
@@ -42,7 +42,7 @@ final class ReceiptCenter: ObservableObject {
     }
 
     /// The app's journal (read model; undo is the backend's, C9).
-    let journal = Journal(undoBackend: UnavailableUndoBackend())
+    let journal = Journal(undoBackend: LiveUndoBackend(service: { AppState.shared.receiptUndoService }))
 
     #if os(macOS)
     /// Posts when the panel is hidden. Never requests notification permission (T12 does).

@@ -47,55 +47,59 @@ final class Journal {
 
     func operations(for taskID: UUID) -> [FileOperation] { log[taskID] ?? [] }
 
-    // MARK: Undo
-
-    /// Status first (only `.done` can be undone), then the backend's answer.
-    func canUndo(_ operation: FileOperation) async -> UndoEligibility {
-        if let reason = Self.localReason(for: current(operation)) {
-            return .cantUndo(reason: reason)
+    /// A fetched receipt can amend existing statuses. A completed reversal cannot become pending again.
+    func merge(_ operations: [FileOperation], toTask taskID: UUID) {
+        append(operations, toTask: taskID)
+        var updated: [UUID: FileOperation] = [:]
+        for op in operations { updated[op.id] = op }
+        log[taskID] = log[taskID]?.map { known in
+            guard known.status != .undone else { return known }
+            return updated[known.id] ?? known
         }
-        return await undoBackend.eligibility(of: current(operation))
     }
 
-    /// One result per operation, in the order given. Only `.done` operations go to the
-    /// backend; a backend `.undone` marks the operation `.undone` in the read model.
-    func undo(_ operations: [FileOperation]) async -> [UndoResult] {
-        let latest = operations.map(current)
-        let eligible = latest.filter { Self.localReason(for: $0) == nil }
-        var backendResults: [UndoResult] = []
-        if !eligible.isEmpty { backendResults = await undoBackend.undo(eligible) }
-        var byID: [FileOperation.ID: UndoResult] = [:]
-        for result in backendResults { byID[result.operationID] = result }
+    func check(_ operations: [FileOperation], inTask taskID: UUID) async -> UndoCheck {
+        let scoped = current(operations, inTask: taskID)
+        let done = scoped.filter { $0.status == .done }
+        var check = await undoBackend.check(done, inTask: taskID)
+        if let newer = check.receipt {
+            merge(newer.operations, toTask: taskID)
+        }
+        for op in current(operations, inTask: taskID) {
+            if let reason = Self.localReason(for: op) { check.answers[op.id] = .cantUndo(reason: reason) }
+        }
+        return check
+    }
 
-        return latest.map { op in
-            if let reason = Self.localReason(for: op) {
-                return UndoResult(operationID: op.id, outcome: .cantUndo(reason: reason))
+    /// Send only operations already recorded for this task. Apply only confirmed reversals.
+    func undo(_ operations: [FileOperation], inTask taskID: UUID) async -> [UndoResult] {
+        let latest = current(operations, inTask: taskID)
+        let eligible = latest.filter { $0.status == .done }
+        var byID: [UUID: UndoResult.Outcome] = [:]
+        if !eligible.isEmpty {
+            let results = await undoBackend.undo(eligible, inTask: taskID)
+            for result in results { byID[result.operationID] = result.outcome }
+        }
+        let confirmed = Set(eligible.compactMap { byID[$0.id] == .undone ? $0.id : nil })
+        if !confirmed.isEmpty {
+            log[taskID] = log[taskID]?.map { op in
+                guard confirmed.contains(op.id) else { return op }
+                var undone = op
+                undone.status = .undone
+                return undone
             }
-            guard let result = byID[op.id] else {
-                return UndoResult(operationID: op.id, outcome: .cantUndo(reason: UnavailableUndoBackend.reason))
-            }
-            if result.outcome == .undone { markUndone(op.id) }
-            return result
+        }
+        for op in latest {
+            if let reason = Self.localReason(for: op) { byID[op.id] = .cantUndo(reason: reason) }
+        }
+        return operations.map { op in
+            UndoResult(operationID: op.id, outcome: byID[op.id] ?? .cantUndo(reason: UnavailableUndoBackend.reason))
         }
     }
 
-    // MARK: Helpers
-
-    /// The read model's copy (a caller may hold a stale value).
-    private func current(_ operation: FileOperation) -> FileOperation {
-        for id in taskIDs {
-            if let op = log[id]?.first(where: { $0.id == operation.id }) { return op }
-        }
-        return operation
-    }
-
-    private func markUndone(_ id: FileOperation.ID) {
-        for taskID in taskIDs {
-            guard var ops = log[taskID], let index = ops.firstIndex(where: { $0.id == id }) else { continue }
-            ops[index].status = .undone
-            log[taskID] = ops
-            return
-        }
+    private func current(_ operations: [FileOperation], inTask taskID: UUID) -> [FileOperation] {
+        let byID = Dictionary(uniqueKeysWithValues: (log[taskID] ?? []).map { ($0.id, $0) })
+        return operations.compactMap { byID[$0.id] }
     }
 
     static func localReason(for operation: FileOperation) -> String? {

@@ -1153,6 +1153,7 @@ final class AppState: ObservableObject {
             router?.receive(event)
         }
         ReceiptFeatures.taskReceipt = { [weak self] in self?.supportsBackendFeature("task.receipt") ?? false }
+        ReceiptFeatures.filesUndo = { [weak self] in self?.receiptUndoService != nil }
         ReceiptFeatures.taskList = { [weak self] in self?.supportsBackendFeature("task.list") ?? false }
     }
 
@@ -2936,6 +2937,7 @@ final class AppState: ObservableObject {
 
     /// Backing service for Task History and receipts (`task.list` / `task.receipt`).
     var taskService: any TaskListing { ipcClient }
+    var receiptUndoService: (any ReceiptUndoService)? { ipcClient.supportsReceiptUndo ? ipcClient : nil }
 
     /// Optional features of the authenticated connection; empty while disconnected.
     var backendFeatures: Set<String> { ipcClient.backendFeatures }

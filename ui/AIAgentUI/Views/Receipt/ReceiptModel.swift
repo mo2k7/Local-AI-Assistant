@@ -5,8 +5,7 @@
 //  T10 · Task receipt. The state behind one receipt on screen: which tab, Show Details,
 //  the Undo All confirm, and the backend's undo answers. Undo always goes through T01's
 //  `Journal` → `UndoBackend` (CONFLICTS C9): Swift never moves a file, and a row reads
-//  "Can't undo" with the backend's reason when the backend says so (live today: always,
-//  `UnavailableUndoBackend`, BACKEND.md R5). There's no "no expiry" promise: the
+//  "Can't undo" with the backend's reason when a change is unavailable. The
 //  backend's undo window decides.
 //
 //  When an undo reverses every change that can be reversed, the outcome and sentence are
@@ -26,6 +25,7 @@ final class ReceiptModel {
     static let flashDuration: Duration = .milliseconds(2600)
 
     private(set) var receipt: TaskReceipt
+    private var checkGeneration = UUID()
     /// The backend's answer per still-done operation. Missing = not asked yet.
     private(set) var eligibility: [FileOperation.ID: UndoEligibility] = [:]
     /// When the owner undid the task: the receipt's `undoneAt` (from the backend, or the
@@ -57,14 +57,20 @@ final class ReceiptModel {
         self.journal = journal
         self.capabilities = capabilities
         self.clock = clock
-        journal.append(receipt.operations, toTask: receipt.id)
+        journal.merge(receipt.operations, toTask: receipt.id)
     }
 
     /// A newer copy of the same receipt from the backend.
     func replace(_ newer: TaskReceipt) {
         guard newer != receipt else { return }
+        checkGeneration = UUID()
+        eligibility.removeAll()
+        if receipt.id != newer.id {
+            isConfirmingUndoAll = false
+            undoneHere = false
+        }
         receipt = newer
-        journal.append(newer.operations, toTask: newer.id)
+        journal.merge(newer.operations, toTask: newer.id)
     }
 
     // MARK: Derived
@@ -145,41 +151,64 @@ final class ReceiptModel {
     // MARK: Undo eligibility
 
     /// Asks the backend about every still-done operation.
-    func refreshEligibility() async {
-        var answers: [FileOperation.ID: UndoEligibility] = [:]
-        for op in receipt.operations where op.status == .done {
-            answers[op.id] = await journal.canUndo(op)
+    func refreshEligibility(afterUndo: Bool = false) async {
+        guard afterUndo || receipt.operations.contains(where: { $0.status == .done }) else {
+            eligibility.removeAll()
+            return
         }
-        eligibility.merge(answers) { _, new in new }
+        let generation = UUID()
+        checkGeneration = generation
+        let check = await journal.check(receipt.operations, inTask: receipt.id)
+        guard generation == checkGeneration, !Task.isCancelled else { return }
+        if let newer = check.receipt { receipt = newer }
+        eligibility = check.answers
     }
 
     // MARK: Undo
 
     func undo(_ operations: [FileOperation]) async {
-        let targets = operations.filter { $0.status == .done }
+        let taskID = receipt.id
+        let eligibleIDs = Set(undoable.map(\.id))
+        let targets = operations.filter { eligibleIDs.contains($0.id) }
         guard !targets.isEmpty, !isUndoing else { return }
         isUndoing = true
         undoingCount = targets.count
         defer { isUndoing = false }
 
-        let results = await journal.undo(targets)
+        checkGeneration = UUID()
+        let results = await journal.undo(targets, inTask: taskID)
+        guard receipt.id == taskID else { return }
         var ops = receipt.operations
         var changed = false
-        for result in results {
-            guard let index = ops.firstIndex(where: { $0.id == result.operationID }) else { continue }
+        let byID = Dictionary(grouping: results, by: \.operationID)
+        var failure: String?
+        for index in ops.indices {
+            let id = ops[index].id
+            guard let matches = byID[id], matches.count == 1, let result = matches.first else { continue }
             switch result.outcome {
             case .undone:
                 ops[index].status = .undone
-                eligibility[result.operationID] = nil
+                eligibility[id] = nil
                 changed = true
             case .cantUndo(let reason):
-                eligibility[result.operationID] = .cantUndo(reason: reason)
+                eligibility[id] = .cantUndo(reason: reason)
+            case .failed(let reason):
+                if failure == nil { failure = reason }
             }
         }
-        guard changed else { return }
-        receipt.operations = ops
-        rebuildIfFullyUndone()
-        onReceiptChanged?(receipt)
+        if let failure { say(failure) }
+        if changed { receipt.operations = ops }
+        if receipt.wireID != nil {
+            // Even a timeout can follow a completed move. Reload the durable result and its
+            // authoritative task outcome, including changes outside the displayed page.
+            await refreshEligibility(afterUndo: true)
+            guard receipt.id == taskID else { return }
+            undoneHere = receipt.outcome == .undone
+            onReceiptChanged?(receipt)
+        } else if changed {
+            rebuildIfFullyUndone()
+            onReceiptChanged?(receipt)
+        }
     }
 
     func undoAll() async {
