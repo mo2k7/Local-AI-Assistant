@@ -91,6 +91,7 @@ struct ToolPermissionsPane: View {
                 .accessibilityLabel("\(action.label): \(ToolPermissionsModel.title(level))")
             }
         }
+        .id(SettingsAnchor.action(action.id))
         .accessibilityIdentifier("settings.action.\(action.id)")
     }
 

@@ -43,10 +43,37 @@ struct SettingsSurfaceTests {
     @Test func sidebarMatchesVariantA() {
         #expect(SettingsPane.sidebarGroups.map(\.title) == [nil, "Permissions", nil])
         // Agent environment plan D3/G1 adds Agent Environment under Permissions, after Folders.
+        #if os(macOS)
         #expect(SettingsPane.sidebarGroups.flatMap(\.panes) ==
                 [.general, .model, .toolPermissions, .withoutAsking, .folders, .agentEnvironment, .privacy])
+        #else
+        #expect(SettingsPane.sidebarGroups.flatMap(\.panes) ==
+                [.general, .model, .toolPermissions, .withoutAsking, .folders, .privacy])
+        #endif
         #expect(SettingsPane.withoutAsking.title == "Allowed Without Asking")
         #expect(SettingsPane.withoutAsking.label == "Without Asking")
+    }
+
+    @Test func findsSettingsByLabelAndSearchTermsAcrossPanes() {
+        let key = SettingsSearchResult.matches("  GEMINI  key  ", actions: []).first
+        #expect(key?.pane == .model)
+        #expect(key?.anchor == SettingsAnchor.section("API key"))
+        let history = SettingsSearchResult.matches("audit", actions: []).first
+        #expect(history?.pane == .privacy)
+        #expect(history?.anchor == SettingsAnchor.section("Memory and History"))
+        #expect(SettingsSearchResult.matches("always allow", actions: []).first?.pane == .withoutAsking)
+        #expect(SettingsSearchResult.matches("  ", actions: []).isEmpty)
+        #expect(SettingsSearchResult.matches("audit nonexistent", actions: []).isEmpty)
+    }
+
+    @Test func permissionSearchUsesTheCurrentCatalogueAndTargetsTheAction() {
+        let action = ToolAction(id: "shell.sudo", tool: .shell, label: "Commands with sudo",
+                                detail: "", defaultLevel: .askFirst, isHighRisk: true)
+        let matches = SettingsSearchResult.matches("shell sudo", actions: [action])
+        #expect(matches.map(\.anchor) == [SettingsAnchor.action(action.id)])
+        #expect(matches.first?.pane == .toolPermissions)
+        #expect(SettingsSearchResult.matches("sudo", actions: []).isEmpty)
+        #expect(SettingsSearchResult.matches("Model", actions: []).first?.anchor == SettingsAnchor.top)
     }
 
     @Test func historyGoesBackAndForward() {
