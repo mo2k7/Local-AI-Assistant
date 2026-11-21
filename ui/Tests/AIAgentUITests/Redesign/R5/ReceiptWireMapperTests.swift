@@ -25,7 +25,7 @@ import Testing
         #expect(receipt.title == "Tidy Downloads" && receipt.outcome == .succeeded)
         #expect(receipt.wireID == "task-6f1c2a9e4b7d4e0f8a1b2c3d4e5f6a7b")
         #expect(receipt.operations.map(\.kind) == [.move, .move, .trash])
-        #expect(receipt.operations.allSatisfy { $0.undo == nil })  // no undo before files.undo
+        #expect(receipt.operations.allSatisfy { $0.undo?.state == .available && $0.undo?.checkedAt != nil })
         #expect(receipt.commands.first?.runID == "shell-0b7c1f6e-3d2a-4c55-9e1b-7a8f2d4c6e10")
         #expect(receipt.commands.first?.exitCode == 0 && receipt.commands.first?.status == .ok)
         #expect(receipt.approvals.first?.decision == .allowOnce && receipt.approvals.first?.risk == .high)

@@ -10,7 +10,7 @@ Production views render an honest unavailable/empty state at each one — never 
 | R2 | 4 |
 | R3 | 5 |
 | R4 | 8 |
-| R5 | 3 |
+| R5 | 1 |
 | R6 | 2 |
 | R7 | 9 |
 | R8 | 4 |
@@ -21,7 +21,6 @@ Production views render an honest unavailable/empty state at each one — never 
 
 | Where | Task | Waits on | Note |
 |---|---|---|---|
-| `Services/Journal/UndoBackend.swift:36` | T01 | R5 | there is no UI undo IPC yet (BACKEND.md R5 |
 | `Services/Permissions/PermissionBackend.swift:12` | T01 | R10 | ` and throw `.unavailable`. |
 | `Services/Permissions/PermissionBackend.swift:63` | T01 | R2 | no per-action levels IPC (BACKEND.md R2 `permissions.list`). |
 | `Services/Permissions/PermissionBackend.swift:68` | T01 | R2 | no per-action levels IPC (BACKEND.md R2 `permissions.set`). |
@@ -49,7 +48,6 @@ Production views render an honest unavailable/empty state at each one — never 
 | `Views/PlanReview/PlanReviewPanes.swift:457` | T04 | R4 | rename a change — BACKEND.md R4. |
 | `Views/PlanReview/PlanReviewPanes.swift:475` | T04 | R4 | pick another folder — BACKEND.md R4. |
 | `Views/PlanReview/PlanReviewPlan.swift:271` | T04 | R4 | per-op reasons — BACKEND.md R4 (`plan.ready` ops[].why). |
-| `Views/PlanReview/PlanReviewSheets.swift:120` | T04 | R5 | Undo All for a plan — BACKEND.md R5 (`files.undo`). Open Receipt is live (P2 R2). |
 | `Views/PlanReview/PlanReviewStyle.swift:158` | T04 | R4 | per-file and per-folder include/exclude — BACKEND.md R4 (`files.plan_update`). |
 | `Views/PlanReview/PlanReviewView.swift:360` | T04 | R4 | revise the plan in words — BACKEND.md R4 (`prompt.plan_ref` intent "revise"). |
 | `Views/Receipt/ReceiptPresentation.swift:32` | T10 | R6 | no per-task usage on the wire yet — BACKEND.md R6. The Usage tab |

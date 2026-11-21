@@ -31,7 +31,7 @@
     "kept": 0,
     "folders": 1,
     "undone": 0,
-    "undo_eligible": 0,
+    "undo_eligible": 3,
     "commands": 1,
     "commands_failed": 0,
     "approvals": 1,
@@ -53,7 +53,12 @@
       "plan_id": "plan-4f2a9c1b7e3d",
       "cause": "op",
       "at_ms": 1792746052000,
-      "undo": null
+      "undo": {
+        "state": "available",
+        "reason": null,
+        "until_ms": 1792832452000,
+        "checked_at_ms": 1792746200000
+      }
     },
     {
       "op_id": "op-9a8b7c6d5e4f30211203f4e5d6c7b8a9",
@@ -66,7 +71,12 @@
       "plan_id": "plan-4f2a9c1b7e3d",
       "cause": "op",
       "at_ms": 1792746052000,
-      "undo": null
+      "undo": {
+        "state": "available",
+        "reason": null,
+        "until_ms": 1792832452000,
+        "checked_at_ms": 1792746200000
+      }
     },
     {
       "op_id": "op-0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e",
@@ -79,7 +89,12 @@
       "plan_id": "plan-4f2a9c1b7e3d",
       "cause": "op",
       "at_ms": 1792746053000,
-      "undo": null
+      "undo": {
+        "state": "available",
+        "reason": null,
+        "until_ms": 1792832453000,
+        "checked_at_ms": 1792746200000
+      }
     }
   ],
   "operations_dropped": 0,
@@ -118,5 +133,5 @@
   "created": [],
   "created_dropped": 0,
   "saved": true,
-  "undo_checked_at_ms": null
+  "undo_checked_at_ms": 1792746200000
 }
