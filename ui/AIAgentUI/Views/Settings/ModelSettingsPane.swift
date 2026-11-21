@@ -62,6 +62,7 @@ struct ModelSettingsPane: View {
                     Toggle("Turn on Deep Think for new tasks", isOn: deepThinkBinding)
                         .toggleStyle(SettingsSwitchStyle())
                 }
+                .id(SettingsAnchor.section("Turn on Deep Think for new tasks"))
                 SettingsRowDivider()
                 SettingsFormRow(label: "Execution mode", sub: appState.executionMode.description) {
                     SettingsMenuPicker(
@@ -72,6 +73,7 @@ struct ModelSettingsPane: View {
                         label: { $0.displayName }
                     )
                 }
+                .id(SettingsAnchor.section("Execution mode"))
                 SettingsRowDivider()
                 SettingsFormRow(label: "Verbosity", sub: appState.responseVerbosity.description) {
                     SettingsMenuPicker(
@@ -82,6 +84,7 @@ struct ModelSettingsPane: View {
                         label: { $0.displayName }
                     )
                 }
+                .id(SettingsAnchor.section("Verbosity"))
                 SettingsRowDivider()
                 apiKeyRow
             }
@@ -128,6 +131,7 @@ struct ModelSettingsPane: View {
                     .accessibilityIdentifier("settings.apiKey.replace")
             }
         }
+        .id(SettingsAnchor.section("API key"))
         if editorOpen {
             apiKeyEditor
                 .padding(EdgeInsets(top: 0, leading: 12, bottom: 12, trailing: 12))

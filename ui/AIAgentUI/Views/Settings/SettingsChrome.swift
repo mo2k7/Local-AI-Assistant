@@ -174,6 +174,7 @@ struct SettingsGroup<Content: View>: View {
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
+                        .id(SettingsAnchor.section(title))
                         .font(SettingsFonts.sectionTitle)
                         .foregroundStyle(Theme.fg1)
                         .accessibilityAddTraits(.isHeader)
@@ -241,7 +242,19 @@ struct SettingsRiskBadge: Equatable, Sendable {
     static let touchID = SettingsRiskBadge(text: "TOUCH ID", icon: .fp)
 }
 
+private struct SettingsStackedControlsKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var settingsStackedControls: Bool {
+        get { self[SettingsStackedControlsKey.self] }
+        set { self[SettingsStackedControlsKey.self] = newValue }
+    }
+}
+
 struct SettingsFormRow<Trailing: View>: View {
+    @Environment(\.settingsStackedControls) private var stackControls
     var icon: IconKey?
     var iconColor: Color = Theme.fg2
     var label: String
@@ -272,6 +285,22 @@ struct SettingsFormRow<Trailing: View>: View {
     }
 
     var body: some View {
+        let layout = stackControls
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 10))
+        layout {
+            descriptionView
+            if Trailing.self != EmptyView.self {
+                HStack(spacing: 10) { trailing() }
+            }
+        }
+        .padding(.vertical, 9)
+        .padding(.horizontal, 12)
+        .frame(minHeight: Theme.Size.formRow)
+        .accessibilityElement(children: .contain)
+    }
+
+    private var descriptionView: some View {
         HStack(spacing: 10) {
             if let icon {
                 Icon(icon, size: 14)
@@ -303,14 +332,9 @@ struct SettingsFormRow<Trailing: View>: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(accessibilityText)
-            trailing()
         }
-        .padding(.vertical, 9)
-        .padding(.horizontal, 12)
-        .frame(minHeight: Theme.Size.formRow)
-        .accessibilityElement(children: .contain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityText)
     }
 
     /// One full label for VoiceOver: label, place, risk and detail.

@@ -130,6 +130,7 @@ struct SettingsWindowView: View {
 
     @State private var history: SettingsHistory
     @State private var navQuery = ""
+    @FocusState private var searchFocused: Bool
     @State private var toast: ToastItem?
     @State private var sheet: SettingsSheetRequest?
     @State private var showSudoSetup = false
@@ -171,6 +172,8 @@ struct SettingsWindowView: View {
                     .fill(Theme.glassStroke)
                     .frame(width: Theme.Size.hairline)
                 content(compact: compact)
+                    .environment(\.settingsStackedControls,
+                                 compact && geometry.size.width - Self.compactSidebarWidth < 420)
             }
         }
         .frame(minWidth: 360, idealWidth: Self.idealSize.width, minHeight: 420, idealHeight: Self.idealSize.height)
@@ -234,19 +237,23 @@ struct SettingsWindowView: View {
         if confirmed { current.onConfirm() } else { current.onCancel?() }
     }
 
-    private func go(_ pane: SettingsPane) {
+    private func go(_ pane: SettingsPane, target: String = SettingsAnchor.top) {
         withAnimation(reduceMotion ? nil : .easeOut(duration: Motion.fastDuration)) {
             history.go(pane)
         }
-        scrollRequest = ScrollRequest(target: SettingsAnchor.top)
+        finishNavigation(target: target)
+    }
+
+    private func finishNavigation(target: String = SettingsAnchor.top) {
+        navQuery = ""
+        searchFocused = false
+        pendingFlashRule = nil
+        scrollRequest = ScrollRequest(target: target)
     }
 
     /// Opens the pane a deep link names, scrolls to its target and, for a rule, pulses it.
     func open(_ link: SettingsDeepLink) {
-        go(link.pane)
-        if let target = link.scrollTarget {
-            scrollRequest = ScrollRequest(target: target)
-        }
+        go(link.pane, target: link.scrollTarget ?? SettingsAnchor.top)
         if case .rule(let id) = link {
             pendingFlashRule = id
             flashPendingRuleIfLoaded()
@@ -283,48 +290,124 @@ struct SettingsWindowView: View {
                     .padding(EdgeInsets(top: 0, leading: 10, bottom: 8, trailing: 10))
             }
             ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(Array(filteredGroups.enumerated()), id: \.offset) { _, group in
-                        VStack(alignment: .leading, spacing: 1) {
-                            if let title = group.title, !compact {
-                                Text(title)
-                                    .font(SettingsFonts.groupTitle)
-                                    .foregroundStyle(Theme.fg2)
-                                    .padding(EdgeInsets(top: 8, leading: 8, bottom: 6, trailing: 8))
-                                    .accessibilityAddTraits(.isHeader)
-                            }
-                            ForEach(group.panes) { pane in
-                                sidebarItem(pane, compact: compact)
-                            }
-                        }
-                    }
+                if !compact && isSearching {
+                    searchResults
+                        .padding(.horizontal, 10)
+                } else {
+                    navigationGroups(compact: compact)
                 }
-                .padding(EdgeInsets(top: 2, leading: compact ? 8 : 10, bottom: 12, trailing: compact ? 8 : 10))
             }
         }
         .background(Theme.fg1.opacity(0.03))
     }
 
+    private func navigationGroups(compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(SettingsPane.sidebarGroups.enumerated()), id: \.offset) { _, group in
+                VStack(alignment: .leading, spacing: 1) {
+                    if let title = group.title, !compact {
+                        Text(title)
+                            .font(SettingsFonts.groupTitle)
+                            .foregroundStyle(Theme.fg2)
+                            .padding(EdgeInsets(top: 8, leading: 8, bottom: 6, trailing: 8))
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    ForEach(group.panes) { pane in
+                        sidebarItem(pane, compact: compact)
+                    }
+                }
+            }
+        }
+        .padding(EdgeInsets(top: 2, leading: compact ? 8 : 10, bottom: 12, trailing: compact ? 8 : 10))
+    }
+
+    private var isSearching: Bool { navQuery.contains { !$0.isWhitespace } }
+
+    private var matches: [SettingsSearchResult] {
+        SettingsSearchResult.matches(navQuery, actions: permissions.catalog)
+    }
+
     private var sidebarSearch: some View {
         HStack(spacing: 7) {
-            Icon(.search, size: 13)
-                .foregroundStyle(Theme.fg2)
-            TextField("Search", text: $navQuery)
+            Button {
+                searchFocused = true
+            } label: {
+                Icon(.search, size: 13)
+                    .foregroundStyle(Theme.fg2)
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut("f", modifiers: .command)
+            .disabled(sheet != nil || showSudoSetup)
+            .help("Search Settings (⌘F)")
+            .accessibilityLabel("Find in settings")
+
+            TextField("Search settings", text: $navQuery)
                 .textFieldStyle(.plain)
                 .font(SettingsFonts.intro)
                 .foregroundStyle(Theme.fg1)
+                .focused($searchFocused)
                 .accessibilityLabel("Search settings")
+                .accessibilityIdentifier("settings.search")
+                .onSubmit {
+                    guard sheet == nil, !showSudoSetup, let first = matches.first else { return }
+                    go(first.pane, target: first.anchor)
+                }
+            if !navQuery.isEmpty {
+                Button {
+                    navQuery = ""
+                    searchFocused = true
+                } label: {
+                    Icon(.x, size: 11).foregroundStyle(Theme.fg2)
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(sheet == nil && !showSudoSetup ? .cancelAction : nil)
+                .help("Clear search")
+                .accessibilityLabel("Clear search")
+            }
         }
         .padding(.horizontal, 9)
         .frame(height: 28)
         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.neutralFillSmall))
     }
 
-    private var filteredGroups: [(title: String?, panes: [SettingsPane])] {
-        let query = navQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return SettingsPane.sidebarGroups
-            .map { group in (group.title, group.panes.filter { query.isEmpty || $0.label.lowercased().contains(query) }) }
-            .filter { !$0.1.isEmpty }
+    private var searchResults: some View {
+        let results = matches
+        return VStack(alignment: .leading, spacing: 2) {
+            if results.isEmpty {
+                Text("No matching settings")
+                    .font(SettingsFonts.label)
+                    .foregroundStyle(Theme.fg2)
+                    .padding(8)
+                    .accessibilityIdentifier("settings.search.empty")
+            }
+            ForEach(results) { result in
+                Button {
+                    go(result.pane, target: result.anchor)
+                } label: {
+                    HStack(spacing: 9) {
+                        SettingsTileView(icon: result.pane.icon, tile: result.pane.tile)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(result.title)
+                                .font(SettingsFonts.label)
+                                .foregroundStyle(Theme.fg1)
+                            if result.anchor != SettingsAnchor.top {
+                                Text(result.pane.label)
+                                    .font(SettingsFonts.sub)
+                                    .foregroundStyle(Theme.fg2)
+                            }
+                        }
+                        .multilineTextAlignment(.leading)
+                    }
+                    .padding(.vertical, 5)
+                    .padding(.horizontal, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("settings.search.\(result.id)")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func badge(for pane: SettingsPane) -> String? {
@@ -381,6 +464,11 @@ struct SettingsWindowView: View {
     private func content(compact: Bool) -> some View {
         VStack(spacing: 0) {
             titleBar
+            if compact {
+                sidebarSearch
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+            }
             Rectangle()
                 .fill(Theme.glassStroke)
                 .frame(height: Theme.Size.hairline)
@@ -403,9 +491,21 @@ struct SettingsWindowView: View {
                     Task { @MainActor in
                         // Let the pane lay out before scrolling to a row in it.
                         await Task.yield()
+                        guard request == scrollRequest else { return }
                         withAnimation(reduceMotion ? nil : Motion.rise) {
-                            proxy.scrollTo(request.target, anchor: request.target == SettingsAnchor.top ? .top : .center)
+                            proxy.scrollTo(request.target, anchor: request.target.hasPrefix("settings.rule.") ? .center : .top)
                         }
+                    }
+                }
+            }
+            .opacity(compact && isSearching ? 0 : 1)
+            .disabled(compact && isSearching)
+            .allowsHitTesting(!compact || !isSearching)
+            .accessibilityHidden(compact && isSearching)
+            .overlay {
+                if compact && isSearching {
+                    ScrollView {
+                        searchResults.padding(.horizontal, 8)
                     }
                 }
             }
@@ -416,9 +516,11 @@ struct SettingsWindowView: View {
         HStack(spacing: 10) {
             chevron(.chevL, label: "Back", enabled: history.canGoBack) {
                 withAnimation(reduceMotion ? nil : .easeOut(duration: Motion.fastDuration)) { history.goBack() }
+                finishNavigation()
             }
             chevron(.chevR, label: "Forward", enabled: history.canGoForward) {
                 withAnimation(reduceMotion ? nil : .easeOut(duration: Motion.fastDuration)) { history.goForward() }
+                finishNavigation()
             }
             Text(history.current.title)
                 .font(SettingsFonts.paneTitle)
@@ -430,7 +532,7 @@ struct SettingsWindowView: View {
             if let onDone {
                 Button("Done") { onDone() }
                     .buttonStyle(SettingsRowButtonStyle())
-                    .keyboardShortcut(sheet == nil && !showSudoSetup ? .cancelAction : nil)
+                    .keyboardShortcut(navQuery.isEmpty && sheet == nil && !showSudoSetup ? .cancelAction : nil)
                     .accessibilityIdentifier("settings.done")
             }
         }
