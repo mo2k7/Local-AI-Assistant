@@ -29,6 +29,10 @@ settings:
 packages:
   AIAgentCore:
     path: AIAgentCore
+  AgentVM:
+    path: ../runtime/AgentVM
+  AIAgentHelper:
+    path: ../runtime/AIAgentHelper
   # Chat math (Session 1): vendored SwiftMath 1.7.3, see Vendor/SwiftMath/VENDORED.md.
   SwiftMath:
     path: Vendor/SwiftMath
@@ -39,24 +43,36 @@ targets:
     platform: macOS
     sources:
       - path: AIAgentUI
+        type: syncedFolder
         excludes:
           - "App/Info.plist"
-          - "Preview Content/**"
+          - "App/Info-iOS.plist"
+          - "App/*.entitlements"
+          - "App/LaunchDaemons/**"
+          - "Resources/DesignAssets/**"
     dependencies:
       - package: AIAgentCore
       - package: SwiftMath
+      - package: AgentVM
+      - package: AIAgentHelper
+        product: HelperCore
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.aiagent.AIAgentApp
         PRODUCT_NAME: "AI Agent"
         INFOPLIST_FILE: AIAgentUI/App/Info.plist
-        # Ad-hoc signing for local development. Set your team in Xcode
-        # Signing & Capabilities editor to enable Automatic signing.
-        CODE_SIGN_IDENTITY: "-"
-        CODE_SIGN_STYLE: Manual
+        # AgentVM uses Virtualization.framework APIs available on Apple silicon.
+        ARCHS: arm64
+        # Match the launcher signing contract for Apple Events and voice capture.
+        ENABLE_HARDENED_RUNTIME: NO
+        EXECUTABLE_NAME: AIAgentApp
+        PRODUCT_MODULE_NAME: AIAgentApp
+        DEVELOPMENT_TEAM: 3624QVY239
+        CODE_SIGN_IDENTITY: Apple Development
+        CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ALLOW_ENTITLEMENTS_MODIFICATION: YES
         ENABLE_APP_SANDBOX: NO
-        CODE_SIGN_ENTITLEMENTS: AIAgentUI/App/AIAgent.entitlements
+        CODE_SIGN_ENTITLEMENTS: AIAgentUI/App/AIAgentRuntime.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
     scheme:
@@ -151,3 +167,4 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.aiagent.AIAgentUITests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/AI Agent.app/Contents/MacOS/AIAgentApp"
