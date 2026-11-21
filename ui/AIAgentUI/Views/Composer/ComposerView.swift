@@ -42,7 +42,7 @@ struct ComposerActions {
     /// Session 2: the chat's skill set (Code · Research · Assistant), and the task as a
     /// background run (⌘⌥⏎) instead of in this chat.
     var setSkillMode: @MainActor (SkillMode) -> Void = { _ in }
-    var sendToBackground: @MainActor () -> Void = {}
+    var sendToBackground: (@MainActor (_ didSend: @escaping @MainActor () -> Void) -> Void)?
     /// Session 1: the paused task goes on (`prompt.continue`); nil when the backend can't.
     var continueTask: (@MainActor () -> Void)?
     /// Session 1, ⌘⌥P: the running task pauses after this step, or a paused (or pausing) one
@@ -76,6 +76,7 @@ struct ComposerView: View {
     var context: ComposerContext
     /// True while the field can't take input for another reason (history loading).
     var isInputBlocked: Bool = false
+    var isStartingBackgroundRun = false
     /// Esc in the composer also stops a running task when nothing else on screen owns Esc.
     var allowsEscapeToStop: Bool = false
     /// A banner the host wants shown (drop target, error), or nil.
@@ -302,10 +303,12 @@ struct ComposerView: View {
 
     private var taskButtons: some View {
         HStack(spacing: 4) {
-            if ComposerSteering.canSendToBackground(busy: state.isBusy, editable: isEditable, hasDraft: hasDraft) {
+            if actions.sendToBackground != nil,
+               ComposerSteering.canSendToBackground(busy: state.isBusy, editable: isEditable, hasDraft: hasDraft) {
                 ComposerCircleButton(
                     icon: .clock, size: 26, isActive: false, help: ComposerCopy.backgroundTip
                 ) { sendToBackground() }
+                .disabled(isStartingBackgroundRun)
             }
 
             ComposerMicButton(voice: voice, isEnabled: isEditable)
@@ -325,7 +328,7 @@ struct ComposerView: View {
             } else {
                 ComposerSendButton(
                     hasDraft: hasDraft, tint: sendTint, help: ComposerCopy.sendTip,
-                    isEnabled: hasDraft && isEditable
+                    isEnabled: hasDraft && isEditable && !isStartingBackgroundRun
                 ) { send() }
             }
         }
@@ -455,7 +458,7 @@ struct ComposerView: View {
     }
 
     private func send() {
-        guard isEditable, !state.isBusy,
+        guard isEditable, !state.isBusy, !isStartingBackgroundRun,
               let prompt = ComposerText.outgoingPrompt(text: text, attachmentCount: attachments.count)
         else { return }
         if prompt != text { text = prompt }
@@ -487,11 +490,11 @@ struct ComposerView: View {
 
     /// Session 2: hand the draft to a background run; the chat stays free.
     private func sendToBackground() {
-        guard ComposerSteering.canSendToBackground(busy: state.isBusy, editable: isEditable,
+        guard !isStartingBackgroundRun, let start = actions.sendToBackground,
+              ComposerSteering.canSendToBackground(busy: state.isBusy, editable: isEditable,
                                                    hasDraft: hasDraft) else { return }
         explicitMenu = nil
-        actions.sendToBackground()
-        flash(.ok(ComposerCopy.backgroundSent))
+        start { flash(.ok(ComposerCopy.backgroundSent)) }
     }
 
     private func flash(_ banner: ComposerBanner) {
@@ -651,6 +654,7 @@ extension EnvironmentValues {
 
 enum ComposerBanner: Equatable, Sendable {
     case editing
+    case startingBackground
     case ok(String)
     case muted(String)
     case dropTarget(String)
@@ -659,6 +663,7 @@ enum ComposerBanner: Equatable, Sendable {
     var text: String {
         switch self {
         case .editing: return ComposerCopy.editingBanner
+        case .startingBackground: return "Starting background run…"
         case .ok(let t), .muted(let t), .dropTarget(let t), .error(let t): return t
         }
     }
@@ -666,6 +671,7 @@ enum ComposerBanner: Equatable, Sendable {
     var icon: IconKey {
         switch self {
         case .editing: return .pencil
+        case .startingBackground: return .clock
         case .ok: return .check
         case .muted: return .x
         case .dropTarget: return .paperclip
@@ -717,7 +723,7 @@ struct ComposerBannerView: View {
         switch banner {
         case .ok: return Theme.success
         case .error: return Theme.danger
-        case .dropTarget: return Theme.accent
+        case .dropTarget, .startingBackground: return Theme.accent
         case .editing, .muted: return Theme.fg2
         }
     }
@@ -725,7 +731,7 @@ struct ComposerBannerView: View {
     private var background: Color {
         switch banner {
         case .error: return Theme.danger.tint(8)
-        case .dropTarget: return Theme.accent.tint(8)
+        case .dropTarget, .startingBackground: return Theme.accent.tint(8)
         default: return Theme.fg1.tint(5)
         }
     }

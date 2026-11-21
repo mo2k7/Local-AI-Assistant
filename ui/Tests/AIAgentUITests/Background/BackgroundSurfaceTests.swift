@@ -109,15 +109,15 @@ import Testing
     @Test func startsTheRunThenMovesItToTheBackground() async throws {
         let runs = FakeRunsClient()
         let transport = FakeSkillsInboxTransport()
-        let id = try await BackgroundTaskLauncher.start(task: "  Tidy Downloads  ", attachments: [],
+        let id = try await BackgroundTaskLauncher.start(draft: RunSpec(task: "  Tidy Downloads  "), attachments: [],
                                                         mode: .code, cap: nil, runs: runs,
                                                         transport: transport)
-        #expect(id == "run-0000000000000000000000000000000c")
+        #expect(id == .background("run-0000000000000000000000000000000c"))
         #expect(runs.started.map(\.task) == ["Tidy Downloads"])
         #expect(runs.started.first?.skillMode == "code")
         #expect(transport.calls.contains("run.background run-0000000000000000000000000000000c true"))
         await #expect(throws: BackgroundTaskLauncher.Failure.emptyTask) {
-            _ = try await BackgroundTaskLauncher.start(task: "  ", attachments: [], mode: .assistant,
+            _ = try await BackgroundTaskLauncher.start(draft: RunSpec(task: "  "), attachments: [], mode: .assistant,
                                                        cap: nil, runs: runs, transport: transport)
         }
     }
@@ -126,16 +126,46 @@ import Testing
         let runs = FakeRunsClient()
         let transport = FakeSkillsInboxTransport()
         _ = try await BackgroundTaskLauncher.start(
-            task: "Summarise these", attachments: ["/Users/me/Notes/a.pdf", "/Users/me/Notes/b.md"],
+            draft: RunSpec(task: "Summarise these"), attachments: ["/Users/me/Notes/a.pdf", "/Users/me/Notes/b.md"],
             mode: .research, cap: nil, runs: runs, transport: transport)
         // Attachments alone are a task, worded like the chat's own send.
         _ = try await BackgroundTaskLauncher.start(
-            task: "  ", attachments: ["/Users/me/Notes/a.pdf"], mode: .assistant, cap: nil,
+            draft: RunSpec(task: "  "), attachments: ["/Users/me/Notes/a.pdf"], mode: .assistant, cap: nil,
             runs: runs, transport: transport)
         #expect(runs.started.map(\.task) == ["Summarise these", "See attached"])
         #expect(runs.started.map(\.inputPaths) == [["/Users/me/Notes/a.pdf", "/Users/me/Notes/b.md"],
                                                    ["/Users/me/Notes/a.pdf"]])
         #expect(ComposerText.outgoingPrompt(text: "  ", attachmentCount: 1) == "See attached")
+    }
+
+    @Test func unconfirmedBackgroundMoveKeepsTheStartedRunAndItsOriginalSettings() async throws {
+        let runs = FakeRunsClient()
+        let transport = FakeSkillsInboxTransport()
+        transport.runControlError = IPCRequestError.disconnected
+        let spec = RunSpec(task: "Review the draft", workspaceID: "project-a", mode: .plan,
+                           model: "selected-model", deepThink: true)
+        let result = try await BackgroundTaskLauncher.start(draft: spec, attachments: [], mode: .research,
+                                                           cap: nil, runs: runs, transport: transport)
+        let id = "run-0000000000000000000000000000000c"
+        #expect(result == .backgroundUnconfirmed(id))
+        #expect(runs.started.count == 1)
+        #expect(runs.started.first?.workspaceID == "project-a")
+        #expect(runs.started.first?.mode == .plan)
+        #expect(runs.started.first?.model == "selected-model")
+        #expect(runs.started.first?.deepThink == true)
+        #expect(transport.calls == ["run.background \(id) true"])
+    }
+
+    @Test func lostStartReplyDirectsTheOwnerToCheckTheBoardBeforeRetrying() async {
+        let runs = FakeRunsClient()
+        let transport = FakeSkillsInboxTransport()
+        runs.startError = IPCRequestError.timeout(method: "run.start")
+        await #expect(throws: BackgroundTaskLauncher.Failure.startUnconfirmed) {
+            _ = try await BackgroundTaskLauncher.start(draft: RunSpec(task: "Review"), attachments: [],
+                                                       mode: .assistant, cap: nil, runs: runs,
+                                                       transport: transport)
+        }
+        #expect(transport.calls.isEmpty)
     }
 
     @Test func onlyTheAttachmentsThatWereSentLeaveTheComposer() {
@@ -153,7 +183,7 @@ import Testing
         let transport = FakeSkillsInboxTransport()
         do {
             _ = try await BackgroundTaskLauncher.start(
-                task: "Sort", attachments: (0...100).map { "/Users/me/f\($0)" }, mode: .assistant,
+                draft: RunSpec(task: "Sort"), attachments: (0...100).map { "/Users/me/f\($0)" }, mode: .assistant,
                 cap: nil, runs: runs, transport: transport)
             Issue.record("the refusal must reach the composer")
         } catch {

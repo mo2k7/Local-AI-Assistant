@@ -197,9 +197,9 @@ import Testing
     @Test func runInBackgroundStartsWithTheNewTaskCap() async throws {
         let runs = FakeRunsClient()
         let transport = FakeSkillsInboxTransport()
-        _ = try await BackgroundTaskLauncher.start(task: "Compare prices", attachments: [], mode: .research, cap: 0.5,
+        _ = try await BackgroundTaskLauncher.start(draft: RunSpec(task: "Compare prices"), attachments: [], mode: .research, cap: 0.5,
                                                    runs: runs, transport: transport)
-        _ = try await BackgroundTaskLauncher.start(task: "Tidy", attachments: [], mode: .assistant, cap: nil,
+        _ = try await BackgroundTaskLauncher.start(draft: RunSpec(task: "Tidy"), attachments: [], mode: .assistant, cap: nil,
                                                    runs: runs, transport: transport)
         #expect(runs.started.map(\.budget) == [RunBudget(maxCostUSD: 0.5), RunBudget()])
     }
