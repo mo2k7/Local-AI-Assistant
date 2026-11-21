@@ -15,6 +15,7 @@
 //  - Export writes only the file the owner picks in a save panel.
 //
 
+import Combine
 import Foundation
 import SwiftUI
 #if os(macOS)
