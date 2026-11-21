@@ -40,6 +40,7 @@ extension IPCClient: MemoryListing {}
 final class MemoryItemsModel {
     struct Item: Identifiable, Equatable, Sendable {
         let id: String
+        let sessionID: String
         let text: String
         let kind: String
     }
@@ -50,6 +51,8 @@ final class MemoryItemsModel {
 
     private(set) var items: [Item] = []
     private(set) var state: State = .idle
+    private(set) var sessionID: String?
+    private var latestLoad = UUID()
     private let service: (any MemoryListing)?
 
     init(service: (any MemoryListing)?) {
@@ -57,35 +60,47 @@ final class MemoryItemsModel {
     }
 
     func load(sessionId: String) async {
+        guard !Task.isCancelled else { return }
+        let request = UUID()
+        latestLoad = request
+        sessionID = sessionId
+        items = []
         guard let service else {
             state = .unavailable("Saved memories can’t be listed here yet.")
             return
         }
         guard !sessionId.isEmpty else {
-            items = []
             state = .loaded
             return
         }
         state = .loading
         do {
-            items = try await service.listMemories(sessionId: sessionId, limit: 100).map {
-                Item(id: $0.memoryId, text: $0.content, kind: $0.kind)
+            let entries = try await service.listMemories(sessionId: sessionId, limit: 100)
+            guard request == latestLoad, !Task.isCancelled else { return }
+            items = entries.map {
+                Item(id: $0.memoryId, sessionID: sessionId, text: $0.content, kind: $0.kind)
             }
             state = .loaded
         } catch {
-            items = []
+            guard request == latestLoad, !Task.isCancelled else { return }
             state = .failed(error.localizedDescription)
         }
     }
 
     /// Removes one memory, then re-reads the list from the backend.
     func remove(_ item: Item, sessionId: String) async -> Bool {
-        guard let service else { return false }
+        guard let service, sessionID == sessionId, item.sessionID == sessionId,
+              state == .loaded, items.contains(item) else { return false }
+        let request = latestLoad
+        state = .loading
         do {
             let deleted = try await service.deleteMemory(sessionId: sessionId, memoryId: item.id)
-            await load(sessionId: sessionId)
+            if sessionID == sessionId {
+                await load(sessionId: sessionId)
+            }
             return deleted
         } catch {
+            guard request == latestLoad else { return false }
             state = .failed(error.localizedDescription)
             return false
         }
@@ -101,6 +116,7 @@ struct PrivacySettingsPane: View {
     @State private var receiptRetention: ReceiptRetention?
     @State private var memories: MemoryItemsModel
     @State private var showMemories = false
+    @State private var memoryRetry = 0
     @State private var showInspector = false
     @State private var sessionTitleDraft = ""
     #if os(iOS)
@@ -152,10 +168,6 @@ struct PrivacySettingsPane: View {
         }
         .onAppear { sessionTitleDraft = appState.activeSessionTitle }
         .onChange(of: appState.activeSessionTitle) { _, newValue in sessionTitleDraft = newValue }
-        .onChange(of: appState.activeSessionId) { _, newValue in
-            guard showMemories else { return }
-            Task { await memories.load(sessionId: newValue) }
-        }
         #if os(macOS)
         .sheet(isPresented: $showInspector) {   // Session 7 (M10): the memory inspector
             MemoryInspectorView(model: MemoryInspectorModel(client: appState.ipcClientForSkillsInbox),
@@ -222,13 +234,15 @@ struct PrivacySettingsPane: View {
             SettingsFormRow(label: "Saved memories", sub: "What it remembers in this chat") {
                 Button(showMemories ? "Hide" : "Show") {
                     showMemories.toggle()
-                    if showMemories { Task { await memories.load(sessionId: appState.activeSessionId) } }
                 }
                 .buttonStyle(SettingsRowButtonStyle())
                 .accessibilityIdentifier("settings.memories.toggle")
             }
             if showMemories {
-                memoryList
+                let sessionID = appState.activeSessionId
+                memoryList(sessionID: sessionID)
+                    .task(id: memoryRetry) { await memories.load(sessionId: sessionID) }
+                    .id(sessionID)
                     .transition(.riseIn())
             }
             if appState.supportsBackendFeature("knowledge.list") {   // Session 7 (M10)
@@ -276,9 +290,9 @@ struct PrivacySettingsPane: View {
     }
 
     @ViewBuilder
-    private var memoryList: some View {
+    private func memoryList(sessionID: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            switch memories.state {
+            switch memories.sessionID == sessionID ? memories.state : .loading {
             case .loaded where memories.items.isEmpty:
                 SettingsNoticeRow(text: "Nothing saved in this chat.")
             case .loaded:
@@ -287,7 +301,9 @@ struct PrivacySettingsPane: View {
                     SettingsFormRow(label: item.text, sub: item.kind) {
                         SettingsRemoveButton(accessibilityLabel: "Forget this memory") {
                             Task {
-                                if await memories.remove(item, sessionId: appState.activeSessionId) {
+                                guard appState.activeSessionId == sessionID else { return }
+                                let removed = await memories.remove(item, sessionId: sessionID)
+                                if removed, appState.activeSessionId == sessionID {
                                     actions.toast("Memory removed.")
                                 }
                             }
@@ -295,8 +311,14 @@ struct PrivacySettingsPane: View {
                     }
                     .padding(.leading, 12)
                 }
-            case .unavailable(let message), .failed(let message):
+            case .unavailable(let message):
                 SettingsNoticeRow(text: message, icon: .info)
+            case .failed(let message):
+                SettingsFormRow(icon: .info, label: message) {
+                    Button("Retry") { memoryRetry += 1 }
+                        .buttonStyle(SettingsRowButtonStyle())
+                        .accessibilityLabel("Reload saved memories")
+                }
             case .idle, .loading:
                 SettingsNoticeRow(text: "Loading memories…")
             }
@@ -316,7 +338,7 @@ struct PrivacySettingsPane: View {
                 Task { @MainActor in
                     // Chats only (session.delete_many). The audit log is never touched (C11).
                     await appState.deleteSessions(all)
-                    actions.toast("History deleted. The audit log was kept.")
+                    actions.toast(appState.lastError ?? "Selected chats deleted. The audit log was kept.")
                 }
             }
         ))

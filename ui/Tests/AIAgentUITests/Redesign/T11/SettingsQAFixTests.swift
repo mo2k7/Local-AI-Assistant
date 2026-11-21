@@ -59,3 +59,81 @@ struct SettingsQAFixTests {
         #expect(text.contains("private var remoteMacSection: some View"))
     }
 }
+
+@MainActor
+private final class ReentrantMemoryService: MemoryListing {
+    var beforeList: ((String) async throws -> Void)?
+    var beforeDelete: (() async -> Void)?
+    private(set) var listed: [String] = []
+    private(set) var deleted: [String] = []
+
+    func listMemories(sessionId: String, limit: Int) async throws -> [IPCMemoryEntry] {
+        listed.append(sessionId)
+        try await beforeList?(sessionId)
+        return [IPCMemoryEntry(memoryId: "shared-id", kind: "fact", factKey: "k",
+                               content: sessionId, confidence: 1, trustFlags: [], policyFlags: [],
+                               updatedAt: 0)]
+    }
+
+    func deleteMemory(sessionId: String, memoryId: String) async throws -> Bool {
+        deleted.append(sessionId)
+        await beforeDelete?()
+        return true
+    }
+}
+
+@Suite("Chat-scoped saved memories")
+@MainActor
+struct PrivacyMemorySessionTests {
+    @Test(arguments: [true, false])
+    func lateListCompletionKeepsNewChat(_ fails: Bool) async {
+        let service = ReentrantMemoryService()
+        let model = MemoryItemsModel(service: service)
+        service.beforeList = { [weak model] sessionID in
+            if sessionID == "old" {
+                await model?.load(sessionId: "new")
+                if fails { throw URLError(.timedOut) }
+            }
+        }
+        await model.load(sessionId: "old")
+        #expect(model.state == .loaded)
+        #expect(model.items.map(\.text) == ["new"])
+    }
+
+    @Test func oldRowCannotDeleteMemoryWithTheSameIDInNewChat() async throws {
+        let service = ReentrantMemoryService()
+        let model = MemoryItemsModel(service: service)
+        await model.load(sessionId: "old")
+        let stale = try #require(model.items.first)
+        await model.load(sessionId: "new")
+        #expect(await !model.remove(stale, sessionId: "new"))
+        #expect(service.deleted.isEmpty)
+    }
+
+    @Test func finishingDeletionAfterSwitchKeepsNewChat() async throws {
+        let service = ReentrantMemoryService()
+        let model = MemoryItemsModel(service: service)
+        await model.load(sessionId: "old")
+        let item = try #require(model.items.first)
+        service.beforeDelete = { [weak model] in await model?.load(sessionId: "new") }
+        #expect(await model.remove(item, sessionId: "old"))
+        #expect(service.deleted == ["old"])
+        #expect(service.listed == ["old", "new"])
+        #expect(model.items.map(\.text) == ["new"])
+    }
+
+    @Test func failedListCanBeRetried() async {
+        let service = ReentrantMemoryService()
+        let model = MemoryItemsModel(service: service)
+        service.beforeList = { _ in throw URLError(.notConnectedToInternet) }
+        await model.load(sessionId: "current")
+        guard case .failed = model.state else {
+            Issue.record("Expected a retryable read failure")
+            return
+        }
+        service.beforeList = nil
+        await model.load(sessionId: "current")
+        #expect(model.state == .loaded)
+        #expect(model.items.map(\.text) == ["current"])
+    }
+}
