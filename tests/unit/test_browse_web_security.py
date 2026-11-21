@@ -9,7 +9,8 @@ import urllib.request
 
 import pytest
 
-from agent_host.adapters.tools.browse_web import handler as browse_web
+from agent_host.adapters.tools.browse_web import handler as browse_web, security
+from agent_host.adapters.tools.browse_web.dns import _DNSCache
 
 
 @pytest.fixture(autouse=True)
@@ -26,17 +27,20 @@ def fresh_test_attestation(monkeypatch):
     })
 
 
-def test_fetch_url_blocks_unsafe_redirect_before_second_request(monkeypatch) -> None:
+@pytest.fixture
+def redirect_dns(monkeypatch):
+    # Initial and redirected requests share the resolver's real IP validation.
+    addresses = {"example.com": ["93.184.216.34"], "127.0.0.1": ["127.0.0.1"]}
+    monkeypatch.setattr(security, "_dns_cache", _DNSCache())
+    monkeypatch.setattr(
+        security._doh_resolver, "resolve", lambda hostname, port: addresses[hostname]
+    )
+
+
+def test_fetch_url_blocks_unsafe_redirect_before_second_request(monkeypatch, redirect_dns) -> None:
     """Redirect targets must be validated before any follow-up request is sent."""
     monkeypatch.setattr(browse_web, "_DRAWBRIDGE_AVAILABLE", False)
     open_calls: list[str] = []
-
-    def _fake_resolve(hostname: str, port: int | None = None) -> list[str]:
-        if hostname == "example.com":
-            return ["93.184.216.34"]
-        if hostname == "127.0.0.1":
-            raise browse_web.URLSecurityViolation("private IP blocked")
-        return ["93.184.216.34"]
 
     class _FakeOpener:
         def open(self, req: urllib.request.Request, timeout: int = 0):
@@ -49,7 +53,6 @@ def test_fetch_url_blocks_unsafe_redirect_before_second_request(monkeypatch) -> 
                 None,
             )
 
-    monkeypatch.setattr(browse_web, "_resolve_and_validate_hostname", _fake_resolve)
     monkeypatch.setattr(urllib.request, "build_opener", lambda *args, **kwargs: _FakeOpener())
 
     result = browse_web._fetch_url(
@@ -416,7 +419,7 @@ def test_prompt_injection_detected_late_in_content() -> None:
     assert risk["risk_score"] >= browse_web._PROMPT_INJECTION_WARN_SCORE
 
 
-def test_fetch_url_respects_redirect_policy_callback(monkeypatch) -> None:
+def test_fetch_url_respects_redirect_policy_callback(monkeypatch, redirect_dns) -> None:
     """Redirect targets should be blocked when policy callback rejects them."""
     monkeypatch.setattr(browse_web, "_DRAWBRIDGE_AVAILABLE", False)
     open_calls: list[str] = []
@@ -433,11 +436,6 @@ def test_fetch_url_respects_redirect_policy_callback(monkeypatch) -> None:
                 None,
             )
 
-    monkeypatch.setattr(
-        browse_web,
-        "_resolve_and_validate_hostname",
-        lambda hostname, port=None: ["93.184.216.34"],
-    )
     monkeypatch.setattr(urllib.request, "build_opener", lambda *args, **kwargs: _FakeOpener())
 
     result = browse_web._fetch_url(

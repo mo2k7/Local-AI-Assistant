@@ -1,5 +1,6 @@
 """Realistic main-content fixtures retain useful structure and safety checks."""
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -44,6 +45,15 @@ def test_cut_at_paragraph_boundary():
 
 
 def process_html(monkeypatch, raw, **overrides):
+    # The fixture page and its attestation belong to the same simulated fetch.
+    monkeypatch.setattr(
+        handler, "_load_browse_security_attestation",
+        lambda: {
+            "last_security_tested_at": datetime.now(UTC).isoformat(),
+            "status": "pass",
+            "suite": "isolated-content-fixture",
+        },
+    )
     monkeypatch.setattr(
         handler, "_resolve_and_validate_hostname", lambda *_, **__: ["93.184.216.34"]
     )
