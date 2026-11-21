@@ -71,6 +71,41 @@ struct ComposerModelTests {
         #expect(ComposerMenus.textAfterPicking(from: .mention(query: "sy"), text: "compare @sy") == "compare ")
     }
 
+    @Test func menuSelectionSkipsUnavailableItemsAndWrapsInBothDirections() {
+        let items = ComposerMenus.items(for: .plus, context: ComposerContext())
+        let attach = items.firstIndex { $0.action == .chooseFiles }!
+        let terminal = items.firstIndex { $0.action == .openTerminal }!
+        #expect(ComposerMenus.selectedIndex(in: items, preferred: attach, movingBy: 1) == terminal)
+        #expect(ComposerMenus.selectedIndex(in: items, preferred: terminal, movingBy: 1) == attach)
+        #expect(ComposerMenus.selectedIndex(in: items, preferred: attach, movingBy: -1) == terminal)
+        let unavailable = items.filter { !$0.isEnabled }
+        #expect(ComposerMenus.selectedIndex(in: unavailable, preferred: 0) == nil)
+        #expect(ComposerMenus.selectedIndex(in: [], preferred: 0, movingBy: -1) == nil)
+    }
+
+    @Test func menuHintsDescribeTheReturnKeyForEveryMenu() {
+        let menus: [ComposerMenuKind] = [.plus, .mode, .slash(query: "p"), .mention(query: "")]
+        for menu in menus {
+            let hints = ComposerText.hints(state: .running, text: "draft", isFocused: true,
+                                          hasLastMessage: true, menu: menu, isTalking: false,
+                                          canSteer: true)
+            #expect(hints == ComposerHints(left: ComposerCopy.hintMenu, right: ""))
+        }
+    }
+
+    @MainActor @Test func compactComposerMovesActionsTogetherAndPreservesTheirSize() {
+        let layout = ComposerFlowLayout(spacing: 4, alignsLastToTrailing: true)
+        let controls = [CGSize(width: 218, height: 26), CGSize(width: 96, height: 28)]
+        let wide = layout.arrange(controls, width: 363)
+        #expect(wide.size == CGSize(width: 363, height: 28))
+        #expect(wide.frames[1] == CGRect(x: 267, y: 0, width: 96, height: 28))
+        let narrow = layout.arrange(controls, width: 263)
+        #expect(narrow.size == CGSize(width: 263, height: 58))
+        #expect(narrow.frames[1] == CGRect(x: 167, y: 30, width: 96, height: 28))
+        #expect(layout.arrange(controls, width: nil).size == CGSize(width: 318, height: 28))
+        #expect(layout.arrange(controls, width: .infinity).size == CGSize(width: 318, height: 28))
+    }
+
     @Test func mentionsOfferOnlyTheRealPicker() {
         // STUB(T02) R10: no file index, so no invented files.
         let items = ComposerMenus.items(for: .mention(query: "tax"), context: ComposerContext())

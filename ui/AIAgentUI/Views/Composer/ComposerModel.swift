@@ -241,6 +241,16 @@ struct ComposerContext: Equatable, Sendable {
 }
 
 enum ComposerMenus {
+    /// The selectable row for pointer or keyboard input. Empty and all-disabled search
+    /// results have no selection. Arrow keys cycle only through actions that can run.
+    static func selectedIndex(in items: [ComposerMenuItem], preferred: Int,
+                              movingBy offset: Int = 0) -> Int? {
+        let enabled = items.indices.filter { items[$0].isEnabled }
+        guard !enabled.isEmpty else { return nil }
+        let position = enabled.firstIndex(of: preferred) ?? 0
+        return enabled[(position + offset + enabled.count) % enabled.count]
+    }
+
     /// Which typed menu the text opens (`/` at the start, `@` after a space).
     static func typedMenu(for text: String) -> ComposerMenuKind? {
         if text.hasPrefix("/"), !text.contains(where: \.isWhitespace) {
@@ -458,9 +468,9 @@ enum ComposerText {
             break
         }
         if !state.isBusy, text.isEmpty, isFocused, hasLastMessage { left = ComposerCopy.hintEditLast }
-        switch menu {
-        case .slash?, .mention?: left = ComposerCopy.hintMenu
-        default: break
+        if menu != nil {
+            left = ComposerCopy.hintMenu
+            right = ""
         }
         if isTalking {
             left = ComposerCopy.hintTalking
