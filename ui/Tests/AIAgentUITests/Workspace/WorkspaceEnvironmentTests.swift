@@ -58,6 +58,83 @@ struct WorkspaceEnvironmentTests {
         #expect(client.subscribed == ["w1", "bg1"])
     }
 
+    @Test func boardAndMissionSelectionsReplayTheFinishedTimelineOnce() async {
+        let client = PreviewRunsClient()
+        let store = RunStore()
+        var ended = snap("done", .done)
+        ended.lastSeq = 3
+        client.listed = [ended]
+        client.snapshots[ended.id] = ended
+        let env = environment(store: store, client: client)
+        await env.connect()
+        #expect(client.subscribed.isEmpty)
+
+        var cursors: [Int] = []
+        client.onSubscribe = { id, from in
+            cursors.append(from)
+            await Task.yield()
+            store.apply(event: AgentRunEvent(id: id, seq: 3, kind: .finished, payload: [:], atMs: 10))
+        }
+        let info = RunPresentation.targetInfo(ended)
+        env.navigation.selectRun(ended.id, workspaceID: "general", info: info)
+        env.navigation.destination = .mission
+        env.navigation.selectRun(ended.id, workspaceID: "general", info: info)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while store.entry(ended.id)?.events.isEmpty == true && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(store.entry(ended.id)?.events.map(\.kind) == [.finished])
+        env.openRun(ended.id)
+        await env.sync()
+        #expect(cursors == [0])
+    }
+
+    @Test func failedLiveSubscriptionRetriesAndReconnectResumesAtLastDeliveredEvent() async {
+        let client = PreviewRunsClient()
+        let store = RunStore()
+        let live = snap("working", .working)
+        client.listed = [live]
+        client.snapshots[live.id] = live
+        var cursors: [Int] = []
+        client.onSubscribe = { id, from in
+            cursors.append(from)
+            if cursors.count == 1 { throw Boom() }
+            store.apply(event: AgentRunEvent(id: id, seq: 2, kind: .status, payload: [:], atMs: 10))
+        }
+        let env = environment(store: store, client: client)
+        await env.connect()
+        await env.sync()
+        env.commandNumber(1)
+        await env.sync()
+        await env.connect()
+        #expect(cursors == [0, 0, 2])
+    }
+
+    @Test func selectedRunMissedWhileDisconnectedReplaysItsRemainingTerminalEvents() async {
+        let client = PreviewRunsClient()
+        let store = RunStore()
+        let live = snap("working", .working)
+        client.listed = [live]
+        client.snapshots[live.id] = live
+        let env = environment(store: store, client: client)
+        await env.connect()
+        env.commandNumber(1)
+        store.apply(event: AgentRunEvent(id: live.id, seq: 2, kind: .status, payload: [:], atMs: 10))
+        var ended = live
+        ended.state = .done
+        ended.lastSeq = 5
+        client.listed = [ended]
+        client.snapshots[live.id] = ended
+        var cursors: [Int] = []
+        client.onSubscribe = { id, from in
+            cursors.append(from)
+            store.apply(event: AgentRunEvent(id: id, seq: 5, kind: .finished, payload: [:], atMs: 20))
+        }
+        await env.connect()
+        #expect(cursors == [2])
+        #expect(store.entry(live.id)?.events.map(\.kind) == [.status, .finished])
+    }
+
     @Test func stopAnswerRewindCallTheClient() async {
         let client = PreviewRunsClient()
         let env = environment(client: client)

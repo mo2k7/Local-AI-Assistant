@@ -20,6 +20,30 @@ struct WorkspaceNavigationTests {
         #expect(n.steering.target?.id == "a")
     }
 
+    @Test func enteringAnotherProjectsBoardReleasesTheOldRunButKeepsTheDraft() {
+        let n = nav()
+        n.destination = .board("first")
+        n.selectRun("a", workspaceID: "first", info: info("a"))
+        n.steering.draft = "Keep this draft"
+        n.focusMode = true
+        n.destination = .board("second")
+        #expect(n.selectedRunID == nil)
+        #expect(n.steering.target == nil)
+        #expect(!n.inspectorVisible && !n.focusMode)
+        #expect(n.steering.draft == "Keep this draft")
+    }
+
+    @Test func visitingInboxExitsFocusAndKeepsQuickCapturesTarget() {
+        let n = nav()
+        n.selectRun("a", workspaceID: "general", info: info("a"))
+        n.focusMode = true
+        n.destination = .inbox
+        #expect(!n.focusMode)
+        #expect(n.steering.target?.id == "a")
+        n.destination = .board("general")
+        #expect(n.selectedRunID == "a" && n.inspectorVisible)
+    }
+
     @Test func commandNumberJumpsToItsWorkspaceBoard() {
         let n = nav()
         n.destination = .inbox

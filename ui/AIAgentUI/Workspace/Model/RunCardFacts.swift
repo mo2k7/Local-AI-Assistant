@@ -78,7 +78,10 @@ struct RunCardFacts: Equatable, Sendable {
 
     static func stepLine(_ snapshot: RunSnapshot) -> String {
         switch snapshot.state {
-        case .working, .paused: return "Step \(snapshot.stepIndex + 1) · \(snapshot.step)"
+        case .working:
+            let label = RunPresentation.stepLabel(snapshot)
+            return snapshot.step.isEmpty ? label : "\(label) · \(snapshot.step)"
+        case .paused: return RunPresentation.stepLabel(snapshot)
         case .queued: return "Queued · waiting for a free slot"
         case .needsYou:
             if !snapshot.reason.isEmpty { return snapshot.reason }

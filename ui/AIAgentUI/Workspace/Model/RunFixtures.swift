@@ -28,6 +28,9 @@ final class PreviewRunsClient: RunsClient {
     /// What `subscribeRun` returns for a run (a working stand-in otherwise).
     var snapshots: [RunID: RunSnapshot] = [:]
 
+    /// Simulate replay notifications or a subscription error in memory.
+    var onSubscribe: ((RunID, Int) async throws -> Void)?
+
     func startRun(_ spec: RunSpec) async throws -> RunSnapshot {
         started.append(spec)
         return RunSnapshot(id: "run-preview-\(started.count)", spec: spec, state: .queued, step: "Queued",
@@ -45,6 +48,7 @@ final class PreviewRunsClient: RunsClient {
 
     func subscribeRun(_ id: RunID, fromSeq: Int) async throws -> RunSnapshot {
         subscribed.append(id)
+        try await onSubscribe?(id, fromSeq)
         return snapshots[id] ?? RunSnapshot(id: id, spec: RunSpec(task: id), state: .working, step: "", startedMs: 0,
                                             tokens: 0, costUSD: 0, filesTouched: 0, approvalsWaiting: 0)
     }

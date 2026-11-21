@@ -100,7 +100,9 @@ enum RunPresentation {
     static func stepLabel(_ snapshot: RunSnapshot) -> String {
         switch snapshot.state {
         case .queued: return "Waiting for a free slot"
-        case .working, .paused: return "Step \(snapshot.stepIndex + 1)"
+        case .working:
+            return snapshot.reason == RunCardActions.pausingReason ? snapshot.reason : "Step \(snapshot.stepIndex + 1)"
+        case .paused: return snapshot.reason.isEmpty ? "Paused" : snapshot.reason
         case .needsYou: return snapshot.reason.isEmpty ? "Waiting for you" : snapshot.reason
         case .done: return "Finished"
         case .failed: return "Failed"
