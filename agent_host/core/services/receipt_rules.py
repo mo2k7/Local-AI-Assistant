@@ -7,7 +7,7 @@ from pathlib import PurePath
 from typing import Iterable
 
 from agent_host.contracts.types.receipts import (
-    FileOpEntry, ReceiptRecord, TaskCounts, TaskOutcome, TaskSummary,
+    FileOpEntry, ReceiptRecord, TaskCounts, TaskOutcome, TaskSummary, UndoReason, WireOpStatus,
 )
 
 
@@ -49,11 +49,27 @@ def apply_op_to_counts(counts: TaskCounts, entry: FileOpEntry, *, new: bool) -> 
     return replace(counts, **changes)
 
 
-def undo_eligible_count(ops: Iterable[FileOpEntry], *, now_ms: int) -> int:
-    return sum(op.status == 'done' and op.undo is not None
-               and op.undo.not_undoable is None and now_ms <= op.undo.until_ms
-               and op.refusal is None for op in ops)
+def undo_unavailable_reason(entry: FileOpEntry, *, now_ms: int) -> UndoReason | None:
+    """The recorded or expired reason (§7.4), independent of any advisory disk check."""
+    spec = entry.undo
+    if spec is None:
+        return None
+    if spec.not_undoable is not None:
+        return spec.not_undoable
+    if now_ms > spec.until_ms:
+        return "expired"
+    return entry.refusal.reason if entry.refusal else None
 
+
+def wire_op_status(entry: FileOpEntry, *, now_ms: int) -> WireOpStatus:
+    if entry.status == "done" and undo_unavailable_reason(entry, now_ms=now_ms) is not None:
+        return "cantUndo"
+    return entry.status
+
+
+def undo_eligible_count(ops: Iterable[FileOpEntry], *, now_ms: int) -> int:
+    return sum(op.undo is not None and wire_op_status(op, now_ms=now_ms) == "done"
+               for op in ops)
 
 def event_counts(counts: TaskCounts, *, ops: Iterable[FileOpEntry], now_ms: int,
                  include_undo: bool) -> dict[str, int]:
@@ -61,12 +77,14 @@ def event_counts(counts: TaskCounts, *, ops: Iterable[FileOpEntry], now_ms: int,
             if include_undo else 0}
 
 
-def summary(record: ReceiptRecord, *, now_ms: int) -> TaskSummary:
+def summary(record: ReceiptRecord, *, now_ms: int, include_undo: bool = False) -> TaskSummary:
+    eligible = undo_eligible_count(record.ops, now_ms=now_ms) if include_undo else 0
     return TaskSummary(record.task_id, record.origin, record.parent_task_id, record.session_id,
                        record.title, record.mode, record.state,
                        compute_outcome(record, now_ms=now_ms), record.started_at_ms,
                        record.ended_at_ms, record.undone_at_ms, record.stopped_at_step,
-                       record.problems[0].code if record.problems else None, record.counts)
+                       record.problems[0].code if record.problems else None,
+                       replace(record.counts, undo_eligible=eligible))
 
 
 def compute_outcome(record: ReceiptRecord, *, now_ms: int) -> TaskOutcome | None:

@@ -2,7 +2,7 @@
 
 Host facts only: counts come from engine results and host events, problem titles and texts
 are host templates filled with sanitised names, op notes are host text. Nothing here reads
-model text. No ``undo`` objects and no undo-eligible count until ``files.undo`` is on the wire.
+model text. Undo eligibility depends on the current window and the backend capability.
 """
 
 from __future__ import annotations
@@ -12,11 +12,14 @@ from dataclasses import asdict
 from pathlib import PurePath
 from typing import Any, Final
 
+from agent_host.contracts.ports.file_undo import UndoCheck
 from agent_host.contracts.types.receipts import (
     RECEIPT_SCHEMA_VERSION, CreatedEntry, FileOpEntry, ProblemEntry, ProblemKind, ReceiptRecord,
-    TaskCounts, TaskSummary,
+    TaskSummary, UndoWireState,
 )
-from agent_host.core.services.receipt_rules import compute_outcome, display_name
+from agent_host.core.services.receipt_rules import (
+    compute_outcome, display_name, event_counts, undo_unavailable_reason, wire_op_status,
+)
 
 # code -> (kind, title, text for one item, text for more than one or None when it never counts)
 PROBLEM_TEMPLATES: Final[Mapping[str, tuple[ProblemKind, str, str, str | None]]] = {
@@ -70,11 +73,6 @@ _SKIPPED_NOTES: Final[Mapping[str | None, str]] = {
 }
 
 
-def wire_counts(counts: TaskCounts) -> dict[str, int]:
-    """§7.3; ``undo_eligible`` stays 0 until undo is on the wire."""
-    return {**asdict(counts), "undo_eligible": 0}
-
-
 def problem_wire(entry: ProblemEntry) -> dict[str, Any]:
     kind, title, one, many = PROBLEM_TEMPLATES[entry.code]
     path = entry.path or ""
@@ -103,12 +101,38 @@ def _op_note(entry: FileOpEntry) -> str | None:
     return None
 
 
-def _op_wire(entry: FileOpEntry) -> dict[str, Any]:
-    return {"op_id": entry.op_id, "kind": entry.kind, "source": entry.source,
-            "destination": entry.destination, "status": entry.status, "note": _op_note(entry),
-            "step": entry.step, "plan_id": entry.plan_id, "cause": entry.cause,
-            "at_ms": entry.at_ms, "undo": None}
+def _undo_wire(entry: FileOpEntry, *, now_ms: int, check: UndoCheck | None,
+               checked_at_ms: int | None, running: bool) -> dict[str, Any] | None:
+    if entry.status not in ("done", "undone") or (entry.undo is None and entry.status == "done"):
+        return None
+    reason = None
+    state: UndoWireState
+    if entry.status == "undone":
+        state = "undone"
+    elif running:
+        state = "unknown"
+    elif (reason := undo_unavailable_reason(entry, now_ms=now_ms)) is not None:
+        state = "unavailable"
+    elif checked_at_ms is None:
+        state = "available"
+    elif check is None:
+        state = "unknown"
+    else:
+        state, reason = check.state, check.reason
+    return {"state": state, "reason": reason, "until_ms": entry.undo.until_ms if entry.undo else None,
+            "checked_at_ms": checked_at_ms if check is not None and state != "unknown" else None}
 
+
+def _op_wire(entry: FileOpEntry, *, now_ms: int, include_undo: bool, check: UndoCheck | None,
+             checked_at_ms: int | None, running: bool) -> dict[str, Any]:
+    status = wire_op_status(entry, now_ms=now_ms) if include_undo else entry.status
+    undo = _undo_wire(entry, now_ms=now_ms, check=check, checked_at_ms=checked_at_ms,
+                      running=running) if include_undo else None
+    return {"op_id": entry.op_id, "kind": entry.kind, "source": entry.source,
+            "destination": entry.destination, "status": status,
+            "note": None if status == "cantUndo" else _op_note(entry),
+            "step": entry.step, "plan_id": entry.plan_id, "cause": entry.cause,
+            "at_ms": entry.at_ms, "undo": undo}
 
 def _created_wire(entry: CreatedEntry) -> dict[str, Any]:
     ref = ({"note_id": entry.note_id, "session_id": entry.session_id} if entry.kind == "note"
@@ -117,8 +141,13 @@ def _created_wire(entry: CreatedEntry) -> dict[str, Any]:
             "detail": entry.detail, "at_ms": entry.at_ms, "step": entry.step, "ref": ref}
 
 
-def receipt_wire(record: ReceiptRecord, *, now_ms: int, saved: bool) -> dict[str, Any]:
+def receipt_wire(record: ReceiptRecord, *, now_ms: int, saved: bool, include_undo: bool = False,
+                 checks: Mapping[str, UndoCheck] | None = None,
+                 checked_at_ms: int | None = None) -> dict[str, Any]:
     """``task.receipt``'s result (§7.2.2)."""
+    running = record.state == "running"
+    checked_at_ms = checked_at_ms if include_undo and not running else None
+    checks = checks or {}
     wire: dict[str, Any] = {
         "schema": RECEIPT_SCHEMA_VERSION, "task_id": record.task_id,
         "parent_task_id": record.parent_task_id, "plan_ids": list(record.plan_ids),
@@ -127,9 +156,12 @@ def receipt_wire(record: ReceiptRecord, *, now_ms: int, saved: bool) -> dict[str
         "state": record.state, "outcome": compute_outcome(record, now_ms=now_ms),
         "ending": record.ending, "started_at_ms": record.started_at_ms,
         "ended_at_ms": record.ended_at_ms, "undone_at_ms": record.undone_at_ms,
-        "stopped_at_step": record.stopped_at_step, "counts": wire_counts(record.counts),
+        "stopped_at_step": record.stopped_at_step,
+        "counts": event_counts(record.counts, ops=record.ops, now_ms=now_ms, include_undo=include_undo),
         "problems": [problem_wire(problem) for problem in record.problems],
-        "operations": [_op_wire(op) for op in record.ops],
+        "operations": [_op_wire(op, now_ms=now_ms, include_undo=include_undo,
+                                check=checks.get(op.op_id), checked_at_ms=checked_at_ms,
+                                running=running) for op in record.ops],
         "operations_dropped": record.ops_dropped,
         "commands": [{"run_id": c.run_id, "command": c.command,
                       "command_truncated": c.command_truncated, "cwd": c.cwd,
@@ -142,7 +174,7 @@ def receipt_wire(record: ReceiptRecord, *, now_ms: int, saved: bool) -> dict[str
         "approvals_dropped": record.approvals_dropped,
         "created": [_created_wire(item) for item in record.created],
         "created_dropped": record.created_dropped,
-        "saved": saved, "undo_checked_at_ms": None,
+        "saved": saved, "undo_checked_at_ms": checked_at_ms,
     }
     if record.usage is not None:
         wire["usage"] = dict(record.usage)
@@ -157,4 +189,4 @@ def summary_wire(row: TaskSummary) -> dict[str, Any]:
             "ended_at_ms": row.ended_at_ms, "undone_at_ms": row.undone_at_ms,
             "stopped_at_step": row.stopped_at_step, "first_problem": row.first_problem,
             "first_problem_title": problem_title(row.first_problem),
-            "counts": wire_counts(row.counts)}
+            "counts": asdict(row.counts)}

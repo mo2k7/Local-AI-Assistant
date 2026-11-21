@@ -1,6 +1,6 @@
 """Receipts on the wire (R2, backend-plan 03 §7.2–§7.5): host facts only, from the sealed
 record. Problem titles and texts are host templates; op notes are host text; names are
-sanitised data. No ``undo`` objects until R3 registers ``files.undo``."""
+sanitised data. Undo availability comes from the host."""
 
 from __future__ import annotations
 
@@ -9,9 +9,10 @@ from typing import get_args
 
 import pytest
 
+from agent_host.contracts.ports.file_undo import UndoCheck
 from agent_host.contracts.types.receipts import (
     ApprovalEntry, CommandEntry, CreatedEntry, FileOpEntry, ProblemCode, ProblemEntry,
-    ReceiptRecord, TaskCounts,
+    ReceiptRecord, TaskCounts, UndoFingerprint, UndoRefusal, UndoSpec,
 )
 from agent_host.core.services.receipt_rules import summary
 from agent_host.core.services.receipt_wire import (
@@ -170,3 +171,50 @@ def test_a_summary_row_names_its_first_problem_with_the_host_title():
         "stopped_at_step": None, "first_problem": "timed_out",
         "first_problem_title": "Ran out of time", "counts": row["counts"]}
     assert set(row["counts"]) == COUNT_KEYS and row["counts"]["problems"] == 1
+
+
+def test_receipt_projects_persisted_and_advisory_undo_states_separately():
+    spec = UndoSpec("move_back", "/b", "/a", UndoFingerprint("file", 1, 2, 30, 40), T0)
+    entries = [replace(_op(seq, "done"), undo=spec) for seq in range(1, 10)]
+    entries[0] = replace(entries[0], status="undone")
+    entries[1] = replace(entries[1], cause="overwrite", undo=replace(spec, until_ms=T0 - 1))
+    entries[2] = replace(entries[2], undo=replace(spec, not_undoable="cap", fingerprint=None))
+    entries[3] = replace(entries[3], refusal=UndoRefusal("changed", T0))
+    entries[4] = replace(entries[4], undo=None)  # Older backend captured no undo spec.
+    entries[5] = replace(entries[5], status="skipped", undo=None)
+    record = _record(ops=tuple(entries))
+    checks = {entries[6].op_id: UndoCheck("available"),
+              entries[7].op_id: UndoCheck("unavailable", "occupied")}
+    wire = receipt_wire(record, now_ms=T0, saved=True, include_undo=True,
+                        checked_at_ms=T0, checks=checks)
+    ops = wire["operations"]
+    assert [op["status"] for op in ops] == [
+        "undone", "cantUndo", "cantUndo", "cantUndo", "done", "skipped", "done", "done", "done",
+    ]
+    assert ops[1]["note"] is None
+    assert [op["undo"] and (op["undo"]["state"], op["undo"]["reason"]) for op in ops] == [
+        ("undone", None), ("unavailable", "expired"), ("unavailable", "cap"),
+        ("unavailable", "changed"), None, None, ("available", None),
+        ("unavailable", "occupied"), ("unknown", None),
+    ]
+    assert ops[6]["undo"] == {"state": "available", "reason": None, "until_ms": T0,
+                              "checked_at_ms": T0}
+    assert ops[8]["undo"]["checked_at_ms"] is None
+    assert wire["undo_checked_at_ms"] == T0
+    assert wire["counts"]["undo_eligible"] == 3
+    assert summary_wire(summary(record, now_ms=T0, include_undo=True))["counts"] == wire["counts"]
+    assert summary_wire(summary(record, now_ms=T0 + 1, include_undo=True))["counts"]["undo_eligible"] == 0
+
+    unchecked = receipt_wire(record, now_ms=T0, saved=True, include_undo=True)
+    assert unchecked["operations"][6]["undo"]["state"] == "available"
+    assert unchecked["operations"][6]["undo"]["checked_at_ms"] is None
+
+    running = receipt_wire(replace(record, state="running"), now_ms=T0, saved=False,
+                           include_undo=True, checks=checks, checked_at_ms=T0)
+    assert running["operations"][6]["undo"]["state"] == "unknown"
+    assert running["undo_checked_at_ms"] is None
+
+    legacy = receipt_wire(record, now_ms=T0, saved=True, checks=checks, checked_at_ms=T0)
+    assert legacy["operations"][1]["status"] == "done"
+    assert all(op["undo"] is None for op in legacy["operations"])
+    assert legacy["counts"]["undo_eligible"] == 0 and legacy["undo_checked_at_ms"] is None
