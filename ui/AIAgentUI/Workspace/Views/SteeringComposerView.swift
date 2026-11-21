@@ -178,43 +178,71 @@ struct SteeringComposerView: View {
     }
 
     @ViewBuilder private func actions(_ buttons: ComposerButtons) -> some View {
-        HStack(spacing: 6) {
+        Group {
             switch buttons.mode {
             case .newRun:
-                Button("Options…", action: onOptions)
-                    .buttonStyle(WorkspaceButtonStyle(fill: false))
-                    .help("Skills, budget and mode for the new run")
-                Spacer(minLength: 8)
-                Text("⏎ Start Run · click an agent to steer it")
-                    .font(Theme.Fonts.caption)
-                    .foregroundStyle(Theme.fg3)
-                primary(buttons, symbol: "arrow.up", hint: "⏎")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        options
+                        Spacer(minLength: 8)
+                        Text("⏎ Start Run · click an agent to steer it")
+                            .font(Theme.Fonts.caption)
+                            .foregroundStyle(Theme.fg3)
+                        primary(buttons, symbol: "arrow.up", hint: "⏎")
+                    }
+                    ChipFlow(spacing: 6) {
+                        options
+                        primary(buttons, symbol: "arrow.up", hint: "⏎")
+                    }
+                }
             case .steer:
-                primary(buttons, symbol: "arrow.right", hint: "⏎")
-                Button { Task { await controller.handle(.returnKey, modifiers: .option) } } label: {
-                    Label { HStack(spacing: 5) { Text("Queue After Turn"); KeyHint(text: "⌥⏎") } } icon: { Image(systemName: "clock") }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        steerActions(buttons)
+                        Spacer(minLength: 8)
+                        pin(buttons)
+                    }
+                    ChipFlow(spacing: 6) {
+                        steerActions(buttons)
+                        pin(buttons)
+                    }
                 }
-                .buttonStyle(WorkspaceButtonStyle(fill: false))
-                .disabled(!buttons.queueEnabled)
-                .help("Hold the note until the agent finishes this turn")
-                Button { Task { await controller.handle(.period, modifiers: .command) } } label: {
-                    Label { HStack(spacing: 5) { Text("Interrupt"); KeyHint(text: "⌘.") } } icon: { Image(systemName: "bolt") }
-                }
-                .buttonStyle(WorkspaceButtonStyle(fill: false))
-                .disabled(!buttons.interruptEnabled)
-                .help("Stop the current step now, then apply the note")
-                Spacer(minLength: 8)
-                Button { Task { await controller.pinDraftAsRule() } } label: { Label("Pin as Rule", systemImage: "pin") }
-                    .buttonStyle(WorkspaceButtonStyle(fill: false))
-                    .disabled(!buttons.pinEnabled)
-                    .help("Keep this as a rule for the rest of the run")
             case .followUp:
-                Spacer(minLength: 8)
                 primary(buttons, symbol: "arrow.uturn.right", hint: "⏎")
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
         .padding(.horizontal, 10)
         .padding(.bottom, 9)
+    }
+
+    private var options: some View {
+        Button("Options…", action: onOptions)
+            .buttonStyle(WorkspaceButtonStyle(fill: false))
+            .help("Skills, budget and mode for the new run")
+    }
+
+    @ViewBuilder private func steerActions(_ buttons: ComposerButtons) -> some View {
+        primary(buttons, symbol: "arrow.right", hint: "⏎")
+        Button { Task { await controller.handle(.returnKey, modifiers: .option) } } label: {
+            Label { HStack(spacing: 5) { Text("Queue After Turn"); KeyHint(text: "⌥⏎") } } icon: { Image(systemName: "clock") }
+        }
+        .buttonStyle(WorkspaceButtonStyle(fill: false))
+        .disabled(!buttons.queueEnabled)
+        .help("Hold the note until the agent finishes this turn")
+        Button { Task { await controller.handle(.period, modifiers: .command) } } label: {
+            Label { HStack(spacing: 5) { Text("Interrupt"); KeyHint(text: "⌘.") } } icon: { Image(systemName: "bolt") }
+        }
+        .buttonStyle(WorkspaceButtonStyle(fill: false))
+        .disabled(!buttons.interruptEnabled)
+        .help("Stop the current step now, then apply the note")
+    }
+
+    private func pin(_ buttons: ComposerButtons) -> some View {
+        Button { Task { await controller.pinDraftAsRule() } } label: { Label("Pin as Rule", systemImage: "pin") }
+            .buttonStyle(WorkspaceButtonStyle(fill: false))
+            .disabled(!buttons.pinEnabled)
+            .help("Keep this as a rule for the rest of the run")
     }
 
     private func primary(_ buttons: ComposerButtons, symbol: String, hint: String) -> some View {

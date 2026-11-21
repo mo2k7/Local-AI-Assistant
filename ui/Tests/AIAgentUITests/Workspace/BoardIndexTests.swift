@@ -37,6 +37,21 @@ struct BoardIndexTests {
         #expect(index.columns(for: "general")[.working] == [])
     }
 
+    @Test func selectedCardLocationTracksMovesAndStaysInItsWorkspace() async {
+        let store = RunStore()
+        store.upsert(snapshot("a", ws: "ledger", started: 1))
+        let index = BoardIndex(store: store)
+        #expect(index.location(of: nil, in: "ledger") == nil)
+        #expect(index.location(of: "a", in: "general") == nil)
+        #expect(index.location(of: "a", in: "ledger") == .init(id: "a", column: .working))
+        store.apply(state: 1, snapshot: snapshot("a", ws: "ledger", state: .done, started: 1, seq: 1))
+        await settle()
+        #expect(index.location(of: "a", in: "ledger") == .init(id: "a", column: .done))
+        store.remove("a")
+        await settle()
+        #expect(index.location(of: "a", in: "ledger") == nil)
+    }
+
     @Test func tokenOnlyUpdateKeepsColumnsUnchanged() async {
         let store = RunStore()
         store.upsert(snapshot("a", started: 1))
