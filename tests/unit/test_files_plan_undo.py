@@ -115,6 +115,18 @@ def test_something_new_in_the_old_place_is_never_replaced(files, home: Path):
     assert (home / "archive/report.txt").read_text(encoding="utf-8") == "Q3"
 
 
+def test_a_broken_link_in_the_original_place_is_occupied(files, home: Path):
+    original = home / "inbox/report.txt"
+    moved = home / "archive/report.txt"
+    original.write_text("original")
+    plan = _apply(files, [{"op": "move", "from": str(original), "to": str(moved)}])
+    target = original.with_name("other")
+    original.symlink_to(target)
+    assert [(r.outcome, r.reason) for r in _undo(files, plan)] == [("cant_undo", "occupied")]
+    assert original.is_symlink() and not target.exists()
+    assert moved.read_text() == "original"
+
+
 def test_a_folder_that_is_no_longer_writable_is_refused_with_a_reason(files, home: Path, tmp_path: Path):
     (home / "inbox/report.txt").write_text("Q3", encoding="utf-8")
     plan = _apply(files, [{"op": "move", "from": str(home / "inbox/report.txt"), "to": str(home / "archive/report.txt")}])

@@ -283,10 +283,11 @@ class UndoEngine:
             return _refusal(refused)
         except ValueError:
             return "outside_roots"
-        if original.parent != Path(spec.original).parent or not original.parent.is_dir():
+        recorded = Path(spec.original)
+        if os.path.lexists(recorded):
+            return "occupied"  # a broken link also occupies the original name
+        if original != recorded or not original.parent.is_dir():
             return "changed"
-        if os.path.lexists(original):
-            return "occupied"
         return original
 
     def _access(self, spec: UndoSpec) -> UndoReason | None:
