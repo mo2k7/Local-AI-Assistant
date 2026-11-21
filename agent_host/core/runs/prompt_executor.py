@@ -51,6 +51,9 @@ class PromptRunExecutor:
             return RunOutcome(RunState.FAILED, error="That conversation no longer exists.")
         except WorkerCapacityError:
             return RunOutcome(RunState.QUEUED, requeue=True)
+        # Stop may have arrived before this run had a registered prompt to cancel.
+        if run.stopping:
+            return RunOutcome(RunState.STOPPED)
         run.begin_invocation()
         client = RunClient(run)
         spec = run.spec
