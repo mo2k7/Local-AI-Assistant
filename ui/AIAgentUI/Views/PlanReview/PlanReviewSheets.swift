@@ -119,11 +119,20 @@ struct PlanReviewSheetOverlay: View {
             } else {
                 sheetText(PlanReviewCopy.countsUnread)
             }
-            // STUB(T04): Undo All for a plan — BACKEND.md R5 (`files.undo`).
             let receiptTask = Self.receiptTask(outcome, isFinished: tasks.isFinished)
+            let undoTask = Self.undoTask(receiptTask: receiptTask, appliedCount: counts?.applied,
+                                        supportsUndo: ReceiptFeatures.filesUndo())
             sheetButtons([
-                .init(id: "plan.undoAll", title: PlanReviewCopy.undoAll, icon: .undo, isEnabled: false,
-                      help: PlanReviewCopy.undoUnavailable) {},
+                .init(id: "plan.undoAll", title: PlanReviewCopy.undoAll, icon: .undo,
+                      isEnabled: undoTask != nil,
+                      help: undoTask == nil ? PlanReviewCopy.undoUnavailable : PlanReviewCopy.reviewUndo) {
+                    if let undoTask {
+                        Task {
+                            await ReceiptCenter.shared.openReceipt(taskID: undoTask,
+                                                                   state: .init(confirmingUndoAll: true))
+                        }
+                    }
+                },
                 .init(id: "plan.receipt", title: PlanReviewCopy.openReceipt, icon: .receipt,
                       isEnabled: receiptTask != nil,
                       help: receiptTask == nil ? PlanReviewCopy.receiptUnavailable : PlanReviewCopy.openReceipt) {
@@ -145,6 +154,11 @@ struct PlanReviewSheetOverlay: View {
     static func receiptTask(_ outcome: PlanReviewApplyOutcome, isFinished: (UUID) -> Bool) -> UUID? {
         guard ReceiptFeatures.taskReceipt(), let id = outcome.taskID, isFinished(id) else { return nil }
         return id
+    }
+
+    static func undoTask(receiptTask: UUID?, appliedCount: Int?, supportsUndo: Bool) -> UUID? {
+        guard supportsUndo, appliedCount != 0 else { return nil }
+        return receiptTask
     }
 
     private func appliedFacts(_ counts: PlanReviewApplyOutcome.Counts) -> [(String, String, Color)] {

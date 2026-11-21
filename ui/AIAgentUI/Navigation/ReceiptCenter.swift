@@ -79,14 +79,14 @@ final class ReceiptCenter: ObservableObject {
     }
 
     /// Opens a task's receipt in the window, fetching it when it isn't here yet.
-    func openReceipt(taskID: UUID) async {
+    func openReceipt(taskID: UUID, state: ReceiptViewState = .init()) async {
         var found = receipts[taskID]
         if found == nil, let fetched = await fetch(taskID) {
             store(fetched)
             found = fetched
         }
-        guard let found else { return }
-        AppNavigation.shared.openReceiptWindow(found)
+        guard let found, found.id == taskID else { return }
+        AppNavigation.shared.openReceiptWindow(found, state: state)
     }
 
     private func fetch(_ taskID: UUID) async -> TaskReceipt? {

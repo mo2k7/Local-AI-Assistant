@@ -317,14 +317,14 @@ final class ReceiptWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
 
     /// The receipt's window with Task History beside it, or Task History alone when nil.
-    func show(_ receipt: TaskReceipt?) {
+    func show(_ receipt: TaskReceipt?, state: ReceiptViewState = .init()) {
         let center = ReceiptCenter.shared
         let store = TaskHistoryStore.shared
         let content: AnyView
         if let receipt {
             content = AnyView(ReceiptView(receipt: receipt, placement: .window, journal: center.journal,
                                           actions: center.actions(for: receipt, placement: .window),
-                                          history: store.items))
+                                          history: store.items, state: state))
             Task { await store.refresh() }
         } else {
             var actions = ReceiptActions()

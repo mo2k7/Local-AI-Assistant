@@ -146,7 +146,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let navigation = AppNavigation.shared
         navigation.openFullWindowHandler = { tab in AgentWindowController.shared.show(tab: tab) }
-        navigation.openReceiptWindowHandler = { receipt in ReceiptWindowController.shared.show(receipt) }
+        navigation.openReceiptWindowHandler = { receipt, state in
+            ReceiptWindowController.shared.show(receipt, state: state)
+        }
         PlanReviewCoordinator.shared.present = { model in PlanReviewWindowController.shared.show(model) }
         PlanReviewCoordinator.shared.dismiss = { PlanReviewWindowController.shared.close() }
 
