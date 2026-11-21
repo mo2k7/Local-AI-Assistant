@@ -74,6 +74,10 @@ def test_tampered_and_malformed_fields_are_damaged(tmp_path, receipt):
     data[len(data) // 2] ^= 1
     path.write_bytes(data)
     assert store.load(receipt.task_id).state == 'damaged'
+    from agent_host.contracts.types.errors import AdapterError
+    with pytest.raises(AdapterError):
+        store.save(receipt)
+    assert path.read_bytes() == bytes(data)
     SealedDocument(path, bytes(32), ('receipt:v1:' + receipt.task_id).encode(), 10000).save(
         {'schema_version': True})
     assert store.load(receipt.task_id).state == 'damaged'

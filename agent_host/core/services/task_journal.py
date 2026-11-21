@@ -12,16 +12,18 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import PurePath
 from typing import Any, Iterator, Literal, TypeVar, cast
+from weakref import WeakKeyDictionary, WeakValueDictionary
 
 from agent_host.contracts.ports.clock import Clock
+from agent_host.contracts.ports.file_undo import UndoAttempt
 from agent_host.contracts.ports.receipt_retention import ReceiptRetentionPolicy
 from agent_host.contracts.ports.receipt_store import ReceiptLoad, ReceiptStore
 from agent_host.contracts.types.approval import ApprovalOutcome, ApprovalRequest
 from agent_host.contracts.types.errors import AdapterError
 from agent_host.contracts.types.receipts import (
-    RETENTION_DAYS, UNDO_WINDOW_MS, ApprovalEntry, CommandEntry, CommandUpdate,
+    PERMANENT_UNDO_REASONS, RETENTION_DAYS, UNDO_WINDOW_MS, ApprovalEntry, CommandEntry, CommandUpdate,
     CreatedEntry, FileOpEntry, ProblemCode, ProblemEntry, ReceiptLimits, ReceiptRecord,
-    TaskCounts, TaskEnding, TaskSummary, TerminalError, UndoActor, UndoSpec, new_op_id,
+    TaskCounts, TaskEnding, TaskSummary, TerminalError, UndoActor, UndoRefusal, UndoSpec, new_op_id,
     new_problem_id,
 )
 from agent_host.contracts.types.task_context import (
@@ -29,7 +31,7 @@ from agent_host.contracts.types.task_context import (
 )
 from agent_host.core.services.receipt_rules import (
     apply_op_to_counts, compute_outcome, event_counts, sanitize_display, summary,
-    title_from_prompt,
+    title_from_prompt, undo_unavailable_reason, wire_op_status,
 )
 
 _log = logging.getLogger(__name__)
@@ -70,6 +72,7 @@ class _LiveTask:
     entry_bytes: int = 0
     folders: set[str] = field(default_factory=set)
     last_counts: dict[str, int] | None = None
+    from_disk: bool = False
 
 
 class TaskJournal:
@@ -85,6 +88,13 @@ class TaskJournal:
         self._lock = threading.RLock()
         self._write_lock = asyncio.Lock()
         self._live: dict[str, _LiveTask] = {}
+        self._undo_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._undo_origins: WeakKeyDictionary[asyncio.Lock, ReceiptRecord] = WeakKeyDictionary()
+        # Direct-action tokens can outlive the live receipt cache. The next flush merges
+        # their host facts into the sealed origin receipt, through the usual write lane.
+        self._pending_marks: dict[str, dict[str, tuple[UndoActor, int, str | None]]] = {}
+        self._retry_marks_at: dict[str, int] = {}
+        self._summary_validity: dict[str, tuple[int | None, int | None]] = {}
         self._index: dict[str, TaskSummary] = {}
         self._by_request: dict[str, str] = {}
         self._parents: dict[str, tuple[str, str, int]] = {}
@@ -181,7 +191,7 @@ class TaskJournal:
                     await asyncio.to_thread(self._store.save, record)
                     await self._audit_event('task_recovered', {'task_id': task_id,
                         'recovered_ops': record.counts.performed - before})
-                rows[task_id] = summary(record, now_ms=self._clock.wall_ms())
+                rows[task_id] = self._index_summary(record)
             await asyncio.sleep(0)
         with self._lock:
             # Discovery reconciles missing files too. A current live task wins over disk.
@@ -415,17 +425,94 @@ class TaskJournal:
                            counts=replace(r.counts, problems=r.counts.problems + 1))
         self._change(task_id, update)
 
+    def undo_lock(self, task_id: str) -> asyncio.Lock:
+        """Serialise owner actions on the event loop while a request holds the lock."""
+        return self._undo_locks.setdefault(task_id, asyncio.Lock())
+
+    def has_active_writers(self, task_id: str) -> bool:
+        with self._lock:
+            live = self._live.get(task_id)
+            return bool(live and (live.writers or live.finishing))
+
+    @staticmethod
+    def _after_undo(record: ReceiptRecord, attempts: Mapping[str, UndoAttempt], *,
+                    actor: UndoActor, now_ms: int, can_latch: bool = True) -> ReceiptRecord:
+        updated_ops = []
+        undone = record.counts.undone
+        for op in record.ops:
+            attempt = attempts.get(op.op_id)
+            if op.status == 'done' and attempt is not None:
+                if attempt.outcome == 'undone':
+                    op = replace(op, status='undone', undone_at_ms=now_ms, undone_by=actor,
+                                 trashed_to=attempt.trashed_to, refusal=None)
+                    undone += 1
+                elif (attempt.outcome == 'cant_undo' and attempt.reason is not None
+                        and attempt.reason in PERMANENT_UNDO_REASONS and op.refusal is None):
+                    op = replace(op, refusal=UndoRefusal(at_ms=now_ms, reason=attempt.reason))
+            updated_ops.append(op)
+        latched = record.undone_at_ms
+        if (latched is None and can_latch and record.state == 'finished' and undone
+                and not any(wire_op_status(op, now_ms=now_ms) == 'done' for op in updated_ops)
+                and record.counts.performed <= sum(op.status in ('done', 'undone')
+                                                   for op in updated_ops)):
+            latched = now_ms
+        return replace(record, ops=tuple(updated_ops), undone_at_ms=latched,
+                       counts=replace(record.counts, undone=undone))
+
     def mark_undone(self, task_id: str, op_id: str, *, by: UndoActor, at_ms: int,
                     trashed_to: str | None) -> None:
-        def update(r: ReceiptRecord) -> ReceiptRecord:
-            old = next((op for op in r.ops if op.op_id == op_id), None)
-            if old is None or old.status == 'undone':
-                return r
-            return replace(r, ops=tuple(replace(op, status='undone', undone_by=by,
-                           undone_at_ms=at_ms, trashed_to=trashed_to)
-                           if op.op_id == op_id else op for op in r.ops),
-                           counts=replace(r.counts, undone=r.counts.undone + 1))
-        self._change(task_id, update, force=True)
+        with self._lock:
+            if task_id in self._live:
+                attempts = {op_id: UndoAttempt('undone', trashed_to=trashed_to)}
+                self._change(task_id, lambda record: self._after_undo(
+                    record, attempts, actor=by, now_ms=at_ms,
+                    can_latch=not self.has_active_writers(task_id)), force=True)
+                return
+            if task_id in self._index:
+                self._pending_marks.setdefault(task_id, {})[op_id] = (by, at_ms, trashed_to)
+                self._retry_marks_at.pop(task_id, None)
+                self._kick()
+
+    async def apply_undo_results(self, task_id: str, attempts: Mapping[str, UndoAttempt], *,
+                                 actor: UndoActor, now_ms: int) -> ReceiptLoad:
+        await self.wait_ready()
+        return await self._settled(self._save_undo(task_id, attempts, actor=actor, now_ms=now_ms))
+
+    async def _save_undo(self, task_id: str, attempts: Mapping[str, UndoAttempt], *,
+                         actor: UndoActor, now_ms: int) -> ReceiptLoad:
+        async with self._write_lock:
+            loaded = await self._merge_undo(task_id, attempts, actor=actor, now_ms=now_ms)
+            live = self._live.get(task_id)
+            if live is None:
+                return loaded
+            await self._flush_task(task_id, live)
+            result = ReceiptLoad('ok', live.record, saved=live.saved and not live.dirty)
+            self._evict()
+            return result
+
+    async def _merge_undo(self, task_id: str, attempts: Mapping[str, UndoAttempt], *,
+                          actor: UndoActor, now_ms: int) -> ReceiptLoad:
+        """Caller holds the write lane. Merge into the latest journal state after any disk IO."""
+        live = self._live.get(task_id)
+        if live is None:
+            origin = self._undo_origins.get(self.undo_lock(task_id))
+            if origin is not None:
+                loaded = ReceiptLoad('ok', origin)
+            elif self._store is None:
+                return ReceiptLoad('missing')
+            else:
+                loaded = await asyncio.to_thread(self._store.load, task_id)
+            if loaded.state != 'ok' or loaded.record is None:
+                return loaded
+            live = _LiveTask(loaded.record, client=None, dirty=0, saved=True, from_disk=True)
+        with self._lock:
+            old = live.record
+            updated = self._after_undo(old, attempts, actor=actor, now_ms=now_ms)
+            if updated != old:
+                self._live[task_id] = live
+                self._change(task_id, lambda _: updated, force=True)
+                live.saved = False
+            return ReceiptLoad('ok', live.record, saved=live.saved)
 
     def next_step(self, task_id: str) -> int:
         with self._lock:
@@ -611,46 +698,71 @@ class TaskJournal:
 
     async def _flush(self) -> None:
         async with self._write_lock:
-            for task_id, live in list(self._live.items()):
+            now = self._clock.monotonic_ms()
+            with self._lock:
+                pending = {key: self._pending_marks.pop(key) for key in tuple(self._pending_marks)
+                           if self._retry_marks_at.get(key, 0) <= now}
+            for task_id, marks in pending.items():
+                remaining = dict(marks)
+                for op_id, (by, at_ms, trashed_to) in marks.items():
+                    result = await self._merge_undo(
+                        task_id, {op_id: UndoAttempt('undone', trashed_to=trashed_to)},
+                        actor=by, now_ms=at_ms)
+                    if result.state != 'ok':
+                        break
+                    remaining.pop(op_id)
                 with self._lock:
-                    if not live.dirty:
-                        continue
-                    version = live.version
-                    record = replace(live.record, last_write_ms=self._clock.wall_ms())
-                    amended = live.amended
-                if amended:
-                    await self.emit(task_id, 'task', 'updated',
-                        {'counts': self._counts(record), 'amended': True}, require_in_flight=False)
-                try:
-                    if self._store and self._meaningful(record):
-                        await asyncio.to_thread(self._store.save, record)
-                        with self._lock:
-                            self._index[task_id] = summary(record, now_ms=self._clock.wall_ms())
-                        await self._save_index()
-                        live.saved = True
-                    with self._lock:
-                        if version == live.version:
-                            live.dirty, live.flush_now, live.amended = 0, False, False
-                except AdapterError:
-                    live.saved = False
-                    _log.warning('Receipt save failed; retained for retry')
+                    self._retry_marks_at.pop(task_id, None)
+                    if remaining and result.state == 'damaged' and task_id in self._index:
+                        # A temporary read failure is indistinguishable from corrupt
+                        # ciphertext. Keep the host facts, and never write an unread origin.
+                        newer = self._pending_marks.get(task_id, {})
+                        self._pending_marks[task_id] = {**remaining, **newer}
+                        self._retry_marks_at[task_id] = now + 5000
+            for task_id, live in list(self._live.items()):
+                await self._flush_task(task_id, live)
             self._evict()
+
+    async def _flush_task(self, task_id: str, live: _LiveTask) -> None:
+        with self._lock:
+            if not live.dirty:
+                return
+            version = live.version
+            record = replace(live.record, last_write_ms=self._clock.wall_ms())
+            amended = live.amended
+        if amended:
+            await self.emit(task_id, 'task', 'updated',
+                {'counts': self._counts(record), 'amended': True}, require_in_flight=False)
+        try:
+            if self._store and self._meaningful(record):
+                await asyncio.to_thread(self._store.save, record)
+                with self._lock:
+                    self._index[task_id] = self._index_summary(record)
+                await self._save_index()
+                live.saved = True
+            with self._lock:
+                if version == live.version:
+                    live.dirty, live.flush_now, live.amended = 0, False, False
+        except AdapterError:
+            live.saved = False
+            _log.warning('Receipt save failed; retained for retry')
 
     def _evict(self) -> None:
         now = self._clock.wall_ms()
         with self._lock:
             unsaved = [key for key, live in self._live.items()
                        if live.record.state == 'finished' and not live.saved]
-            drop = set(unsaved[:-64])
+            drop = {key for key in unsaved[:-64] if not self.undo_lock(key).locked()}
             for key, live in self._live.items():
                 if (live.record.state == 'finished' and live.saved and not live.writers
-                        and not live.dirty and not live.finishing
+                        and not live.dirty and not live.finishing and not self.undo_lock(key).locked()
                         and live.record.ended_at_ms is not None
                         and now - live.record.ended_at_ms > 600_000):
                     drop.add(key)
             for key in drop:
                 live = self._live.pop(key)
-                self._bridge.release_task_events(live.record.request_id)
+                if not live.from_disk:
+                    self._bridge.release_task_events(live.record.request_id)
 
     async def _pump(self) -> None:
         await self.wait_ready()
@@ -661,7 +773,9 @@ class TaskJournal:
                 pass
             self._wake.clear()
             now = self._clock.monotonic_ms()
-            if any(live.dirty and (live.flush_now or live.dirty >= 20
+            with self._lock:
+                pending = any(self._retry_marks_at.get(key, 0) <= now for key in self._pending_marks)
+            if pending or any(live.dirty and (live.flush_now or live.dirty >= 20
                    or now - live.dirty_at >= 1000) for live in list(self._live.values())):
                 await self.flush()
 
@@ -692,7 +806,8 @@ class TaskJournal:
                     or row.ended_at_ms >= now - UNDO_WINDOW_MS):
                 continue
             live = self._live.get(row.task_id)
-            if live and (live.writers or live.dirty or live.record.state != 'finished'):
+            if (self.undo_lock(row.task_id).locked() or row.task_id in self._pending_marks
+                    or (live and (live.writers or live.dirty or live.record.state != 'finished'))):
                 continue
             # Re-read before deleting: late work can carry a newer undo window, or
             # another version may have replaced a file with a future schema.
@@ -709,6 +824,8 @@ class TaskJournal:
                 candidates.append(row)
         count = 0
         for row in candidates:
+            if self.undo_lock(row.task_id).locked() or row.task_id in self._pending_marks:
+                continue
             try:
                 await asyncio.to_thread(self._store.delete, row.task_id)
             except AdapterError:
@@ -716,6 +833,7 @@ class TaskJournal:
             with self._lock:
                 self._index.pop(row.task_id, None)
                 self._live.pop(row.task_id, None)
+                self._summary_validity.pop(row.task_id, None)
             count += 1
         if cutoff is not None:
             for task_id in tuple(self._damaged_files):
@@ -745,12 +863,48 @@ class TaskJournal:
         except Exception:
             _log.warning('Receipt maintenance audit unavailable')
 
+    def _index_summary(self, record: ReceiptRecord) -> TaskSummary:
+        now = self._clock.wall_ms()
+        if self._undo_reporting:
+            # The index omits undo specs. Keep only the two wall-clock boundaries around
+            # the cached count so paging normally needs no disk IO, even after restart.
+            before = after = None
+            for op in record.ops:
+                if (op.status != 'done' or op.undo is None
+                        or undo_unavailable_reason(op, now_ms=op.undo.until_ms) is not None):
+                    continue
+                until = op.undo.until_ms
+                if until < now:
+                    before = until if before is None else max(before, until)
+                else:
+                    after = until if after is None else min(after, until)
+            if before is not None or after is not None:
+                self._summary_validity[record.task_id] = before, after
+            else:
+                self._summary_validity.pop(record.task_id, None)
+        return summary(record, now_ms=now, include_undo=self._undo_reporting)
+
+    async def _refresh_summary(self, task_id: str) -> TaskSummary | None:
+        async with self._write_lock:
+            with self._lock:
+                live = self._live.get(task_id)
+                if live:
+                    return summary(live.record, now_ms=self._clock.wall_ms(),
+                                   include_undo=self._undo_reporting)
+            loaded = await asyncio.to_thread(self._store.load, task_id) if self._store else None
+            if loaded is None or loaded.state != 'ok' or loaded.record is None:
+                return None
+            row = self._index_summary(loaded.record)
+            self._index[task_id] = row
+            return row
+
     async def list_summaries(self, *, session_id: str | None, before_ms: int | None,
                              limit: int) -> tuple[list[TaskSummary], int | None]:
         await self.wait_ready()
         with self._lock:
             rows = dict(self._index)
-            rows.update({key: summary(live.record, now_ms=self._clock.wall_ms())
+            rows.update({key: summary(live.record, now_ms=self._clock.wall_ms(),
+                                      include_undo=self._undo_reporting)
                          for key, live in self._live.items() if self._meaningful(live.record)})
         ordered = sorted((r for r in rows.values() if (session_id is None or r.session_id == session_id)
                           and (before_ms is None or r.started_at_ms < before_ms)),
@@ -759,15 +913,48 @@ class TaskJournal:
         while count < len(ordered) and ordered[count].started_at_ms == ordered[count-1].started_at_ms:
             count += 1
         page = ordered[:count]
-        return page, page[-1].started_at_ms if page and len(ordered) > count else None
+        next_before_ms = page[-1].started_at_ms if page and len(ordered) > count else None
+        refreshed = []
+        now = self._clock.wall_ms()
+        for row in page:
+            before, after = self._summary_validity.get(row.task_id, (None, None))
+            if row.task_id not in self._live and (
+                    (before is not None and now <= before) or (after is not None and now > after)):
+                updated = await self._refresh_summary(row.task_id)
+                if updated is None:
+                    continue
+                row = updated
+            refreshed.append(row)
+        return refreshed, next_before_ms
 
     async def receipt_record(self, task_id: str) -> ReceiptLoad:
         with self._lock:
+            retry = task_id in self._pending_marks
+            if retry:
+                self._retry_marks_at.pop(task_id, None)
+        if retry:
+            await self.flush()
+        with self._lock:
             live = self._live.get(task_id)
             if live:
-                return ReceiptLoad('ok', live.record, saved=live.saved)
+                return ReceiptLoad('ok', live.record, saved=live.saved and not live.dirty)
         await self.wait_ready()
-        return await asyncio.to_thread(self._store.load, task_id) if self._store else ReceiptLoad('missing')
+        async with self._write_lock:
+            # A pending model-token result may have rehydrated the receipt while this
+            # reader waited for a flush, including one which couldn't save to disk.
+            with self._lock:
+                live = self._live.get(task_id)
+                if live:
+                    return ReceiptLoad('ok', live.record, saved=live.saved and not live.dirty)
+            if self._store is None:
+                return ReceiptLoad('missing')
+            loaded = await asyncio.to_thread(self._store.load, task_id)
+            lock = self.undo_lock(task_id)
+            if loaded.state == 'ok' and loaded.record and lock.locked():
+                # Hold the authenticated origin through the physical act and its save.
+                # A second disk read after the act may fail even though the reversal landed.
+                self._undo_origins[lock] = loaded.record
+            return loaded
 
     def count_receipts(self, *, ended_before_ms: int | None = None) -> int:
         with self._lock:

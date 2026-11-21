@@ -199,8 +199,8 @@ class SealedReceiptStore:
     def save(self, record: ReceiptRecord) -> None:
         try:
             _validate(record)
-            if self.load(record.task_id).state == 'unsupported':
-                raise ValueError('Cannot replace a newer receipt schema')
+            if self.load(record.task_id).state in ('damaged', 'unsupported'):
+                raise ValueError('Cannot replace a damaged or unsupported receipt')
             document = encode(record)
             _decode(ReceiptRecord, document)
             self._document(record.task_id).save(document)

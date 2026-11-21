@@ -220,11 +220,22 @@ def test_receipt_projects_persisted_and_advisory_undo_states_separately():
     assert legacy["counts"]["undo_eligible"] == 0 and legacy["undo_checked_at_ms"] is None
 
 
-def test_legacy_landing_without_fingerprint_never_offers_receipt_undo():
-    op = replace(_op(1, "done"), direct_action="vm_edit",
-                 undo=UndoSpec("to_trash", "/edited", None, None, T0))
+@pytest.mark.parametrize("fingerprint", [
+    None,
+    UndoFingerprint("dir", 1, 2, 30, 40, child_count=1, child_names_sha256="a" * 64),
+])
+def test_incomplete_legacy_fingerprint_never_offers_receipt_undo(fingerprint):
+    op = replace(_op(1, "done"), undo=UndoSpec("to_trash", "/edited", None, fingerprint, T0))
     record = _record(ops=(op,))
     wire = receipt_wire(record, now_ms=T0, saved=True, include_undo=True)
     assert wire["counts"]["undo_eligible"] == 0
     assert wire["operations"][0]["status"] == "cantUndo"
     assert wire["operations"][0]["undo"]["reason"] == "interrupted"
+
+
+def test_directory_with_recursive_digest_remains_eligible():
+    fingerprint = UndoFingerprint("dir", 1, 2, 30, 40, tree_sha256="f" * 64)
+    op = replace(_op(1, "done"), undo=UndoSpec("to_trash", "/folder", None, fingerprint, T0))
+    wire = receipt_wire(_record(ops=(op,)), now_ms=T0, saved=True, include_undo=True)
+    assert wire["counts"]["undo_eligible"] == 1
+    assert wire["operations"][0]["undo"]["state"] == "available"
