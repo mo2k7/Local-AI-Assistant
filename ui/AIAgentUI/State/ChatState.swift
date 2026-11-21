@@ -84,6 +84,8 @@ final class ChatState: ObservableObject {
 @MainActor
 final class ComposerDraft: ObservableObject {
     static let shared = ComposerDraft()
+    /// Both composer placements share the same draft and must submit it only once.
+    @Published var isStartingBackgroundRun = false
     @Published var text: String = "" {
         didSet {
             guard text != oldValue else { return }

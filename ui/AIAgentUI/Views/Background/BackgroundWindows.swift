@@ -26,34 +26,52 @@ extension IPCClient: BackgroundRunStarting {}
 enum BackgroundTaskLauncher {
     enum Failure: Error, Equatable, SkillsInboxOwnerMessage {
         case emptyTask
+        case startUnconfirmed
 
         var ownerMessage: String {
             switch self {
             case .emptyTask: return "Type what the background task should do first."
+            case .startUnconfirmed: return "Check the Run Board before trying again. The run may have started."
             }
         }
     }
 
-    /// Starts `task` with the composer's attached files as a run in the chat's skill mode, with
+    enum StartedRun: Equatable {
+        case background(String)
+        case backgroundUnconfirmed(String)
+    }
+
+    /// Starts `draft` with the composer's attached files as a run in the chat's skill mode, with
     /// the owner's cost cap for new background tasks (`nil`: no cap), and moves it to the
     /// background. Attachments alone are a task, worded as the chat's own send words them; the
     /// backend checks every path at prompt time like a chat's (blocked set, allowed roots).
-    /// Returns the run's id. Nothing moves to the background when `run.start` refuses.
-    static func start(task: String, attachments: [String], mode: SkillMode, cap: Double?,
+    /// Once start succeeds, even a lost background reply refers to an existing run.
+    static func start(draft: RunSpec, attachments: [String], mode: SkillMode, cap: Double?,
                       runs: BackgroundRunStarting,
-                      transport: SkillsInboxTransport) async throws -> String {
-        let trimmed = task.trimmingCharacters(in: .whitespacesAndNewlines)
+                      transport: SkillsInboxTransport) async throws -> StartedRun {
+        let trimmed = draft.task.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let text = trimmed.isEmpty
                 ? ComposerText.outgoingPrompt(text: trimmed, attachmentCount: attachments.count)
                 : trimmed
         else { throw Failure.emptyTask }
-        var spec = RunSpec(task: text)
+        var spec = draft
+        spec.task = text
         spec.skillMode = mode.rawValue
         spec.budget = BackgroundCap.budget(spec.budget, cap: cap)
         spec.inputPaths = attachments
-        let run = try await runs.startRun(spec)
-        try await transport.setRunBackground(id: run.id, on: true)
-        return run.id
+        let run: RunSnapshot
+        do {
+            run = try await runs.startRun(spec)
+        } catch IPCRequestError.disconnected, IPCRequestError.timeout,
+                IPCRequestError.invalidPayload, RunsClientError.malformedReply {
+            throw Failure.startUnconfirmed
+        }
+        do {
+            try await transport.setRunBackground(id: run.id, on: true)
+            return .background(run.id)
+        } catch {
+            return .backgroundUnconfirmed(run.id)
+        }
     }
 
     /// The composer's attachments after a start: those it sent leave; one dropped while the task

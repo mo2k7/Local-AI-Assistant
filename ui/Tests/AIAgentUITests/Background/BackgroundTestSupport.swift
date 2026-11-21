@@ -95,9 +95,10 @@ final class FakeSkillsInboxTransport: SkillsInboxTransport {
 
     func setRunBackground(id: String, on: Bool) async throws {
         calls.append("run.background \(id) \(on)")
+        if let runControlError { throw runControlError }
     }
 
-    /// Thrown by the next cap or stop (the run already ended, say).
+    /// Thrown by a background, cap or stop request (the run already ended, say).
     var runControlError: Error?
 
     func capBackgroundRun(id: String, budget: RunBudget) async throws {

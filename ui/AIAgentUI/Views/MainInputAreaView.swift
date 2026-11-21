@@ -20,6 +20,7 @@ struct MainInputAreaView: View {
     @ObservedObject var chatState: ChatState = .shared
     /// Session 6: the draft has its own observable (typing redraws the composer only).
     @ObservedObject private var draft: ComposerDraft = .shared
+    @State private var backgroundIssue: ComposerBanner?
     @ObservedObject var recorder: TimelineRunRecorder
     /// Session 2: the chat's skill-mode pill.
     @ObservedObject private var skillModes: SkillModeStore = .shared
@@ -38,9 +39,12 @@ struct MainInputAreaView: View {
             attachments: attachments,
             context: context,
             isInputBlocked: appState.isSessionHistoryLoading,
+            isStartingBackgroundRun: draft.isStartingBackgroundRun,
             allowsEscapeToStop: allowsEscapeToStop,
             hostBanner: hostBanner,
-            onDismissHostBanner: isFileDropTargeted ? nil : { appState.lastError = nil },
+            onDismissHostBanner: isFileDropTargeted || draft.isStartingBackgroundRun ? nil : {
+                if backgroundIssue != nil { backgroundIssue = nil } else { appState.lastError = nil }
+            },
             actions: actions,
             externalFocusRequest: chatState.composerFocusRequest,
             pausedLabel: chatState.status.isBusy ? ChatPause.shared.label(for: appState.currentPromptRequestID) : nil
@@ -99,6 +103,8 @@ struct MainInputAreaView: View {
 
     private var hostBanner: ComposerBanner? {
         if isFileDropTargeted { return .dropTarget("Drop files to attach them to this request") }
+        if let backgroundIssue { return backgroundIssue }
+        if draft.isStartingBackgroundRun { return .startingBackground }
         if let error = appState.lastError, chatState.status.isError { return .error(error) }
         return nil
     }
@@ -135,34 +141,61 @@ struct MainInputAreaView: View {
             },
             steer: steerAction,
             setSkillMode: { skillModes.set($0, for: appState.activeSessionId) },
-            sendToBackground: {
-                #if os(macOS)
-                let task = chatState.currentInput
-                let files = appState.droppedFilePaths
-                let mode = skillModes.mode(for: appState.activeSessionId)
-                let client = appState.ipcClientForSkillsInbox
-                let cap = BackgroundCapStore.shared.cap
-                chatState.currentInput = ""
-                Task { @MainActor in
-                    do {
-                        _ = try await BackgroundTaskLauncher.start(task: task, attachments: files,
-                                                                   mode: mode, cap: cap,
-                                                                   runs: client, transport: client)
-                        // Only after the start: a refusal leaves the files on the draft.
-                        appState.droppedFilePaths = BackgroundTaskLauncher.remaining(
-                            current: appState.droppedFilePaths, sent: files)
-                        await InboxModel.shared.reload()
-                    } catch {
-                        if chatState.currentInput.isEmpty { chatState.currentInput = task }
-                        appState.lastError = error.skillsInboxMessage
-                    }
-                }
-                #endif
-            },
+            sendToBackground: backgroundAction,
             continueTask: continueAction,
             togglePause: togglePauseAction,
             compactNow: compactNowAction
         )
+    }
+
+    private var backgroundAction: (@MainActor (@escaping @MainActor () -> Void) -> Void)? {
+        #if os(macOS)
+        return { didSend in
+            guard !draft.isStartingBackgroundRun else { return }
+            let session = appState.activeSessionId
+            let files = appState.droppedFilePaths
+            let skillMode = skillModes.mode(for: session)
+            let cap = BackgroundCapStore.shared.cap
+            let client = appState.ipcClientForSkillsInbox
+            let mode: AgentMode = switch appState.executionMode {
+            case .direct: .direct
+            case .plan: .plan
+            case .teacher: .teacher
+            }
+            // A run binds its own project (including its memory and access rules) by workspace.
+            let spec = RunSpec(task: draft.text,
+                               workspaceID: ChatProjects.shared.project(for: session) ?? AgentWorkspace.general,
+                               mode: mode,
+                               model: appState.selectedModelId.isEmpty ? nil : appState.selectedModelId,
+                               deepThink: appState.deepThinkEnabled)
+            backgroundIssue = nil
+            draft.isStartingBackgroundRun = true
+            Task { @MainActor in
+                defer { draft.isStartingBackgroundRun = false }
+                do {
+                    let result = try await BackgroundTaskLauncher.start(draft: spec, attachments: files,
+                                                                       mode: skillMode, cap: cap,
+                                                                       runs: client, transport: client)
+                    if appState.activeSessionId == session {
+                        if draft.text == spec.task { draft.text = "" }
+                        appState.droppedFilePaths = BackgroundTaskLauncher.remaining(
+                            current: appState.droppedFilePaths, sent: files)
+                    }
+                    switch result {
+                    case .background:
+                        didSend()
+                        Task { await InboxModel.shared.reload() }
+                    case .backgroundUnconfirmed:
+                        backgroundIssue = .error("Your run started. Check its background status on the Run Board.")
+                    }
+                } catch {
+                    backgroundIssue = .error(error.skillsInboxMessage)
+                }
+            }
+        }
+        #else
+        return nil
+        #endif
     }
 
     /// Session 1, ⌘⌥P: pause the chat prompt after this step, or let it go on.
