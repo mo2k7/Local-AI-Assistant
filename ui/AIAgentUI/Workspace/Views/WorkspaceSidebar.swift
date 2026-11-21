@@ -18,11 +18,14 @@ struct WorkspaceSidebar: View {
 
     @Environment(\.staticSnapshotRendering) private var staticRendering
     @State private var collapsed: Set<String> = []
+    @State private var query = ""
+    @FocusState private var searchFocused: Bool
     @State private var naming = false
     @State private var newName = ""
 
     var body: some View {
-        Group {
+        VStack(alignment: .leading, spacing: 0) {
+            searchField
             if staticRendering {
                 VStack(alignment: .leading, spacing: 2) { rows }
                     .padding(8)
@@ -36,10 +39,48 @@ struct WorkspaceSidebar: View {
             TextField("Name", text: $newName)
             Button("Cancel", role: .cancel) {}
             Button("Create") { Task { await createProject(named: newName, folder: nil) } }
+                .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || env.projects?.isAvailable != true)
             Button("Choose Folder…") { chooseFolder(named: newName) }
         } message: {
             Text("A project has its own chats, instructions and memory. Add a folder for its files now or later.")
         }
+    }
+
+    private var isFiltering: Bool {
+        !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(Theme.fg2).accessibilityHidden(true)
+            TextField("Find projects or chats", text: $query)
+                .textFieldStyle(.plain)
+                .focused($searchFocused)
+                .accessibilityLabel("Find projects or chats")
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                    searchFocused = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(Theme.fg2)
+                }
+                .buttonStyle(.plain)
+                .help("Clear search")
+                .accessibilityLabel("Clear sidebar search")
+            }
+        }
+        .font(Theme.Fonts.secondaryBody)
+        .padding(.horizontal, 8)
+        .frame(minHeight: Theme.Size.button)
+        .background(Theme.insetFill, in: RoundedRectangle(cornerRadius: Theme.Radius.field))
+        .overlay {
+            if searchFocused {
+                RoundedRectangle(cornerRadius: Theme.Radius.field).strokeBorder(Theme.accent)
+                    .allowsHitTesting(false)
+            }
+        }
+        .padding(8)
     }
 
     private var selection: Binding<WorkspaceDestination?> {
@@ -47,31 +88,41 @@ struct WorkspaceSidebar: View {
     }
 
     @ViewBuilder private var rows: some View {
-        let sections = env.sidebarSections
+        let sections = env.sidebarSections(matching: query)
         row("Inbox", symbol: "tray", destination: .inbox, count: env.inbox.badgeCount, alert: env.inbox.badgeCount > 0)
         row("Mission Control", symbol: "square.grid.2x2", destination: .mission, count: env.index.liveIDs.count)
-        Section {
-            ForEach(sections.projects) { project in projectRows(project) }
-            Button { newName = ""; naming = true } label: {
-                Label("New Project…", systemImage: "folder.badge.plus")
+        if !isFiltering || !sections.projects.isEmpty {
+            Section("Projects") {
+                ForEach(sections.projects) { project in projectRows(project) }
+                if !isFiltering {
+                    Button { newName = ""; naming = true } label: {
+                        Label("New Project…", systemImage: "folder.badge.plus")
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.fg2)
+                    .help("A project has its own chats, instructions and private memory.")
+                }
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(Theme.fg2)
-            .help("A project has its own chats, instructions and private memory.")
-        } header: {
-            Text("Projects")
         }
-        Section {
-            ForEach(sections.recents) { chat in chatRow(chat) }
-            if sections.showsAllRecents {
-                row("View All", symbol: "ellipsis", destination: .allChats(nil), indent: true)
+        if !isFiltering || !sections.recents.isEmpty {
+            Section("Recents") {
+                ForEach(sections.recents) { chat in chatRow(chat) }
+                if !isFiltering {
+                    if sections.showsAllRecents {
+                        row("View All Chats", symbol: "ellipsis", destination: .allChats(nil), indent: true)
+                    }
+                    newChatButton(nil)
+                    row("Run Board", symbol: "rectangle.split.3x1", destination: .board(Workspace.generalID),
+                        count: liveCount(Workspace.generalID))
+                    row("History", symbol: "clock.arrow.circlepath", destination: .history(Workspace.generalID))
+                }
             }
-            newChatButton(nil)
-            row("Run Board", symbol: "rectangle.split.3x1", destination: .board(Workspace.generalID),
-                count: liveCount(Workspace.generalID))
-            row("History", symbol: "clock.arrow.circlepath", destination: .history(Workspace.generalID))
-        } header: {
-            Text("Recents")
+        }
+        if isFiltering && sections.projects.isEmpty && sections.recents.isEmpty {
+            Text("No matching projects or chats.")
+                .font(Theme.Fonts.secondaryBody)
+                .foregroundStyle(Theme.fg2)
+                .fixedSize(horizontal: false, vertical: true)
         }
         Section {
             row("Usage", symbol: "chart.bar.xaxis", destination: .usage)
@@ -83,14 +134,17 @@ struct WorkspaceSidebar: View {
     @ViewBuilder private func projectRows(_ project: SidebarProject) -> some View {
         let open = !collapsed.contains(project.id)
         HStack(spacing: 4) {
-            Button { toggle(project.id) } label: {
-                Image(systemName: open ? "chevron.down" : "chevron.right")
-                    .font(Theme.Fonts.caption)
-                    .foregroundStyle(Theme.fg3)
-                    .frame(width: 12)
+            if !isFiltering {
+                Button { toggle(project.id) } label: {
+                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                        .font(Theme.Fonts.caption)
+                        .foregroundStyle(Theme.fg2)
+                        .frame(minWidth: 18, minHeight: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: open ? "Collapse \(project.name)" : "Expand \(project.name)"))
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text(verbatim: open ? "Collapse \(project.name)" : "Expand \(project.name)"))
             row(project.name, symbol: "folder", destination: .project(project.id), count: liveCount(project.id))
         }
         .tag(WorkspaceDestination.project(project.id))
@@ -99,13 +153,17 @@ struct WorkspaceSidebar: View {
             Divider()
             Button("Move to Trash", role: .destructive) { Task { await env.trashProject(project.id) } }
         }
-        if open {
-            row("Run Board", symbol: "rectangle.split.3x1", destination: .board(project.id), indent: true)
-            ForEach(project.chats) { chat in chatRow(chat, indent: true) }
-            if project.showsViewAll {
-                row("View All", symbol: "ellipsis", destination: .allChats(project.id), indent: true)
+        if isFiltering || open {
+            if !isFiltering {
+                row("Run Board", symbol: "rectangle.split.3x1", destination: .board(project.id), indent: true)
             }
-            newChatButton(project.id, indent: true)
+            ForEach(project.chats) { chat in chatRow(chat, indent: true) }
+            if !isFiltering {
+                if project.showsViewAll {
+                    row("View All Chats", symbol: "ellipsis", destination: .allChats(project.id), indent: true)
+                }
+                newChatButton(project.id, indent: true)
+            }
         }
     }
 
@@ -123,6 +181,7 @@ struct WorkspaceSidebar: View {
         .foregroundStyle(Theme.fg2)
         .padding(.leading, indent ? 18 : 0)
         .disabled(env.projects?.isAvailable != true)
+        .accessibilityLabel(Text(verbatim: projectID.map { "New chat in \(env.projectName($0))" } ?? "New chat in Recents"))
     }
 
     private func toggle(_ id: String) {
@@ -167,8 +226,12 @@ struct WorkspaceSidebar: View {
         let cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if let folder {
             _ = await env.addWorkspace(folder: folder, name: cleaned.isEmpty ? nil : cleaned)
-        } else if !cleaned.isEmpty, let project = await env.projects?.create(name: cleaned) {
-            env.navigation.destination = .project(project.projectID)
+        } else if !cleaned.isEmpty, let projects = env.projects {
+            if let project = await projects.create(name: cleaned) {
+                env.navigation.destination = .project(project.projectID)
+            } else {
+                env.toast = projects.lastError
+            }
         }
     }
 
@@ -202,6 +265,7 @@ struct SidebarChatRow: View {
             } icon: {
                 Image(systemName: "bubble.left").foregroundStyle(Theme.fg2)
             }
+            .help(chat.title)
             .accessibilityLabel(Text(verbatim: "Chat \(chat.title)"))
             Spacer(minLength: 0)
             // Session 6: answering (breathing), needs you, a new answer unseen, or failed.
@@ -222,6 +286,7 @@ struct SidebarChatRow: View {
             TextField("Title", text: $newTitle)
             Button("Cancel", role: .cancel) {}
             Button("Rename") { Task { await env.renameChat(chat.id, to: newTitle) } }
+                .disabled(newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
 }

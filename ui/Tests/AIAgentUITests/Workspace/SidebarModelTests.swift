@@ -60,6 +60,38 @@ struct SidebarModelTests {
         #expect(sections.recents.map(\.id) == ["a", "b"])
     }
 
+    @Test func sidebarSearchIncludesOlderChatsAndKeepsTheirScope() {
+        let projects = [SidebarProjectInfo(id: "p", name: "Design"),
+                        SidebarProjectInfo(id: "q", name: "Unrelated")]
+        let recent = (1...10).map { chat("r\($0)", nil, Double($0), title: "Résumé \($0)") }
+        let scoped = (1...7).map { chat("p\($0)", "p", Double($0), title: "Résumé \($0)") }
+        let results = SidebarModel.sections(projects: projects,
+            chats: recent + scoped + [chat("hidden", "gone", 99, title: "Résumé")], query: "  RESUME  ")
+        #expect(results.projects.map(\.id) == ["p"])
+        #expect(results.projects[0].chats.map(\.id) == scoped.reversed().map(\.id))
+        #expect(results.recents.map(\.id) == recent.reversed().map(\.id))
+        #expect(!results.projects[0].showsViewAll && !results.showsAllRecents)
+    }
+
+    @Test func sidebarSearchFindsProjectNamesEvenWithoutMatchingChats() {
+        let projects = [SidebarProjectInfo(id: "p", name: "Café"), SidebarProjectInfo(id: "q", name: "Draft")]
+        let chats = [chat("c1", "p", 1)]
+        let results = SidebarModel.sections(projects: projects, chats: chats, query: "cafe")
+        #expect(results.projects.map(\.id) == ["p"])
+        #expect(results.projects[0].chats.isEmpty && results.recents.isEmpty)
+        #expect(SidebarModel.sections(projects: projects, chats: chats, query: "  ") ==
+                SidebarModel.sections(projects: projects, chats: chats))
+    }
+
+    @Test func keyboardSelectionMustBelongToTheCurrentlyVisibleRows() {
+        let chats = [chat("p", "project", 1), chat("q", nil, 2)]
+        let visible = SidebarModel.allChats(in: "project", chats: chats)
+        #expect(SidebarModel.visibleSelection("p", in: visible) == "p")
+        #expect(SidebarModel.visibleSelection("q", in: visible) == nil)
+        #expect(SidebarModel.visibleSelection("p", in: SidebarModel.search(visible, query: "missing")) == nil)
+        #expect(SidebarModel.visibleSelection(nil, in: visible) == nil)
+    }
+
     // View all: a search over the list's own titles (case and accents ignored), in its order.
     @Test func viewAllSearchMatchesTitlesIgnoringCaseAndAccents() {
         let chats = [SidebarChat(id: "a", title: "Résumé for Q3", projectID: nil, lastActivity: 9),

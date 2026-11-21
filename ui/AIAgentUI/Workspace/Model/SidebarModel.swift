@@ -44,19 +44,24 @@ enum SidebarModel {
     static let chatsPerProject = 5
     static let recentsShown = 8
 
-    static func sections(projects: [SidebarProjectInfo], chats: [SidebarChat]) -> SidebarSections {
-        let known = Set(projects.map(\.id))
-        let byProject = Dictionary(grouping: chats.filter { $0.projectID.map(known.contains) ?? false },
-                                   by: { $0.projectID ?? "" })
+    static func sections(projects: [SidebarProjectInfo], chats: [SidebarChat], query: String = "") -> SidebarSections {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Match all titles before applying the compact sidebar's limits. Only known projects
+        // are rendered, so a hidden project's chat can't become a search result in Recents.
+        let matchingChats = search(chats, query: needle)
+        let byProject = Dictionary(grouping: matchingChats, by: \.projectID)
         let rows = projects
             .sorted { ($0.name.localizedLowercase, $0.id) < ($1.name.localizedLowercase, $1.id) }
-            .map { project -> SidebarProject in
+            .compactMap { project -> SidebarProject? in
                 let mine = newestFirst(byProject[project.id] ?? [])
+                guard needle.isEmpty || !mine.isEmpty || matches(project.name, needle) else { return nil }
                 return SidebarProject(id: project.id, name: project.name,
-                                      chats: Array(mine.prefix(chatsPerProject)), totalChats: mine.count)
+                                      chats: needle.isEmpty ? Array(mine.prefix(chatsPerProject)) : mine,
+                                      totalChats: mine.count)
             }
-        let normal = newestFirst(chats.filter { $0.projectID == nil })
-        return SidebarSections(projects: rows, recents: Array(normal.prefix(recentsShown)), recentsTotal: normal.count)
+        let normal = newestFirst(byProject[nil] ?? [])
+        return SidebarSections(projects: rows, recents: needle.isEmpty ? Array(normal.prefix(recentsShown)) : normal,
+                               recentsTotal: normal.count)
     }
 
     /// View all: every chat of a project (or every normal chat for nil), newest first.
@@ -68,7 +73,17 @@ enum SidebarModel {
     static func search(_ chats: [SidebarChat], query: String) -> [SidebarChat] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return chats }
-        return chats.filter { $0.title.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+        return chats.filter { matches($0.title, needle) }
+    }
+
+    private static func matches(_ text: String, _ needle: String) -> Bool {
+        text.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+    }
+
+    /// Keyboard actions act only on a row still visible in the current scope.
+    static func visibleSelection(_ id: String?, in chats: [SidebarChat]) -> String? {
+        guard let id, chats.contains(where: { $0.id == id }) else { return nil }
+        return id
     }
 
     static func noMatches(_ query: String) -> String {

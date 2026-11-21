@@ -178,6 +178,33 @@ struct ProjectsWindowTests {
         #expect(client.calls.contains("project.restore ledger-app"))
     }
 
+    @Test func failedReloadKeepsTrashedProjectsAndTheirChatsOutOfSearch() async {
+        let client = FakeProjectsClient()
+        let env = window(client, sessions: [session("s1", "Plan Q3", project: "ledger-app", at: 5)])
+        env.announce = { _ in }
+        await env.connect()
+        await env.trashProject("ledger-app")
+        client.failNext = true
+        await env.projects?.load()
+        #expect(env.projects?.isAvailable == false)
+        #expect(env.sidebarSections.projects.isEmpty)
+        #expect(env.sidebarSections(matching: "Q3").projects.isEmpty)
+        await env.settlePendingUndo()
+    }
+
+    @Test func trashingAProjectLeavesItsChatHistoryAndOpenChat() async {
+        for destination in [WorkspaceDestination.allChats("ledger-app"), .chat("s1"), .history("ledger-app")] {
+            let env = window(FakeProjectsClient(), sessions: [session("s1", "Plan", project: "ledger-app", at: 1)])
+            env.bindChatProjects(ChatProjects())
+            env.announce = { _ in }
+            await env.connect()
+            env.navigation.destination = destination
+            await env.trashProject("ledger-app")
+            #expect(env.navigation.destination == .board(Workspace.generalID))
+            await env.settlePendingUndo()
+        }
+    }
+
     @Test func renamingAChatGoesToTheBackend() async {
         let client = FakeProjectsClient()
         let env = window(client, sessions: [session("s2", "Groceries", project: nil, at: 9)])
