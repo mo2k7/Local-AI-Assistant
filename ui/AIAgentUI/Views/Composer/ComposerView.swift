@@ -127,12 +127,12 @@ struct ComposerView: View {
         }
         .overlay(alignment: .top) {
             if let menu = currentMenu {
+                let items = menuItems(menu)
                 ComposerMenuView(
                     title: ComposerMenus.title(for: menu, busy: state.isBusy),
                     query: ComposerMenus.query(for: menu),
-                    items: menuItems(menu),
-                    selectedIndex: clampedIndex(menu),
-                    highlightsSelection: menu.isTyped,
+                    items: items,
+                    selectedIndex: ComposerMenus.selectedIndex(in: items, preferred: menuIndex),
                     currentModeTitle: menu == .mode ? ComposerModeStyle.label(mode) : nil,
                     onHover: { menuIndex = $0 },
                     onPick: { pick($0, from: menu) }
@@ -264,6 +264,15 @@ struct ComposerView: View {
     }
 
     private var controls: some View {
+        // Keep Send and Stop together and reachable. A narrow panel can put the action
+        // group on its own line without replacing the mic during a press-and-hold.
+        ComposerFlowLayout(spacing: 4, alignsLastToTrailing: true) {
+            options
+            taskButtons
+        }
+    }
+
+    private var options: some View {
         HStack(spacing: 4) {
             ComposerCircleButton(
                 icon: .plus, size: 26, isActive: explicitMenu == .plus,
@@ -288,9 +297,11 @@ struct ComposerView: View {
             }
 
             ComposerSkillModePill(mode: skillMode) { actions.setSkillMode($0) }
+        }
+    }
 
-            Spacer(minLength: 0)
-
+    private var taskButtons: some View {
+        HStack(spacing: 4) {
             if ComposerSteering.canSendToBackground(busy: state.isBusy, editable: isEditable, hasDraft: hasDraft) {
                 ComposerCircleButton(
                     icon: .clock, size: 26, isActive: false, help: ComposerCopy.backgroundTip
@@ -325,13 +336,13 @@ struct ComposerView: View {
             state: state, text: text, isFocused: isFocused, hasLastMessage: context.lastMessage != nil,
             menu: currentMenu, isTalking: voice.isTalking, canSteer: canSteer)
         let left = (state.isBusy ? pausedLabel.map(ComposerText.pausedHint) : nil) ?? hints.left
-        return HStack(spacing: 8) {
+        return ComposerFlowLayout(spacing: 4, alignsLastToTrailing: !hints.right.isEmpty) {
             Text(verbatim: left)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 0)
-            Text(verbatim: hints.right)
-                .lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
+            if !hints.right.isEmpty {
+                Text(verbatim: hints.right)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .font(.system(size: 10.5))
         .foregroundStyle(Theme.fg2)
@@ -399,15 +410,14 @@ struct ComposerView: View {
         return ComposerMenus.items(for: menu, context: current)
     }
 
-    private func clampedIndex(_ menu: ComposerMenuKind) -> Int {
-        min(menuIndex, max(0, menuItems(menu).count - 1))
-    }
-
     // MARK: Actions
 
     private func toggleMenu(_ kind: ComposerMenuKind) {
-        menuIndex = 0
         explicitMenu = explicitMenu == kind ? nil : kind
+        guard explicitMenu != nil else { return }
+        menuIndex = kind == .mode ? ExecutionMode.allCases.firstIndex(of: mode) ?? 0 : 0
+        focusCaret = nil
+        focusRequest += 1
     }
 
     private func pick(_ item: ComposerMenuItem, from menu: ComposerMenuKind) {
@@ -496,6 +506,27 @@ struct ComposerView: View {
     }
 
     private func handleKey(_ key: ComposerKey) -> Bool {
+        if let menu = currentMenu {
+            let items = menuItems(menu)
+            switch key {
+            case .down, .up:
+                if let next = ComposerMenus.selectedIndex(in: items, preferred: menuIndex,
+                                                         movingBy: key == .down ? 1 : -1) {
+                    menuIndex = next
+                }
+                return true
+            case .submit, .tab:
+                if let index = ComposerMenus.selectedIndex(in: items, preferred: menuIndex) {
+                    pick(items[index], from: menu)
+                }
+                return true
+            case .escape:
+                if explicitMenu != nil { explicitMenu = nil } else { typedMenuDismissed = true }
+                return true
+            default:
+                break
+            }
+        }
         switch ComposerSteering.action(for: key, busy: state.isBusy, canSteer: canSteer, hasDraft: hasSteerDraft) {
         case .steer(let how):
             steer(how)
@@ -527,27 +558,7 @@ struct ComposerView: View {
         default:
             break
         }
-        if let menu = currentMenu {
-            let items = menuItems(menu)
-            let count = max(1, items.count)
-            let current = clampedIndex(menu)
-            switch key {
-            case .down:
-                menuIndex = (current + 1) % count
-                return true
-            case .up:
-                menuIndex = (current - 1 + count) % count
-                return true
-            case .submit, .tab:
-                if items.indices.contains(current) { pick(items[current], from: menu) }
-                return true
-            case .escape:
-                if explicitMenu != nil { explicitMenu = nil } else { typedMenuDismissed = true }
-                return true
-            default:
-                break
-            }
-        }
+
         switch key {
         case .escape:
             if voice.showsLiveWords {
@@ -620,12 +631,6 @@ private extension ComposerMenuKind {
         return false
     }
 
-    var isTyped: Bool {
-        switch self {
-        case .slash, .mention: return true
-        case .plus, .mode: return false
-        }
-    }
 }
 
 // MARK: - Snapshot rendering
@@ -682,9 +687,10 @@ struct ComposerBannerView: View {
             Text(verbatim: banner.text)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Theme.fg1)
-                .lineLimit(1)
-                .truncationMode(.tail)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .help(banner.text)
             if !banner.kbd.isEmpty {
                 Text(verbatim: banner.kbd)
                     .font(.system(size: 11, weight: .medium).monospaced())
@@ -701,8 +707,8 @@ struct ComposerBannerView: View {
                 .accessibilityLabel(Text(verbatim: "Dismiss"))
             }
         }
-        .padding(EdgeInsets(top: 0, leading: 9, bottom: 0, trailing: 8))
-        .frame(height: 26)
+        .padding(EdgeInsets(top: 4, leading: 9, bottom: 4, trailing: 8))
+        .frame(minHeight: 26)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(background))
         .accessibilityElement(children: .contain)
     }
@@ -732,8 +738,7 @@ struct ComposerMenuView: View {
     let title: String
     let query: String
     let items: [ComposerMenuItem]
-    let selectedIndex: Int
-    let highlightsSelection: Bool
+    let selectedIndex: Int?
     let currentModeTitle: String?
     let onHover: (Int) -> Void
     let onPick: (ComposerMenuItem) -> Void
@@ -758,7 +763,7 @@ struct ComposerMenuView: View {
                     ScrollView { rows }
                         .frame(height: CGFloat(Self.visibleRows) * Self.rowHeight)
                         .onChange(of: selectedIndex) { _, index in
-                            proxy.scrollTo(index, anchor: nil)
+                            if let index { proxy.scrollTo(index, anchor: nil) }
                         }
                 }
             } else {
@@ -801,7 +806,8 @@ struct ComposerMenuView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!item.isEnabled)
-                .onHover { if $0 { onHover(index) } }
+                .onHover { if $0 && item.isEnabled { onHover(index) } }
+                .accessibilityAddTraits(index == selectedIndex ? .isSelected : [])
                 .accessibilityLabel(Text(verbatim: "\(item.title), \(item.sub)"))
                 .id(index)
             }
@@ -809,7 +815,7 @@ struct ComposerMenuView: View {
     }
 
     private func rowBackground(index: Int, item: ComposerMenuItem) -> Color {
-        if highlightsSelection, index == selectedIndex { return Theme.hoverBackground }
+        if index == selectedIndex { return Theme.hoverBackground }
         if let currentModeTitle, item.title == currentModeTitle { return Theme.fg1.tint(5) }
         return Theme.clear
     }
@@ -992,8 +998,15 @@ private struct ComposerMicButton: View {
         )
         .help(ComposerCopy.micTip)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: ComposerCopy.micTip))
+        .accessibilityLabel(voice.isTalking ? Text("Finish Dictation") : Text("Dictate a Message"))
+        .accessibilityValue(voice.isTalking ? Text("Listening") : Text(""))
+        .accessibilityHint(Text("Dictated words go into the message field."))
         .accessibilityAddTraits(.isButton)
+        .accessibilityAction {
+            if voice.isTalking { voice.end() }
+            else if isEnabled { voice.begin(fromKey: false) }
+        }
+        .disabled(!isEnabled && !voice.isTalking)
         .animation(Motion.hover, value: voice.isTalking)
     }
 
@@ -1069,7 +1082,7 @@ private struct ComposerSendButton: View {
         .buttonStyle(.plain)
         .disabled(!isEnabled)
         .help(help)
-        .accessibilityLabel(Text(verbatim: "Send"))
+        .accessibilityLabel(Text(verbatim: help))
         .animation(Motion.hover, value: hasDraft)
     }
 }
@@ -1109,39 +1122,54 @@ private struct ComposerAttachmentChip: View {
     }
 }
 
-/// `flex-wrap` for the attachment chips.
+/// Wraps attachment chips and composer controls using the same proposed widths for sizing
+/// and placement. The trailing group stays at the right edge even when it needs another row.
 struct ComposerFlowLayout: Layout {
     var spacing: CGFloat
+    var alignsLastToTrailing = false
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? .infinity
-        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, maxX: CGFloat = 0
-        for view in subviews {
-            let size = view.sizeThatFits(ProposedViewSize(width: width, height: nil))
-            if x > 0, x + size.width > width {
+    struct Arrangement {
+        let size: CGSize
+        let frames: [CGRect]
+    }
+
+    func arrange(_ sizes: [CGSize], width: CGFloat?) -> Arrangement {
+        let available = width.flatMap { $0.isFinite ? max(0, $0) : nil }
+        var frames: [CGRect] = []
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, usedWidth: CGFloat = 0
+        for (index, size) in sizes.enumerated() {
+            if let available, x > 0, x + size.width > available {
                 x = 0
                 y += rowHeight + spacing
                 rowHeight = 0
             }
+            if let available, alignsLastToTrailing, index == sizes.count - 1 {
+                x = max(x, available - size.width)
+            }
+            frames.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
+            usedWidth = max(usedWidth, x + size.width)
             x += size.width + spacing
-            maxX = max(maxX, x - spacing)
             rowHeight = max(rowHeight, size.height)
         }
-        return CGSize(width: proposal.width ?? maxX, height: y + rowHeight)
+        return Arrangement(size: CGSize(width: available ?? usedWidth, height: y + rowHeight),
+                           frames: frames)
+    }
+
+    private func arrangement(for subviews: Subviews, width: CGFloat?) -> Arrangement {
+        let finiteWidth = width.flatMap { $0.isFinite ? max(0, $0) : nil }
+        let proposal = ProposedViewSize(width: finiteWidth, height: nil)
+        return arrange(subviews.map { $0.sizeThatFits(proposal) }, width: finiteWidth)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrangement(for: subviews, width: proposal.width).size
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX, y = bounds.minY, rowHeight: CGFloat = 0
-        for view in subviews {
-            let size = view.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
-            if x > bounds.minX, x + size.width > bounds.maxX {
-                x = bounds.minX
-                y += rowHeight + spacing
-                rowHeight = 0
-            }
-            view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: min(size.width, bounds.width), height: size.height))
-            x += size.width + spacing
-            rowHeight = max(rowHeight, size.height)
+        let frames = arrangement(for: subviews, width: bounds.width).frames
+        for (view, frame) in zip(subviews, frames) {
+            view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                       anchor: .topLeading, proposal: ProposedViewSize(frame.size))
         }
     }
 }

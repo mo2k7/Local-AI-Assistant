@@ -662,6 +662,7 @@ struct TimelineRowSnapshot: Equatable, Sendable {
     let timestamp: Date
     let isStreaming: Bool
     let toolCall: ToolCall?
+    var laneCalls: [ToolCall] = []
 }
 
 enum TimelineNodeStatus: Equatable, Sendable {
@@ -710,6 +711,84 @@ struct TimelineItem: Identifiable, Equatable, Sendable {
     var usage: ResultUsage? = nil
     /// A correction's status line ("applies from the next step", "Applied at step 2").
     var correctionStatus: String? = nil
+}
+
+/// A display-only grouping. The recorded timeline, receipt, audit and model history
+/// still contain the original calls. Anything outside the shell breaks a group,
+/// including a pending approval or a correction from the owner.
+enum TimelineThreadEntry: Identifiable {
+    case item(TimelineItem, stepNumber: Int)
+    case commands(id: String, steps: [TimelineCommandStep])
+
+    var id: String {
+        switch self {
+        case .item(let item, _): item.id
+        case .commands(let id, _): id
+        }
+    }
+
+    static func grouping(_ items: [TimelineItem]) -> [Self] {
+        var entries: [Self] = []
+        var commands: [TimelineCommandStep] = []
+        var stepNumber = 0
+        func finishCommands() {
+            guard let first = commands.first else { return }
+            entries.append(.commands(id: first.id, steps: commands))
+            commands = []
+        }
+        for item in items {
+            if case .tool(let node) = item.kind {
+                stepNumber += 1
+                if node.isCommandActivity {
+                    commands.append(TimelineCommandStep(id: item.id, number: stepNumber, node: node))
+                    continue
+                }
+            }
+            finishCommands()
+            entries.append(.item(item, stepNumber: stepNumber))
+        }
+        finishCommands()
+        return entries
+    }
+}
+
+extension TimelineToolNode {
+    var isCommandActivity: Bool {
+        call.name == "shell" && status != .waiting && !call.isApprovalRequest
+    }
+}
+
+struct TimelineCommandStep: Identifiable {
+    let id: String
+    let number: Int
+    let node: TimelineToolNode
+
+    var commands: [String] {
+        let call = node.call
+        if let command = call.stringArgument("command") { return [command] }
+        guard case .array(let values) = call.arguments["commands"] else { return [] }
+        return values.compactMap { if case .string(let command) = $0 { command } else { nil } }
+    }
+
+    static func groupTitle(_ steps: [Self]) -> String {
+        var count = 0
+        for step in steps {
+            let commands = step.commands
+            // Looking up logs, stopping a job, etc. isn't another command.
+            guard !commands.isEmpty else { return "Terminal activity" }
+            count += commands.count
+        }
+        return count == 1 ? "1 command" : "\(count) commands"
+    }
+
+    static func groupStatus(_ steps: [Self]) -> String? {
+        let statuses = steps.map { $0.node.status }
+        var labels: [String] = []
+        if statuses.contains(.running) { labels.append("Running") }
+        if statuses.contains(.failed) { labels.append("Failed") }
+        if statuses.contains(.stopped) { labels.append("Stopped") }
+        return labels.isEmpty ? nil : labels.joined(separator: " · ")
+    }
 }
 
 struct TimelineUserMessage: Equatable, Sendable {
@@ -793,7 +872,13 @@ enum TimelineBuilder {
         }
 
         if let record {
-            for (index, tool) in record.tools.enumerated() {
+            let finalLanes = Dictionary((assistant?.laneCalls ?? []).filter { $0.status.isComplete }.map { ($0.id, $0) },
+                                        uniquingKeysWith: { _, last in last })
+            for (index, observed) in record.tools.enumerated() {
+                var tool = observed
+                if !tool.call.status.isComplete, let completed = finalLanes[tool.call.id] {
+                    tool.call = completed
+                }
                 let status = toolStatus(tool, record: record, isLive: isLive)
                 let duration = tool.endedAt.map { $0.timeIntervalSince(tool.firstSeenAt) }
                 let isCurrent = isLive && index == record.tools.count - 1 && status == .running
@@ -804,14 +889,26 @@ enum TimelineBuilder {
                         startedAt: tool.firstSeenAt, duration: duration,
                         liveDetail: isCurrent ? TimelineFormat.display(live.statusDetail) : "")))))
             }
-        } else if let call = assistant?.toolCall, !call.isApprovalRequest {
-            // A run from before this session: its last tool call, without timing.
-            timed.append((assistant?.timestamp ?? now, TimelineItem(
-                id: runID + "-tool-" + call.id.uuidString,
-                kind: .tool(TimelineToolNode(
-                    call: call, presentation: .describe(call),
-                    status: call.status == .failed ? .failed : call.status == .success ? .done : .stopped,
-                    startedAt: nil, duration: nil, liveDetail: "")))))
+        }
+        if let assistant {
+            // A chat can finish in the background before the recorder sees its final
+            // lane updates. Preserve the original observed steps, then add unseen calls.
+            let recordedIDs = Set((record?.tools ?? []).map { $0.call.id })
+            let fallback = record == nil ? assistant.toolCall.map { [$0] } ?? [] : []
+            let calls = assistant.laneCalls.isEmpty ? fallback : assistant.laneCalls
+            for call in calls where !call.isApprovalRequest && !recordedIDs.contains(call.id) {
+                let status: TimelineNodeStatus
+                switch call.status {
+                case .success: status = .done
+                case .failed: status = .failed
+                case .pending, .executing: status = assistant.isStreaming ? .running : .stopped
+                }
+                timed.append((call.timestamp, TimelineItem(
+                    id: runID + "-tool-" + call.id.uuidString,
+                    kind: .tool(TimelineToolNode(
+                        call: call, presentation: .describe(call), status: status,
+                        startedAt: nil, duration: nil, liveDetail: "")))))
+            }
         }
 
         for (index, note) in (record?.pauseNotes ?? []).enumerated() {

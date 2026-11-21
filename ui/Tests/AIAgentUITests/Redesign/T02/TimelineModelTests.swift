@@ -421,3 +421,77 @@ struct TimelineModelTests {
         #expect(TimelineContextSummary.shortLabel(paths: ["/a/Downloads", "/b/x.pdf", "/c"]) == "Downloads +2")
     }
 }
+
+@Suite("Collapsed command activity")
+struct TimelineCommandActivityTests {
+    func tool(_ call: ToolCall, status: TimelineNodeStatus = .done) -> TimelineItem {
+        TimelineItem(id: call.id.uuidString, kind: .tool(TimelineToolNode(
+            call: call, presentation: .describe(call), status: status,
+            startedAt: nil, duration: nil, liveDetail: "")))
+    }
+
+    @Test func adjacentCommandsShareADisclosureWithoutCrossingApprovalOrOwnerBoundaries() {
+        let first = tool(ToolCall(name: "shell", arguments: ["action": "run", "command": "pwd"]))
+        let second = tool(ToolCall(name: "shell", arguments: ["action": "run_many", "commands": ["one", "two"]]),
+                          status: .failed)
+        let approval = TimelineItem(id: "approval-1", kind: .approvalPending(
+            request: .init(approvalId: "approval-1", title: "Review", detail: "", reasons: [],
+                           risk: .high, offersAlways: false, requiresOwnerAuth: true), since: nil))
+        let correction = TimelineItem(id: "correction", kind: .correction(text: "Try again"))
+        let running = tool(ToolCall(name: "shell", arguments: ["command": "three"]), status: .running)
+        let answer = TimelineItem(id: "answer", kind: .text(rowID: UUID(), isStreaming: false))
+        let items = [first, second, approval, correction, running, answer]
+        let rows = TimelineThreadEntry.grouping(items)
+        #expect(rows.map(\.id) == [first.id, approval.id, correction.id, running.id, answer.id])
+        guard case .commands(_, let finished) = rows.first, case .commands(_, let active) = rows[3] else {
+            Issue.record("Expected separate command groups"); return
+        }
+        #expect(finished.map(\.number) == [1, 2])
+        #expect(finished.flatMap(\.commands) == ["pwd", "one", "two"])
+        #expect(TimelineCommandStep.groupTitle(finished) == "3 commands")
+        #expect(TimelineCommandStep.groupStatus(finished) == "Failed")
+        #expect(active.map(\.number) == [3])
+        #expect(TimelineCommandStep.groupStatus(active) == "Running")
+        #expect(TimelineThreadEntry.grouping([first]).first?.id == rows.first?.id)
+    }
+
+    @Test func fullCommandAndResultSurviveGroupingAndShellLookupsAreNotCountedAsInvocations() {
+        let command = String(repeating: "a", count: 300) + "\nsecond\tline"
+        let result = String(repeating: "line\n", count: 100) + "last line"
+        let run = tool(ToolCall(name: "shell", arguments: ["command": .string(command)], result: result))
+        let lookup = tool(ToolCall(name: "shell", arguments: ["action": "logs", "job_id": "bg1"]))
+        let files = tool(ToolCall(name: "files", arguments: ["action": "propose"]))
+        let request = tool(ToolCall(name: "shell", arguments: ["approval_id": "approval-only"]), status: .waiting)
+        let rows = TimelineThreadEntry.grouping([run, lookup, files, request])
+        #expect(rows.count == 3)
+        guard case .commands(_, let steps) = rows.first else { Issue.record("Expected commands"); return }
+        #expect(steps[0].commands == [command])
+        #expect(steps[0].node.call.result == result)
+        #expect(TimelineCommandStep.groupTitle(steps) == "Terminal activity")
+        guard case .item(_, let stepNumber) = rows.last else { Issue.record("Expected visible request"); return }
+        #expect(stepNumber == 4)
+    }
+
+    @Test func replayedShellLanesCompleteRecordedStepsAndAddUnseenCallsOnce() {
+        let fixtures = TimelineModelTests()
+        let first = ToolCall(name: "shell", arguments: ["command": "one"], status: .executing,
+                             timestamp: fixtures.t0)
+        let second = ToolCall(name: "shell", arguments: ["command": "two"], status: .success,
+                              timestamp: fixtures.t0.addingTimeInterval(1))
+        var ledger = TimelineRunLedger()
+        ledger.observe(fixtures.live(.callingTool(toolName: "shell"), tool: first), now: fixtures.t0)
+        ledger.observe(fixtures.live(.idle, streaming: false), now: fixtures.t0.addingTimeInterval(3))
+        var completed = first
+        completed.status = .success
+        completed.result = "Finished before switching back"
+        var rows = fixtures.rows(streaming: false, reply: "Done.")
+        rows[1].laneCalls = [completed, second]
+        let run = TimelineBuilder.build(rows: rows, ledger: ledger, live: .init(), now: fixtures.t0)[0]
+        let commands = run.items.compactMap { item -> TimelineToolNode? in
+            guard case .tool(let tool) = item.kind else { return nil }; return tool
+        }
+        #expect(commands.map(\.call.id) == [first.id, second.id])
+        #expect(commands.allSatisfy { $0.status == .done })
+        #expect(commands.first?.call.result == completed.result)
+    }
+}

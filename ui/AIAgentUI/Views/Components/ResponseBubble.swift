@@ -17,6 +17,20 @@ enum ResponseBubblePresentation: Sendable {
     /// The live log's reply text (TimelinePanelv2.anatomy.md `isText`): the timeline draws
     /// the rail and node; the bubble draws only its content at 400 14 pt on a 1.5 line.
     case timeline
+
+    /// The timeline has its own command disclosures and approval cards. Use the row's
+    /// lane identities here too, so only commands already shown in this run disappear.
+    func inlineCalls(lanes: [ToolCall], last: ToolCall?, representedShellCallIDs: Set<UUID>) -> [ToolCall] {
+        switch self {
+        case .chat:
+            return lanes.count > 1 ? lanes : last.map { [$0] } ?? []
+        case .timeline:
+            let calls = lanes.isEmpty ? last.map { [$0] } ?? [] : lanes
+            return calls.filter {
+                !$0.isApprovalRequest && !($0.name == "shell" && representedShellCallIDs.contains($0.id))
+            }
+        }
+    }
 }
 
 /// Geometry is needed only by a visible wave-reveal mask. Completed and timeline
@@ -49,6 +63,7 @@ struct ResponseBubble: View {
     var isCancellationInFlight: Bool = false
     /// `.timeline`: the live log draws the rail; the bubble draws only its content.
     var presentation: ResponseBubblePresentation = .chat
+    var representedShellCallIDs: Set<UUID> = []
 
     @AppStorage("animationsEnabled") private var animationsEnabled = true
     @AppStorage("responsePresentationStyle") private var responsePresentationStyleRaw = ResponsePresentationStyle.readablePro.rawValue
@@ -390,12 +405,14 @@ struct ResponseBubble: View {
                         .padding(.top, 4)
                 }
 
-                if message.role == .assistant, row.laneCalls.count > 1 {
-                    ToolLanesView(calls: row.laneCalls)
-                        .padding(.top, 6)
-                } else if message.role == .assistant, let inlineToolCall = message.toolCall {
-                    InlineToolCallChip(toolCall: inlineToolCall)
-                        .padding(.top, 6)
+                if message.role == .assistant {
+                    let calls = presentation.inlineCalls(
+                        lanes: row.laneCalls, last: message.toolCall, representedShellCallIDs: representedShellCallIDs)
+                    if calls.count > 1 {
+                        ToolLanesView(calls: calls).padding(.top, 6)
+                    } else if let call = calls.first {
+                        InlineToolCallChip(toolCall: call).padding(.top, 6)
+                    }
                 }
             }
             .frame(maxWidth: messageContentMaxWidth, alignment: .leading)

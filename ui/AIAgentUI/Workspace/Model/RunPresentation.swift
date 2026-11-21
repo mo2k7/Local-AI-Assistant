@@ -10,7 +10,7 @@
 import Foundation
 
 enum RunTimelineItem: Identifiable, Equatable, Sendable {
-    /// One tool call; `status` executing | success | failed.
+    /// Tool activity. Shell starts and finishes retain their individual event IDs.
     case tool(id: String, name: String, status: String, summary: String)
     /// The owner's steer, a blue "You" node; `how` next_step | queue | interrupt.
     case you(id: String, text: String, how: String)
@@ -33,6 +33,71 @@ enum RunTimelineItem: Identifiable, Equatable, Sendable {
     }
 }
 
+/// The run protocol supplies a command description at start and a result summary at finish.
+struct RunCommandUpdate: Identifiable, Equatable {
+    let id: String
+    let status: String
+    let summary: String
+
+    static func isCommandTool(_ name: String) -> Bool {
+        // Keep the workspace Terminal panel’s existing tool-name matching.
+        name.contains("shell") || name.contains("terminal")
+    }
+
+    init?(_ item: RunTimelineItem) {
+        guard case .tool(let id, let name, let status, let summary) = item,
+              Self.isCommandTool(name) else { return nil }
+        self.id = id
+        self.status = status
+        self.summary = summary
+    }
+
+    var label: String {
+        switch status {
+        case "executing": return "Started"
+        case "success": return "Succeeded"
+        case "failed": return "Failed"
+        default: return "Updated"
+        }
+    }
+}
+
+/// Display groups stop at every intervening event, especially decisions and steer messages.
+enum RunTimelineSection: Identifiable, Equatable {
+    case event(RunTimelineItem)
+    case commands(id: String, updates: [RunCommandUpdate])
+
+    var id: String {
+        switch self {
+        case .event(let item): return item.id
+        case .commands(let id, _): return id
+        }
+    }
+
+    static func group(_ items: [RunTimelineItem]) -> [Self] {
+        var sections: [Self] = []
+        var updates: [RunCommandUpdate] = []
+
+        func finishCommands() {
+            if let first = updates.first {
+                sections.append(.commands(id: first.id, updates: updates))
+                updates = []
+            }
+        }
+
+        for item in items {
+            if let update = RunCommandUpdate(item) {
+                updates.append(update)
+            } else {
+                finishCommands()
+                sections.append(.event(item))
+            }
+        }
+        finishCommands()
+        return sections
+    }
+}
+
 enum RunPresentation {
     static func isLive(_ state: RunState) -> Bool { !state.isTerminal }
 
@@ -49,6 +114,12 @@ enum RunPresentation {
                 let name = p["name"]?.string ?? "tool"
                 let status = p["status"]?.string ?? "executing"
                 let summary = p["summary"]?.string ?? ""
+                // Run events carry no invocation ID. Parallel commands can finish in any
+                // order. Keep their start and result summaries as separate events in sequence.
+                if RunCommandUpdate.isCommandTool(name) {
+                    items.append(.tool(id: eid, name: name, status: status, summary: summary))
+                    continue
+                }
                 if let index = openTools[name], case .tool(let id, _, _, _) = items[index] {
                     items[index] = .tool(id: id, name: name, status: status, summary: summary)
                 } else {

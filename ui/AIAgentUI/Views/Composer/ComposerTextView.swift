@@ -85,7 +85,6 @@ struct ComposerTextView: NSViewRepresentable {
         textView.isAutomaticTextReplacementEnabled = true
         textView.isAutomaticLinkDetectionEnabled = false
         textView.isAutomaticDataDetectionEnabled = false
-        textView.setAccessibilityLabel(placeholder)
         Self.applyTypingAttributes(to: textView)
 
         let scrollView = ComposerScrollView()
@@ -140,6 +139,7 @@ struct ComposerTextView: NSViewRepresentable {
         textView.isEditable = isEditable
         textView.isSelectable = true
         textView.placeholder = placeholder
+        textView.setAccessibilityLabel(placeholder)
         textView.setAccessibilityPlaceholderValue(placeholder)
         textView.keyHandler = onKey
         textView.needsDisplay = true

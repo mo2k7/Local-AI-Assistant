@@ -37,12 +37,31 @@ struct RunTimelinePanel: View {
     private func rows(_ list: [RunTimelineItem]) -> some View {
         let lastAnswer = usage == nil ? nil : list.last { if case .answer = $0 { true } else { false } }?.id
         return LazyVStack(alignment: .leading, spacing: 2) {
-            ForEach(list) { item in
-                RunTimelineRow(item: item, runIsLive: runIsLive, actions: actions,
-                               usage: item.id == lastAnswer ? usage : nil)
-                    .equatable()
-                    .id(item.id)
-                    .transition(reduceMotion ? .opacity : .offset(y: Motion.riseOffset).combined(with: .opacity))
+            ForEach(RunTimelineSection.group(list)) { section in
+                Group {
+                    switch section {
+                    case .event(let item):
+                        RunTimelineRow(item: item, runIsLive: runIsLive, actions: actions,
+                                       usage: item.id == lastAnswer ? usage : nil)
+                            .equatable()
+                    case .commands(_, let updates):
+                        let failures = updates.lazy.filter { $0.status == "failed" }.count
+                        TimelineCommandDisclosure(
+                            title: updates.count == 1 ? "1 command update" : "\(updates.count) command updates",
+                            status: failures > 0 ? "\(failures) failed" : updates.last?.label,
+                            onToggle: actions.onSteerTarget
+                        ) {
+                            ForEach(updates) { update in
+                                RunCommandUpdateRow(update: update)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture(perform: actions.onSteerTarget)
+                            }
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 5)
+                    }
+                }
+                .transition(reduceMotion ? .opacity : .offset(y: Motion.riseOffset).combined(with: .opacity))
             }
         }
         .padding(8)
