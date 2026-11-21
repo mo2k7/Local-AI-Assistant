@@ -110,6 +110,28 @@ def test_shell_write_protection_includes_real_virtualenv(tmp_path):
     assert set(install_write_paths(root)) == {root, root / ".venv", environment}
 
 
+def test_packaged_backend_protects_app_and_external_python_and_browser(tmp_path, monkeypatch):
+    import sys
+
+    from agent_host.adapters.tools._path_security import install_write_paths
+
+    bundle = tmp_path / "Applications" / "AIAgent.app"
+    root = bundle / "Contents/Resources/Backend"
+    home = tmp_path / "home"
+    runtimes = home / "Library/Application Support/AIAgent/InstalledRuntimes"
+    shared = tmp_path / "relocated-runtime"
+    venv = shared / ".venv"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(sys, "prefix", str(venv))
+    denied = set(install_write_paths(root))
+    assert {bundle, runtimes, venv} <= denied
+    blocked = build_blocked_set(home=home, install_root=root)
+    assert blocked.match(str(bundle / "Contents/MacOS/AIAgentApp"))
+    assert blocked.match(str(venv / "lib/inject.pth"))
+    assert blocked.match(str(runtimes / "test/browsers/test-script"))
+    assert blocked.match(str(bundle.parent / "Other.app")) is None
+
+
 def test_computer_shell_requires_install_protection_capability():
     from agent_host.contracts.types.computer_shell import ComputerShellContext, ComputerShellRights
 

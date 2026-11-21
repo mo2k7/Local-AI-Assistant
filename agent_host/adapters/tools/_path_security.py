@@ -13,6 +13,7 @@ import os
 import logging
 import pwd
 import stat
+import sys
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Final, Sequence
@@ -51,9 +52,24 @@ def install_root() -> Path:
     return _get_project_root().resolve()
 
 
+def _packaged_install_paths(root: Path) -> tuple[Path, ...]:
+    """Protect the containing app and its separately installed Python/browser runtime."""
+    if root.parts[-3:] != ("Contents", "Resources", "Backend"):
+        return ()
+    bundle = root.parents[2]
+    if bundle.suffix != ".app":
+        return ()
+    runtimes = Path.home() / "Library/Application Support/AIAgent/InstalledRuntimes"
+    paths = (bundle, runtimes)
+    if sys.prefix != sys.base_prefix:
+        paths += (Path(sys.prefix),)
+    return paths
+
+
 def install_write_paths(root: Path) -> tuple[Path, ...]:
     """A-17: immutable shell denies, including an external real virtualenv."""
-    paths = tuple(dict.fromkeys((*_spellings(root), *_spellings(root / ".venv"))))
+    roots = (root, root / ".venv", *_packaged_install_paths(root))
+    paths = tuple(dict.fromkeys(spelling for path in roots for spelling in _spellings(path)))
     if any(path == Path("/") for path in paths):
         raise ValueError("The agent cannot use the filesystem root as its install or environment")
     return paths
@@ -109,6 +125,8 @@ def build_blocked_set(
             add(root, "the agent's install folder")
         # In particular, .venv may be a symlink to .venv.nosync or another volume.
         add(root / ".venv", "the agent's Python environment")
+        for path in _packaged_install_paths(root):
+            add(path, "the agent's installed application or runtime")
     for path in env_files:
         add(path, "the agent's .env")
 
