@@ -182,12 +182,13 @@ struct AgentWindowView: View {
     @ObservedObject var model: AgentWindowModel
     @ObservedObject var appState: AppState
     @ObservedObject var chatState: ChatState = .shared
+    @ObservedObject private var presentation = DesktopTaskPresentation.shared
     /// Session 4's Workspaces → Runs window; the single-task view stays until `run.*` answers.
     let workspace: WorkspaceEnvironment
 
     var body: some View {
         Group {
-            if workspace.availability.isAvailable {
+            if presentation.showsRunWorkspace(available: workspace.availability.isAvailable) {
                 WorkspaceRootView(env: workspace, settings: {
                     AnyView(InlineSettingsView(appState: appState, isPresented: Binding(
                         get: { true },
