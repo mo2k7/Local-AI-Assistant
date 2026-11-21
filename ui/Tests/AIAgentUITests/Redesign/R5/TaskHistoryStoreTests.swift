@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import AIAgentApp
@@ -6,12 +7,12 @@ import Testing
 /// honest empty state on a backend without the method.
 @MainActor
 @Suite struct TaskHistoryStoreTests {
-    static func page(_ ids: [Int], next: Int64?, retention: String = "days30", store: String = "ok") throws -> IPCTaskListResult {
+    static func page(_ ids: [Int], next: Int64?, retention: String = "days30", store: String = "ok", taskID: String? = nil) throws -> IPCTaskListResult {
         let zero = ["planned", "performed", "moved", "renamed", "copied", "trashed", "created", "skipped", "locked",
                     "kept", "folders", "undone", "undo_eligible", "commands", "commands_failed", "approvals",
                     "approvals_denied", "notes_created", "problems", "failed_calls"].reduce(into: [String: Int]()) { $0[$1] = 0 }
         let tasks: [[String: Any]] = ids.map { n in
-            ["task_id": "task-" + String(format: "%032x", n), "origin": "prompt", "session_id": "s", "title": "Task \(n)",
+            ["task_id": taskID ?? ("task-" + String(format: "%032x", n)), "origin": "prompt", "session_id": "s", "title": "Task \(n)",
              "mode": "direct", "state": "finished", "outcome": "succeeded", "started_at_ms": 1_000 * n, "counts": zero]
         }
         let object: [String: Any] = ["tasks": tasks, "next_before_ms": next.map { $0 as Any } ?? NSNull(),
@@ -94,11 +95,48 @@ import Testing
         var iterator = requests.makeAsyncIterator()
         let pending = try #require(await iterator.next())
         let receipt = RedesignFixtures.tidyDownloadsReceipt(.succeeded)
-        store.recordFinished(receipt)
+        store.recordReceipt(receipt)
         pending.resume(returning: try Self.page([2], next: nil))
         await refresh.value
         #expect(store.items.map(\.title) == [receipt.title, "Task 2"])
         #expect(service.listCalls.count == 1)
+    }
+
+    @Test func undoAmendsHistoryEvenWhenAnOlderListOrReceiptArrivesLater() async throws {
+        let service = FakeTaskService()
+        let store = TaskHistoryStore(service: { service }, isAvailable: { true })
+        let center = ReceiptCenter()
+        let subscription = center.historyUpdates.sink { store.recordReceipt($0) }
+        defer { subscription.cancel() }
+        let original = RedesignFixtures.tidyDownloadsReceipt(.succeeded)
+        let taskID = WireID.hex(original.id, prefix: "task-")
+        let previous = try Self.page([1], next: nil, taskID: taskID)
+        service.list = previous
+        await store.refresh()
+        #expect(store.items.first?.outcome == .succeeded)
+        let (requests, observer) = AsyncStream<CheckedContinuation<IPCTaskListResult, Never>>.makeStream()
+        service.listResponse = { _ in await withCheckedContinuation { observer.yield($0) } }
+        let refresh = Task { await store.refresh() }
+        var iterator = requests.makeAsyncIterator()
+        let pending = try #require(await iterator.next())
+
+        var amended = original
+        amended.outcome = .undone
+        let actions = center.actions(for: original, placement: .window)
+        let completed = try #require(actions.undoCompleted)
+        completed(amended)
+        store.present(nil)
+        #expect(store.items.map(\.outcome) == [.undone])
+        pending.resume(returning: previous)
+        await refresh.value
+        #expect(store.items.map(\.outcome) == [.undone])
+
+        // An older receipt refresh can also finish after the undo.
+        service.receipt = try ReceiptWireMapperTests.fixture { $0["task_id"] = taskID }
+        center.service = { service }
+        await center.refresh(original.id)
+        #expect(center.receipt(id: original.id)?.outcome == .undone)
+        #expect(store.items.map(\.outcome) == [.undone])
     }
 
     @Test func unavailableStorageStillListsLiveRowsAndCanRecover() async throws {

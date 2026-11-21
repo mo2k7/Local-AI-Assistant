@@ -35,7 +35,7 @@ final class TaskHistoryStore: ObservableObject {
     }
     @Published var failedOpen: FailedOpen?
     private var generation = 0
-    private var finishedDuringRefresh: [UUID: TaskHistoryItem] = [:]
+    private var updatesDuringRefresh: [UUID: TaskHistoryItem] = [:]
 
     private let service: @MainActor () -> (any TaskListing)?
     private let isAvailable: @MainActor () -> Bool
@@ -62,13 +62,13 @@ final class TaskHistoryStore: ObservableObject {
             items = []
             retention = nil
             storage = .unavailable
-            finishedDuringRefresh.removeAll()
+            updatesDuringRefresh.removeAll()
             nextBeforeMs = nil
             state = .unavailable
             return
         }
         state = .loading
-        defer { if generation == self.generation { finishedDuringRefresh.removeAll() } }
+        defer { if generation == self.generation { updatesDuringRefresh.removeAll() } }
         do {
             let page = try await service.taskList(sessionID: nil, beforeMs: nil, limit: Self.pageSize)
             guard generation == self.generation else { return }
@@ -98,19 +98,18 @@ final class TaskHistoryStore: ObservableObject {
         }
     }
 
-    func recordFinished(_ receipt: TaskReceipt) {
+    func recordReceipt(_ receipt: TaskReceipt) {
         guard state != .unavailable else { return }
-        if state == .loading { finishedDuringRefresh[receipt.id] = TaskHistoryItem(receipt: receipt) }
+        if state == .loading { updatesDuringRefresh[receipt.id] = TaskHistoryItem(receipt: receipt) }
         items = TaskHistoryItem.listing(items, including: receipt)
     }
 
     private func apply(_ page: IPCTaskListResult, replacing: Bool) {
         let rows = page.tasks.compactMap(ReceiptWireMapper.historyItem)
         if replacing {
-            // A task can finish while the host's older snapshot is in flight.
-            let known = Set(rows.map(\.id))
-            let recent = finishedDuringRefresh.values.filter { !known.contains($0.id) }
-            items = (rows + recent).sorted { $0.startedAt > $1.startedAt }
+            // Completions and amendments received after the request supersede its snapshot.
+            let remaining = rows.filter { updatesDuringRefresh[$0.id] == nil }
+            items = (remaining + updatesDuringRefresh.values).sorted { $0.startedAt > $1.startedAt }
         } else {
             var known = Set(items.map(\.id))
             items += rows.filter { known.insert($0.id).inserted }
