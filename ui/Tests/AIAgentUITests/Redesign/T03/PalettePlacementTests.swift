@@ -62,6 +62,20 @@ struct PalettePlacementTests {
         #expect(wide.frame.minX >= screen.minX && wide.frame.maxX <= screen.maxX)
     }
 
+    @Test func compactPreviewKeepsResultsClearWhenNeitherSideFits() {
+        let display = CGRect(x: -1024, y: 24, width: 1024, height: 744)
+        let panel = CGRect(x: -720, y: 124, width: 420, height: 600)
+        #expect(!PalettePreviewPlacement.fitsBesidePanel(panel, visibleFrame: display))
+        #expect(!PalettePreviewPlacement.fitsBesidePanel(display, visibleFrame: display))
+
+        let required = PaletteMetrics.cardWidth + PaletteMetrics.cardGap
+        let onLeft = panel.offsetBy(dx: display.maxX - required - panel.maxX, dy: 0)
+        let onRight = panel.offsetBy(dx: display.minX + required - panel.minX, dy: 0)
+        #expect(PalettePreviewPlacement.fitsBesidePanel(onLeft, visibleFrame: display))
+        #expect(PalettePreviewPlacement.fitsBesidePanel(onRight, visibleFrame: display))
+        #expect(!PalettePreviewPlacement.fitsBesidePanel(onLeft.offsetBy(dx: 1, dy: 0), visibleFrame: display))
+    }
+
     @Test func slideStartsEightPointsTowardThePanel() {
         let frame = CGRect(x: 912, y: 300, width: 318, height: 200)
         #expect(PalettePreviewPlacement.slideStart(frame, side: .right).minX == 904)
