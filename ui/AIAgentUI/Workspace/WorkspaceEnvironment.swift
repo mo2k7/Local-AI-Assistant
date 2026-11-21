@@ -69,7 +69,11 @@ final class WorkspaceEnvironment {
 
     var spend: SpendInfo = .none
     var newRunDraft = NewRunDraft()
-    var isNewRunSheetPresented = false
+    var isNewRunSheetPresented = false {
+        didSet { if !isNewRunSheetPresented { newRunStartError = nil } }
+    }
+    private(set) var isStartingRun = false
+    private(set) var newRunStartError: String?
     var toast: String?
     var legacySessions: [SessionListItem] = []
     /// Session 6: the Usage page (its client is set by the live composition).
@@ -884,28 +888,55 @@ final class WorkspaceEnvironment {
     }
 
     func startNewRun(_ draft: NewRunDraft) async {
-        guard draft.validate() == nil else { return }
-        isNewRunSheetPresented = false
-        if draft.bestOf > 1, let mission {
-            let spec = draft.spec(workspaceID: currentWorkspaceID)
-            await perform {
+        guard draft.validate() == nil, !isStartingRun else { return }
+        newRunStartError = nil
+        isStartingRun = true
+        defer { isStartingRun = false }
+        let spec = draft.spec(workspaceID: currentWorkspaceID)
+
+        do {
+            if draft.bestOf > 1 {
+                guard let mission else {
+                    newRunStartError = "Best of N is unavailable. Choose one version or reconnect."
+                    return
+                }
                 let group = try await mission.bestOfStart(task: spec.task, n: draft.bestOf, workspaceID: spec.workspaceID,
-                                                          mode: spec.mode, deepThink: spec.deepThink,
-                                                          edits: draft.bestOfEdits)
-                self.toast = "Started \(group.variants.count) versions. Compare them in Mission Control."
-                self.newRunDraft = NewRunDraft()
-                await self.load()
+                                                          mode: spec.mode, deepThink: spec.deepThink, edits: draft.bestOfEdits)
+                finishNewRun(draft)
+                toast = "Started \(group.variants.count) versions. Compare them in Mission Control."
+                await load()
+                await refreshBestOf()
+                return
             }
-            await refreshBestOf()
-            return
-        }
-        await perform {
-            let id = try await self.sender.start(draft.spec(workspaceID: self.currentWorkspaceID))
-            if draft.background, let skillsInbox = self.skillsInbox {
-                try await skillsInbox.setRunBackground(id: id, on: true)
+
+            if draft.background && skillsInbox == nil {
+                newRunStartError = "Background runs are unavailable. Turn off Run in Background or reconnect."
+                return
             }
-            self.newRunDraft = NewRunDraft()
+            let id = try await sender.start(spec)
+            if draft.background, let skillsInbox {
+                do {
+                    try await skillsInbox.setRunBackground(id: id, on: true)
+                } catch {
+                    // The start was acknowledged. Retry only the background change on this run.
+                    finishNewRun(draft)
+                    openRun(id)
+                    toast = "Run started. Check its background status here. To retry, choose More → Move to Background."
+                    return
+                }
+            }
+            finishNewRun(draft)
+        } catch IPCRequestError.disconnected, IPCRequestError.timeout, IPCRequestError.invalidPayload,
+                RunsClientError.malformedReply, MissionClientError.malformedReply {
+            newRunStartError = "The start wasn't confirmed. Check the Run Board before trying again."
+        } catch {
+            newRunStartError = error.skillsInboxMessage
         }
+    }
+
+    private func finishNewRun(_ submitted: NewRunDraft) {
+        if newRunDraft == submitted { newRunDraft = NewRunDraft() }
+        isNewRunSheetPresented = false
     }
 
     func continueSession(_ sessionID: String, title: String) async {

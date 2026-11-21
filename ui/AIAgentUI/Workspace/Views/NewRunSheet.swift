@@ -17,6 +17,8 @@ struct NewRunSheet: View {
     let bestOfAvailable: Bool
     /// Session 2's `run.background`; until the backend offers it the switch can't be turned on.
     var backgroundAvailable = false
+    var isStarting = false
+    var startError: String? = nil
     let onCancel: () -> Void
     let onStart: (NewRunDraft) -> Void
     /// Session 3: what a Best-of-N group may cost (`bestof.estimate`), shown before it starts.
@@ -100,16 +102,25 @@ struct NewRunSheet: View {
                     .foregroundStyle(Theme.danger)
                     .padding(.top, 8)
             }
+            if let startError {
+                Text(verbatim: startError)
+                    .font(Theme.Fonts.caption)
+                    .foregroundStyle(Theme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 8)
+            }
             HStack(spacing: 8) {
                 Button("Cancel", action: onCancel)
                     .buttonStyle(WorkspaceButtonStyle(small: false))
                     .keyboardShortcut(.cancelAction)
-                Button("Start Run") { onStart(draft) }
+                Button(isStarting ? "Starting…" : "Start Run") { onStart(draft) }
                     .buttonStyle(WorkspaceButtonStyle(kind: .accent, small: false))
                     .disabled(problem != nil)
             }
             .padding(.top, 16)
         }
+        .disabled(isStarting)
+        .interactiveDismissDisabled(isStarting)
         .padding(Theme.Spacing.l)
         .frame(width: Self.width)
         .background(Theme.inputBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.sheet))
