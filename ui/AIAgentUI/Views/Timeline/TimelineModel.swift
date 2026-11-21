@@ -763,11 +763,24 @@ struct TimelineCommandStep: Identifiable {
     let number: Int
     let node: TimelineToolNode
 
+    /// Follow the shell dispatcher even when a call also carries fields for a
+    /// different action. Only the chosen command(s) get a Copy Command action.
+    var commandArgument: String? {
+        switch node.call.stringArgument("action") {
+        case "run", nil: "command"
+        case "run_many": "commands"
+        default: nil
+        }
+    }
+
     var commands: [String] {
-        let call = node.call
-        if let command = call.stringArgument("command") { return [command] }
-        guard case .array(let values) = call.arguments["commands"] else { return [] }
-        return values.compactMap { if case .string(let command) = $0 { command } else { nil } }
+        guard let key = commandArgument else { return [] }
+        switch node.call.arguments[key] {
+        case .string(let command) where key == "command": return [command]
+        case .array(let values) where key == "commands":
+            return values.compactMap { if case .string(let command) = $0 { command } else { nil } }
+        default: return []
+        }
     }
 
     static func groupTitle(_ steps: [Self]) -> String {

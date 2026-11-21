@@ -472,6 +472,18 @@ struct TimelineCommandActivityTests {
         #expect(stepNumber == 4)
     }
 
+    @Test func commandDetailsUseOnlyTheArgumentsForTheRequestedShellAction() {
+        let batch = tool(ToolCall(name: "shell", arguments: ["action": "run_many",
+            "command": "unused", "commands": ["first", "second"]]))
+        let lookup = tool(ToolCall(name: "shell", arguments: ["action": "logs", "command": "unused"]))
+        let rows = TimelineThreadEntry.grouping([batch, lookup])
+        guard case .commands(_, let steps) = rows.first else { Issue.record("Expected commands"); return }
+        #expect(steps[0].commandArgument == "commands")
+        #expect(steps[0].commands == ["first", "second"])
+        #expect(steps[1].commandArgument == nil)
+        #expect(steps[1].commands.isEmpty)
+    }
+
     @Test func replayedShellLanesCompleteRecordedStepsAndAddUnseenCallsOnce() {
         let fixtures = TimelineModelTests()
         let first = ToolCall(name: "shell", arguments: ["command": "one"], status: .executing,
