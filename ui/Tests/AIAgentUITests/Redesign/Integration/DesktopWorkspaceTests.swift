@@ -104,6 +104,46 @@ struct DesktopWorkspaceTests {
         }
     }
 
+    @Test func runWorkspaceYieldsOnlyToItsForegroundChatDecision() {
+        let chat = ChatState.shared
+        let prior = (chat.currentToolCall, chat.pendingDestructiveToolCall, chat.isCancellationInFlight)
+        defer {
+            (chat.currentToolCall, chat.pendingDestructiveToolCall, chat.isCancellationInFlight) = prior
+        }
+        chat.currentToolCall = nil
+        chat.pendingDestructiveToolCall = nil
+        chat.isCancellationInFlight = false
+
+        let presentation = DesktopTaskPresentation()
+        let model = AgentWindowModel()
+        model.section = .terminal
+        let store = RunStore()
+        let card = PlanReviewFixtures.applyCardToolCall(PlanReviewFixtures.schoolPlan(includeTrash: false).ops)
+        let runID = "run-" + String(repeating: "a", count: 32)
+        #expect(store.receiveApproval(card, requestID: runID))
+        #expect(presentation.showsRunWorkspace(available: true))
+
+        // A foreground chat card shows the existing Timeline even when a different tab
+        // was requested. The underlying navigation choice is restored after the decision.
+        chat.currentToolCall = card
+        #expect(!presentation.showsRunWorkspace(available: true))
+        #expect(model.section == .timeline)
+        presentation.surface = .panel
+        #expect(presentation.showsRunWorkspace(available: true))
+        presentation.surface = .workspace
+        chat.isCancellationInFlight = true
+        #expect(presentation.showsRunWorkspace(available: true))
+        #expect(model.section == .terminal)
+
+        chat.currentToolCall = nil
+        chat.isCancellationInFlight = false
+        chat.pendingDestructiveToolCall = card
+        #expect(!presentation.showsRunWorkspace(available: true))
+        chat.pendingDestructiveToolCall = nil
+        #expect(presentation.showsRunWorkspace(available: true))
+        #expect(!presentation.showsRunWorkspace(available: false))
+    }
+
     /// Session 6: a chat that is answering no longer blocks switching (it keeps answering off
     /// screen); sending, loading history and a visible decision still do.
     @Test func sessionNavigationWaitsForSendingHistoryAndDecisionsOnly() {

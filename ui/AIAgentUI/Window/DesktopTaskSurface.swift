@@ -102,7 +102,13 @@ final class DesktopTaskPresentation: ObservableObject {
         let chat = ChatState.shared
         return TimelineLive.pendingApproval(toolCall: chat.currentToolCall,
                     isCancellationInFlight: chat.isCancellationInFlight) != nil
-            || AppState.shared.pendingDestructiveToolCall != nil
+            || chat.pendingDestructiveToolCall != nil
+    }
+
+    /// The active chat's decision stays on its owning task surface. Run-specific cards
+    /// are delivered to RunStore and continue to use the board and Inbox.
+    func showsRunWorkspace(available: Bool) -> Bool {
+        available && (surface == .panel || !Self.hasPendingApproval)
     }
 }
 
