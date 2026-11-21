@@ -242,6 +242,31 @@ async def test_read_only_command_runs_through_the_real_wiring(harness) -> None:
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("exit_code", [0, 3])
+async def test_shell_at_chain_limit_keeps_output_out_of_chat(harness, monkeypatch, exit_code):
+    monkeypatch.setenv("AI_AGENT_MAX_TOOL_CHAIN_DEPTH", "1")
+    _ScriptedModel.script = [_call({"action": "run", "command": "ls"})]
+    run_task, server, client, session_id = await _start(harness)
+    app = _App(server, client, output="sample-filename-" * 150, exit_code=exit_code)
+    try:
+        rid = "shell-at-limit"
+        await _prompt(server, client, session_id, rid)
+        await _wait_until(lambda: _complete(client, rid), what="request complete")
+        answer = next(m["result"]["content"] for m in client.sent
+                      if m.get("id") == rid and m.get("type") == "result")
+        assert "sample-filename" not in answer
+        assert f"Exit {exit_code}" in answer and "Terminal" in answer
+        assert "before a final model answer" in answer
+        if exit_code:
+            failed = next(m["tool"] for m in client.sent
+                          if m.get("type") == "tool_call" and m["tool"]["status"] == "failed")
+            assert f"Exit {exit_code}" in failed["error"]
+    finally:
+        app.close()
+        await _stop(run_task)
+
+
+@pytest.mark.anyio
 async def test_risky_command_shows_card_then_runs_and_always_lands_in_settings(
     harness,
 ) -> None:

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-import time
 from typing import Any
 
 import pytest
@@ -131,15 +130,11 @@ def _orchestrator(execute: Any) -> tuple[PromptOrchestrator, _Bridge]:
 
 
 def test_batch_runs_concurrently_and_answers_every_call_in_order() -> None:
-    lock, active, peak = threading.Lock(), [0], [0]
+    all_running = threading.Barrier(4)
 
     def execute(name: str, args: dict[str, Any]) -> dict[str, Any]:
-        with lock:
-            active[0] += 1
-            peak[0] = max(peak[0], active[0])
-        time.sleep(0.1)
-        with lock:
-            active[0] -= 1
+        # No call returns until all four are running, regardless of machine load.
+        all_running.wait(timeout=10)
         return {"tool": name, "ok": True, "output": {"url": args["url"]}}
 
     orch, bridge = _orchestrator(execute)
@@ -147,15 +142,40 @@ def test_batch_runs_concurrently_and_answers_every_call_in_order() -> None:
     calls = [parser.parse_response({"function_call": {
         "name": "browse_web", "args": {"action": "fetch", "url": f"https://h{i}.example/"}}})
         for i in range(4)]
-    started = time.monotonic()
-    parts, content = asyncio.run(orch._run_parallel_batch(
+    parts, content, checkpoint = asyncio.run(orch._run_parallel_batch(
         calls, client=None, request_id="r1", method="prompt", show_tool_call_card=True))
-    assert time.monotonic() - started < 0.35  # 4 x 0.1 s ran together, not one after another
-    assert peak[0] == 4
+    assert all(p.function_response.response["ok"] for p in parts)
     assert [p.function_response.response["output"]["url"] for p in parts] == [
         f"https://h{i}.example/" for i in range(4)]
     assert sum('"executing"' in c for c in bridge.cards) == 4
+    assert content == checkpoint
     assert content
+
+
+def test_parallel_shell_outputs_stay_in_model_responses() -> None:
+    from agent_host.contracts.types.result import Success
+
+    output = '{"generated_output": "this belongs in the terminal"}'
+
+    class Shell:
+        async def execute(self, arguments, *, ctx):
+            return Success({"ok": True, "run_id": "run-one", "exit_code": 0,
+                            "summary": "Exit 0", "output": output})
+
+    orch, bridge = _orchestrator(lambda *_: None)
+    orch._async_plugins = {"shell": Shell()}
+    orch._shell_tool_context = lambda **kwargs: None
+    parser = ToolCallParser()
+    calls = [parser.parse_response({"function_call": {
+        "name": "shell", "args": {"action": "run", "command": command}}})
+        for command in ("ls", "pwd")]
+    parts, content, checkpoint = asyncio.run(orch._run_parallel_batch(
+        calls, client=None, request_id="r1", method="prompt", show_tool_call_card=True))
+    assert [p.function_response.response["output"] for p in parts] == [output, output]
+    assert "generated_output" in checkpoint
+    assert "generated_output" not in content and content.count("Exit 0") == 2
+    cards = [json.loads(card)["tool"] for card in bridge.cards]
+    assert [c["result"] for c in cards if c["status"] == "success"] == ["Exit 0", "Exit 0"]
 
 
 def test_batch_model_turn_matches_the_responses() -> None:
@@ -205,7 +225,7 @@ def test_parallel_cards_use_real_parent_request_authority(authority: str) -> Non
         calls = [parser.parse_response({"function_call": {"name": "browse_web", "args": {
             "action": "fetch", "url": f"https://h{i}.example/"}}}) for i in range(2)]
         try:
-            parts, _ = await orch._run_parallel_batch(
+            parts, _, _ = await orch._run_parallel_batch(
                 calls, client=Client(), request_id="r1", method="prompt", show_tool_call_card=True)
             assert len(parts) == 2
             statuses = [card["tool"]["status"] for card in cards]
@@ -229,7 +249,7 @@ def test_batch_isolates_validation_failures_and_crashes() -> None:
     calls = [parser.parse_response({"function_call": {"name": "browse_web", "args": {
         "action": "fetch", "url": url}}}) for url in ("bad", "https://boom.example/",
                                                        "https://fine.example/")]
-    parts, _content = asyncio.run(orch._run_parallel_batch(
+    parts, _, _ = asyncio.run(orch._run_parallel_batch(
         calls, client=None, request_id="r1", method="prompt", show_tool_call_card=False))
     responses = [p.function_response.response for p in parts]
     assert responses[0]["ok"] is False and "validation failed" in responses[0]["output"]["error"]
@@ -321,7 +341,7 @@ def test_parallel_files_reads_card_each_sensitive_path() -> None:
     calls = [parser.parse_response({"function_call": {
         "name": "files", "args": {"action": "read", "path": path}}})
         for path in ("/secret/a", "/w/plain.txt", "/secret/b")]
-    parts, _ = asyncio.run(orch._run_parallel_batch(
+    parts, _, _ = asyncio.run(orch._run_parallel_batch(
         calls, client=None, request_id="r1", method="prompt", show_tool_call_card=True))
     assert sorted(port.cards) == ["/secret/a", "/secret/b"]  # both up together, one each
     assert sorted(ran) == ["/secret/a", "/secret/b", "/w/plain.txt"]
@@ -342,7 +362,7 @@ def test_parallel_batch_mixed_web_and_files() -> None:
              parser.parse_response({"function_call": {
                  "name": "files", "args": {"action": "info", "path": "/w/report.pdf"}}})]
     assert is_parallel_batch(calls)
-    parts, _ = asyncio.run(orch._run_parallel_batch(
+    parts, _, _ = asyncio.run(orch._run_parallel_batch(
         calls, client=None, request_id="r1", method="prompt", show_tool_call_card=False))
     assert [p.function_response.name for p in parts] == ["browse_web", "files"]
     assert [p.function_response.response["output"]["seen"] for p in parts] == [
