@@ -4,6 +4,7 @@ import Testing
 
 @MainActor
 final class FakeTaskService: TaskListing {
+    var listResponse: (@MainActor (Int64?) async throws -> IPCTaskListResult)?
     var receipt: IPCTaskReceipt?
     var list: IPCTaskListResult?
     private(set) var receiptCalls: [String] = []
@@ -11,6 +12,7 @@ final class FakeTaskService: TaskListing {
 
     func taskList(sessionID: String?, beforeMs: Int64?, limit: Int) async throws -> IPCTaskListResult {
         listCalls.append((sessionID, beforeMs, limit))
+        if let listResponse { return try await listResponse(beforeMs) }
         guard let list else { throw URLError(.badServerResponse) }
         return list
     }
@@ -42,7 +44,7 @@ final class FakeTaskService: TaskListing {
         router.receiptsAvailable = { receipts }
         router.fetchFinished = { calls.fetched.append($0) }
         router.refresh = { calls.refreshed.append($0) }
-        router.noteStarted = { calls.started.append($0) }
+        router.noteStarted = { id, _ in calls.started.append(id) }
         return (router, calls)
     }
 
@@ -53,7 +55,58 @@ final class FakeTaskService: TaskListing {
         #expect(router.route(Self.event("finished", seq: 1)))  // older: consumed, ignored
         #expect(calls.started == [Self.taskID])
         #expect(!router.isFinished(Self.taskID))
-        #expect(router.taskID(forRequest: "request-1") == Self.taskID && router.latestTaskID == Self.taskID)
+        #expect(router.taskID(forRequest: "request-1") == Self.taskID)
+    }
+
+    @Test func switchingDuringSubmissionKeepsTheNextChatAndItsSendIndependent() throws {
+        var preparation = PromptSubmissionState()
+        let first = preparation.begin()
+        let a = try #require(first)
+        let duplicate = preparation.begin()
+        #expect(duplicate == nil)
+        #expect(!preparation.owns(a, expectedSession: "chat-a", activeSession: "chat-b"))
+
+        preparation = PromptSubmissionState() // the owner switches while A's send is suspended
+        let next = preparation.begin()
+        let b = try #require(next)
+        preparation.finish(a)
+        #expect(preparation.owns(b, expectedSession: "chat-b", activeSession: "chat-b"))
+        #expect(!preparation.owns(a, expectedSession: "chat-a", activeSession: "chat-a"))
+        preparation.finish(b)
+        #expect(preparation.id == nil)
+    }
+
+    @Test func overlappingChatStartsUseTheSubmittedRowsEvenWhenDeliveredOutOfOrder() {
+        let router = TaskEventRouter()
+        let first = UUID(), second = UUID(), superseding = UUID()
+        router.noteSubmitted(rowID: first, session: "chat-a")
+        router.noteSubmitted(rowID: second, session: "chat-b")
+        router.noteSubmitted(rowID: superseding, session: "chat-a")
+
+        var assigned: [UUID: UUID] = [:]
+        router.noteStarted = { task, row in assigned[task] = row }
+        func deliver(task: UUID, row: UUID, session: String, envelope: String? = nil) {
+            let request = row.uuidString
+            router.route(IPCSystemEvent(domain: "task", action: "started", payload: [
+                "task_id": WireID.hex(task, prefix: "task-"), "task_seq": 1,
+                "session_id": session, "request_id": request
+            ], seq: nil, requestID: envelope ?? request))
+        }
+
+        let taskA = UUID(), taskB = UUID(), taskC = UUID()
+        deliver(task: taskB, row: second, session: "chat-b")
+        deliver(task: taskC, row: superseding, session: "chat-a")
+        deliver(task: taskA, row: first, session: "chat-a", envelope: second.uuidString)
+        #expect(assigned[taskA] == nil) // an inconsistent envelope doesn't consume the start
+        deliver(task: taskA, row: first, session: "chat-a")
+        #expect(assigned == [taskA: first, taskB: second, taskC: superseding])
+
+        let missing = UUID()
+        router.noteSubmitted(rowID: missing, session: "chat-b")
+        deliver(task: UUID(), row: missing, session: "chat-a")
+        router.forgetSubmitted(rowID: missing)
+        deliver(task: UUID(), row: missing, session: "chat-b")
+        #expect(assigned.count == 3)
     }
 
     @Test func finishedFetchesReceiptAndYields() async {
@@ -101,10 +154,35 @@ final class FakeTaskService: TaskListing {
         #expect(delivered.first?.sentence == "Moved 2 invoices into 1 folder and moved 1 installer to the Trash.")
     }
 
+    @Test func mismatchedReceiptIsDiscarded() async throws {
+        let center = ReceiptCenter()
+        let service = FakeTaskService()
+        service.receipt = try ReceiptWireMapperTests.fixture()
+        center.service = { service }
+        var delivered: [UUID] = []
+        center.deliverFinished = { delivered.append($0.id) }
+        await center.fetchFinished(taskID: UUID())
+        #expect(delivered.isEmpty)
+    }
+
+    @Test func receiptCommandSelectionRevealsAnEarlierRunWithFiltersCleared() {
+        let navigation = AppNavigation()
+        var tab: TerminalWindowTab?
+        navigation.openFullWindowHandler = { tab = $0 }
+        navigation.openTerminal(selectingRun: "shell-1")
+        #expect(tab == .terminal && navigation.terminalRunID == "shell-1")
+        var view = TerminalPanelViewState()
+        view.filter = .failed
+        view.query = "previous"
+        view.reveal(runID: "shell-1")
+        #expect(view.filter == .all && view.query.isEmpty && view.earlierOpen && view.selection == "shell-1")
+        navigation.openFullWindow(tab: .timeline)
+        #expect(navigation.terminalRunID == nil)
+    }
+
     @Test func aReceiptLandsOnTheRunItStartedUnder() throws {
         let center = ReceiptCenter()
         let run = UUID()
-        center.currentRunRowID = { UUID() }  // a later run is on screen by the time it finishes
         center.noteTaskStarted(taskID: Self.taskID, runRowID: run)
         let receipt = try #require(ReceiptWireMapper.receipt(try ReceiptWireMapperTests.fixture(),
                                                              builder: ReceiptWireMapperTests.builder))

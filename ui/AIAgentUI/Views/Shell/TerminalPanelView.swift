@@ -133,10 +133,12 @@ struct TerminalPanelContent: View {
     /// Previews and snapshot renders pin the clock.
     var fixedNow: Date?
 
+    @ObservedObject private var navigation = AppNavigation.shared
     @State private var view: TerminalPanelViewState
     @State private var toast: TerminalToastItem?
     /// "Copied the cd command. …" (T00 `Toast`).
     @State private var cdToast: ToastItem?
+    @State private var missingReceiptRun = false
     @State private var detailAtBottom = true
     @ReducedMotion private var reduceMotion
     @Environment(\.staticSnapshotRendering) private var staticRendering
@@ -178,7 +180,17 @@ struct TerminalPanelContent: View {
                 HStack(spacing: 0) {
                     sidebar(snapshot, now: now)
                     TerminalHairline(vertical: true)
-                    detail(snapshot, now: now)
+                    if missingReceiptRun {
+                        ContentUnavailableView {
+                            Label("Command Output Unavailable", systemImage: "terminal")
+                        } description: {
+                            Text("Terminal keeps output for recent commands from this app session.")
+                        } actions: {
+                            Button("Show Recent Commands") { missingReceiptRun = false }
+                        }
+                    } else {
+                        detail(snapshot, now: now)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .bottom) { toastOverlay }
@@ -187,11 +199,24 @@ struct TerminalPanelContent: View {
             }
             .onChange(of: context.pendingApproval?.approvalId) { _, id in
                 // A new card is never left behind a picked older command.
-                if id != nil { view.selection = nil }
+                if id != nil {
+                    missingReceiptRun = false
+                    view.selection = nil
+                }
             }
         }
         .foregroundStyle(Theme.fg1)
         .accessibilityElement(children: .contain)
+        .onChange(of: navigation.terminalRunID, initial: true) { _, id in
+            guard let id else { return }
+            navigation.terminalRunID = nil
+            if state.runs.contains(where: { $0.id == id }) {
+                view.reveal(runID: id)
+                missingReceiptRun = false
+            } else {
+                missingReceiptRun = true
+            }
+        }
         .accessibilityLabel("Terminal")
         .accessibilityIdentifier("terminal.panel")
     }
@@ -309,13 +334,18 @@ struct TerminalPanelContent: View {
 
     private func sidebar(_ snapshot: TerminalPanelSnapshot, now: Date) -> some View {
         VStack(spacing: 0) {
-            TerminalScrollArea(isStatic: staticRendering) {
-                VStack(alignment: .leading, spacing: 1) {
-                    ForEach(snapshot.sidebar) { entry in
-                        sideEntry(entry)
+            ScrollViewReader { proxy in
+                TerminalScrollArea(isStatic: staticRendering) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        ForEach(snapshot.sidebar) { entry in
+                            sideEntry(entry).id(entry.id)
+                        }
                     }
+                    .padding(EdgeInsets(top: 6, leading: 8, bottom: 10, trailing: 8))
                 }
-                .padding(EdgeInsets(top: 6, leading: 8, bottom: 10, trailing: 8))
+                .onChange(of: view.selection) { _, id in
+                    if let id { proxy.scrollTo("row." + id) }
+                }
             }
             if snapshot.showsFollowLive {
                 followLiveButton
@@ -347,6 +377,7 @@ struct TerminalPanelContent: View {
             .accessibilityElement(children: .combine)
         case .row(let item, let line2, let selected):
             TerminalSideRow(item: item, line2: line2, query: view.query, selected: selected) {
+                missingReceiptRun = false
                 view.selection = item.id
             }
         case .earlierToggle(let label, let note, let open):

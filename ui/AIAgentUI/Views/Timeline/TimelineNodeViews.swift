@@ -49,7 +49,7 @@ struct TimelineEnvironment {
     var showLog: (@MainActor () -> Void)?
     /// "Review Plan" on a proposed plan (T04 window). Nil hides it.
     var reviewPlan: (@MainActor (ToolCall) -> Void)?
-    /// The receipt that ends a run (its owner message row id). BACKEND.md R5 sends none yet.
+    /// The receipt that ends a run, keyed by its owner message row id.
     var receiptForRun: @MainActor (UUID?) -> TaskReceipt? = { _ in nil }
     /// Set per run by `TimelineRunView`: the run's owner message row id.
     var runRowID: UUID?
@@ -249,13 +249,24 @@ struct TimelineItemRow: View {
             // Drawn by `body` (the row follows the card model).
             EmptyView()
         case .endDone(let duration):
-            TimelineEndDoneContent(duration: duration, usage: item.usage, receipt: environment.receiptForRun(environment.runRowID))
+            ending { TimelineEndDoneContent(duration: duration, usage: item.usage) }
         case .endStopped(let nothingChanged):
-            TimelineEndNoteContent(label: TimelineCopy.stoppedByYou,
-                                   text: nothingChanged ? TimelineCopy.stoppedNothingChanged : nil)
+            ending {
+                TimelineEndNoteContent(label: TimelineCopy.stoppedByYou,
+                                       text: nothingChanged ? TimelineCopy.stoppedNothingChanged : nil)
+            }
         case .endError(let message, let connectionLost, let prompt):
-            TimelineEndErrorContent(message: message, connectionLost: connectionLost, prompt: prompt,
-                                    environment: environment)
+            ending {
+                TimelineEndErrorContent(message: message, connectionLost: connectionLost, prompt: prompt,
+                                        environment: environment)
+            }
+        }
+    }
+
+    private func ending<Label: View>(@ViewBuilder label: () -> Label) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            label()
+            TimelineReceiptSlot(runRowID: environment.runRowID, lookup: environment.receiptForRun)
         }
     }
 }
@@ -1165,7 +1176,6 @@ struct TimelineApprovalLiveRow: View {
 struct TimelineEndDoneContent: View {
     let duration: TimeInterval?
     var usage: ResultUsage? = nil
-    var receipt: TaskReceipt? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -1178,21 +1188,19 @@ struct TimelineEndDoneContent: View {
             if let line = usage?.timelineLine {
                 Text(verbatim: line).font(.system(size: 11)).foregroundStyle(Theme.fg2)
             }
-            TimelineReceiptSlot(receipt: receipt)
         }
         .accessibilityElement(children: .combine)
     }
 }
 
-/// The receipt at the end of a run (T10 `ReceiptView(.timelineEnd)`), wired by T13 through
-/// `ReceiptCenter`. STUB(T13): the backend sends no receipt yet — BACKEND.md R5 — so live
-/// runs pass nil and nothing renders.
+/// Observing here updates only the end of the run when its receipt arrives after completion.
 struct TimelineReceiptSlot: View {
-    var receipt: TaskReceipt?
-    var center: ReceiptCenter = .shared
+    let runRowID: UUID?
+    let lookup: @MainActor (UUID?) -> TaskReceipt?
+    @ObservedObject var center = ReceiptCenter.shared
 
     var body: some View {
-        if let receipt {
+        if let receipt = lookup(runRowID) {
             ReceiptView(receipt: receipt, placement: .timelineEnd, journal: center.journal,
                         actions: center.actions(for: receipt, placement: .timelineEnd))
                 .padding(.top, 4)

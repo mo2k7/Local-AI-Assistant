@@ -10,7 +10,7 @@ Production views render an honest unavailable/empty state at each one — never 
 | R2 | 4 |
 | R3 | 5 |
 | R4 | 8 |
-| R5 | 3 |
+| R5 | 2 |
 | R6 | 2 |
 | R7 | 9 |
 | R8 | 4 |
@@ -70,7 +70,6 @@ Production views render an honest unavailable/empty state at each one — never 
 | `Views/Shell/TerminalPanelView.swift:516` | T06 | R10 | "Allowed folders …" needs the folder list from the backend — BACKEND.md R10. |
 | `Views/Timeline/TimelineModel.swift:456` | T02 | R7 | corrections need `prompt.steer` + `step.correction` — BACKEND.md R7. |
 | `Views/Timeline/TimelineNodeViews.swift:166` | T02 | R7 | no "of N" total exists — `step.*` events with `total` are BACKEND.md R7. |
-| `Views/Timeline/TimelineNodeViews.swift:958` | T13 | R5 | the backend sends no receipt yet — BACKEND.md R5 — so live |
 
 R1 completion (2026-10-26, desktop reliability): host deadlines and audited resolutions now
 ship behind `system.approval_events`, with real native consumers and old-backend fallback.

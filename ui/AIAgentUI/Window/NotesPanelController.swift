@@ -95,6 +95,8 @@ final class NotesPanelController: NSObject {
     /// token and bails if it changed, so a `show()` mid-hide can't be
     /// order-out'd by the stale completion (M-11F).
     private var visibilityGeneration: Int = 0
+    private let receiptSelection = ReceiptNoteSelection()
+    private var receiptLoad: Task<Void, Never>?
 
     private static let standalonePositionKey = "notesPanelPosition"
 
@@ -110,7 +112,7 @@ final class NotesPanelController: NSObject {
     func setup(appState: AppState) {
         self.appState = appState
         if panel == nil { panel = makePanel(width: Self.drawerWidth, height: 600) }
-        let contentView = NotesPanelView(appState: appState, onClose: { NotesPanelController.shared.hide() })
+        let contentView = NotesPanelView(receiptSelection: receiptSelection, appState: appState, onClose: { NotesPanelController.shared.hide() })
         panel?.contentView = NSHostingView(rootView: AnyView(contentView))
 
         if handlePanel == nil {
@@ -254,6 +256,40 @@ final class NotesPanelController: NSObject {
 
     // MARK: - Visibility
 
+    func show(selectingNote id: String, in session: String?) {
+        guard let appState else { return }
+        receiptLoad?.cancel()
+        receiptSelection.clear()
+        guard !DesktopTaskPresentation.hasPendingApproval else {
+            // Keep the exact pending card visible; switching chats would park its surface.
+            if DesktopTaskPresentation.shared.surface == .workspace {
+                AgentWindowController.shared.bringForward()
+            } else {
+                FloatingPanelController.shared.show()
+            }
+            return
+        }
+        show()
+        let target = ReceiptNoteSelection.Target(id: id, session: session ?? appState.activeSessionId)
+        receiptLoad = Task { @MainActor in
+            await receiptSelection.resolve(target, activeSession: { appState.activeSessionId },
+                                           showChat: { session in
+                                               let previous = appState.activeSessionId
+                                               await appState.showChat(session, while: {
+                                                   !DesktopTaskPresentation.hasPendingApproval
+                                               })
+                                               let window = AgentWindowController.shared
+                                               if !Task.isCancelled, appState.activeSessionId == session,
+                                                  window.isVisible, window.workspace.availability.isAvailable,
+                                                  window.workspace.navigation.destination == .chat(previous) {
+                                                   window.workspace.openChat(session)
+                                               }
+                                           },
+                                           contains: { id in appState.notes.contains { $0.id == id } },
+                                           refresh: { await appState.refreshNotes(for: $0) })
+        }
+    }
+
     func show() {
         guard let panel else { return }
         // Invalidate any in-flight hide completion (M-11F).
@@ -307,6 +343,8 @@ final class NotesPanelController: NSObject {
     }
 
     func hide() {
+        receiptLoad?.cancel()
+        receiptSelection.clear()
         guard let panel, isVisible else { return }
 
         // Bump + capture the generation so the deferred order-out below

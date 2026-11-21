@@ -228,8 +228,9 @@ struct PlanReviewApplyOutcome: Equatable, Sendable {
     let kind: Kind
     /// From the answer to the end (`nil` when the window didn't see the answer).
     let elapsed: TimeInterval?
-    /// The task the apply ran in (`task.started`), for Open Receipt.
-    var taskID: UUID? = nil
+    /// The request that delivered the apply, including a parked chat replay. Its task event
+    /// may still be queued when the tool call ends.
+    var requestID: String? = nil
 
     static func parseCounts(_ text: String) -> Counts? {
         guard let regex = try? NSRegularExpression(

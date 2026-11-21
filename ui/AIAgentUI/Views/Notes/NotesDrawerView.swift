@@ -226,32 +226,38 @@ struct NotesDrawerView<Editor: View>: View {
     // MARK: List
 
     private func list(_ sections: [NotesDrawerSection]) -> some View {
-        NotesScroll {
-            LazyVStack(alignment: .leading, spacing: 1) {
-                ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
-                    NotesSectionHeader(section: section, isFirst: index == 0)
-                    ForEach(section.notes) { note in
-                        // STUB(T08): drag to reorder or regroup — notes.update takes no tab_order and
-                        // there is no notes.reorder or group field yet (BACKEND.md R11).
-                        NotesListRow(note: note, isSelected: note.id == selection, now: now) {
-                            selection = note.id
+        ScrollViewReader { proxy in
+            NotesScroll {
+                LazyVStack(alignment: .leading, spacing: 1) {
+                    ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+                        NotesSectionHeader(section: section, isFirst: index == 0)
+                        ForEach(section.notes) { note in
+                            // STUB(T08): drag to reorder or regroup — notes.update takes no tab_order and
+                            // there is no notes.reorder or group field yet (BACKEND.md R11).
+                            NotesListRow(note: note, isSelected: note.id == selection, now: now) {
+                                selection = note.id
+                            }
+                            .id(note.id)
                         }
                     }
+                    if sections.isEmpty && !notes.isEmpty {
+                        Text("No notes match. Clear the search or tag.")
+                            .font(NotesDrawerStyle.empty)
+                            .foregroundStyle(Theme.fg2)
+                            .notesLineHeight(1.45, size: 12.5)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 24)
+                    }
                 }
-                if sections.isEmpty && !notes.isEmpty {
-                    Text("No notes match. Clear the search or tag.")
-                        .font(NotesDrawerStyle.empty)
-                        .foregroundStyle(Theme.fg2)
-                        .notesLineHeight(1.45, size: 12.5)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: .infinity)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 24)
-                }
+                .padding(.top, 6)
+                .padding(.horizontal, 8)
+                .padding(.bottom, 12)
             }
-            .padding(.top, 6)
-            .padding(.horizontal, 8)
-            .padding(.bottom, 12)
+            .onChange(of: selection, initial: true) { _, id in
+                if let id { proxy.scrollTo(id) }
+            }
         }
     }
 

@@ -37,7 +37,10 @@ final class RunEventRouter {
         guard appState.runEventStream == nil else { return }
         let stream = RunEventStream()
         appState.runEventStream = stream
-        appState.onToolCallObserved = { [weak plans] call in plans?.observe(call) }
+        appState.onToolCallObserved = { [weak plans, weak appState] call in
+            // The IPC client delivers and replays only the focused request's tool calls here.
+            plans?.observe(call, requestID: appState?.currentPromptRequestID)
+        }
         consumer = Task { @MainActor [weak self] in
             for await event in stream.events {
                 self?.handle(event)

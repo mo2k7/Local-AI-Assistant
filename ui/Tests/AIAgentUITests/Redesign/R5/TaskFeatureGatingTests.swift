@@ -17,7 +17,7 @@ import Testing
     @Test func withoutTaskReceiptNothingClaimsAReceipt() {
         with(receipt: false, list: false) {
             #expect(!OnboardingCapabilities.live.receipts)  // the "stop any time" row stays
-            let outcome = PlanReviewApplyOutcome(kind: .applied(counts: nil), elapsed: nil, taskID: UUID())
+            let outcome = PlanReviewApplyOutcome(kind: .applied(counts: nil), elapsed: nil, requestID: "request-0")
             #expect(PlanReviewSheetOverlay.receiptTask(outcome, isFinished: { _ in true }) == nil)
         }
     }
@@ -26,9 +26,16 @@ import Testing
         with(receipt: true, list: true) {
             #expect(OnboardingCapabilities.live.receipts)
             let id = UUID()
-            let outcome = PlanReviewApplyOutcome(kind: .applied(counts: nil), elapsed: nil, taskID: id)
-            #expect(PlanReviewSheetOverlay.receiptTask(outcome, isFinished: { _ in false }) == nil)  // still running
-            #expect(PlanReviewSheetOverlay.receiptTask(outcome, isFinished: { $0 == id }) == id)
+            let outcome = PlanReviewApplyOutcome(kind: .applied(counts: nil), elapsed: nil, requestID: "apply")
+            let other = UUID()
+            var byRequest = ["other": other]
+            #expect(PlanReviewSheetOverlay.receiptTask(outcome, isFinished: { _ in true },
+                                                       taskForRequest: { byRequest[$0] }) == nil)
+            byRequest["apply"] = id  // the start event arrived after the apply call returned
+            #expect(PlanReviewSheetOverlay.receiptTask(outcome, isFinished: { $0 == other },
+                                                       taskForRequest: { byRequest[$0] }) == nil)
+            #expect(PlanReviewSheetOverlay.receiptTask(outcome, isFinished: { $0 == id },
+                                                       taskForRequest: { byRequest[$0] }) == id)
             let unknown = PlanReviewApplyOutcome(kind: .applied(counts: nil), elapsed: nil)
             #expect(PlanReviewSheetOverlay.receiptTask(unknown, isFinished: { _ in true }) == nil)  // no task id
         }

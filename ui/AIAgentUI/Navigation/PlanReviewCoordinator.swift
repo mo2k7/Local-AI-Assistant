@@ -90,7 +90,7 @@ final class PlanReviewCoordinator {
     }
 
     /// Every tool-call update the host sends (`AppState.onToolCallObserved`).
-    func observe(_ call: ToolCall) {
+    func observe(_ call: ToolCall, requestID: String? = nil) {
         if PlanReviewParser.isPlanProposal(call) {
             latestProposalCallID = call.id
         } else if PlanReviewParser.isFilesApplyCard(call) {
@@ -98,7 +98,7 @@ final class PlanReviewCoordinator {
             if let model = current?.model { attachApplyCard(call, to: model) }
         } else if PlanReviewParser.isFilesApply(call), call.status.isComplete {
             pendingApplyCall = nil
-            current?.model.applyFinished(call)
+            current?.model.applyFinished(call, requestID: requestID)
         }
     }
 

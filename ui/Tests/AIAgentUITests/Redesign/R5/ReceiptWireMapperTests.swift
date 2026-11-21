@@ -50,6 +50,7 @@ import Testing
         }
         let receipt = try #require(ReceiptWireMapper.receipt(wire, builder: Self.builder))
         #expect(receipt.operations.count == 2)
+        #expect(receipt.detailLimitText(for: .changes) == "This receipt includes details for 2 of 3 entries.")
     }
 
     @Test func cantUndoNoteComesFromReason() throws {
@@ -80,7 +81,27 @@ import Testing
         }
         let receipt = try #require(ReceiptWireMapper.receipt(wire, builder: Self.builder))
         #expect(receipt.operationsTruncated)
+        let model = ReceiptModel(receipt: receipt, journal: Journal(undoBackend: InMemoryUndoBackend()))
+        #expect(model.changedCount == 13)
+        #expect(model.exportText.markdown.contains("This receipt includes details for 3 of 13 entries."))
         #expect(receipt.sentence == "Moved 12 files into 2 folders and moved 1 file to the Trash.")
+    }
+
+    @Test func missingDetailsKeepTheirTabsAndExplainTheLimit() throws {
+        let wire = try Self.fixture { object in
+            object["commands"] = []
+            object["commands_dropped"] = 4
+            object["approvals"] = []
+            object["approvals_dropped"] = 2
+            object["created"] = []
+            object["created_dropped"] = 1
+        }
+        let receipt = try #require(ReceiptWireMapper.receipt(wire, builder: Self.builder))
+        let model = ReceiptModel(receipt: receipt, journal: Journal(undoBackend: InMemoryUndoBackend()))
+        #expect(model.tabs.map(\.count) == ["3", "4", "2", "1", nil])
+        model.tab = .created
+        #expect(model.visibleTab == .created)
+        #expect(receipt.detailLimitText(for: .created) == "This receipt includes details for 0 of 1 entry.")
     }
 
     @Test func runningReceiptIsNotBuilt() throws {

@@ -28,11 +28,14 @@ final class ReceiptCenter: ObservableObject {
 
     /// Receipts by id, newest last in `order`.
     @Published private(set) var receipts: [UUID: TaskReceipt] = [:]
+    let finished = PassthroughSubject<TaskReceipt, Never>()
     /// The run (its owner message row id) each receipt ends.
     @Published private(set) var receiptForRun: [UUID: UUID] = [:]
     private var order: [UUID] = []
     private static let capacity = 32
     /// The run row each task started under (`task.started`), so its receipt lands on its own run.
+    private var activeTaskOrder: [UUID] = []
+    private var openGeneration = 0
     private var runRowForTask: [UUID: UUID] = [:]
 
     /// The backend's tasks (seams for tests).
@@ -49,11 +52,6 @@ final class ReceiptCenter: ObservableObject {
     lazy var notifier = ReceiptNotifier.live(isPanelHidden: { !FloatingPanelController.shared.isVisible })
     #endif
 
-    /// The owner message row the next receipt belongs to (the run that just ended).
-    var currentRunRowID: @MainActor () -> UUID? = {
-        ChatState.shared.messageRows.last { $0.role == .user }?.id
-    }
-
     init() {}
 
     // MARK: Events
@@ -61,8 +59,9 @@ final class ReceiptCenter: ObservableObject {
     /// A task started under the run row the owner just sent (`task.started`).
     func noteTaskStarted(taskID: UUID, runRowID: UUID?) {
         guard let runRowID else { return }
+        if runRowForTask[taskID] == nil { activeTaskOrder.append(taskID) }
         runRowForTask[taskID] = runRowID
-        if runRowForTask.count > Self.capacity * 4 { runRowForTask = [taskID: runRowID] }
+        if activeTaskOrder.count > 256 { runRowForTask[activeTaskOrder.removeFirst()] = nil }
     }
 
     /// A task finished: fetch the backend's receipt and hand it to the run's event stream (it
@@ -80,18 +79,31 @@ final class ReceiptCenter: ObservableObject {
 
     /// Opens a task's receipt in the window, fetching it when it isn't here yet.
     func openReceipt(taskID: UUID) async {
+        cancelPendingOpen()
+        let generation = openGeneration
         var found = receipts[taskID]
         if found == nil, let fetched = await fetch(taskID) {
             store(fetched)
             found = fetched
         }
-        guard let found else { return }
-        AppNavigation.shared.openReceiptWindow(found)
+        guard generation == openGeneration else { return }
+        if let found {
+            AppNavigation.shared.openReceiptWindow(found)
+        } else {
+            let history = TaskHistoryStore.shared
+            AppNavigation.shared.openReceiptWindow(history.selectedReceipt)
+            history.failedReceiptID = taskID
+        }
+    }
+
+    func cancelPendingOpen() {
+        openGeneration += 1
     }
 
     private func fetch(_ taskID: UUID) async -> TaskReceipt? {
         guard let service = service(),
-              let wire = try? await service.taskReceipt(taskID: WireID.hex(taskID, prefix: "task-"), checkUndo: false)
+              let wire = try? await service.taskReceipt(taskID: WireID.hex(taskID, prefix: "task-"), checkUndo: false),
+              WireID.uuid(wire.taskID, prefix: "task-") == taskID
         else { return nil }
         return ReceiptWireMapper.receipt(wire, builder: ReceiptBuilder())
     }
@@ -99,7 +111,11 @@ final class ReceiptCenter: ObservableObject {
     /// A task finished with a journal-built receipt (`RunEvent.finished`).
     func taskFinished(_ receipt: TaskReceipt) {
         store(receipt)
-        if let run = runRowForTask.removeValue(forKey: receipt.id) ?? currentRunRowID() { receiptForRun[run] = receipt.id }
+        finished.send(receipt)
+        if let run = runRowForTask.removeValue(forKey: receipt.id) {
+            activeTaskOrder.removeAll { $0 == receipt.id }
+            receiptForRun[run] = receipt.id
+        }
         #if os(macOS)
         let notifier = notifier
         Task { @MainActor in await notifier.taskFinished(receipt) }
@@ -131,7 +147,7 @@ final class ReceiptCenter: ObservableObject {
         // No re-run IPC exists: the prompt goes back into the composer and the owner sends it
         // (as the timeline's Run Again does). Nothing starts on its own, so it returns false.
         actions.wayForward = { _ in Self.refillComposer(with: title) }
-        actions.openInTerminal = { AppNavigation.shared.openFullWindow(tab: .terminal) }
+        actions.openInTerminal = { AppNavigation.shared.openTerminal(selectingRun: $0) }
         actions.openCreated = { item in Self.openCreated(item) }
         actions.shareExport = { kind, text in await Self.shareExport(kind, text) }
         actions.undoCompleted = { [weak self] updated in self?.store(updated) }
@@ -179,7 +195,9 @@ final class ReceiptCenter: ObservableObject {
         #if os(macOS)
         switch item.kind {
         case .note:
-            NotesPanelController.shared.show()
+            if case .note(let id, let session)? = item.ref {
+                NotesPanelController.shared.show(selectingNote: id, in: session)
+            }
         case .file, .folder:
             // Reveal only (read-only): nothing is opened, run or moved. The backend's path for
             // the change when it gave one (absolute and still there), else its folder.

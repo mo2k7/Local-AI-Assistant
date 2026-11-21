@@ -331,6 +331,31 @@ enum ReceiptChanges {
     }
 }
 
+extension CreatedItem {
+    var hasOpenDestination: Bool {
+        guard kind == .note else { return true }
+        guard case .note(let id, _)? = ref else { return false }
+        return !id.isEmpty
+    }
+}
+
+extension TaskReceipt {
+    /// A capped or newer-format receipt can contain fewer readable rows than the host counted.
+    func detailLimitText(for section: ReceiptSection) -> String? {
+        guard let total = incompleteSectionTotals?[section] else { return nil }
+        let shown: Int
+        switch section {
+        case .changes: shown = operations.count
+        case .commands: shown = commands.count
+        case .approvals: shown = approvals.count
+        case .created: shown = created.count
+        case .usage: return nil
+        }
+        let noun = total == 1 ? "entry" : "entries"
+        return "This receipt includes details for \(shown) of \(total) \(noun)."
+    }
+}
+
 // MARK: - Problems
 
 struct ReceiptProblemStyle: Equatable, Sendable {
@@ -656,27 +681,32 @@ struct ReceiptExportText: Equatable, Sendable {
             md += "\n## Problems\n\n"
             for p in receipt.problems { md += "- **\(p.title).** \(p.text)\n" }
         }
-        if !receipt.operations.isEmpty {
-            md += "\n## Changes\n\n"
+        func sectionHeading(_ section: ReceiptSection, _ title: String) -> String {
+            var heading = "\n## \(title)\n\n"
+            if let limit = receipt.detailLimitText(for: section) { heading += "\(limit)\n\n" }
+            return heading
+        }
+        if !receipt.operations.isEmpty || receipt.incompleteSectionTotals?[.changes] != nil {
+            md += sectionHeading(.changes, "Changes")
             for g in ReceiptChanges.groups(receipt.operations, eligibility: [:]) {
                 md += "### \(g.label)\n\n`\(g.path)` · \(g.meta)\n\n"
                 for r in g.rows { md += "- \(r.name)" + (r.note.map { " — \($0)" } ?? "") + "\n" }
                 md += "\n"
             }
         }
-        if !receipt.commands.isEmpty {
-            md += "\n## Commands\n\n"
+        if !receipt.commands.isEmpty || receipt.incompleteSectionTotals?[.commands] != nil {
+            md += sectionHeading(.commands, "Commands")
             for c in receipt.commands { md += "- `\(c.command)` — \(ReceiptCommandLine(c).meta)\n" }
         }
-        if !receipt.approvals.isEmpty {
-            md += "\n## Approvals\n\n"
+        if !receipt.approvals.isEmpty || receipt.incompleteSectionTotals?[.approvals] != nil {
+            md += sectionHeading(.approvals, "Approvals")
             for a in receipt.approvals {
                 let line = ReceiptApprovalLine(a)
                 md += "- \(line.riskLabel) · \(a.what) — \(line.result) · \(clock.time(a.at))\n"
             }
         }
-        if !receipt.created.isEmpty {
-            md += "\n## Created\n\n"
+        if !receipt.created.isEmpty || receipt.incompleteSectionTotals?[.created] != nil {
+            md += sectionHeading(.created, "Created")
             for c in receipt.created { md += "- \(c.name) — \(c.location) · \(c.detail)\n" }
         }
         md += "\n## Usage\n\n"
@@ -697,7 +727,7 @@ struct ReceiptActions {
     /// confirms with the way forward's message.
     var wayForward: (@MainActor (ReceiptWayForward) -> Bool)?
     /// "Open in Terminal Tab".
-    var openInTerminal: (@MainActor () -> Void)?
+    var openInTerminal: (@MainActor (String) -> Void)?
     /// Created › "Open".
     var openCreated: (@MainActor (CreatedItem) -> Void)?
     /// Export as Markdown / PDF and Share. Copy Summary is done in place. Returns the
@@ -715,7 +745,7 @@ struct ReceiptActions {
     var selectWindowTab: (@MainActor (ReceiptWindowTab) -> Void)?
 
     init(wayForward: (@MainActor (ReceiptWayForward) -> Bool)? = nil,
-         openInTerminal: (@MainActor () -> Void)? = nil,
+         openInTerminal: (@MainActor (String) -> Void)? = nil,
          openCreated: (@MainActor (CreatedItem) -> Void)? = nil,
          shareExport: (@MainActor (ReceiptShareKind, ReceiptExportText) async -> String?)? = nil,
          undoCompleted: (@MainActor (TaskReceipt) -> Void)? = nil,

@@ -139,6 +139,9 @@ struct TaskReceipt: Identifiable, Hashable, Codable, Sendable {
     var counts: ReceiptCounts? = nil
     /// True when the backend operations list is shorter than its counts.
     var operationsTruncated: Bool = false
+    /// The host's full row counts when a detail list was capped or contained newer entry kinds.
+    /// Optional so older saved receipts still decode.
+    var incompleteSectionTotals: [ReceiptSection: Int]? = nil
     /// True when the backend recorded token usage for this task (P1 / R6 decide the display).
     var usageRecorded: Bool = false
 }

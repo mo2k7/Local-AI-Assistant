@@ -748,7 +748,8 @@ final class IPCClient: ObservableObject {
         streamingAnimation: String,
         browseProfile: String,
         deepThink: Bool,
-        correlationId: String
+        correlationId: String,
+        requestId: String = UUID().uuidString
     ) async -> String? {
         guard isConnected else {
             handleError("Not connected to backend")
@@ -760,7 +761,6 @@ final class IPCClient: ObservableObject {
         isStreaming = true
         isCancellationPending = false
         lastDeliveredStatusSignature = nil
-        let requestId = UUID().uuidString
         currentRequestId = requestId
         prompts[requestId] = PromptTrack(requestId: requestId, sessionId: sessionId)
         lastResultUsage = nil
@@ -801,15 +801,7 @@ final class IPCClient: ObservableObject {
             )
             return sentRequestId
         } catch {
-            prompts.removeValue(forKey: requestId)
-            onPromptEnded?(requestId)
-            if currentRequestId == requestId {
-                currentRequestId = nil
-                isCancellationPending = false
-            }
-            requestStartTimes.removeValue(forKey: requestId)
-            handleError(error.localizedDescription)
-            isStreaming = false
+            handleError(error.localizedDescription, requestId: requestId)
             return nil
         }
     }

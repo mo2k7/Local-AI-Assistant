@@ -123,7 +123,7 @@ struct SurfaceWiringTests {
         #expect(state.contains("await submitPrompt(currentInput, inputPaths: droppedFilePaths, fromComposer: true)"))
         #expect(state.contains("return await submitPrompt(text, inputPaths: paths, fromComposer: false)"))
         // Only the composer's own send clears or refills the composer.
-        #expect(state.contains("if fromComposer { currentInput = \"\" }"))
+        #expect(state.contains("if fromComposer, currentInput == prompt { currentInput = \"\" }"))
         #expect(state.contains("if fromComposer, currentInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {"))
         let session = try IntegrationSource.read("Views/DocumentViewer/DocumentChatSession.swift")
         #expect(session.contains("appState.sendPrompt(\n            text: prompt,"))
@@ -136,8 +136,8 @@ struct SurfaceWiringTests {
     @Test func aFinishedTaskEndsItsRunWithItsReceipt() {
         let center = ReceiptCenter()
         let run = UUID()
-        center.currentRunRowID = { run }
         let receipt = RedesignFixtures.tidyDownloadsReceipt(.succeeded)
+        center.noteTaskStarted(taskID: receipt.id, runRowID: run)
         RunEventRouter(registry: IntegrationFixtures.registry(), plans: PlanReviewCoordinator(), receipts: center)
             .handle(.finished(receipt))
         #expect(center.receipt(forRun: run) == receipt)

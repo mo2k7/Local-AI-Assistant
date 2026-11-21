@@ -178,10 +178,7 @@ final class PlanReviewModel: ObservableObject {
 
     /// The `files apply` call ended (success or failure). Ignored unless this plan's card was
     /// allowed, and when the plan id is known, unless the call names it.
-    /// The task the plan's apply runs in (seam for tests).
-    var latestTaskID: @MainActor () -> UUID? = { TaskEventRouter.shared.latestTaskID }
-
-    func applyFinished(_ toolCall: ToolCall) {
+    func applyFinished(_ toolCall: ToolCall, requestID: String? = nil) {
         guard PlanReviewParser.isFilesApply(toolCall), toolCall.status.isComplete,
               wasAllowed, outcome == nil else { return }
         if let planID = proposal.planID, case .string(let called)? = toolCall.arguments["plan_id"],
@@ -190,7 +187,7 @@ final class PlanReviewModel: ObservableObject {
         if toolCall.status == .success {
             let counts = PlanReviewApplyOutcome.parseCounts(toolCall.result ?? "")
             outcome = PlanReviewApplyOutcome(kind: .applied(counts: counts), elapsed: elapsed,
-                                             taskID: latestTaskID())
+                                             requestID: requestID)
         } else {
             let message = toolCall.error ?? toolCall.result ?? ""
             outcome = PlanReviewApplyOutcome(kind: .failed(message), elapsed: elapsed)

@@ -73,7 +73,7 @@ final class ReceiptModel {
 
     var groups: [ReceiptChangeGroup] { ReceiptChanges.groups(receipt.operations, eligibility: eligibility) }
 
-    var changedCount: Int { ReceiptChanges.changedCount(receipt.operations) }
+    var changedCount: Int { receipt.counts?.performed ?? ReceiptChanges.changedCount(receipt.operations) }
 
     var undoneCount: Int { receipt.operations.filter { $0.status == .undone }.count }
 
@@ -93,12 +93,14 @@ final class ReceiptModel {
 
     /// Changes · Commands · Approvals · [Created] · Usage, each with its quieter count.
     var tabs: [(section: ReceiptSection, title: String, count: String?)] {
+        let totals = receipt.incompleteSectionTotals ?? [:]
         var list: [(ReceiptSection, String, String?)] = [
             (.changes, "Changes", "\(changedCount)"),
-            (.commands, "Commands", "\(receipt.commands.count)"),
-            (.approvals, "Approvals", "\(receipt.approvals.count)"),
+            (.commands, "Commands", "\(totals[.commands] ?? receipt.commands.count)"),
+            (.approvals, "Approvals", "\(totals[.approvals] ?? receipt.approvals.count)"),
         ]
-        if !receipt.created.isEmpty { list.append((.created, "Created", "\(receipt.created.count)")) }
+        let created = totals[.created] ?? receipt.created.count
+        if created > 0 { list.append((.created, "Created", "\(created)")) }
         list.append((.usage, "Usage", nil))
         return list.map { (section: $0.0, title: $0.1, count: $0.2) }
     }

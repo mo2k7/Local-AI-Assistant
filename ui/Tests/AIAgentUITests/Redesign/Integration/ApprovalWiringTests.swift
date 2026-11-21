@@ -63,8 +63,8 @@ struct ApprovalWiringTests {
         #expect(responder.calls.first?.approvalId == PlanReviewFixtures.approvalID)
 
         // The apply finishes: the window shows the result.
-        coordinator.observe(PlanReviewFixtures.applyToolCall(applied: ops.count))
-        #expect(window.outcome != nil)
+        coordinator.observe(PlanReviewFixtures.applyToolCall(applied: ops.count), requestID: "apply-request")
+        #expect(window.outcome?.requestID == "apply-request")
     }
 
     @Test func hostResolutionReachesEverySurfaceThroughTheModel() {
