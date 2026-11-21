@@ -49,6 +49,12 @@ enum PalettePreviewPlacement {
         return roomRight >= roomLeft ? .right : .left
     }
 
+    /// Use an in-panel preview when a child card would cover the search results.
+    static func fitsBesidePanel(_ panel: CGRect, visibleFrame: CGRect) -> Bool {
+        let space = max(visibleFrame.maxX - panel.maxX, panel.minX - visibleFrame.minX)
+        return space >= PaletteMetrics.cardWidth + PaletteMetrics.cardGap
+    }
+
     /// The card's window frame (AppKit coordinates, origin bottom-left). Its top lines up
     /// with the palette list (52 pt below the panel's top); its height is the content's,
     /// capped at 560 pt and kept on screen.
@@ -103,6 +109,9 @@ final class PalettePreviewWindowController {
     private var observers: [NSObjectProtocol] = []
     private var content: PalettePreviewWindowContent?
     private var snappedEdge: EdgeSnapping.Edge = .none
+    private var reduceMotion = false
+    var onCompactLayoutChange: (@MainActor (Bool) -> Void)?
+    private var compactLayout = false
     private var generation = 0
     private(set) var isShown = false
     private(set) var side: PalettePreviewSide = .right
@@ -111,15 +120,31 @@ final class PalettePreviewWindowController {
     func update(parent newParent: NSWindow?, content newContent: PalettePreviewWindowContent?,
                 snappedEdge edge: EdgeSnapping.Edge, reduceMotion: Bool) {
         snappedEdge = edge
-        guard let newParent, let newContent else {
+        self.reduceMotion = reduceMotion
+        content = newContent
+        guard let newParent else {
             hide(reduceMotion: reduceMotion)
             return
         }
         if parent !== newParent { attach(to: newParent) }
-        content = newContent
+        refreshLayout()
+    }
+
+    private func refreshLayout() {
+        guard let parent else { return }
+        let visible = (parent.screen ?? NSScreen.main)?.visibleFrame ?? parent.frame
+        let compact = !PalettePreviewPlacement.fitsBesidePanel(parent.frame, visibleFrame: visible)
+        if compact != compactLayout {
+            compactLayout = compact
+            onCompactLayoutChange?(compact)
+        }
+        guard !compact, let content else {
+            hide(reduceMotion: reduceMotion)
+            return
+        }
         let panel = ensurePanel()
-        panel.appearance = newParent.effectiveAppearance
-        let (frame, newSide) = layout(newContent)
+        panel.appearance = parent.effectiveAppearance
+        let (frame, newSide) = layout(content)
         side = newSide
         if isShown {
             // Selection moves instantly: no animation on arrow keys.
@@ -129,9 +154,9 @@ final class PalettePreviewWindowController {
         }
         isShown = true
         generation += 1
-        panel.level = newParent.level
-        if panel.parent !== newParent {
-            newParent.addChildWindow(panel, ordered: .above)
+        panel.level = parent.level
+        if panel.parent !== parent {
+            parent.addChildWindow(panel, ordered: .above)
         }
         panel.alphaValue = 0
         panel.setFrame(reduceMotion ? frame : PalettePreviewPlacement.slideStart(frame, side: newSide), display: true)
@@ -186,22 +211,15 @@ final class PalettePreviewWindowController {
 
     private func attach(to window: NSWindow) {
         observers.forEach(NotificationCenter.default.removeObserver)
+        observers.removeAll()
         parent = window
         let center = NotificationCenter.default
         for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification,
                      NSWindow.didChangeScreenNotification] {
             observers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.reposition() }
+                MainActor.assumeIsolated { self?.refreshLayout() }
             })
         }
-    }
-
-    private func reposition() {
-        guard isShown, let content, let panel else { return }
-        let (frame, newSide) = layout(content)
-        side = newSide
-        panel.setFrame(frame, display: true)
-        panel.invalidateShadow()
     }
 
     private func ensurePanel() -> PaletteCardPanel {
@@ -277,6 +295,7 @@ struct PalettePreviewWindowHost: NSViewRepresentable {
     var content: PalettePreviewWindowContent?
     var snappedEdge: EdgeSnapping.Edge
     var reduceMotion: Bool
+    var onCompactLayoutChange: @MainActor (Bool) -> Void
 
     func makeCoordinator() -> PalettePreviewWindowController { PalettePreviewWindowController() }
 
@@ -290,6 +309,7 @@ struct PalettePreviewWindowHost: NSViewRepresentable {
 
     func updateNSView(_ view: PaletteWindowProbeView, context: Context) {
         let controller = context.coordinator
+        controller.onCompactLayoutChange = onCompactLayoutChange
         let content = content
         let edge = snappedEdge
         let reduceMotion = reduceMotion

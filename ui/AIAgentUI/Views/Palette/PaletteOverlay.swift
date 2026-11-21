@@ -35,6 +35,7 @@ struct PaletteOverlay: View {
     var previewPresentation: PalettePreviewPresentation = .childWindow
 
     @ReducedMotion private var reduceMotion
+    @State private var needsCompactPreview = false
 
     var body: some View {
         let groups = model.groups(in: catalog)
@@ -48,7 +49,8 @@ struct PaletteOverlay: View {
                     .transition(.opacity)
 
                 PaletteListPanel(model: model, catalog: catalog, groups: groups, selection: selection,
-                                 current: current)
+                                 current: current, offersCompactPreview: needsCompactPreview
+                                    && previewPresentation == .childWindow)
                     .padding(.top, PaletteMetrics.listTop)
                     .padding(.horizontal, PaletteMetrics.listInset)
                     .padding(.bottom, PaletteMetrics.listInset)
@@ -56,7 +58,7 @@ struct PaletteOverlay: View {
             }
 
             if let toast = model.toast {
-                PaletteToastView(text: toast.text)
+                PaletteToastView(text: toast.text, isFailure: toast.isFailure)
                     .id(toast.id)
                     .frame(maxHeight: .infinity, alignment: .bottom)
                     .padding(.bottom, PaletteMetrics.toastBottom)
@@ -79,7 +81,8 @@ struct PaletteOverlay: View {
                 PalettePreviewWindowHost(
                     content: model.isOpen ? current.map(windowContent) : nil,
                     snappedEdge: snappedEdge,
-                    reduceMotion: reduceMotion)
+                    reduceMotion: reduceMotion,
+                    onCompactLayoutChange: { needsCompactPreview = $0 })
             }
         }
     }
@@ -88,7 +91,10 @@ struct PaletteOverlay: View {
         PalettePreviewWindowContent(
             item: item,
             options: item.preview.optionsMenu.flatMap { catalog.menu($0) },
-            onRun: { alt in model.run(item, alt: alt, in: catalog) })
+            onRun: { alt in
+                guard model.isOpen, model.currentItem(in: catalog)?.id == item.id else { return }
+                model.run(item, alt: alt, in: catalog)
+            })
     }
 
     @ViewBuilder
@@ -152,13 +158,48 @@ private struct PaletteListPanel: View {
     let groups: [PaletteGroup]
     let selection: Int
     let current: PaletteItem?
+    let offersCompactPreview: Bool
+    @State private var showingPreview = false
 
     var body: some View {
         VStack(spacing: 0) {
-            PaletteSearchBar(model: model, catalog: catalog)
-            PaletteRowList(model: model, catalog: catalog, groups: groups, selection: selection)
-            PaletteFooter(current: current)
+            PaletteSearchBar(model: model, catalog: catalog) { key in
+                if showingPreview && key == .escape {
+                    showingPreview = false
+                    return true
+                }
+                return model.handle(key, in: catalog)
+            }
+            if offersCompactPreview, showingPreview, let current {
+                ScrollView {
+                    PalettePreviewCardBody(
+                        item: current, options: current.preview.optionsMenu.flatMap(catalog.menu),
+                        onRun: { model.run(current, alt: $0, in: catalog) })
+                }
+                .id(current.id)
+                .frame(maxHeight: .infinity)
+            } else if current == nil {
+                VStack(spacing: 8) {
+                    Text(model.query.isEmpty ? "No options available" : "No matching results")
+                        .foregroundStyle(Theme.fg1)
+                    if !model.query.isEmpty {
+                        Button("Clear search") { model.clearQuery() }
+                    } else if model.crumb(in: catalog) != nil {
+                        Button("Back to results") { model.back(in: catalog) }
+                    }
+                }
+                .font(Theme.Fonts.body)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                PaletteRowList(model: model, catalog: catalog, groups: groups, selection: selection,
+                               onPreview: offersCompactPreview ? { showingPreview = true } : nil)
+            }
+            PaletteFooter(current: current, offersPreview: offersCompactPreview,
+                          showingPreview: $showingPreview, sendingAsk: model.isAwaitingAsk)
         }
+        .onChange(of: model.query) { showingPreview = false }
+        .onChange(of: model.stack) { showingPreview = false }
+        .onChange(of: offersCompactPreview) { showingPreview = false }
         .frame(maxWidth: .infinity)
         .frame(maxHeight: PaletteMetrics.listMaxHeight, alignment: .top)
         .clipShape(RoundedRectangle(cornerRadius: PaletteMetrics.listRadius, style: .continuous))
@@ -172,6 +213,7 @@ private struct PaletteListPanel: View {
 private struct PaletteSearchBar: View {
     let model: PaletteModel
     let catalog: PaletteCatalog
+    let onKey: @MainActor (PaletteKey) -> Bool
     @Environment(\.staticSnapshotRendering) private var staticRendering
 
     var body: some View {
@@ -179,7 +221,7 @@ private struct PaletteSearchBar: View {
             Icon(.search, size: 16, weight: .medium)
                 .foregroundStyle(Theme.fg2)
             if let crumb = model.crumb(in: catalog) {
-                Button { model.back() } label: {
+                Button { model.back(in: catalog) } label: {
                     HStack(spacing: 4) {
                         Icon(.chevLeft, size: 10, weight: .bold)
                             .foregroundStyle(Theme.fg2)
@@ -203,6 +245,17 @@ private struct PaletteSearchBar: View {
             }
             field
                 .frame(maxWidth: .infinity)
+            if !model.query.isEmpty {
+                Button { model.clearQuery() } label: {
+                    Icon(.x, size: 11, weight: .semibold)
+                        .frame(width: 22, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.fg2)
+                .help("Clear search")
+                .accessibilityLabel("Clear search")
+            }
             Text(model.escapeLabel(in: catalog))
                 .font(.system(size: 11, weight: .medium).monospaced())
                 .foregroundStyle(Theme.fg2)
@@ -235,7 +288,14 @@ private struct PaletteSearchBar: View {
                 text: Binding(get: { model.query }, set: { model.setQuery($0) }),
                 placeholder: placeholder,
                 focusRequest: model.focusRequest,
-                onKey: { key in model.handle(key, in: catalog) })
+                onKey: { key in
+                    let handled = onKey(key)
+                    if handled, key == .up || key == .down, NSWorkspace.shared.isVoiceOverEnabled,
+                       let item = model.currentItem(in: catalog) {
+                        AccessibilityNotification.Announcement(PaletteRow.accessibilityLabel(item)).post()
+                    }
+                    return handled
+                })
         }
     }
 }
@@ -247,6 +307,7 @@ private struct PaletteRowList: View {
     let catalog: PaletteCatalog
     let groups: [PaletteGroup]
     let selection: Int
+    var onPreview: (() -> Void)?
 
     @Environment(\.staticSnapshotRendering) private var staticRendering
 
@@ -266,9 +327,10 @@ private struct PaletteRowList: View {
             ScrollView(.vertical) {
                 rows
             }
-            .onChange(of: model.scrollRequest) {
-                // Instant: selection never animates on arrow keys.
-                proxy.scrollTo(selection)
+            .onChange(of: model.scrollRequest, initial: true) {
+                // When returning from a preview or sub-list, keep the selection in sight.
+                if selection != 0 { proxy.scrollTo(selection) }
+                else { proxy.scrollTo("palette-results-start", anchor: .top) }
             }
         }
         .frame(maxHeight: .infinity)
@@ -276,29 +338,47 @@ private struct PaletteRowList: View {
 
     private var rows: some View {
         VStack(alignment: .leading, spacing: 0) {
+            Color.clear.frame(height: 0).id("palette-results-start").accessibilityHidden(true)
             let indexed = Self.index(groups)
             ForEach(indexed, id: \.group.id) { entry in
                 PaletteGroupHeader(label: entry.group.label, note: entry.group.note)
                 ForEach(entry.rows, id: \.index) { row in
-                    PaletteRow(item: row.item, isSelected: row.index == selection)
-                        .id(row.index)
-                        .onContinuousHover { phase in
-                            if case .active = phase { model.select(row.index) }
+                    HStack(spacing: 2) {
+                        PaletteRow(item: row.item, isSelected: row.index == selection)
+                            .onTapGesture { activate(row) }
+                            .accessibilityAction { activate(row) }
+                            .disabled(!row.item.isEnabled)
+                        if let onPreview {
+                            Button {
+                                model.select(row.index)
+                                onPreview()
+                            } label: {
+                                Icon(.info, size: 14, weight: .medium)
+                                    .foregroundStyle(Theme.fg2)
+                                    .frame(width: 26, height: 32)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .focusable(false)
+                            .help("Preview " + row.item.title)
+                            .accessibilityLabel("Preview " + row.item.title)
                         }
-                        .onTapGesture {
-                            model.select(row.index)
-                            model.run(row.item, alt: false, in: catalog)
-                        }
-                        .accessibilityAction {
-                            model.select(row.index)
-                            model.run(row.item, alt: false, in: catalog)
-                        }
+                    }
+                    .id(row.index)
+                    .onContinuousHover { phase in
+                        if case .active = phase { model.select(row.index) }
+                    }
                 }
             }
         }
         .padding(.top, 4)
         .padding(.horizontal, 6)
         .padding(.bottom, 8)
+    }
+
+    private func activate(_ row: Row) {
+        model.select(row.index)
+        model.run(row.item, alt: false, in: catalog)
     }
 
     private struct Row { let index: Int; let item: PaletteItem }
@@ -417,17 +497,33 @@ struct PaletteRow: View {
 
 private struct PaletteFooter: View {
     let current: PaletteItem?
+    let offersPreview: Bool
+    @Binding var showingPreview: Bool
+    let sendingAsk: Bool
 
     var body: some View {
-        HStack(spacing: 12) {
-            Text(PaletteCopy.navigate)
-            if let current, current.isEnabled {
-                keyHint(PaletteCopy.returnKey, current.verb)
-                if let alt = current.alt {
-                    keyHint(PaletteCopy.commandReturnKey, alt.label)
+        HStack(spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    Text(PaletteCopy.navigate)
+                    actionHints
                 }
+                .fixedSize()
+                actionHints
             }
             Spacer(minLength: 0)
+            if offersPreview, current != nil {
+                Button {
+                    showingPreview.toggle()
+                } label: {
+                    Label(showingPreview ? "Results" : "Preview",
+                          systemImage: showingPreview ? IconKey.list.systemName : IconKey.eye.systemName)
+                }
+                .fixedSize()
+                .buttonStyle(.borderless)
+                .keyboardShortcut("i", modifiers: .command)
+                .help(showingPreview ? "Show results (⌘I)" : "Show selected result preview (⌘I)")
+            }
         }
         .font(.system(size: 11))
         .foregroundStyle(Theme.fg2)
@@ -437,7 +533,22 @@ private struct PaletteFooter: View {
         .overlay(alignment: .top) {
             Rectangle().fill(Theme.glassStroke).frame(height: Theme.Size.hairline)
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private var actionHints: some View {
+        if sendingAsk, current?.group == .ask {
+            Text("Sending…")
+                .accessibilityAddTraits(.updatesFrequently)
+        } else if let current, current.isEnabled {
+            HStack(spacing: 12) {
+                keyHint(PaletteCopy.returnKey, current.verb)
+                if let alt = current.alt {
+                    keyHint(PaletteCopy.commandReturnKey, alt.label)
+                }
+            }
+        }
     }
 
     private func keyHint(_ key: String, _ verb: String) -> some View {
@@ -456,11 +567,12 @@ private struct PaletteFooter: View {
 /// gap 7, input-bg, floating stroke and shadow, 500 12.5 pt) with a green check.
 struct PaletteToastView: View {
     let text: String
+    let isFailure: Bool
 
     var body: some View {
         HStack(spacing: 7) {
-            Icon(.check, size: 12, weight: .semibold)
-                .foregroundStyle(Theme.success)
+            Icon(isFailure ? .warn : .check, size: 12, weight: .semibold)
+                .foregroundStyle(isFailure ? Theme.warning : Theme.success)
             Text(text)
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(Theme.fg1)
@@ -472,9 +584,15 @@ struct PaletteToastView: View {
         .background(Capsule().fill(Theme.inputBackground))
         .overlay(Capsule().strokeBorder(Theme.depthFloatingStroke, lineWidth: Theme.Size.hairline))
         .themeShadow(.floating)
-        .fixedSize()
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, PaletteMetrics.listInset)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.updatesFrequently)
+        .onAppear {
+            if NSWorkspace.shared.isVoiceOverEnabled {
+                AccessibilityNotification.Announcement(text).post()
+            }
+        }
     }
 }
 #endif

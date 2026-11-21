@@ -81,12 +81,15 @@ struct PaletteLiveInput {
 
 // MARK: - Actions (injected)
 
+typealias PaletteAsk = @MainActor (_ text: String, _ mode: ExecutionMode?,
+                                   _ done: @escaping @MainActor (Bool) -> Void) -> Void
+
 /// Every path the palette can take. The live host fills what it can reach from
 /// `AppState` / `ChatState` / `ShellState`; T13 injects the rest (`openSettings`).
 /// A `nil` action lists its row as unavailable.
 struct PaletteActions {
-    /// Sends `text` as a new prompt (the composer's call), in `mode` when given.
-    var ask: (@MainActor (_ text: String, _ mode: ExecutionMode?) -> Void)?
+    /// Reports whether the request reached the backend through the normal prompt path.
+    var ask: PaletteAsk?
     var stop: (@MainActor () -> Void)?
     var setMode: (@MainActor (ExecutionMode) -> Void)?
     var setDeepThink: (@MainActor (Bool) -> Void)?
@@ -94,6 +97,7 @@ struct PaletteActions {
     var newSession: (@MainActor () -> Void)?
     var switchSession: (@MainActor (SessionListItem) -> Void)?
     var openNotes: (@MainActor () -> Void)?
+    var openNote: (@MainActor (_ noteID: String, _ sessionID: String) -> Void)?
     /// Saves the last reply as a note; calls back with the note's title.
     var noteFromReply: (@MainActor (_ done: @escaping @MainActor (String) -> Void) -> Void)?
     var openTerminal: (@MainActor () -> Void)?
@@ -113,7 +117,7 @@ struct PaletteActions {
     /// and the note to show. nil when the backend can't.
     var compactNow: (@MainActor (_ done: @escaping @MainActor (Bool, String) -> Void) -> Void)?
 
-    init(ask: (@MainActor (String, ExecutionMode?) -> Void)? = nil,
+    init(ask: PaletteAsk? = nil,
          stop: (@MainActor () -> Void)? = nil,
          setMode: (@MainActor (ExecutionMode) -> Void)? = nil,
          setDeepThink: (@MainActor (Bool) -> Void)? = nil,
@@ -121,6 +125,7 @@ struct PaletteActions {
          newSession: (@MainActor () -> Void)? = nil,
          switchSession: (@MainActor (SessionListItem) -> Void)? = nil,
          openNotes: (@MainActor () -> Void)? = nil,
+         openNote: (@MainActor (String, String) -> Void)? = nil,
          noteFromReply: (@MainActor (@escaping @MainActor (String) -> Void) -> Void)? = nil,
          openTerminal: (@MainActor () -> Void)? = nil,
          clearMessages: (@MainActor () -> Void)? = nil,
@@ -137,6 +142,7 @@ struct PaletteActions {
         self.newSession = newSession
         self.switchSession = switchSession
         self.openNotes = openNotes
+        self.openNote = openNote
         self.noteFromReply = noteFromReply
         self.openTerminal = openTerminal
         self.clearMessages = clearMessages
@@ -620,10 +626,11 @@ enum PaletteLiveCatalog {
                     return text.isEmpty ? nil : text
                 }(),
                 facts: [PaletteFact(key: PaletteLiveCopy.factUpdated, value: updated)]))
-        if let open = actions.openNotes {
+        if let open = actions.openNote, !input.activeSessionId.isEmpty {
+            let sessionID = input.activeSessionId
             item.run = { _ in
-                open()
-                return .toast(PaletteLiveCopy.notesOpened)
+                open(note.id, sessionID)
+                return .close
             }
         } else {
             item.unavailableReason = PaletteCopy.notAvailableYet
@@ -894,12 +901,13 @@ enum PaletteLiveCatalog {
                     title: PaletteCopy.groupAsk, subtitle: subtitle, quote: shown,
                     desc: PaletteLiveCopy.correctionDetail),
                 run: { context in
-                    // The toast says what happened once the backend answers.
                     correct(raw) { sent in
-                        context.showToast(!sent ? PaletteLiveCopy.correctionNotSent
-                                          : waiting ? ComposerCopy.correctionAfterCard : ComposerCopy.correctionSent)
+                        let message = sent
+                            ? (waiting ? ComposerCopy.correctionAfterCard : ComposerCopy.correctionSent)
+                            : PaletteLiveCopy.correctionNotSent
+                        context.finishAsk(sent, message)
                     }
-                    return .close
+                    return .stayOpen
                 })
         }
         if input.agentState.isBusy {
@@ -937,15 +945,19 @@ enum PaletteLiveCatalog {
             item.unavailableReason = PaletteCopy.notAvailableYet
             return item
         }
-        item.run = { _ in
-            ask(raw, nil)
-            return replying ? .close : .toast(PaletteCopy.toastNewTask(shown))
-        }
-        if !replying, input.mode != .plan {
-            item.alt = PaletteAlt(label: PaletteCopy.askInPlan) { _ in
-                ask(raw, .plan)
-                return .toast(PaletteCopy.toastNewTaskInPlan(shown))
+        func submit(mode: ExecutionMode?, successMessage: String?) -> PaletteRun {
+            { context in
+                ask(raw, mode) { sent in
+                    let message = sent ? successMessage : "Request wasn’t sent. Try again when this chat is ready."
+                    context.finishAsk(sent, message)
+                }
+                return .stayOpen
             }
+        }
+        item.run = submit(mode: nil, successMessage: replying ? nil : PaletteCopy.toastNewTask(shown))
+        if !replying, input.mode != .plan {
+            item.alt = PaletteAlt(label: PaletteCopy.askInPlan,
+                                  run: submit(mode: .plan, successMessage: PaletteCopy.toastNewTaskInPlan(shown)))
         }
         return item
     }
