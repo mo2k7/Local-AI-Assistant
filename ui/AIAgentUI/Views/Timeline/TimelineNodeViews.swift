@@ -276,8 +276,7 @@ private struct TimelineCommandDetails: View {
             }
             ForEach(call.arguments.keys.sorted(), id: \.self) { key in
                 if let argument = call.arguments[key], !key.hasPrefix("approval_"),
-                   (commands.isEmpty || !["command", "commands"].contains(key)),
-                   (commands.isEmpty || key != "action") {
+                   (commands.isEmpty || key != step.commandArgument) {
                     let value = call.stringArgument(key) ?? argument.displayValue
                     Text(verbatim: ApprovalDisplayText.visible("\(key): \(value)"))
                         .font(Theme.Fonts.caption)
