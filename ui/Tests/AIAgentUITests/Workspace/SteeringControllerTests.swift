@@ -11,13 +11,16 @@ final class RecordingSteerSender: SteeringSending {
     }
     private(set) var calls: [Call] = []
     var fail = false
+    var beforeReply: (@MainActor () async -> Void)?
     struct Boom: Error {}
 
     func steer(runID: String, text: String, how: String) async throws -> String {
+        await beforeReply?()
         if fail { throw Boom() }
         calls.append(.steer(runID, text, how)); return "steer-1"
     }
     func pin(runID: String, rule: String) async throws -> String {
+        await beforeReply?()
         if fail { throw Boom() }
         calls.append(.pin(runID, rule)); return "rule-1"
     }
@@ -132,6 +135,51 @@ struct SteeringControllerTests {
         await c.handle(.returnKey)
         #expect(c.draft == "keep me")
         #expect(c.lastError == SteeringCopy.sendFailed)
+    }
+
+    @Test(arguments: [false, true])
+    func steerReplyPreservesNewerEdits(fail: Bool) async {
+        let sender = RecordingSteerSender()
+        sender.fail = fail
+        let c = controller(sender, target: live, draft: "Check the budget")
+        defer { sender.beforeReply = nil }
+        sender.beforeReply = {
+            await Task { @MainActor in
+                #expect(c.isSending)
+                c.draft = "Check the deadline too"
+            }.value
+        }
+        await c.handle(.returnKey)
+        #expect(c.draft == "Check the deadline too")
+        #expect(c.lastError == nil)
+        #expect(c.canSend)
+    }
+
+    @Test(arguments: [false, true])
+    func pinReplyStaysWithTheOriginalTarget(fail: Bool) async {
+        let sender = RecordingSteerSender()
+        sender.fail = fail
+        let c = controller(sender, target: live, draft: "Keep the originals")
+        defer { sender.beforeReply = nil }
+        sender.beforeReply = {
+            await Task { @MainActor in c.letGo() }.value
+        }
+        await c.pinDraftAsRule()
+        #expect(c.target == nil)
+        #expect(c.draft == "Keep the originals")
+        #expect(c.lastError == nil)
+        #expect(c.canSend)
+    }
+
+    @Test func refreshingTheSelectedRunKeepsItsSendError() async {
+        let sender = RecordingSteerSender()
+        sender.fail = true
+        let c = controller(sender, target: live, draft: "Retry me")
+        await c.handle(.returnKey)
+        c.select(SteerTargetInfo(id: live.id, task: live.task, isLive: true, stepLabel: "Step 4 of 6"))
+        #expect(c.lastError == SteeringCopy.sendFailed)
+        c.draft = "Try this instead"
+        #expect(c.lastError == nil)
     }
 
     @Test func escapeLetsGo() async {
