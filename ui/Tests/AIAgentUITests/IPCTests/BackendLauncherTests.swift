@@ -4,6 +4,49 @@ import Testing
 @testable import AIAgentApp
 
 @Test
+func installedBackendResolvesOnlyTheRuntimeForItsPackagedLock() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let resources = root.appendingPathComponent("Contents/Resources")
+    let backend = resources.appendingPathComponent("Backend")
+    let support = root.appendingPathComponent("Application Support")
+    let runtimeID = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let python = support.appendingPathComponent("AIAgent/InstalledRuntimes")
+        .appendingPathComponent(runtimeID).appendingPathComponent(".venv/bin/python")
+
+    for name in ["pyproject.toml", "agent_host/main.py", "schemas/files.json",
+                 "scripts/ensure-backend-tls.sh"] {
+        let file = backend.appendingPathComponent(name)
+        try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: file)
+    }
+    try Data("abc".utf8).write(to: backend.appendingPathComponent("poetry.lock"))
+    let marker = backend.appendingPathComponent("runtime-id")
+    try Data((runtimeID + "\n").utf8).write(to: marker)
+    // Even a complete source tree cannot substitute another installed interpreter.
+    #expect(throws: BackendError.self) {
+        try InstalledBackend.resolve(resources: resources, applicationSupport: support)
+    }
+    try fm.createDirectory(at: python.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data().write(to: python)
+    try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: python.path)
+    let (interpreter, source) = try InstalledBackend.resolve(resources: resources, applicationSupport: support)
+    #expect(interpreter == python.path)
+    #expect(source == backend.path)
+
+    try Data("../other-runtime\n".utf8).write(to: marker)
+    #expect(throws: BackendError.self) {
+        try InstalledBackend.resolve(resources: resources, applicationSupport: support)
+    }
+    try Data((runtimeID + "\n").utf8).write(to: marker)
+    try fm.removeItem(at: backend.appendingPathComponent("agent_host/main.py"))
+    #expect(throws: BackendError.self) {
+        try InstalledBackend.resolve(resources: resources, applicationSupport: support)
+    }
+}
+
+@Test
 func backendLauncherParsesMagicDNSIdentityFromStatusJSON() throws {
     let statusJSON = """
     {

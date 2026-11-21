@@ -188,6 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func relaunchViaLatestBuildBootstrapIfNeeded() -> Bool {
+        guard !InstalledBackend.isPackaged else { return false }
         let env = ProcessInfo.processInfo.environment
         let bootstrapped = env["AI_AGENT_BOOTSTRAPPED"] == "1"
         let bootstrapParentPID = env["AI_AGENT_BOOTSTRAP_PARENT_PID"]?.trimmingCharacters(in: .whitespacesAndNewlines)

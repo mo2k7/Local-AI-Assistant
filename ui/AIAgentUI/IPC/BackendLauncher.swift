@@ -7,9 +7,51 @@
 //  Status: Active - Python backend process management
 //
 
+import CryptoKit
 import Darwin
 import Foundation
 import Security
+
+/// Xcode installations pair sealed backend sources with a dependency environment
+/// provisioned for that specific lock file. Development builds use checkout discovery.
+enum InstalledBackend {
+    static var isPackaged: Bool {
+        Bundle.main.object(forInfoDictionaryKey: "AIAgentBundledBackend") as? Bool == true
+    }
+
+    static func resolve(resources: URL?, applicationSupport: URL) throws -> (String, String) {
+        guard let root = resources?.appendingPathComponent("Backend", isDirectory: true),
+              let lock = try? Data(contentsOf: root.appendingPathComponent("poetry.lock")),
+              !lock.isEmpty,
+              let marker = try? Data(contentsOf: root.appendingPathComponent("runtime-id")) else {
+            throw BackendError.incompleteInstallation
+        }
+        let runtimeID = SHA256.hash(data: lock).map { String(format: "%02x", $0) }.joined()
+        guard marker == Data((runtimeID + "\n").utf8) else {
+            throw BackendError.incompleteInstallation
+        }
+        let fileManager = FileManager.default
+        let files = ["pyproject.toml", "agent_host/main.py", "schemas/files.json",
+                     "scripts/ensure-backend-tls.sh"]
+        for name in files {
+            let file = root.appendingPathComponent(name)
+            guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+                  fileManager.isReadableFile(atPath: file.path) else {
+                throw BackendError.incompleteInstallation
+            }
+        }
+        let python = applicationSupport
+            .appendingPathComponent("AIAgent/InstalledRuntimes", isDirectory: true)
+            .appendingPathComponent(runtimeID, isDirectory: true)
+            .appendingPathComponent(".venv/bin/python")
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: python.path, isDirectory: &isDirectory),
+              !isDirectory.boolValue, fileManager.isExecutableFile(atPath: python.path) else {
+            throw BackendError.incompleteInstallation
+        }
+        return (python.path, root.path)
+    }
+}
 
 struct BackendReadyContext: Sendable {
     let endpointURL: String
@@ -439,7 +481,9 @@ final class BackendLauncher {
             "--host", host,
             "--port", String(port),
         ]
-        let finalArgs = args  // Capture as let for Sendable
+        // Ignore inherited Python configuration, keep the signed sources read-only,
+        // and preserve the stdout flushing used by the readiness handshake.
+        let finalArgs = InstalledBackend.isPackaged ? ["-E", "-s", "-B", "-u"] + args : args
         
         // Create process reference with callbacks
         let ref = ProcessRef()
@@ -486,6 +530,14 @@ final class BackendLauncher {
             "AI_AGENT_ENV": ProcessInfo.processInfo.environment["AI_AGENT_ENV"] ?? "production",
             "AI_AGENT_IPC_HOST": "127.0.0.1",
         ]
+        var removingEnvironment = ["GOOGLE_API_KEY", "GEMINI_API_KEY", "AI_AGENT_IPC_AUTH_TOKEN",
+                                   "AI_AGENT_API_KEY_STDIN"]
+        if InstalledBackend.isPackaged {
+            removingEnvironment += ["PYTHONHOME", "PYTHONPATH", "__PYVENV_LAUNCHER__",
+                                    "VIRTUAL_ENV", "AI_AGENT_PROJECT_ROOT"]
+            extraEnv["PYTHONDONTWRITEBYTECODE"] = "1"
+            extraEnv["PYTHONNOUSERSITE"] = "1"
+        }
         let stdinSecret = try Self.encodeLaunchSecrets(ipcToken: generatedAuthToken, apiKey: apiKey)
         if Self.shouldEnableTLS(for: endpoint) {
             let tlsConfig = try await Self.loadPairingTLSConfig(projectPath: projectPath)
@@ -505,8 +557,7 @@ final class BackendLauncher {
             arguments: finalArgs,
             extraEnvironment: extraEnv,
             // Never let an inherited key reach the child's environment.
-            removingEnvironment: ["GOOGLE_API_KEY", "GEMINI_API_KEY", "AI_AGENT_IPC_AUTH_TOKEN",
-                                  "AI_AGENT_API_KEY_STDIN"],
+            removingEnvironment: removingEnvironment,
             stdinSecret: stdinSecret,
             redactingSecrets: [generatedAuthToken, apiKey]
         )
@@ -665,6 +716,13 @@ final class BackendLauncher {
 
     private nonisolated func findPythonEnvironment() async throws -> (pythonPath: String, projectPath: String) {
         let fileManager = FileManager.default
+
+        if InstalledBackend.isPackaged {
+            let support = try fileManager.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                              appropriateFor: nil, create: false)
+            return try InstalledBackend.resolve(resources: Bundle.main.resourceURL,
+                                                applicationSupport: support)
+        }
 
         // 1. Scheme / environment override (Xcode Run path).
         if let configuredRoot = ProcessInfo.processInfo.environment["AI_AGENT_PROJECT_ROOT"]?
@@ -1154,6 +1212,7 @@ final class ProcessRef: @unchecked Sendable {
 
 enum BackendError: Error, LocalizedError, Sendable {
     case projectNotFound
+    case incompleteInstallation
     case pythonNotFound
     case launchFailed(String)
     /// Readiness was never observed within the timeout. Carries the child's
@@ -1168,6 +1227,8 @@ enum BackendError: Error, LocalizedError, Sendable {
         switch self {
         case .projectNotFound:
             return "Could not find project root (pyproject.toml)"
+        case .incompleteInstallation:
+            return "The installed backend is missing or incomplete. Reinstall AIAgent on this Mac."
         case .pythonNotFound:
             return "Could not find Python interpreter"
         case .launchFailed(let reason):
