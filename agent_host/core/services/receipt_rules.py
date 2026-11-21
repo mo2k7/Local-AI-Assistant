@@ -56,6 +56,9 @@ def undo_unavailable_reason(entry: FileOpEntry, *, now_ms: int) -> UndoReason | 
         return None
     if spec.not_undoable is not None:
         return spec.not_undoable
+    if spec.fingerprint is None:
+        # Older shell receipts could describe a landing without capturing its identity.
+        return "interrupted"
     if now_ms > spec.until_ms:
         return "expired"
     return entry.refusal.reason if entry.refusal else None

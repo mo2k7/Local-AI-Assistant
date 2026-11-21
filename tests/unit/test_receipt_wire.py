@@ -218,3 +218,13 @@ def test_receipt_projects_persisted_and_advisory_undo_states_separately():
     assert legacy["operations"][1]["status"] == "done"
     assert all(op["undo"] is None for op in legacy["operations"])
     assert legacy["counts"]["undo_eligible"] == 0 and legacy["undo_checked_at_ms"] is None
+
+
+def test_legacy_landing_without_fingerprint_never_offers_receipt_undo():
+    op = replace(_op(1, "done"), direct_action="vm_edit",
+                 undo=UndoSpec("to_trash", "/edited", None, None, T0))
+    record = _record(ops=(op,))
+    wire = receipt_wire(record, now_ms=T0, saved=True, include_undo=True)
+    assert wire["counts"]["undo_eligible"] == 0
+    assert wire["operations"][0]["status"] == "cantUndo"
+    assert wire["operations"][0]["undo"]["reason"] == "interrupted"
