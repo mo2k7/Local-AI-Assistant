@@ -30,10 +30,13 @@ final class PreviewRunsClient: RunsClient {
 
     /// Simulate replay notifications or a subscription error in memory.
     var onSubscribe: ((RunID, Int) async throws -> Void)?
+    var onStart: ((RunSpec) async throws -> Void)?
 
     func startRun(_ spec: RunSpec) async throws -> RunSnapshot {
         started.append(spec)
-        return RunSnapshot(id: "run-preview-\(started.count)", spec: spec, state: .queued, step: "Queued",
+        let id = "run-preview-\(started.count)"
+        try await onStart?(spec)
+        return RunSnapshot(id: id, spec: spec, state: .queued, step: "Queued",
                            startedMs: Int(Date().timeIntervalSince1970 * 1000), tokens: 0, costUSD: 0,
                            filesTouched: 0, approvalsWaiting: 0)
     }
