@@ -65,6 +65,7 @@ struct WorkspaceRootView: View {
                         availableSkills: env.skills.rows.filter { SkillsShelfModel.canToggle($0.status) }.map(\.name),
                         bestOfAvailable: env.bestOfAvailable,
                         backgroundAvailable: env.skillsInboxAvailable,
+                        isStarting: env.isStartingRun, startError: env.newRunStartError,
                         onCancel: { env.isNewRunSheetPresented = false },
                         onStart: { draft in Task { await env.startNewRun(draft) } },
                         estimate: { n in try? await env.mission?.bestOfEstimate(n: n, model: nil) })

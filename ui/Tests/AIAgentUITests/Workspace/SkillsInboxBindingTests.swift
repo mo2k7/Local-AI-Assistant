@@ -13,6 +13,7 @@ private final class RecordingSkillsInbox: SkillsInboxTransport {
     var skills: [SkillEntryWire] = []
     var inbox = InboxListWire(items: [], openCount: 0, runningBackground: 0)
     var failInbox = false
+    var failBackground = false
     var preview: SkillImportPreviewWire?
     private(set) var calls: [String] = []
     private(set) var zips: [Data] = []
@@ -55,7 +56,10 @@ private final class RecordingSkillsInbox: SkillsInboxTransport {
         inbox.items.removeAll { $0.id == id }
         return action == "run_again" ? "run-again-1" : action == "resume" ? "r2" : nil
     }
-    func setRunBackground(id: String, on: Bool) async throws { calls.append("run.background \(id) \(on)") }
+    func setRunBackground(id: String, on: Bool) async throws {
+        calls.append("run.background \(id) \(on)")
+        if failBackground { throw Down() }
+    }
     // Session 2's Running group (cap and stop); recorded like the rest.
     func capBackgroundRun(id: String, budget: RunBudget) async throws {
         calls.append("run.budget \(id) \(budget.maxCostUSD.map { "\($0)" } ?? "nil")")
@@ -355,6 +359,85 @@ struct SkillsInboxBindingTests {
         await env.connect()
         await env.startNewRun(NewRunDraft(task: "Watch the build"))
         #expect(!transport.calls.contains { $0.hasPrefix("run.background") })
+    }
+
+    @Test func failedRunStartKeepsTheSheetAndDraftForRetry() async {
+        let transport = RecordingSkillsInbox()
+        let client = PreviewRunsClient()
+        let env = environment(client: client, transport: transport)
+        await env.connect()
+        var draft = NewRunDraft(task: "Watch the build")
+        draft.background = true
+        env.newRunDraft = draft
+        env.isNewRunSheetPresented = true
+        client.onStart = { _ in throw RecordingSkillsInbox.Down() }
+
+        await env.startNewRun(draft)
+
+        #expect(env.isNewRunSheetPresented)
+        #expect(env.newRunDraft == draft)
+        #expect(env.newRunStartError != nil)
+        #expect(!env.isStartingRun)
+        #expect(env.navigation.selectedRunID == nil)
+        #expect(!transport.calls.contains { $0.hasPrefix("run.background") })
+
+        client.onStart = nil
+        await env.startNewRun(draft)
+        #expect(client.started.count == 2)
+        #expect(env.newRunStartError == nil)
+        #expect(!env.isNewRunSheetPresented)
+        #expect(env.newRunDraft == NewRunDraft())
+    }
+
+    @Test func anotherStartWhileWaitingSendsOnlyOneRequest() async {
+        let client = PreviewRunsClient()
+        let env = environment(client: client, transport: RecordingSkillsInbox())
+        await env.connect()
+        let draft = NewRunDraft(task: "Watch the build")
+        env.newRunDraft = draft
+        env.isNewRunSheetPresented = true
+        client.onStart = { _ in
+            client.onStart = nil
+            #expect(env.isStartingRun)
+            await Task { @MainActor in await env.startNewRun(draft) }.value
+        }
+
+        await env.startNewRun(draft)
+
+        #expect(client.started.count == 1)
+        #expect(!env.isStartingRun)
+        #expect(!env.isNewRunSheetPresented)
+    }
+
+    @Test func backgroundFailureOffersRecoveryOnTheRunThatAlreadyStarted() async throws {
+        let transport = RecordingSkillsInbox()
+        let client = PreviewRunsClient()
+        let env = environment(client: client, transport: transport)
+        await env.connect()
+        var draft = NewRunDraft(task: "Watch the build")
+        draft.background = true
+        env.newRunDraft = draft
+        env.isNewRunSheetPresented = true
+        transport.failBackground = true
+
+        await env.startNewRun(draft)
+
+        let id = try #require(env.navigation.selectedRunID)
+        #expect(id == "run-preview-1")
+        #expect(env.store.entry(id)?.snapshot.spec.task == draft.task)
+        #expect(!env.isNewRunSheetPresented)
+        #expect(env.newRunDraft == NewRunDraft())
+        #expect(env.newRunStartError == nil)
+        let message = try #require(env.toast)
+        #expect(message.localizedCaseInsensitiveContains("background"))
+        #expect(message.contains("Move to Background"))
+        #expect(transport.calls.filter { $0.hasPrefix("run.background") } == ["run.background \(id) true"])
+
+        transport.failBackground = false
+        let beforeRetry = transport.calls.count
+        await env.moveToBackground(id)
+        #expect(Array(transport.calls.dropFirst(beforeRetry)) == ["run.background \(id) true"])
+        #expect(client.started.count == 1)
     }
 
     @Test func moveToBackgroundSaysWhereItsResultGoes() async {
