@@ -22,7 +22,7 @@ enum TimelineLive {
     static func snapshot(rows: [MessageRowModel]) -> [TimelineRowSnapshot] {
         rows.map {
             TimelineRowSnapshot(id: $0.id, role: $0.role, content: $0.content, timestamp: $0.timestamp,
-                                isStreaming: $0.isStreaming, toolCall: $0.toolCall)
+                                isStreaming: $0.isStreaming, toolCall: $0.toolCall, laneCalls: $0.laneCalls)
         }
     }
 

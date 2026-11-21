@@ -39,6 +39,7 @@ struct TimelineEnvironment {
     var runAgain: @MainActor (_ prompt: String) -> Void = { _ in }
     var stopResponse: (@MainActor () -> Void)?
     var stopAndRetry: (@MainActor (String) -> Void)?
+    var representedShellCallIDs: Set<UUID> = []
     var runPrompt = ""
     var partialAnswer = ""
     /// Previews only: tool items shown expanded.
@@ -64,6 +65,10 @@ struct TimelineRunView: View {
         var copy = environment
         copy.runRowID = run.user?.rowID
         copy.runPrompt = run.user?.text ?? ""
+        copy.representedShellCallIDs = Set(run.items.compactMap {
+            guard case .tool(let node) = $0.kind, node.isCommandActivity else { return nil }
+            return node.call.id
+        })
         if run.items.contains(where: { if case .endError = $0.kind { return true }; return false }) {
             for item in run.items {
                 if case .text(let rowID, _) = item.kind {
@@ -160,24 +165,149 @@ struct TimelineThread: View {
     let environment: TimelineEnvironment
 
     var body: some View {
+        let entries = TimelineThreadEntry.grouping(items)
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                TimelineItemRow(
-                    item: item,
-                    position: .init(index: index, count: items.count),
-                    stepIndex: stepIndex(upTo: index),
-                    environment: environment
-                )
-                .transition(.riseIn())
+            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                let position = TimelineRailPosition(index: index, count: entries.count)
+                switch entry {
+                case .item(let item, let stepNumber):
+                    TimelineItemRow(item: item, position: position, stepIndex: stepNumber,
+                                    environment: environment)
+                        .transition(.riseIn())
+                case .commands(_, let steps):
+                    TimelineRowLayout(look: TimelineNodeLook(glyph: .icon(.terminal, size: 11, weight: .medium),
+                                                             tone: Theme.fg2),
+                                      position: position, bottomPadding: 4) {
+                        TimelineCommandDisclosure(title: TimelineCommandStep.groupTitle(steps),
+                                                  status: TimelineCommandStep.groupStatus(steps),
+                                                  startsExpanded: steps.contains { environment.expandedItemIDs.contains($0.id) }) {
+                            ForEach(steps) { step in
+                                TimelineCommandDetails(step: step)
+                            }
+                        }
+                    }
+                    .transition(.riseIn())
+                }
             }
         }
-        .motionAnimation(Motion.rise, value: items.map(\.id))
+        .motionAnimation(Motion.rise, value: entries.map(\.id))
+    }
+}
+
+/// One compact, keyboard-accessible row shared by the chat and the run inspector.
+/// Keeping the disclosure keyed to the first call preserves the owner's choice as
+/// further calls arrive. No shell text is laid out until the owner opens the row.
+struct TimelineCommandDisclosure<Content: View>: View {
+    let title: String
+    let status: String?
+    let onToggle: (@MainActor () -> Void)?
+    @ViewBuilder let content: () -> Content
+    @State private var expanded: Bool
+
+    init(title: String, status: String?, startsExpanded: Bool = false, onToggle: (@MainActor () -> Void)? = nil,
+         @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.status = status
+        self.onToggle = onToggle
+        self.content = content
+        _expanded = State(initialValue: startsExpanded)
     }
 
-    /// 1-based count of tool steps up to and including `index` (real steps only).
-    /// STUB(T02): no "of N" total exists — `step.*` events with `total` are BACKEND.md R7.
-    private func stepIndex(upTo index: Int) -> Int {
-        items.prefix(index + 1).filter { if case .tool = $0.kind { return true }; return false }.count
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+            Button {
+                expanded.toggle()
+                onToggle?()
+            } label: {
+                HStack(spacing: Theme.Spacing.s) {
+                    Icon(expanded ? .chevDown : .chevRight, size: 10, weight: .semibold)
+                    Text(verbatim: title).font(Theme.Fonts.button)
+                    if let status {
+                        Text(verbatim: status).font(Theme.Fonts.caption)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(Theme.fg2)
+                .padding(.vertical, Theme.Spacing.xs)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(verbatim: [title, status].compactMap { $0 }.joined(separator: ", ")))
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            .help(expanded ? "Hide command details" : "Show command details")
+            if expanded { content() }
+        }
+    }
+}
+
+private struct TimelineCommandDetails: View {
+    let step: TimelineCommandStep
+
+    private var call: ToolCall { step.node.call }
+
+    private var status: String {
+        switch step.node.status {
+        case .running: "Running"
+        case .done: "Completed"
+        case .failed: "Failed"
+        case .stopped: "Stopped"
+        case .waiting: "Waiting for approval"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.s) {
+            HStack {
+                Text(verbatim: "Step \(step.number) · \(status)")
+                    .font(Theme.Fonts.caption)
+                    .foregroundStyle(step.node.status == .failed ? Theme.danger : Theme.fg2)
+                Spacer(minLength: 0)
+                if let duration = step.node.duration {
+                    Text(verbatim: TimelineFormat.seconds(duration)).font(Theme.Fonts.monoTimer)
+                        .foregroundStyle(Theme.fg2)
+                }
+            }
+            let commands = step.commands
+            ForEach(Array(commands.enumerated()), id: \.offset) { _, command in
+                commandBlock(command)
+                    .contextMenu {
+                        Button("Copy Command") { TerminalPanelActions.copyCommand(command) }
+                    }
+            }
+            ForEach(call.arguments.keys.sorted(), id: \.self) { key in
+                if let argument = call.arguments[key], !key.hasPrefix("approval_"),
+                   (commands.isEmpty || !["command", "commands"].contains(key)),
+                   (commands.isEmpty || key != "action") {
+                    let value = call.stringArgument(key) ?? argument.displayValue
+                    Text(verbatim: ApprovalDisplayText.visible("\(key): \(value)"))
+                        .font(Theme.Fonts.caption)
+                        .foregroundStyle(Theme.fg2)
+                        .textSelection(.enabled)
+                }
+            }
+            if let result = call.result, !result.isEmpty { commandBlock(result) }
+            if let error = call.error, !error.isEmpty { commandBlock(error) }
+        }
+        .padding(Theme.Spacing.s)
+        .background(Theme.cardBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.field))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field)
+            .strokeBorder(Theme.depthSurfaceStroke, lineWidth: Theme.Size.hairline))
+    }
+
+    private func commandBlock(_ text: String) -> some View {
+        let block = Text(verbatim: ApprovalDisplayText.visible(text))
+            .font(Theme.Fonts.mono)
+            .foregroundStyle(Theme.fg1)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
+        return ViewThatFits(in: .vertical) {
+            block
+            ScrollView { block }
+                .scrollBounceBehavior(.basedOnSize)
+        }
+        .frame(maxHeight: 160, alignment: .topLeading)
+        .environment(\.layoutDirection, .leftToRight)
     }
 }
 
@@ -239,7 +369,7 @@ struct TimelineItemRow: View {
                                 startsExpanded: environment.expandedItemIDs.contains(item.id),
                                 reviewPlan: Self.reviewAction(for: node, environment: environment))
         case .text(let rowID, _):
-            TimelineTextContent(row: environment.rowLookup(rowID))
+            TimelineTextContent(row: environment.rowLookup(rowID), representedShellCallIDs: environment.representedShellCallIDs)
         case .event(let text, _, _):
             TimelineEventContent(text: text)
         case .correction(let text):
@@ -992,10 +1122,12 @@ struct TimelineToolDetails: View {
 /// line, padding-top 2), with no chat chrome. The rail and node are the timeline's.
 struct TimelineTextContent: View {
     let row: MessageRowModel?
+    var representedShellCallIDs: Set<UUID> = []
 
     var body: some View {
         if let row {
-            ResponseBubble(row: row, animate: row.isStreaming, presentation: Self.presentation)
+            ResponseBubble(row: row, animate: row.isStreaming, presentation: Self.presentation,
+                           representedShellCallIDs: representedShellCallIDs)
             // Session 6: the live usage meter under the reply while it streams.
             if row.isStreaming, let requestID = UsageMeterStore.shared.foregroundRequestID {
                 UsageMeterLine(entry: UsageMeterStore.shared.request(requestID))
