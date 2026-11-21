@@ -29,7 +29,7 @@ final class ReceiptCenter: ObservableObject {
 
     /// Receipts by id, newest last in `order`.
     @Published private(set) var receipts: [UUID: TaskReceipt] = [:]
-    let finished = PassthroughSubject<TaskReceipt, Never>()
+    let historyUpdates = PassthroughSubject<TaskReceipt, Never>()
     /// The run (its owner message row id) each receipt ends.
     @Published private(set) var receiptForRun: [UUID: UUID] = [:]
     private var order: [UUID] = []
@@ -85,7 +85,7 @@ final class ReceiptCenter: ObservableObject {
         var found = receipts[taskID]
         if found == nil, let fetched = await fetch(taskID) {
             store(fetched)
-            found = fetched
+            found = receipts[taskID]
         }
         guard generation == openGeneration else { return }
         if let found, found.id == taskID {
@@ -112,14 +112,15 @@ final class ReceiptCenter: ObservableObject {
     /// A task finished with a journal-built receipt (`RunEvent.finished`).
     func taskFinished(_ receipt: TaskReceipt) {
         store(receipt)
-        finished.send(receipt)
         if let run = runRowForTask.removeValue(forKey: receipt.id) {
             activeTaskOrder.removeAll { $0 == receipt.id }
             receiptForRun[run] = receipt.id
         }
         #if os(macOS)
-        let notifier = notifier
-        Task { @MainActor in await notifier.taskFinished(receipt) }
+        if let current = receipts[receipt.id] {
+            let notifier = notifier
+            Task { @MainActor in await notifier.taskFinished(current) }
+        }
         #endif
     }
 
@@ -181,8 +182,14 @@ final class ReceiptCenter: ObservableObject {
     }
 
     private func store(_ receipt: TaskReceipt) {
+        // Completion, refresh and undo replies travel independently. The host's
+        // undone count and final undone outcome can only advance for a task.
+        if let previous = receipts[receipt.id],
+           (previous.outcome == .undone && receipt.outcome != .undone ||
+            (previous.counts?.undone ?? 0) > (receipt.counts?.undone ?? 0)) { return }
         if receipts[receipt.id] == nil { order.append(receipt.id) }
         receipts[receipt.id] = receipt
+        historyUpdates.send(receipt)
         while order.count > Self.capacity {
             let dropped = order.removeFirst()
             receipts[dropped] = nil

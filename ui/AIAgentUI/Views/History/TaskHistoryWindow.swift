@@ -346,7 +346,7 @@ struct LiveTaskHistoryView: View {
                 }
             }
         }
-        .onReceive(center.finished) { store.recordFinished($0) }
+        .onReceive(center.historyUpdates) { store.recordReceipt($0) }
         .alert("Couldn’t open this receipt", isPresented: Binding(
             get: { store.failedOpen != nil }, set: { if !$0 { store.failedOpen = nil } }
         ), presenting: store.failedOpen) { request in
