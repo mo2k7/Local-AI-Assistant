@@ -75,6 +75,8 @@ final class SteeringController {
         // target) is prepared for memory search, so Send starts at once.
         didSet {
             guard draft != oldValue else { return }
+            composerRevision &+= 1
+            lastError = nil
             if !draft.isEmpty { ModelWarmup.shared.ownerIsTyping() }
             if target == nil { SpeculativePrep.shared.draftChanged(draft) }
         }
@@ -86,6 +88,8 @@ final class SteeringController {
     var workspaceName: String = "General"
 
     @ObservationIgnored private let sender: SteeringSending
+    /// A reply belongs to the draft and destination that were current at dispatch.
+    @ObservationIgnored private var composerRevision: UInt64 = 0
 
     init(sender: SteeringSending) {
         self.sender = sender
@@ -93,12 +97,15 @@ final class SteeringController {
 
     /// Click, ⌘1–9 or a refresh of the same run (its state changed). The draft stays.
     func select(_ info: SteerTargetInfo?) {
+        if target?.id != info?.id {
+            composerRevision &+= 1
+            lastError = nil
+        }
         target = info
-        lastError = nil
     }
 
     func letGo() {
-        target = nil
+        select(nil)
     }
 
     var headerTitle: String {
@@ -156,13 +163,16 @@ final class SteeringController {
     }
 
     private func perform(_ work: @escaping @MainActor () async throws -> Void) async {
+        let submittedRevision = composerRevision
+        lastError = nil
         isSending = true
         defer { isSending = false }
         do {
             try await work()
+            guard composerRevision == submittedRevision else { return }
             draft = ""
-            lastError = nil
         } catch {
+            guard composerRevision == submittedRevision else { return }
             lastError = SteeringCopy.sendFailed
         }
     }
