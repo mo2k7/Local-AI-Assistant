@@ -97,6 +97,11 @@ def test_image_initialization_budget_keeps_other_parser_and_output_limits(
     monkeypatch.setattr(read, "run_bounded", bounded)
     monkeypatch.setattr(read, "_WARMED", set())
     assert read.read_file(path, {})["text"] == "fixture parsed text"
+    for command, _ in calls:
+        # Child interpreters start with fresh flags. Keep imports inside the signed
+        # app read-only and prevent user site packages from replacing locked code.
+        flags = command[1:command.index("-m")]
+        assert {"-B", "-E", "-s"}.issubset(flags)
     if kind in ("png", "jpeg"):
         # The one-time model compile runs first, under its own bound, never the image's.
         warm, _ = calls.pop(0)

@@ -28,7 +28,11 @@ PARSER_TYPES = frozenset({
 
 
 logger = logging.getLogger(__name__)
-_WORKER = "agent_host.adapters.tools.files.read.worker"
+# Worker processes also import from the signed bundle. Suppress bytecode writes
+# and ignore user-supplied Python configuration, keeping the package root as cwd.
+_WORKER_COMMAND = (
+    sys.executable, "-E", "-s", "-B", "-m", "agent_host.adapters.tools.files.read.worker",
+)
 #: Recognition of one image (and every other parser's read) keeps its own wall budget.
 OCR_IMAGE_TIMEOUT_S = 90
 PARSER_TIMEOUT_S = 15
@@ -48,7 +52,7 @@ def _warm_ocr() -> None:
         if home in _WARMED:
             return
         try:
-            run_bounded([sys.executable, "-m", _WORKER, "--warm"], payload=b"",
+            run_bounded([*_WORKER_COMMAND, "--warm"], payload=b"",
                         timeout=OCR_WARM_UP_TIMEOUT_S, max_output=4096, memory_mb=512,
                         cwd=str(Path(__file__).parents[5]), isolate=True)
         except AdapterError as exc:
@@ -77,7 +81,7 @@ def read_file(path: Path, arguments: dict[str, Any]) -> dict[str, Any]:
                     _warm_ocr()
                 try:
                     output = run_bounded(
-                        [sys.executable, "-m", _WORKER, str(stream.fileno()), kind],
+                        [*_WORKER_COMMAND, str(stream.fileno()), kind],
                         payload=json.dumps(arguments).encode(), pass_fds=(stream.fileno(),),
                         timeout=OCR_IMAGE_TIMEOUT_S if kind in IMAGE_TYPES else PARSER_TIMEOUT_S,
                         max_output=4 * 1024**2, memory_mb=512,
