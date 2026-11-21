@@ -202,10 +202,17 @@ final class WorkspaceEnvironment {
     private struct Subscription {
         var terminalSequence: Int?
         let token: UUID
-        let request: Task<Void, Never>
+        let request: Task<Void, Never>?
     }
 
     @ObservationIgnored private var subscriptions: [RunID: Subscription] = [:]
+
+    /// RunStore already subscribed after a successful resume or a rewind of an ended run.
+    private func recordEstablishedSubscription(_ id: RunID) {
+        let snapshot = store.entry(id)?.snapshot
+        let end = snapshot.flatMap { $0.state.isTerminal ? $0.lastSeq : nil }
+        subscriptions[id] = Subscription(terminalSequence: end, token: UUID(), request: nil)
+    }
 
     @discardableResult
     private func subscribeIfNeeded(_ id: RunID) -> Task<Void, Never>? {
@@ -749,7 +756,7 @@ final class WorkspaceEnvironment {
         let wasEnded = store.entry(id)?.snapshot.state.isTerminal ?? false
         await perform {
             let undone = try await self.store.rewind(id, checkpoint: checkpoint)
-            if wasEnded { self.subscribed.insert(id) }
+            if wasEnded { self.recordEstablishedSubscription(id) }
             self.toast = undone == 1 ? "Rewound: 1 file change put back." : "Rewound: \(undone) file changes put back."
         }
         index.rebuild()
@@ -761,7 +768,7 @@ final class WorkspaceEnvironment {
     func resume(_ id: RunID) async {
         await perform {
             try await self.store.resume(id)
-            self.subscribed.insert(id)
+            self.recordEstablishedSubscription(id)
             self.toast = "Resumed. It goes on from where it stopped."
         }
         index.rebuild()

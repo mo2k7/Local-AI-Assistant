@@ -34,6 +34,8 @@ struct Session1BindingTests {
         let client = PreviewRunsClient()
         let env = environment(store: store, client: client)
         await env.resume("r1")
+        env.openRun("r1")
+        await Task.yield()
         #expect(client.resumed == ["r1"])
         #expect(client.subscribed == ["r1"])
         #expect(store.entry("r1")?.snapshot.state == .working)
@@ -69,6 +71,8 @@ struct Session1BindingTests {
         let client = PreviewRunsClient()
         let env = environment(store: store, client: client)
         await env.rewind("r2", checkpoint: "ckpt-1")
+        env.openRun("r2")
+        await Task.yield()
         #expect(client.rewound == ["ckpt-1"])
         #expect(client.subscribed == ["r2"])
     }
