@@ -186,7 +186,7 @@ struct WorkspaceRootView: View {
             case .chat(let id):
                 if let chat { chat(id) } else { Text("This chat opens in the chat window.").foregroundStyle(Theme.fg2) }
             case .allChats(let id):
-                AllChatsView(env: env, projectID: id)
+                AllChatsView(env: env, projectID: id).id(id)
             case .usage:
                 UsagePageView(model: env.usage, chatTitle: { id in
                     env.legacySessions.first { $0.sessionId == id }?.title
