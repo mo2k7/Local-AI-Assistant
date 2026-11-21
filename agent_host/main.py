@@ -796,11 +796,15 @@ async def run_server(
         if self_check_task is not None:
             self_check_task.cancel()
             await asyncio.gather(self_check_task, return_exceptions=True)
-        for task in list(active_prompt_tasks.values()):
+        # A driver preparing its private chat can still register a prompt. Interrupt both
+        # generations of tasks before yielding, and keep the lifecycle workers available
+        # until every registered prompt has finished its cleanup.
+        drivers = run_manager.interrupt_drivers()
+        prompts = list(active_prompt_tasks.values())
+        for task in prompts:
             if not task.done():
                 task.cancel()
-        if active_prompt_tasks:
-            await asyncio.gather(*active_prompt_tasks.values(), return_exceptions=True)
+        await asyncio.gather(*drivers, *prompts, return_exceptions=True)
         await task_journal.shutdown()  # flushes; anything still running reads interrupted
         await reload_manager.stop()
         await server.stop()

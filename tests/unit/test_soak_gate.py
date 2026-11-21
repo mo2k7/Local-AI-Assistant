@@ -10,6 +10,7 @@ side by side in under five minutes.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 from pathlib import Path
@@ -318,6 +319,59 @@ async def test_a_run_working_at_shutdown_is_indexed_as_stopped(monkeypatch, tmp_
     entry, = _archive(tmp_path)
     assert entry["run_id"] == run_id and entry["state"] == "stopped"
     assert entry["interrupted"] is True
+
+
+@pytest.mark.asyncio
+async def test_stop_during_session_setup_never_starts_the_prompt(monkeypatch, tmp_path) -> None:
+    from agent_host.core.runs.prompt_executor import PromptRunExecutor
+
+    entered, release = asyncio.Event(), asyncio.Event()
+    create_session = PromptRunExecutor._session
+
+    async def hold_session(executor, run):
+        session = await create_session(executor, run)
+        entered.set()
+        await release.wait()
+        return session
+
+    monkeypatch.setattr(PromptRunExecutor, "_session", hold_session)
+    async with RunHarness(monkeypatch, tmp_path, lambda _: text("Unexpected.")) as h:
+        run = (await h.call("run.start", {"task": "Stopping during session setup"}))["run"]["id"]
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        await h.call("run.stop", {"id": run})
+        release.set()
+        await _finish(h, [run])
+        assert h.model_calls == []
+        assert h.run_manager.get(run).state.value == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_shutdown_drains_run_before_it_can_register_a_prompt(monkeypatch, tmp_path) -> None:
+    from agent_host.core.runs.prompt_executor import PromptRunExecutor
+
+    entered = asyncio.Event()
+    driver = None
+
+    async def hold_session(_executor, _run):
+        nonlocal driver
+        driver = asyncio.current_task()
+        entered.set()
+        # Session setup has started, but the prompt is not yet in active_prompt_tasks.
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(PromptRunExecutor, "_session", hold_session)
+    try:
+        async with RunHarness(monkeypatch, tmp_path, lambda _: text("Done.")) as h:
+            await h.call("run.start", {"task": "Start during shutdown"})
+            await asyncio.wait_for(entered.wait(), timeout=5)
+        assert driver is not None and driver.done()
+        assert _active_requests(tmp_path) == {}
+        [entry] = _archive(tmp_path)
+        assert entry["state"] == "stopped" and entry["interrupted"] is True
+    finally:
+        if driver is not None and not driver.done():
+            driver.cancel()
+            await asyncio.gather(driver, return_exceptions=True)
 
 
 @pytest.mark.asyncio

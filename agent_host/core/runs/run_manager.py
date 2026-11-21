@@ -296,6 +296,7 @@ class RunManager:
         self._max_events, self._max_ended, self._max_live = max_events, max_ended, max_live
         self._requeue_delay_s = requeue_delay_ms / 1000
         self._runs: dict[RunId, _Run] = {}
+        self._shutting_down = False
         self._watchers: set[asyncio.Queue[RunEvent | None]] = set()
         # Session 7: L2 durable task state (contracts/ports/run_durability.py). None keeps
         # runs in memory only, exactly as before.
@@ -304,6 +305,8 @@ class RunManager:
     # -- RunManagerPort --------------------------------------------------------------
 
     async def start(self, spec: RunSpec, *, client: object | None = None) -> RunId:
+        if self._shutting_down:
+            raise TooManyRunsError("The agent is shutting down and cannot accept another run.")
         if sum(not r.state.is_terminal for r in self._runs.values()) >= self._max_live:
             raise TooManyRunsError(f"At most {self._max_live} runs can be live at once")
         session_id = spec.continues_session
@@ -670,6 +673,17 @@ class RunManager:
 
     # -- composition-root hooks ------------------------------------------------------
 
+    def interrupt_drivers(self) -> tuple[asyncio.Task[None], ...]:
+        """Stop admitting work and cancel drivers, including those still preparing a session.
+
+        The host drains these together with the prompt tasks they have already registered.
+        """
+        self._shutting_down = True
+        drivers = tuple(run.driver for run in self._runs.values() if run.driver is not None)
+        for driver in drivers:
+            driver.cancel()
+        return drivers
+
     def hooks_for(self, request_id: str) -> RunControl | None:
         """The orchestrator's lookup: a live run's steering hooks for its current prompt,
         else None (a chat)."""
@@ -708,6 +722,8 @@ class RunManager:
         self._pump()
 
     def _pump(self) -> None:
+        if self._shutting_down:
+            return
         in_use = float(sum(run.occupies_slot for run in self._runs.values()))
         if self._external_load is not None:
             in_use += self._external_load()
