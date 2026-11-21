@@ -85,4 +85,17 @@ if rename(os.fsencode(source), os.fsencode(destination), flags) != 0:
     error = ctypes.get_errno()
     raise OSError(error, os.strerror(error), destination)
 PY
+if [[ "$destination" == "/Applications/AI Agent.app" ]]; then
+    registry=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+    # Earlier checkout launchers registered development bundles under the same identifier.
+    # Keep their files and point application lookups at the installed copy.
+    for cached in "$HOME"/Library/Caches/com.aiagent.AIAgentApp/checkouts/*/AIAgent.app; do
+        [[ -f "$cached/Contents/Info.plist" ]] || continue
+        identifier="$(plutil -extract CFBundleIdentifier raw -o - "$cached/Contents/Info.plist")"
+        if [[ "$identifier" == com.aiagent.AIAgentApp ]]; then
+            "$registry" -u "$cached" >/dev/null 2>&1 || true
+        fi
+    done
+    "$registry" -f "$destination"
+fi
 printf 'Installed %s\n' "$destination"
