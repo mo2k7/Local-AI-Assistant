@@ -171,7 +171,9 @@ struct WorkspaceChatSurface: View {
             .task(id: ChatSurfaceKey(sessionID: sessionID,
                                      listed: appState.sessions.contains { $0.sessionId == sessionID })) {
                 // Switches to the chat, or loads the open chat's history if it never arrived.
-                await appState.showChat(sessionID)
+                await appState.showChat(sessionID, while: {
+                    !Task.isCancelled && !DesktopTaskPresentation.hasPendingApproval
+                })
             }
     }
 }
