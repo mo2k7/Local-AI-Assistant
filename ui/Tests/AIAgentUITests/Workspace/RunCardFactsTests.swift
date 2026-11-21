@@ -58,6 +58,19 @@ struct RunCardFactsTests {
         #expect(RunCardFacts.files(1) == "1 file")
     }
 
+    @Test func pendingAndCompletedPauseAreVisibleOnTheCardAndTheComposer() {
+        var snapshot = RunFixtures.snapshot(0)
+        snapshot.reason = RunCardActions.pausingReason
+        #expect(RunCardFacts.stepLine(snapshot) == "Pauses after this step · Running pytest tests/invoices")
+        #expect(RunPresentation.targetInfo(snapshot).stepLabel == "Pauses after this step")
+        snapshot.state = .paused
+        snapshot.reason = "Paused after step 5"
+        #expect(RunCardFacts.stepLine(snapshot) == "Paused after step 5")
+        #expect(RunPresentation.targetInfo(snapshot).stepLabel == "Paused after step 5")
+        snapshot.reason = ""
+        #expect(RunCardFacts.stepLine(snapshot) == "Paused")
+    }
+
     @Test func queuedRunHasEmptyStrip() {
         let facts = RunCardFacts.make(RunFixtures.snapshot(6), nowMs: start)
         #expect(facts.strip == RunCardFacts.Strip(count: 0, live: false))
