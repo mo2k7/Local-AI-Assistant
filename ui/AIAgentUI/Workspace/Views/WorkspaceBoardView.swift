@@ -25,29 +25,69 @@ struct WorkspaceBoardView: View {
 
     var body: some View {
         let columns = index.columns(for: workspaceID)
-        // Decided from the space the board really has (ideal sizes would measure every title
-        // on one line): stretch when four columns fit, else scroll at the minimum width.
-        GeometryReader { proxy in
-            let needed = Self.minColumnWidth * 4 + Theme.Spacing.s * 3 + Theme.Spacing.m * 2
-            if proxy.size.width >= needed {
-                board(columns).frame(width: proxy.size.width, height: proxy.size.height)
+        let selection = index.location(of: navigation.selectedRunID, in: workspaceID)
+        Group {
+            if columns.values.allSatisfy(\.isEmpty) {
+                ContentUnavailableView(
+                    "No runs in this workspace",
+                    systemImage: "rectangle.3.group",
+                    description: Text("Describe a task in the composer below to start a run.")
+                )
             } else {
-                ScrollView(.horizontal) {
-                    board(columns).frame(width: needed, height: proxy.size.height)
+                GeometryReader { viewport in
+                    let needed = Self.minColumnWidth * 4 + Theme.Spacing.s * 3 + Theme.Spacing.m * 2
+                    if viewport.size.width >= needed {
+                        board(columns, selection: selection)
+                            .frame(width: viewport.size.width, height: viewport.size.height)
+                    } else {
+                        compactBoard(columns, selection: selection, width: needed)
+                    }
                 }
-                .scrollIndicators(.visible)
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Run Board")
     }
 
-    private func board(_ columns: [BoardColumn: [RunID]]) -> some View {
+    private func compactBoard(_ columns: [BoardColumn: [RunID]],
+                              selection: BoardIndex.CardLocation?, width: CGFloat) -> some View {
+        ScrollViewReader { scroll in
+            VStack(alignment: .leading, spacing: 0) {
+                Menu {
+                    ForEach(BoardColumn.allCases, id: \.self) { column in
+                        Button("\(column.title) (\(columns[column]?.count ?? 0))") {
+                            scroll.scrollTo(column, anchor: .leading)
+                        }
+                    }
+                } label: {
+                    Label("Jump to Column", systemImage: "rectangle.split.3x1")
+                }
+                .fixedSize()
+                .padding(.leading, Theme.Spacing.m)
+                .padding(.top, Theme.Spacing.s)
+
+                GeometryReader { viewport in
+                    ScrollView(.horizontal) {
+                        board(columns, selection: selection)
+                            .frame(width: width, height: viewport.size.height)
+                    }
+                    .scrollIndicators(.visible)
+                    .onChange(of: selection, initial: true) { _, selection in
+                        if let selection { scroll.scrollTo(selection.column) }
+                    }
+                }
+            }
+        }
+    }
+
+    private func board(_ columns: [BoardColumn: [RunID]], selection: BoardIndex.CardLocation?) -> some View {
         HStack(alignment: .top, spacing: Theme.Spacing.s) {
             ForEach(BoardColumn.allCases, id: \.self) { column in
                 BoardColumnView(column: column, ids: columns[column] ?? [], store: store, workspaceID: workspaceID,
-                               navigation: navigation, namespace: cards, onStop: onStop, onResume: onResume)
+                                navigation: navigation, namespace: cards, onStop: onStop, onResume: onResume,
+                                selectedRun: selection?.column == column ? selection?.id : nil)
                     .frame(minWidth: Self.minColumnWidth)
+                    .id(column)
             }
         }
         .padding(Theme.Spacing.m)
@@ -63,6 +103,7 @@ private struct BoardColumnView: View {
     let namespace: Namespace.ID
     let onStop: (RunID) -> Void
     let onResume: (RunID) -> Void
+    let selectedRun: RunID?
 
     @Environment(\.staticSnapshotRendering) private var staticRendering
     @ReducedMotion private var reduceMotion
@@ -84,17 +125,23 @@ private struct BoardColumnView: View {
             .padding(.top, 9)
             .padding(.bottom, 7)
             .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
             if staticRendering {
                 VStack(spacing: 6) { cards }
                     .padding(.horizontal, 6)
                     .padding(.bottom, 8)
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 6) { cards }
-                        .padding(.horizontal, 6)
-                        .padding(.bottom, 8)
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        LazyVStack(spacing: 6) { cards }
+                            .padding(.horizontal, 6)
+                            .padding(.bottom, 8)
+                    }
+                    .scrollIndicators(.automatic)
+                    .onChange(of: selectedRun, initial: true) { _, id in
+                        if let id { scroll.scrollTo(id) }
+                    }
                 }
-                .scrollIndicators(.automatic)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -111,11 +158,12 @@ private struct BoardColumnView: View {
                     entry: entry,
                     number: navigation.numbering.number(for: id),
                     isTarget: navigation.steering.target?.id == id,
-                    isSelected: navigation.selectedRunID == id,
+                    isSelected: selectedRun == id,
                     onSelect: { select(entry) },
                     onSteer: { select(entry) },
                     onStop: { onStop(id) },
                     onResume: { onResume(id) })
+                .id(id)
                 .matchedGeometryEffect(id: id, in: namespace)
                 .transition(WorkspaceMotion.insert(index: offset, reduceMotion: reduceMotion))
             }

@@ -44,6 +44,18 @@ final class BoardIndex {
         byWorkspace[workspaceID] ?? Self.empty
     }
 
+    struct CardLocation: Equatable {
+        let id: RunID
+        let column: BoardColumn
+    }
+
+    /// Reveal a selected card without reading its streaming snapshot or walking the Done lane.
+    func location(of id: RunID?, in workspaceID: String) -> CardLocation? {
+        _ = revision
+        guard let id, let info = infos[id], info.workspaceID == workspaceID else { return nil }
+        return CardLocation(id: id, column: BoardColumn.column(forWireState: info.state))
+    }
+
     /// The store's state now; observation calls it too.
     func rebuild() {
         let ids = store.orderedIDs

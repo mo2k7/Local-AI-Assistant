@@ -32,16 +32,17 @@ struct AgentRunCard: View {
         #endif
         let snapshot = entry.snapshot
         // Only the elapsed time ticks (elapsedText): the card itself never sits in a TimelineView.
-        content(RunCardFacts.make(snapshot, nowMs: fixedNowMs ?? (snapshot.state.isTerminal ? snapshot.endedMs : nil) ?? Self.nowMs()))
+        let facts = RunCardFacts.make(snapshot, nowMs: fixedNowMs ?? snapshot.endedMs ?? Self.nowMs())
+        content(facts)
         .padding(9)
         .modifier(WorkspaceCardSurface(isTarget: isTarget, isSelected: isSelected))
         .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.group))
         .onTapGesture(perform: onSelect)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text(verbatim: RunCardFacts.make(snapshot, nowMs: Self.nowMs()).accessibilityLabel))
+        .accessibilityLabel(Text(verbatim: facts.accessibilityLabel))
         .accessibilityValue(isTarget ? Text("Steer target") : Text(""))
         .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : .isButton)
-        .accessibilityAction(named: Text("Steer"), onSteer)
+        .accessibilityAction(.default, onSelect)
     }
 
     private static func nowMs() -> Int { Int(Date().timeIntervalSince1970 * 1_000) }
@@ -70,13 +71,15 @@ struct AgentRunCard: View {
                     .font(Theme.Fonts.rowTitle)
                     .foregroundStyle(Theme.fg1)
                     .lineLimit(2)
+                    .help(facts.title)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let number { KeyHint(text: "⌘\(number)") }
             }
             Text(verbatim: facts.stepLine)
                 .font(Theme.Fonts.secondaryBody)
                 .foregroundStyle(Theme.fg2)
-                .lineLimit(1)
+                .lineLimit(2)
+                .help(facts.stepLine)
             StepStrip(count: facts.strip.count, live: facts.strip.live)
             // All four figures always; a narrow column wraps them onto a second line.
             ChipFlow(spacing: 8) {
