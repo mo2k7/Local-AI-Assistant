@@ -537,6 +537,10 @@ final class BackendLauncher {
                                     "VIRTUAL_ENV", "AI_AGENT_PROJECT_ROOT"]
             extraEnv["PYTHONDONTWRITEBYTECODE"] = "1"
             extraEnv["PYTHONNOUSERSITE"] = "1"
+            // Playwright revisions belong to the same installation as its Python package.
+            let venv = URL(fileURLWithPath: pythonPath).deletingLastPathComponent().deletingLastPathComponent()
+            extraEnv["PLAYWRIGHT_BROWSERS_PATH"] = venv.deletingLastPathComponent()
+                .appendingPathComponent("browsers", isDirectory: true).path
         }
         let stdinSecret = try Self.encodeLaunchSecrets(ipcToken: generatedAuthToken, apiKey: apiKey)
         if Self.shouldEnableTLS(for: endpoint) {
