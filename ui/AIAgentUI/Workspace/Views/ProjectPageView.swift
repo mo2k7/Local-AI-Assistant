@@ -36,24 +36,9 @@ struct ProjectPageView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.Spacing.l) {
                 header
+                recentChats(chats)
                 folder
                 instructions
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("Chats").font(Theme.Fonts.rowTitle).foregroundStyle(Theme.fg1)
-                        Spacer()
-                        Button { Task { await env.newChat(in: projectID) } } label: {
-                            Label("New Chat", systemImage: "square.and.pencil")
-                        }
-                        .buttonStyle(WorkspaceButtonStyle(fill: false))
-                    }
-                    if chats.isEmpty {
-                        Text("No chats yet. A chat here uses this project's instructions and memory.")
-                            .font(Theme.Fonts.secondaryBody).foregroundStyle(Theme.fg2)
-                    } else {
-                        ForEach(chats) { chat in ChatListRow(chat: chat, env: env) }
-                    }
-                }
             }
             .padding(Theme.Spacing.l)
             .frame(maxWidth: 760, alignment: .leading)
@@ -66,11 +51,72 @@ struct ProjectPageView: View {
         .accessibilityLabel(Text(verbatim: "Project \(env.projectName(projectID))"))
     }
 
+    private func recentChats(_ chats: [SidebarChat]) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.s) {
+            HStack {
+                Text("Chats")
+                    .font(Theme.Fonts.rowTitle).foregroundStyle(Theme.fg1)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button { Task { await env.newChat(in: projectID) } } label: {
+                    Label("New Chat", systemImage: "square.and.pencil")
+                }
+                .buttonStyle(WorkspaceButtonStyle(fill: false))
+                .disabled(env.projects?.isAvailable != true)
+            }
+            if chats.isEmpty {
+                Text("No chats yet. A chat here uses this project's instructions and memory.")
+                    .font(Theme.Fonts.secondaryBody).foregroundStyle(Theme.fg2)
+            } else {
+                ForEach(chats.prefix(SidebarModel.chatsPerProject)) { chat in
+                    ChatListRow(chat: chat, env: env)
+                }
+                if chats.count > SidebarModel.chatsPerProject {
+                    Button("View All \(chats.count) Chats") { env.navigation.destination = .allChats(projectID) }
+                        .buttonStyle(.link)
+                }
+            }
+        }
+    }
+
     private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.s) {
+                projectTitle.fixedSize()
+                Spacer(minLength: Theme.Spacing.s)
+                projectActions.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: Theme.Spacing.s) {
+                projectTitle
+                projectActions
+            }
+        }
+        .alert("Rename Project", isPresented: $renaming) {
+            TextField("Name", text: $newName)
+            Button("Cancel", role: .cancel) {}
+            Button("Rename") {
+                Task {
+                    await env.projects?.rename(projectID, name: newName)
+                    if let error = env.projects?.lastError { env.toast = error }
+                }
+            }
+            .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
+
+    private var projectTitle: some View {
+        Label {
+            Text(verbatim: env.projectName(projectID))
+                .font(Theme.Fonts.panelTitle).foregroundStyle(Theme.fg1)
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
             Image(systemName: "folder").foregroundStyle(Theme.accent)
-            Text(verbatim: env.projectName(projectID)).font(Theme.Fonts.panelTitle).foregroundStyle(Theme.fg1)
-            Spacer()
+        }
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private var projectActions: some View {
+        HStack(spacing: Theme.Spacing.s) {
             Button { env.navigation.destination = .board(projectID) } label: {
                 Label("Run Board", systemImage: "rectangle.split.3x1")
             }
@@ -85,11 +131,7 @@ struct ProjectPageView: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
             .accessibilityLabel("More for this project")
-        }
-        .alert("Rename Project", isPresented: $renaming) {
-            TextField("Name", text: $newName)
-            Button("Cancel", role: .cancel) {}
-            Button("Rename") { Task { await env.projects?.rename(projectID, name: newName) } }
+            .disabled(env.projects?.isAvailable != true)
         }
     }
 
@@ -97,34 +139,33 @@ struct ProjectPageView: View {
     /// (only ever tightening); its access mode; the known Mac-shell read gap, stated plainly.
     private var folder: some View {
         let folders = env.projectFolders(projectID)
-        let mode = env.accessMode(projectID)
         let enforced = env.accessEnforced(projectID)
         return VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Folders").font(Theme.Fonts.rowTitle).foregroundStyle(Theme.fg1)
-                Spacer()
-                WorkspaceChip(mode.title, color: AccessModePill.color(mode), symbol: mode.symbol)
-                    .help(env.accessEnforced(projectID) ? "Enforced for every chat and run in this project"
-                                                        : "Not enforced by the backend yet")
-                if env.access != nil {
-                    Button { chooseFolder() } label: { Label("Add Folder\u{2026}", systemImage: "folder.badge.plus") }
-                        .buttonStyle(WorkspaceButtonStyle(fill: false))
-                        .help("Grant a folder to this project. You approve it with Touch ID or your password.")
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    folderHeading
+                    Spacer(minLength: Theme.Spacing.s)
+                    addFolderButton
+                }
+                VStack(alignment: .leading, spacing: Theme.Spacing.s) {
+                    folderHeading
+                    addFolderButton
                 }
             }
             if folders.isEmpty {
-                Text("No folder: chats here can't change files.")
+                Text("This project has no folders.")
                     .font(Theme.Fonts.secondaryBody).foregroundStyle(Theme.fg2)
             }
-            if env.access != nil && !enforced && !folders.isEmpty {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if !enforced {
+                VStack(alignment: .leading, spacing: Theme.Spacing.s) {
                     Text(verbatim: ProjectFolderCopy.notEnforced)
                         .font(Theme.Fonts.secondaryBody).foregroundStyle(Theme.fg2)
                         .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
-                    Button("Enforce\u{2026}") { Task { await env.enforceProject(projectID) } }
-                        .buttonStyle(WorkspaceButtonStyle(fill: false))
-                        .help("Limit this project's chats and runs to its folders and mode. You approve it with Touch ID or your password.")
+                    if env.access != nil && !folders.isEmpty {
+                        Button("Enforce\u{2026}") { Task { await env.enforceProject(projectID) } }
+                            .buttonStyle(WorkspaceButtonStyle(fill: false))
+                            .help("Limit this project's chats and runs to its folders and mode. You approve it with Touch ID or your password.")
+                    }
                 }
             }
             ForEach(folders, id: \.path) { item in
@@ -136,6 +177,7 @@ struct ProjectPageView: View {
                     }
                     .font(Theme.Fonts.secondaryBody)
                     .foregroundStyle(Theme.fg1)
+                    .help(Text(verbatim: item.path))
                     Spacer(minLength: 8)
                     if env.access != nil && enforced && !staticRendering {
                         Toggle("Read Only", isOn: Binding(get: { item.readOnly }, set: { on in
@@ -143,13 +185,14 @@ struct ProjectPageView: View {
                         }))
                         .toggleStyle(.checkbox)
                         .font(Theme.Fonts.caption)
+                        .accessibilityLabel(Text(verbatim: "Read only for \(item.path)"))
                         .help(item.readOnly ? "Turning this off asks for Touch ID" : "The agent can read but not change it")
                         Button { Task { await env.removeProjectFolder(projectID, path: item.path) } } label: {
                             Image(systemName: "minus.circle")
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(Theme.fg2)
-                        .accessibilityLabel(Text(verbatim: "Remove \((item.path as NSString).lastPathComponent)"))
+                        .accessibilityLabel(Text(verbatim: "Remove \(item.path) from this project"))
                     } else if item.readOnly {
                         WorkspaceChip("Read Only", color: Theme.fg2, symbol: "lock")
                     }
@@ -163,6 +206,26 @@ struct ProjectPageView: View {
         }
         .padding(10)
         .modifier(WorkspaceCardSurface())
+    }
+
+    private var folderHeading: some View {
+        let mode = env.accessMode(projectID)
+        return HStack(spacing: Theme.Spacing.s) {
+            Text("Folders")
+                .font(Theme.Fonts.rowTitle).foregroundStyle(Theme.fg1)
+                .accessibilityAddTraits(.isHeader)
+            WorkspaceChip(mode.title, color: AccessModePill.color(mode), symbol: mode.symbol)
+                .help(env.accessEnforced(projectID) ? "Enforced for every chat and run in this project"
+                                                    : "Not enforced by the backend yet")
+        }
+    }
+
+    @ViewBuilder private var addFolderButton: some View {
+        if env.access != nil {
+            Button { chooseFolder() } label: { Label("Add Folder…", systemImage: "folder.badge.plus") }
+                .buttonStyle(WorkspaceButtonStyle(fill: false))
+                .help("Grant a folder to this project. You approve it with Touch ID or your password.")
+        }
     }
 
     private func chooseFolder() {
@@ -179,9 +242,13 @@ struct ProjectPageView: View {
     }
 
     private var instructions: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let text = draft.wrappedValue
+        // The backend counts Unicode code points for the 20,000-character limit.
+        let excess = text.unicodeScalars.count - 20_000
+        return VStack(alignment: .leading, spacing: 8) {
             Text("Instructions").font(Theme.Fonts.rowTitle).foregroundStyle(Theme.fg1)
-            Text("How the agent works in this project: applied to every chat and agent run here. Guidance only: it never changes the access mode, approves a card or lifts a blocked path.")
+                .accessibilityAddTraits(.isHeader)
+            Text("Chats and agent runs in this project follow these instructions. Access rules, approval cards and blocked paths still apply.")
                 .font(Theme.Fonts.secondaryBody)
                 .foregroundStyle(Theme.fg2)
                 .fixedSize(horizontal: false, vertical: true)
@@ -200,6 +267,11 @@ struct ProjectPageView: View {
             .font(Theme.Fonts.body)
             .padding(6)
             .background(Theme.insetFill, in: RoundedRectangle(cornerRadius: Theme.Radius.field))
+            if excess > 0 {
+                Text("Shorten the instructions to 20,000 characters to save them.")
+                    .font(Theme.Fonts.secondaryBody)
+                    .foregroundStyle(Theme.danger)
+            }
             HStack(spacing: 8) {
                 if let version = project?.instructions?.version {
                     Text(verbatim: "Version \(version)").font(Theme.Fonts.caption).foregroundStyle(Theme.fg3)
@@ -230,9 +302,9 @@ struct ProjectPageView: View {
                         }
                     }
                 }
-                .buttonStyle(WorkspaceButtonStyle(kind: .accent, small: false))
-                .disabled(env.instructionDrafts.isSaving(projectID) || draft.wrappedValue == (project?.instructions?.text ?? "")
-                          || draft.wrappedValue.count > 20_000)
+                .buttonStyle(WorkspaceButtonStyle(kind: .accent, small: false, fill: false))
+                .disabled(env.projects?.isAvailable != true || env.instructionDrafts.isSaving(projectID)
+                          || text == (project?.instructions?.text ?? "") || excess > 0)
             }
         }
     }
@@ -256,26 +328,43 @@ struct AllChatsView: View {
     @Environment(\.staticSnapshotRendering) private var staticRendering
     @State private var query = ""
     @State private var selection: String?
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         let all = SidebarModel.allChats(in: projectID, chats: env.sidebarChats)
         let chats = SidebarModel.search(all, query: query)
+        let visibleSelection = SidebarModel.visibleSelection(selection, in: chats)
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(verbatim: projectID.map { env.projectName($0) } ?? "Recents")
                     .font(Theme.Fonts.panelTitle).foregroundStyle(Theme.fg1)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button { Task { await env.newChat(in: projectID) } } label: {
                     Label("New Chat", systemImage: "square.and.pencil")
                 }
                 .buttonStyle(WorkspaceButtonStyle(fill: false))
+                .disabled(env.projects?.isAvailable != true)
             }
             if !all.isEmpty {
                 HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(Theme.fg3)
+                    Image(systemName: "magnifyingglass").foregroundStyle(Theme.fg3).accessibilityHidden(true)
                     TextField("Search chats", text: $query)
                         .textFieldStyle(.plain)
+                        .focused($searchFocused)
                         .accessibilityLabel("Search chats")
+                    if !query.isEmpty {
+                        Button {
+                            query = ""
+                            searchFocused = true
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(Theme.fg2)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear chat search")
+                        .help("Clear chat search")
+                    }
                 }
                 .font(Theme.Fonts.body)
                 .padding(.horizontal, 8)
@@ -295,21 +384,20 @@ struct AllChatsView: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
-                .onDeleteCommand { env.deleteSelectedChat(selection) }
-                .contextMenu(forSelectionType: String.self, menu: { _ in }, primaryAction: { ids in
-                    if let id = ids.first { env.openChat(id) }
-                })
-                .background {
-                    Button("Delete Chat") { env.deleteSelectedChat(selection) }
-                        .keyboardShortcut(.delete, modifiers: .command)
-                        .opacity(0)
-                        .frame(width: 0, height: 0)
-                        .accessibilityHidden(true)
+                .onDeleteCommand { env.deleteSelectedChat(visibleSelection) }
+                .onKeyPress(.delete, phases: .down) { press in
+                    guard press.modifiers == .command, let visibleSelection else { return .ignored }
+                    env.deleteSelectedChat(visibleSelection)
+                    return .handled
                 }
+                .contextMenu(forSelectionType: String.self, menu: { _ in }, primaryAction: { ids in
+                    if let id = SidebarModel.visibleSelection(ids.first, in: chats) { env.openChat(id) }
+                })
             }
         }
         .padding(Theme.Spacing.l)
         .frame(maxWidth: 760, maxHeight: .infinity, alignment: .topLeading)
+        .onChange(of: visibleSelection) { _, id in selection = id }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("All chats")
     }
@@ -346,8 +434,10 @@ struct ChatListRow: View {
             TextField("Title", text: $newTitle)
             Button("Cancel", role: .cancel) {}
             Button("Rename") { Task { await env.renameChat(chat.id, to: newTitle) } }
+                .disabled(newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .accessibilityLabel(Text(verbatim: "Chat \(chat.title)"))
+        .help(Text(verbatim: chat.title))
     }
 
     private var nowMs: Int { fixedNowMs ?? Int(Date().timeIntervalSince1970 * 1_000) }

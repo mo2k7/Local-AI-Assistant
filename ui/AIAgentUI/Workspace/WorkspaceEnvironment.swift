@@ -238,15 +238,19 @@ final class WorkspaceEnvironment {
     }
 
     /// The sidebar: projects with their chats, and Recents (normal chats).
-    var sidebarSections: SidebarSections {
+    var sidebarSections: SidebarSections { sidebarSections(matching: "") }
+
+    func sidebarSections(matching query: String) -> SidebarSections {
         let infos: [SidebarProjectInfo]
-        if let projects, projects.isAvailable {
+        if let projects, projects.isAvailable || !projects.projects.isEmpty {
+            // Keep the last known project list on a failed reload. Falling back to local
+            // workspace folders here would put trashed projects and their chats back in view.
             infos = projects.live.map { SidebarProjectInfo(id: $0.projectID, name: $0.name) }
         } else {
             infos = workspaces.workspaces.filter { $0.id != Workspace.generalID }
                 .map { SidebarProjectInfo(id: $0.id, name: $0.name) }
         }
-        return SidebarModel.sections(projects: infos, chats: sidebarChats)
+        return SidebarModel.sections(projects: infos, chats: sidebarChats, query: query)
     }
 
     /// Every chat the sidebar can show (a delete waiting behind Undo is hidden).
@@ -317,8 +321,15 @@ final class WorkspaceEnvironment {
         guard let projects else { return }
         let name = projectName(id)
         guard await projects.trash(id) else { toast = projects.lastError; return }
-        if navigation.destination == .project(id) || navigation.destination == .board(id) {
+        switch navigation.destination {
+        case .project(id), .board(id), .history(id), .allChats(.some(id)):
             navigation.destination = .board(Workspace.generalID)
+        case .chat(let sessionID):
+            let owner = chatProjects.isKnown(sessionID) ? chatProjects.project(for: sessionID)
+                : legacySessions.first { $0.sessionId == sessionID }?.projectID
+            if owner == id { navigation.destination = .board(Workspace.generalID) }
+        default:
+            break
         }
         offerUndo("Moved \u{201C}\(name)\u{201D} to the Trash.", actionName: "Move Project to Trash",
                   undoWork: { await projects.restore(id) })
