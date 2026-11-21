@@ -14,6 +14,10 @@ This project implements a highly capable AI assistant that natively integrates w
 
 ## Quickstart
 
+### Install the Mac app
+
+On an Apple Silicon Mac with Xcode, Python 3.13, Poetry, and the project's Apple signing identity, run `./scripts/install-macos-app.sh` once. Open **AI Agent** from Applications or Spotlight. The installer builds the Xcode Release target and provisions its Python dependencies in the current user's Application Support folder. The app reads the Gemini key from Keychain. Run the installer again to update the app.
+
 ### Requirements
 - Python 3.13 (the in-project `.venv` is built on 3.13)
 - [Poetry](https://python-poetry.org/) (not pip; there is no `requirements.txt`)
