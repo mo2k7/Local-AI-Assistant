@@ -44,7 +44,7 @@ def test_cut_at_paragraph_boundary():
     assert result["text"].split("\n\n")[-1] in [p.strip() for p in paragraphs]
 
 
-def process_html(monkeypatch, raw, **overrides):
+def process_html(monkeypatch, raw, *, fetch_overrides=None, **overrides):
     # The fixture page and its attestation belong to the same simulated fetch.
     monkeypatch.setattr(
         handler, "_load_browse_security_attestation",
@@ -70,6 +70,7 @@ def process_html(monkeypatch, raw, **overrides):
             "response_headers": {},
             "redirect_chain": [],
             "resolved_ips": ["93.184.216.34"],
+            **(fetch_overrides or {}),
         },
     )
     options = dict(

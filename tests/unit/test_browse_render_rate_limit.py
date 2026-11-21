@@ -72,23 +72,18 @@ def test_an_exhausted_domain_still_refuses_sub_resources(monkeypatch):
 
 def test_fetch_redirect_hops_count_as_navigations(monkeypatch):
     limiter = DomainRateLimiter()
-    monkeypatch.setattr(handler, "_resolve_and_validate_hostname",
-                        lambda *_, **__: ["93.184.216.34"])
-    body = "<article>" + "Plain page. " * 50 + "</article>"
-    monkeypatch.setattr(handler, "_fetch_url", lambda **_: {
-        "ok": True, "final_url": "https://www.example.org/page", "status_code": 200,
-        "content_type": "text/html", "_raw_body": body, "response_size_bytes": len(body),
-        "response_headers": {}, "resolved_ips": ["93.184.216.34"],
-        "redirect_chain": [{"from": "https://example.com/page",
-                            "to": "https://www.example.org/page", "cross_origin": True}],
-    })
-    from tests.unit.test_browse_web_compliance import _infra
-
-    infra = {**_infra(), "rate_limiter": limiter}
-    result = handler._process_single_url(
-        url="https://example.com/page", timeout_seconds=5, follow_redirects=True,
-        max_redirects=5, include_raw_html=False, respect_robots_txt=False, use_cache=False,
-        custom_headers=None, verify_ssl=True, **infra)
+    target = "https://www.example.org/page"
+    result = process_html(
+        monkeypatch,
+        "<article>" + "Plain page. " * 50 + "</article>",
+        rate_limiter=limiter,
+        fetch_overrides={
+            "final_url": target,
+            "redirect_chain": [
+                {"from": "https://example.com/page", "to": target, "cross_origin": True},
+            ],
+        },
+    )
     assert result["ok"]
     assert limiter.get_domain_usage("example.com")["requests_in_window"] == 1
     assert limiter.get_domain_usage("www.example.org")["requests_in_window"] == 1
