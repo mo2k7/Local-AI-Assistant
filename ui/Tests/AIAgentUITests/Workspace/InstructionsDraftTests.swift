@@ -43,7 +43,8 @@ struct InstructionsDraftTests {
         book.edit("ledger-app", text: "Cite sources.", saved: saved("Cite sources.", 1))
         #expect(!book.hasUnsaved("ledger-app"))
         book.edit("ledger-app", text: "Cite sources!", saved: saved("Cite sources.", 1))
-        #expect(book.beginSave("ledger-app", text: "Cite sources!"))
+        let startedSave = book.beginSave("ledger-app", text: "Cite sources!")
+        #expect(startedSave)
         book.finishSave("ledger-app", saved: saved("Cite sources!", 2), succeeded: true)
         #expect(!book.hasUnsaved("ledger-app"))
         #expect(book.text(for: "ledger-app", saved: saved("Cite sources!", 2)) == "Cite sources!")
@@ -53,8 +54,10 @@ struct InstructionsDraftTests {
         var book = InstructionsDraftBook()
         let original = saved("Original", 1), committed = saved("First edit", 2)
         book.edit("p", text: committed.text, saved: original)
-        #expect(book.beginSave("p", text: committed.text))
-        #expect(!book.beginSave("p", text: committed.text))
+        let startedSave = book.beginSave("p", text: committed.text)
+        #expect(startedSave)
+        let startedAgain = book.beginSave("p", text: committed.text)
+        #expect(!startedAgain)
         book.edit("p", text: original.text, saved: original)
         #expect(book.text(for: "p", saved: committed) == original.text)
         book.finishSave("p", saved: committed, succeeded: true)
@@ -66,10 +69,12 @@ struct InstructionsDraftTests {
     @Test func failedSaveKeepsTheDraftAndAllowsRetry() {
         var book = InstructionsDraftBook()
         book.edit("p", text: "Keep me", saved: nil)
-        #expect(book.beginSave("p", text: "Keep me"))
+        let startedSave = book.beginSave("p", text: "Keep me")
+        #expect(startedSave)
         book.finishSave("p", saved: nil, succeeded: false)
         #expect(book.text(for: "p", saved: nil) == "Keep me")
-        #expect(book.beginSave("p", text: "Keep me"))
+        let startedRetry = book.beginSave("p", text: "Keep me")
+        #expect(startedRetry)
     }
 
     @Test func aNewerSavedVersionReplacesADraftStartedOnAnOlderOne() {
