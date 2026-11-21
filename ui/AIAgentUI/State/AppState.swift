@@ -2373,9 +2373,9 @@ final class AppState: ObservableObject {
             return
         }
         clearConversationRows()
-        await loadSessionMessages(for: targetSessionId, prefetched: prefetched)
+        await loadSessionMessages(for: targetSessionId, prefetched: prefetched, while: canSwitch)
         guard activeSessionId == targetSessionId else { return }
-        currentToolCall = nil
+        // History loading cleared the prior card before awaiting; a new card belongs to this chat.
         if isNotesPanelVisible { loadNotes() }
         backendLogs.append("[SESSION] Switched to '\(session.title)' (\(session.sessionId.prefix(8)))")
         if backendLogs.count > 100 {
@@ -2399,10 +2399,11 @@ final class AppState: ObservableObject {
     /// An open chat whose history loaded (empty or not) is left alone: no reload, no flicker.
     /// Not connected: nothing to do yet, a connect loads the open chat.
     func showChat(_ sessionId: String, while canSwitch: () -> Bool = { true }) async {
+        guard canSwitch() else { return }
         if activeSessionId == sessionId {
             guard isConnected, historyLoadFailure?.sessionId == sessionId, messageRows.isEmpty,
                   !isSessionHistoryLoading else { return }
-            await loadSessionMessages(for: sessionId)
+            await loadSessionMessages(for: sessionId, while: canSwitch)
             return
         }
         guard let item = sessions.first(where: { $0.sessionId == sessionId }) else { return }
@@ -3812,7 +3813,9 @@ final class AppState: ObservableObject {
     }
 
     private func loadSessionMessages(for sessionId: String,
-                                      prefetched: IPCSessionHistoryPage? = nil) async {
+                                      prefetched: IPCSessionHistoryPage? = nil,
+                                      while canLoad: () -> Bool = { true }) async {
+        guard canLoad() else { return }
         #if os(iOS)
         if connectionMode == .standalone {
             await loadLocalSessionMessages(for: sessionId)
