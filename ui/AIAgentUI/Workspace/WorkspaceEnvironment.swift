@@ -159,6 +159,10 @@ final class WorkspaceEnvironment {
         self.sender = sender
         self.steering = SteeringController(sender: sender)
         self.navigation = WorkspaceNavigation(steering: steering)
+        navigation.onSelectRun = { [weak self] id in
+            guard let self, store.entry(id)?.snapshot.state.isTerminal == true else { return }
+            subscribeIfNeeded(id)
+        }
         sender.currentWorkspace = { [weak self] in self?.currentWorkspaceID ?? Workspace.generalID }
         steering.workspaceName = workspaceName(Workspace.generalID)
         // `@Published` sends the new list before it's stored, on the main actor that set it.
@@ -189,12 +193,50 @@ final class WorkspaceEnvironment {
 
     // MARK: Sync
 
-    /// Live runs this connection subscribed to (subscriptions end with the connection).
-    @ObservationIgnored private var subscribed: Set<RunID> = []
+    /// A live subscription ends when the run finishes. A terminal replay is complete through
+    /// that snapshot's sequence. Concurrent callers share the same request, including its wait.
+    private struct Subscription {
+        var terminalSequence: Int?
+        let token: UUID
+        let request: Task<Void, Never>
+    }
+
+    @ObservationIgnored private var subscriptions: [RunID: Subscription] = [:]
+
+    @discardableResult
+    private func subscribeIfNeeded(_ id: RunID) -> Task<Void, Never>? {
+        let entry = store.entry(id)
+        let end: Int? = entry.flatMap { $0.snapshot.state.isTerminal ? $0.snapshot.lastSeq : nil }
+        if let current = subscriptions[id], current.terminalSequence == end { return current.request }
+        if let end, let entry, !entry.events.isEmpty, entry.lastSeq >= end { return nil }
+
+        let from = entry?.lastSeq ?? 0
+        let token = UUID()
+        let request = Task { [weak self, client] in
+            guard self?.subscriptions[id]?.token == token else { return }
+            do {
+                let snapshot = try await client.subscribeRun(id, fromSeq: from)
+                guard let self, subscriptions[id]?.token == token else { return }
+                if let known = store.entry(id) {
+                    if snapshot.lastSeq > known.snapshot.lastSeq { known.update(snapshot) }
+                } else {
+                    store.upsert(snapshot)
+                }
+                if snapshot.state.isTerminal { subscriptions[id]?.terminalSequence = snapshot.lastSeq }
+            } catch {
+                // The next sync or selection can retry. A stale completion cannot clear a
+                // newer subscription after a reconnect or resume.
+                guard let self, subscriptions[id]?.token == token else { return }
+                subscriptions[id] = nil
+            }
+        }
+        subscriptions[id] = Subscription(terminalSequence: end, token: token, request: request)
+        return request
+    }
 
     /// Probes `run.*`, then loads every run and subscribes the live ones.
     func connect() async {
-        subscribed.removeAll()
+        subscriptions.removeAll()
         await availability.probe { _ = try await client.listRuns() }
         await connectSkillsInbox()
         await connectAccess()
@@ -540,10 +582,15 @@ final class WorkspaceEnvironment {
     /// background runs, another window) appear and stream.
     func sync() async {
         guard let runs = try? await client.listRuns() else { return }
-        for snapshot in runs { store.upsert(snapshot) }
-        for snapshot in runs where !snapshot.state.isTerminal && !subscribed.contains(snapshot.id) {
-            subscribed.insert(snapshot.id)
-            _ = try? await client.subscribeRun(snapshot.id, fromSeq: store.entry(snapshot.id)?.lastSeq ?? 0)
+        for snapshot in runs {
+            let entry = store.upsert(snapshot)
+            if entry.snapshot.state.isTerminal, subscriptions[snapshot.id]?.terminalSequence == nil {
+                // The existing live stream delivers its final events and then closes.
+                subscriptions[snapshot.id]?.terminalSequence = entry.snapshot.lastSeq
+            }
+        }
+        for snapshot in runs where !snapshot.state.isTerminal || snapshot.id == navigation.selectedRunID {
+            await subscribeIfNeeded(snapshot.id)?.value
         }
         index.rebuild()
         reconcile()
@@ -570,13 +617,8 @@ final class WorkspaceEnvironment {
     /// A child agent the chat delegated (Session 3's Lead + workers) that this window hasn't
     /// synced yet: subscribe it once, so the chat's step shows its live state.
     func follow(_ id: RunID) async {
-        guard availability.isAvailable, !subscribed.contains(id) else { return }
-        subscribed.insert(id)
-        guard let snapshot = try? await client.subscribeRun(id, fromSeq: store.entry(id)?.lastSeq ?? 0) else {
-            subscribed.remove(id)
-            return
-        }
-        store.upsert(snapshot)
+        guard availability.isAvailable else { return }
+        await subscribeIfNeeded(id)?.value
         index.rebuild()
         reconcile()
     }
@@ -588,12 +630,6 @@ final class WorkspaceEnvironment {
         guard store.entry(id) != nil else { return false }
         openRun(id)
         return true
-    }
-
-    /// Opening a finished run's events (its timeline) needs a subscription replay.
-    func ensureEvents(_ id: RunID) async {
-        guard let entry = store.entry(id), entry.events.isEmpty else { return }
-        _ = try? await client.subscribeRun(id, fromSeq: 0)
     }
 
     var bestOfAvailable: Bool { mission != nil }
@@ -833,13 +869,11 @@ final class WorkspaceEnvironment {
         let workspace = entry.snapshot.spec.workspaceID
         navigation.destination = .board(workspace)
         navigation.selectRun(id, workspaceID: workspace, info: RunPresentation.targetInfo(entry.snapshot))
-        Task { await ensureEvents(id) }
     }
 
     func select(_ id: RunID) {
         guard let entry = store.entry(id) else { return }
         navigation.selectRun(id, workspaceID: entry.snapshot.spec.workspaceID, info: RunPresentation.targetInfo(entry.snapshot))
-        Task { await ensureEvents(id) }
     }
 
     func commandNumber(_ number: Int) {

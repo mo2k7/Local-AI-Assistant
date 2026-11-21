@@ -31,8 +31,19 @@ enum WorkspaceDestination: Hashable, Sendable {
 @MainActor
 @Observable
 final class WorkspaceNavigation {
-    var destination: WorkspaceDestination = .board(Workspace.generalID)
+    var destination: WorkspaceDestination = .board(Workspace.generalID) {
+        didSet {
+            guard oldValue != destination else { return }
+            focusMode = false
+            if case .board(let workspaceID) = destination, let selectedWorkspaceID,
+               workspaceID != selectedWorkspaceID {
+                clearSelection()
+            }
+        }
+    }
     private(set) var selectedRunID: String?
+    @ObservationIgnored private var selectedWorkspaceID: String?
+    @ObservationIgnored var onSelectRun: ((RunID) -> Void)?
     var inspectorVisible = false
     /// ⌘⇧F: hide everything but the selected agent (Session 3's FocusModeModel when it lands).
     var focusMode = false
@@ -47,8 +58,10 @@ final class WorkspaceNavigation {
     /// A click on a card, inspector header, timeline row or computer-use cursor.
     func selectRun(_ id: String, workspaceID: String, info: SteerTargetInfo?) {
         selectedRunID = id
+        selectedWorkspaceID = workspaceID
         inspectorVisible = true
         steering.select(info)
+        onSelectRun?(id)
     }
 
     func commandNumber(_ number: Int, lookup: (String) -> (workspaceID: String, info: SteerTargetInfo)?) {
@@ -75,8 +88,15 @@ final class WorkspaceNavigation {
         numbering.reconcile(live: liveIDs)
         if let target = steering.target?.id, !existing.contains(target) { steering.letGo() }
         if let selectedRunID, !existing.contains(selectedRunID) {
-            self.selectedRunID = nil
-            inspectorVisible = false
+            clearSelection()
         }
+    }
+
+    private func clearSelection() {
+        if steering.target?.id == selectedRunID { steering.letGo() }
+        selectedRunID = nil
+        selectedWorkspaceID = nil
+        inspectorVisible = false
+        focusMode = false
     }
 }
