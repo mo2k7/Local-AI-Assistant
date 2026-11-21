@@ -19,13 +19,14 @@ struct ReceiptView: View {
     let receipt: TaskReceipt
     let placement: ReceiptPlacement
     let actions: ReceiptActions
+    let includesHistory: Bool
     let history: [TaskHistoryItem]
     @State private var model: ReceiptModel
 
     /// - Parameters:
     ///   - journal: the app's journal read model (live: `UnavailableUndoBackend`).
     ///   - history: Task History rows for the `.window` placement. The receipt itself is
-    ///     always listed. Production has no task list yet (BACKEND.md R5).
+    ///     always listed, including when the next history page is still loading.
     ///   The "Undone 10:51" time is the receipt's own `undoneAt` (BACKEND.md R5).
     init(receipt: TaskReceipt,
          placement: ReceiptPlacement,
@@ -33,12 +34,14 @@ struct ReceiptView: View {
          actions: ReceiptActions = ReceiptActions(),
          capabilities: ReceiptCapabilities = .live,
          clock: ReceiptClock = .live,
+         includesHistory: Bool = true,
          history: [TaskHistoryItem] = [],
          state: ReceiptViewState = ReceiptViewState()) {
         self.receipt = receipt
         self.placement = placement
         self.actions = actions
         self.history = history
+        self.includesHistory = includesHistory
         let model = ReceiptModel(receipt: receipt, journal: journal, capabilities: capabilities,
                                  clock: clock)
         state.apply(to: model)
@@ -63,6 +66,8 @@ struct ReceiptView: View {
             ReceiptPanelCard(model: model, actions: actions)
         case .notification:
             ReceiptNotificationCard(model: model, actions: actions)
+        case .window where !includesHistory:
+            ReceiptWindowDetail(model: model, actions: actions)
         case .window:
             TaskHistoryWindow(items: TaskHistoryItem.listing(history, including: model.receipt),
                               selectedID: model.receipt.id,

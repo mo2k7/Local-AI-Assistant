@@ -125,6 +125,7 @@ struct WorkspaceSidebar: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         Section {
+            row("Terminal", symbol: "terminal", destination: .terminal)
             row("Usage", symbol: "chart.bar.xaxis", destination: .usage)
             row("Skills", symbol: "sparkles", destination: .skills)
             row("Settings", symbol: "gearshape", destination: .settings)

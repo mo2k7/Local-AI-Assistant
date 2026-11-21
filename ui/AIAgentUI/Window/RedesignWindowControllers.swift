@@ -102,6 +102,9 @@ final class AgentWindowController: NSObject, NSWindowDelegate {
         FloatingPanelController.shared.hideForWorkspace()
         DesktopTaskPresentation.shared.surface = .workspace
         model.tab = tab
+        if tab == .terminal {
+            workspace.navigation.revealTerminal()
+        }
         if window == nil {
             let made = RedesignWindow.make(
                 title: "AI Agent", size: Self.size, minSize: Self.minSize,
@@ -193,6 +196,17 @@ struct AgentWindowView: View {
                                           set: { AppNavigation.shared.inlineSettingsDeepLink = $0 })))
                 }, chat: { sessionID in
                     AnyView(WorkspaceChatSurface(sessionID: sessionID, appState: appState))
+                }, terminal: {
+                    if DesktopTaskPresentation.hasPendingApproval {
+                        return AnyView(DesktopTaskSurface(surface: .workspace, appState: appState)
+                            .environment(\.nativeWorkspace, true))
+                    }
+                    return AnyView(TerminalPanelView(state: .shared, chat: chatState,
+                        approvalResponder: appState.approvalResponder, executionMode: appState.executionMode,
+                        sessionId: appState.activeSessionId, onOpenShellRules: {
+                            AppNavigation.shared.inlineSettingsDeepLink = .pane(.withoutAsking)
+                            workspace.navigation.destination = .settings
+                        }))
                 })
                 .frame(minWidth: AgentWindowController.minSize.width,
                        minHeight: AgentWindowController.minSize.height)
@@ -320,29 +334,23 @@ final class ReceiptWindowController: NSObject, NSWindowDelegate {
     func show(_ receipt: TaskReceipt?) {
         let center = ReceiptCenter.shared
         let store = TaskHistoryStore.shared
-        let content: AnyView
-        if let receipt {
-            content = AnyView(ReceiptView(receipt: receipt, placement: .window, journal: center.journal,
-                                          actions: center.actions(for: receipt, placement: .window),
-                                          history: store.items))
-            Task { await store.refresh() }
-        } else {
-            var actions = ReceiptActions()
-            actions.selectHistoryItem = { id in Task { await ReceiptCenter.shared.openReceipt(taskID: id) } }
-            content = AnyView(LiveTaskHistoryView(store: store, actions: actions))
-        }
-        if let window {
-            window.contentViewController = NSHostingController(rootView: content)
-        } else {
+        store.failedReceiptID = nil
+        store.present(receipt)
+        if window == nil {
+            let content = AnyView(LiveTaskHistoryView(store: store, center: center))
             let made = RedesignWindow.make(title: "Task History", size: Self.size, minSize: Self.minSize,
                                            content: content)
             made.delegate = self
             window = made
         }
+        if window?.isVisible != true || receipt == nil {
+            Task { await store.refresh() }
+        }
         if let window { RedesignWindow.bringForward(window) }
     }
 
     func windowWillClose(_ notification: Notification) {
+        ReceiptCenter.shared.cancelPendingOpen()
         window = nil
     }
 }

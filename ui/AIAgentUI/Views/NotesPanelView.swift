@@ -21,7 +21,50 @@ import AppKit
 import UIKit
 #endif
 
+@MainActor
+final class ReceiptNoteSelection: ObservableObject {
+    struct Target: Equatable {
+        let id: String
+        let session: String
+    }
+
+    @Published private(set) var target: Target?
+    @Published var error: String?
+
+    func clear() {
+        target = nil
+        error = nil
+    }
+
+    func resolve(_ requested: Target, activeSession: () -> String,
+                 showChat: (String) async -> Void, contains: (String) -> Bool,
+                 refresh: (String) async -> Bool) async {
+        guard !Task.isCancelled else { return }
+        clear()
+        if requested.session != activeSession() { await showChat(requested.session) }
+        guard !Task.isCancelled else { return }
+        guard requested.session == activeSession() else {
+            error = "Its chat is unavailable."
+            return
+        }
+        if !contains(requested.id) {
+            let loaded = await refresh(requested.session)
+            guard !Task.isCancelled, requested.session == activeSession() else { return }
+            guard loaded else {
+                error = "Your notes couldn’t be loaded. Try again."
+                return
+            }
+        }
+        if contains(requested.id) {
+            target = requested
+        } else {
+            error = "This note is no longer in its chat."
+        }
+    }
+}
+
 struct NotesPanelView: View {
+    @ObservedObject var receiptSelection = ReceiptNoteSelection()
     @ObservedObject var appState: AppState
     /// Closes the drawer (the panel controller passes its own hide).
     var onClose: @MainActor () -> Void = { NotesPanelController.shared.hide() }
@@ -29,6 +72,7 @@ struct NotesPanelView: View {
     @State private var items: [NoteItem] = []
     @State private var selectedNoteId: String?
     @State private var cache = NoteItemCache()
+    @State private var receiptRevealGeneration = 0
 
     @State private var editingNoteId: String?
     @State private var draftTitle = ""
@@ -66,6 +110,7 @@ struct NotesPanelView: View {
                     onSave: { saveEdits(noteId: note.id) }
                 )
             }
+            .id(receiptRevealGeneration)
 
             if showNewNote {
                 NotesOverlay(isPresented: $showNewNote) {
@@ -121,6 +166,24 @@ struct NotesPanelView: View {
             editingNoteId = nil
             showHistory = false
             synchronizeSelection(forceSessionPad: true)
+        }
+        .onChange(of: receiptSelection.target, initial: true) { _, target in
+            guard let target, target.session == appState.activeSessionId,
+                  rawNote(target.id) != nil else { return }
+            showHistory = false
+            showNewNote = false
+            select(noteId: target.id)
+            // An old search or tag in the drawer must not hide the receipt’s selected row.
+            receiptRevealGeneration += 1
+            receiptSelection.clear()
+        }
+        .alert("Couldn’t open this note", isPresented: Binding(
+            get: { receiptSelection.error != nil },
+            set: { if !$0 { receiptSelection.error = nil } }
+        )) {
+            Button("OK") { receiptSelection.error = nil }
+        } message: {
+            Text(receiptSelection.error ?? "")
         }
         .onChange(of: selectedNoteId) { _, _ in
             editingNoteId = nil

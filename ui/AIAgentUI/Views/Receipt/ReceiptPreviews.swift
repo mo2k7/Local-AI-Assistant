@@ -30,7 +30,7 @@ enum ReceiptPreviewFactory {
     static func actions(openWindow: Bool = true) -> ReceiptActions {
         var actions = ReceiptActions()
         actions.wayForward = { (_: ReceiptWayForward) -> Bool in true }
-        actions.openInTerminal = {}
+        actions.openInTerminal = { _ in }
         actions.openCreated = { (_: CreatedItem) in }
         actions.shareExport = { (kind: ReceiptShareKind, text: ReceiptExportText) async -> String? in
             shareMessage(kind, text)

@@ -25,13 +25,103 @@ import Testing
         service.list = try Self.page([3, 2], next: 2_000, retention: "days90")
         await store.refresh()
         #expect(store.state == .loaded && store.items.map(\.title) == ["Task 3", "Task 2"])
-        #expect(store.retention == .days90 && !store.storeDamaged)
+        #expect(store.retention == .days90 && store.storage == .ok)
         service.list = try Self.page([2, 1], next: nil, store: "damaged")
         await store.loadMore()
         #expect(store.items.map(\.title) == ["Task 3", "Task 2", "Task 1"])  // no duplicate row
-        #expect(service.listCalls.map(\.beforeMs) == [nil, 2_000] && store.storeDamaged)
+        #expect(service.listCalls.map(\.beforeMs) == [nil, 2_000] && store.storage == .damaged)
         await store.loadMore()  // no next page: nothing asked
         #expect(service.listCalls.count == 2)
+    }
+
+    @Test func failedOlderPageRetriesItsCursorAndKeepsExistingRows() async throws {
+        let service = FakeTaskService()
+        let store = TaskHistoryStore(service: { service }, isAvailable: { true })
+        service.list = try Self.page([2], next: 2_000)
+        await store.refresh()
+        service.list = nil
+        await store.loadMore()
+        #expect(store.state == .loaded && store.pageFailed && store.items.map(\.title) == ["Task 2"])
+        service.list = try Self.page([1], next: nil)
+        await store.loadMore()
+        #expect(!store.pageFailed && store.items.map(\.title) == ["Task 2", "Task 1"])
+        #expect(service.listCalls.map(\.beforeMs) == [nil, 2_000, 2_000])
+    }
+
+    @Test func disconnectedOlderPageCanBeRetriedAfterReconnect() async throws {
+        let service = FakeTaskService()
+        var connected = true
+        let store = TaskHistoryStore(service: { connected ? service : nil }, isAvailable: { connected })
+        service.list = try Self.page([2], next: 2_000)
+        await store.refresh()
+        connected = false
+        await store.loadMore()
+        #expect(store.pageFailed && store.nextBeforeMs == 2_000 && store.items.count == 1)
+        connected = true
+        service.list = try Self.page([1], next: nil)
+        await store.loadMore()
+        #expect(!store.pageFailed && store.items.count == 2)
+        #expect(service.listCalls.map(\.beforeMs) == [nil, 2_000])
+    }
+
+    @Test func newerRefreshSupersedesPendingOlderPage() async throws {
+        let service = FakeTaskService()
+        let store = TaskHistoryStore(service: { service }, isAvailable: { true })
+        service.list = try Self.page([2], next: 2_000)
+        await store.refresh()
+        let (requests, observer) = AsyncStream<CheckedContinuation<IPCTaskListResult, Never>>.makeStream()
+        service.listResponse = { before in
+            if before == nil { return try Self.page([3], next: 3_000) }
+            return await withCheckedContinuation { observer.yield($0) }
+        }
+        let first = Task { await store.loadMore() }
+        var iterator = requests.makeAsyncIterator()
+        let wait = try #require(await iterator.next())
+        await store.loadMore()  // a duplicate click during the pending fetch
+        await store.refresh()
+        wait.resume(returning: try Self.page([1], next: nil))
+        await first.value
+        #expect(store.items.map(\.title) == ["Task 3"] && store.nextBeforeMs == 3_000)
+        #expect(service.listCalls.map(\.beforeMs) == [nil, 2_000, nil] && !store.loadingMore)
+    }
+
+    @Test func liveCompletionSurvivesAnInFlightFirstPage() async throws {
+        let service = FakeTaskService()
+        let store = TaskHistoryStore(service: { service }, isAvailable: { true })
+        let (requests, observer) = AsyncStream<CheckedContinuation<IPCTaskListResult, Never>>.makeStream()
+        service.listResponse = { _ in await withCheckedContinuation { observer.yield($0) } }
+        let refresh = Task { await store.refresh() }
+        var iterator = requests.makeAsyncIterator()
+        let pending = try #require(await iterator.next())
+        let receipt = RedesignFixtures.tidyDownloadsReceipt(.succeeded)
+        store.recordFinished(receipt)
+        pending.resume(returning: try Self.page([2], next: nil))
+        await refresh.value
+        #expect(store.items.map(\.title) == [receipt.title, "Task 2"])
+        #expect(service.listCalls.count == 1)
+    }
+
+    @Test func unavailableStorageStillListsLiveRowsAndCanRecover() async throws {
+        let service = FakeTaskService()
+        let store = TaskHistoryStore(service: { service }, isAvailable: { true })
+        service.list = try Self.page([2], next: nil, store: "unavailable")
+        await store.refresh()
+        #expect(store.state == .loaded && store.storage == .unavailable && store.items.count == 1)
+        service.list = try Self.page([2, 1], next: nil)
+        await store.refresh()
+        #expect(store.storage == .ok && store.items.count == 2)
+    }
+
+    @Test func presentingTheSameTaskAgainUsesTheRequestedViewState() {
+        let store = TaskHistoryStore(service: { nil }, isAvailable: { false })
+        let receipt = RedesignFixtures.tidyDownloadsReceipt(.succeeded)
+        store.present(receipt)
+        let first = store.presentationID
+        store.present(receipt, state: ReceiptViewState(confirmingUndoAll: true))
+        #expect(store.selectedReceipt?.id == receipt.id && store.presentationID != first)
+        #expect(store.presentationState.confirmingUndoAll)
+        store.present(nil)
+        #expect(store.selectedReceipt == nil && !store.presentationState.confirmingUndoAll)
     }
 
     @Test func unavailableOnOldBackend() async {

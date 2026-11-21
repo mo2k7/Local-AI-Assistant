@@ -142,8 +142,10 @@ struct PlanReviewSheetOverlay: View {
     }
 
     /// The task whose receipt Open Receipt shows: only once it finished, on a backend with receipts.
-    static func receiptTask(_ outcome: PlanReviewApplyOutcome, isFinished: (UUID) -> Bool) -> UUID? {
-        guard ReceiptFeatures.taskReceipt(), let id = outcome.taskID, isFinished(id) else { return nil }
+    static func receiptTask(_ outcome: PlanReviewApplyOutcome, isFinished: (UUID) -> Bool,
+                            taskForRequest: @MainActor (String) -> UUID? = { TaskEventRouter.shared.taskID(forRequest: $0) }) -> UUID? {
+        guard ReceiptFeatures.taskReceipt(), let request = outcome.requestID,
+              let id = taskForRequest(request), isFinished(id) else { return nil }
         return id
     }
 

@@ -412,6 +412,27 @@ struct RequestTimeoutNotice: Identifiable, Equatable {
     let timestamp: Date
 }
 
+/// A send can suspend for session recovery, model discovery or a socket write. An older
+/// completion cannot acquire or release a newer chat's submission.
+struct PromptSubmissionState {
+    private(set) var id: UUID?
+
+    mutating func begin() -> UUID? {
+        guard id == nil else { return nil }
+        let token = UUID()
+        id = token
+        return token
+    }
+
+    func owns(_ token: UUID, expectedSession: String, activeSession: String) -> Bool {
+        id == token && (expectedSession.isEmpty || expectedSession == activeSession)
+    }
+
+    mutating func finish(_ token: UUID) {
+        if id == token { id = nil }
+    }
+}
+
 /// Global application state singleton
 /// Manages all state that needs to be shared across the application
 @MainActor
@@ -616,7 +637,8 @@ final class AppState: ObservableObject {
     @Published private(set) var historyLoadFailure: HistoryLoadFailure?
 
     /// Whether a prompt submission is currently being prepared/sent
-    @Published private(set) var isSendingPrompt: Bool = false
+    @Published private var promptSubmission = PromptSubmissionState()
+    var isSendingPrompt: Bool { promptSubmission.id != nil }
     
     /// Current tool call being displayed
     var currentToolCall: ToolCall? {
@@ -1636,7 +1658,6 @@ final class AppState: ObservableObject {
     /// prompt back if it could not be sent; other callers keep the composer as it was.
     @discardableResult
     private func submitPrompt(_ prompt: String, inputPaths: [String], fromComposer: Bool) async -> Bool {
-        guard !isSendingPrompt else { return false }
         guard !isSessionHistoryLoading else { return false }
         guard status.canSubmit else { return false }
         guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
@@ -1656,17 +1677,19 @@ final class AppState: ObservableObject {
                 return false
             }
         }
+        guard let submission = promptSubmission.begin() else { return false }
+        defer { promptSubmission.finish(submission) }
         requestTimeoutNotice = nil
-        isSendingPrompt = true
-        defer { isSendingPrompt = false }
+        let initialSession = activeSessionId
+        guard await ensureActiveSession(), !Task.isCancelled,
+              promptSubmission.owns(submission, expectedSession: initialSession, activeSession: activeSessionId)
+        else { return false }
 
-        guard await ensureActiveSession() else {
-            return false
-        }
-
-        guard await ensureModelSelectionReady() else {
-            return false
-        }
+        let sessionForRequest = activeSessionId
+        await refreshModelCatalogIfNeeded()
+        guard !Task.isCancelled,
+              promptSubmission.owns(submission, expectedSession: sessionForRequest, activeSession: activeSessionId),
+              ensureModelSelectionReady() else { return false }
 
         let modelForRequest = selectedModelId
         if deepThinkEnabled {
@@ -1677,7 +1700,6 @@ final class AppState: ObservableObject {
                 return false
             }
         }
-        let sessionForRequest = activeSessionId
         let memoryModeForRequest = memoryMode.rawValue
         let executionModeForRequest = executionMode.rawValue
         let inputPathsForRequest = inputPaths
@@ -1691,7 +1713,7 @@ final class AppState: ObservableObject {
         toolCallCleanupTask?.cancel()
         toolCallCleanupTask = nil
         pendingHistoryLoadToken = UUID()
-        if fromComposer { currentInput = "" }
+        if fromComposer, currentInput == prompt { currentInput = "" }
         
         // Add user message
         let userMessage = Message.user(prompt)
@@ -1750,6 +1772,9 @@ final class AppState: ObservableObject {
         #endif
 
         let correlationId = UUID().uuidString
+        TaskEventRouter.shared.noteSubmitted(rowID: userMessage.id, session: sessionForRequest)
+        ParallelChats.shared.began(sessionForRequest)
+        UsageMeterStore.shared.foregroundRequestID = userMessage.id.uuidString
         let requestId = await ipcClient.send(
             prompt: prompt,
             model: modelForRequest,
@@ -1762,13 +1787,13 @@ final class AppState: ObservableObject {
             streamingAnimation: streamingAnimationForRequest,
             browseProfile: browseProfileForRequest,
             deepThink: deepThinkForRequest,
-            correlationId: correlationId
+            correlationId: correlationId,
+            requestId: userMessage.id.uuidString
         )
-        if let requestId {
-            ParallelChats.shared.began(sessionForRequest)
-            UsageMeterStore.shared.foregroundRequestID = requestId
-        }
         if requestId == nil {
+            TaskEventRouter.shared.forgetSubmitted(rowID: userMessage.id)
+            guard promptSubmission.owns(submission, expectedSession: sessionForRequest, activeSession: activeSessionId)
+            else { return false }
             activePromptExecutionMode = nil
             if fromComposer, currentInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 currentInput = prompt
@@ -2072,8 +2097,7 @@ final class AppState: ObservableObject {
         let message: String?
     }
 
-    private func ensureModelSelectionReady() async -> Bool {
-        await refreshModelCatalogIfNeeded()
+    private func ensureModelSelectionReady() -> Bool {
         let selected = selectedModelId.trimmingCharacters(in: .whitespacesAndNewlines)
         if !selected.isEmpty {
             return true
@@ -2126,13 +2150,7 @@ final class AppState: ObservableObject {
     func submitPlanClarificationResponse(_ response: String) async {
         let trimmed = response.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        let savedInput = currentInput
-        currentInput = trimmed
-        await sendPrompt()
-        // Restore input if sendPrompt didn't consume it (error before send)
-        if !currentInput.isEmpty {
-            currentInput = savedInput
-        }
+        await submitPrompt(trimmed, inputPaths: droppedFilePaths, fromComposer: false)
     }
 
     func addDroppedFiles(urls: [URL]) {
@@ -2304,8 +2322,8 @@ final class AppState: ObservableObject {
         }
     }
 
-    func switchSession(_ session: SessionListItem) async {
-        guard session.sessionId != activeSessionId else { return }
+    func switchSession(_ session: SessionListItem, while canSwitch: () -> Bool = { true }) async {
+        guard session.sessionId != activeSessionId, canSwitch() else { return }
         let targetSessionId = session.sessionId
 
         #if os(iOS)
@@ -2337,7 +2355,8 @@ final class AppState: ObservableObject {
         if parkedChats[targetSessionId] == nil, isConnected {
             prefetched = try? await ipcClient.sessionHistoryPage(
                 sessionId: targetSessionId, direction: "latest", limit: initialHistoryPageSize)
-            guard latestSwitchToken == switchToken, session.sessionId != activeSessionId else { return }
+            guard !Task.isCancelled, canSwitch(), latestSwitchToken == switchToken,
+                  session.sessionId != activeSessionId else { return }
         }
 
         // Session 6: a chat that is answering keeps answering off screen (parallel chats).
@@ -2379,7 +2398,7 @@ final class AppState: ObservableObject {
     /// already the open chat but its history didn't load, loads it again (never a silent blank).
     /// An open chat whose history loaded (empty or not) is left alone: no reload, no flicker.
     /// Not connected: nothing to do yet, a connect loads the open chat.
-    func showChat(_ sessionId: String) async {
+    func showChat(_ sessionId: String, while canSwitch: () -> Bool = { true }) async {
         if activeSessionId == sessionId {
             guard isConnected, historyLoadFailure?.sessionId == sessionId, messageRows.isEmpty,
                   !isSessionHistoryLoading else { return }
@@ -2387,7 +2406,7 @@ final class AppState: ObservableObject {
             return
         }
         guard let item = sessions.first(where: { $0.sessionId == sessionId }) else { return }
-        await switchSession(item)
+        await switchSession(item, while: canSwitch)
     }
 
     /// Opens or resumes a document-specific chat session permanently linked to the URL.
@@ -3063,42 +3082,62 @@ final class AppState: ObservableObject {
         isNotesPanelVisible = NotesPanelController.shared.isVisible
     }
 
-    /// Loads notes for the active session from the backend.
+    private var notesLoadGeneration = 0
+    private var latestNotesLoad: Task<Bool, Never>?
+
+    /// Loads notes for the session that requested them, even if the user switches chats before the task starts.
     func loadNotes() {
         let sessionId = activeSessionId
-        guard !sessionId.isEmpty, isConnected else { return }
+        Task { await refreshNotes(for: sessionId) }
+    }
 
-        #if os(iOS)
-        if connectionMode == .standalone {
-            isNotesLoading = true
-            Task { @MainActor [weak self] in
-                defer { self?.isNotesLoading = false }
-                guard let self else { return }
-                await IOSNoteStore.shared.migrateFromUserDefaultsIfNeeded(sessionId: sessionId)
-                let noteEntries = await IOSNoteStore.shared.listNotes(sessionId: sessionId)
-                if self.activeSessionId == sessionId {
-                    self.notes = noteEntries.map { self.noteFromEntry($0) }
-                    self.sortNotes()
-                }
-            }
-            return
+    @discardableResult
+    func refreshNotes(for sessionId: String) async -> Bool {
+        guard !sessionId.isEmpty, activeSessionId == sessionId, isConnected else { return false }
+        notesLoadGeneration += 1
+        let generation = notesLoadGeneration
+        let load = Task { await loadNotesPage(for: sessionId, generation: generation) }
+        latestNotesLoad = load
+        var awaitedGeneration = generation
+        var success = await load.value
+        // Opening the drawer and switching chats can both request this same list. Only the
+        // newest request publishes, so a receipt must await that result before reporting a miss.
+        while activeSessionId == sessionId, awaitedGeneration != notesLoadGeneration,
+              let latest = latestNotesLoad {
+            awaitedGeneration = notesLoadGeneration
+            success = await latest.value
         }
-        #endif
+        return activeSessionId == sessionId && success
+    }
 
+    private func loadNotesPage(for sessionId: String, generation: Int) async -> Bool {
+        guard generation == notesLoadGeneration, activeSessionId == sessionId else { return false }
         isNotesLoading = true
-        Task { @MainActor [weak self] in
-            defer { self?.isNotesLoading = false }
-            guard let self else { return }
-            do {
-                let ipcNotes = try await self.ipcClient.listNotes(sessionId: sessionId)
-                // Only apply if session hasn't changed during the fetch
-                if self.activeSessionId == sessionId {
-                    self.notes = ipcNotes.map { $0.toNote() }
-                    self.sortNotes()
-                }
-            } catch {
-                DebugLogger.log("notes_load_error", fields: ["error": error.localizedDescription])
+        defer {
+            if notesLoadGeneration == generation { isNotesLoading = false }
+        }
+
+        do {
+            let fetched: [Note]
+            #if os(iOS)
+            if connectionMode == .standalone {
+                await IOSNoteStore.shared.migrateFromUserDefaultsIfNeeded(sessionId: sessionId)
+                fetched = await IOSNoteStore.shared.listNotes(sessionId: sessionId).map { noteFromEntry($0) }
+            } else {
+                fetched = try await ipcClient.listNotes(sessionId: sessionId).map { $0.toNote() }
             }
+            #else
+            fetched = try await ipcClient.listNotes(sessionId: sessionId).map { $0.toNote() }
+            #endif
+            guard activeSessionId == sessionId else { return false }
+            if generation == notesLoadGeneration {
+                notes = fetched
+                sortNotes()
+            }
+            return true
+        } catch {
+            DebugLogger.log("notes_load_error", fields: ["error": error.localizedDescription])
+            return false
         }
     }
 
@@ -4622,7 +4661,7 @@ final class AppState: ObservableObject {
             await streamingRenderCoordinator.cancelAll()
         }
         isSessionHistoryLoading = false
-        isSendingPrompt = false
+        promptSubmission = PromptSubmissionState()
         streamingMessageId = nil
         streamingMessageIndex = nil
         streamingText = ""
@@ -4672,7 +4711,7 @@ final class AppState: ObservableObject {
         pendingDestructiveToolCall = nil
         isCancellationInFlight = false
         activePromptExecutionMode = nil
-        isSendingPrompt = false
+        promptSubmission = PromptSubmissionState()
         if resetStatus {
             status = .idle
             statusDetail = ""

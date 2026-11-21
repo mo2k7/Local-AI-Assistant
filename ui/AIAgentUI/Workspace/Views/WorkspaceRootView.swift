@@ -19,6 +19,7 @@ struct WorkspaceRootView: View {
     var settings: (() -> AnyView)?
     /// Projects (Session 4): the existing chat surface for a chat (the window passes it in).
     var chat: ((String) -> AnyView)?
+    var terminal: (() -> AnyView)?
 
     @Environment(\.staticSnapshotRendering) private var staticRendering
     @ReducedMotion private var reduceMotion
@@ -118,6 +119,7 @@ struct WorkspaceRootView: View {
         case .project(let id): return env.projectName(id)
         case .chat(let id): return env.sidebarChats.first { $0.id == id }?.title ?? "Chat"
         case .allChats(let id): return id.map { env.projectName($0) } ?? "Recents"
+        case .terminal: return "Terminal"
         case .usage: return "Usage"
         }
     }
@@ -187,6 +189,8 @@ struct WorkspaceRootView: View {
                 if let chat { chat(id) } else { Text("This chat opens in the chat window.").foregroundStyle(Theme.fg2) }
             case .allChats(let id):
                 AllChatsView(env: env, projectID: id).id(id)
+            case .terminal:
+                terminal?()
             case .usage:
                 UsagePageView(model: env.usage, chatTitle: { id in
                     env.legacySessions.first { $0.sessionId == id }?.title

@@ -18,6 +18,7 @@ enum WorkspaceDestination: Hashable, Sendable {
     case history(String)
     case skills
     case settings
+    case terminal
     /// Projects (Session 4): a project's page (instructions, folders, chats, runs).
     case project(String)
     /// A chat (session) in the window's chat surface.
@@ -53,6 +54,11 @@ final class WorkspaceNavigation {
 
     init(steering: SteeringController) {
         self.steering = steering
+    }
+
+    func revealTerminal() {
+        focusMode = false
+        destination = .terminal
     }
 
     /// A click on a card, inspector header, timeline row or computer-use cursor.

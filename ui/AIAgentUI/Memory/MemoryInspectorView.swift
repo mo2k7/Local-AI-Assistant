@@ -88,7 +88,7 @@ struct MemoryInspectorView: View {
             caption(MemoryInspectorCopy.unavailable)
         case .failed:
             caption(MemoryInspectorCopy.failed)
-        case .idle, .loading where model.records.isEmpty:
+        case .idle where model.records.isEmpty, .loading where model.records.isEmpty:
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         default:
             if model.visible.isEmpty {

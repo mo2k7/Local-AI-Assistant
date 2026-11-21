@@ -463,6 +463,13 @@ struct TerminalTaskContext: Equatable, Sendable {
 struct TerminalPanelViewState: Equatable, Sendable {
     var filter: TerminalFilter = .all
     var query = ""
+    mutating func reveal(runID: String) {
+        filter = .all
+        query = ""
+        earlierOpen = true
+        selection = runID
+    }
+
     /// nil = follow the live command.
     var selection: String?
     var earlierOpen = false

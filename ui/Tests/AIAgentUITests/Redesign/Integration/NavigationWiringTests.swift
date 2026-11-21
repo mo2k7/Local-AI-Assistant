@@ -5,6 +5,76 @@ import Testing
 import UserNotifications
 @testable import AIAgentApp
 
+@Suite("Receipt destination links")
+@MainActor
+struct ReceiptDestinationTests {
+    @Test func opensEarlierCommandByWireIDWhenAnotherChatRanTheSameCommand() throws {
+        let rawID = "shell-abcdef01-2345-6789-abcd-ef0123456789"
+        let wire = IPCCommandEntry(runID: rawID, command: "pwd", commandTruncated: false, cwd: "",
+                                   exitCode: 0, durationMs: 10, status: "ok", note: nil,
+                                   decision: "allowed", step: 1, background: false, startedAtMs: 0)
+        let record = try #require(ReceiptWireMapper.command(wire))
+        let runID = try #require(record.runID)
+        let workspace = WorkspaceNavigation(steering: SteeringController(sender: PreviewSteerSender()))
+        workspace.focusMode = true
+        let navigation = AppNavigation()
+        navigation.openFullWindowHandler = { tab in
+            if tab == .terminal { workspace.revealTerminal() }
+        }
+        navigation.openTerminal(selectingRun: runID)
+        #expect(workspace.destination == .terminal && !workspace.focusMode)
+        let pendingID = try #require(navigation.terminalRunID)
+
+        let state = ShellState()
+        state.runStarted(runId: rawID, sessionId: "old-chat", command: "pwd")
+        state.runFinished(runId: rawID, exitCode: 0, durationMs: 10, cwd: "/old")
+        state.runStarted(runId: "other", sessionId: "new-chat", command: "pwd")
+        var view = TerminalPanelViewState()
+        view.filter = .failed
+        view.query = "other"
+        view.reveal(runID: pendingID)
+        let snapshot = TerminalPanelSnapshot.make(runs: state.runs, context: TerminalTaskContext(),
+                                                  view: view, now: Date())
+        #expect(snapshot.earlier.first?.id == rawID)
+        #expect(snapshot.selected?.id == rawID && snapshot.selected?.cwd == "/old")
+        #expect(snapshot.sidebar.contains { $0.id == "row." + rawID })
+    }
+
+    @Test func noteRefSwitchesToItsChatAndSelectsItsIDAmongOtherNotes() async throws {
+        let ref = IPCCreatedRef(noteID: "note-b", sessionID: "older-chat", opID: nil, path: nil)
+        let wire = IPCCreatedEntry(kind: "note", name: "Checklist", location: "", detail: "",
+                                   atMs: 0, step: 1, ref: ref)
+        let item = try #require(ReceiptWireMapper.created(wire))
+        guard case let .note(id, session)? = item.ref else {
+            Issue.record("Expected a note reference"); return
+        }
+        var chat = "latest-chat"
+        var notes: [String] = []
+        let route = ReceiptNoteSelection()
+        let target = ReceiptNoteSelection.Target(id: id, session: try #require(session))
+        await route.resolve(target, activeSession: { chat }, showChat: { chat = $0 },
+                            contains: { notes.contains($0) }, refresh: { session in
+                                #expect(session == "older-chat")
+                                notes = ["session-pad", "note-a", "note-b"]
+                                return true
+                            })
+        #expect(chat == "older-chat" && route.target == target && route.error == nil)
+    }
+
+    @Test func changingChatsDuringNoteLoadDoesNotSelectAnUnrelatedNote() async {
+        let route = ReceiptNoteSelection()
+        var chat = "old"
+        await route.resolve(.init(id: "note", session: "old"), activeSession: { chat },
+                            showChat: { _ in }, contains: { _ in false }, refresh: { _ in
+                                chat = "new"; return true
+                            })
+        #expect(route.target == nil && route.error == nil)
+        await route.resolve(.init(id: "removed", session: "new"), activeSession: { chat },
+                            showChat: { _ in }, contains: { _ in false }, refresh: { _ in true })
+        #expect(route.target == nil && route.error != nil)
+    }
+}
+
 // MARK: - Edit in Settings → the rule
 
 @Suite("T13 · Edit in Settings deep link")
@@ -234,7 +304,6 @@ struct NotificationRoutingTests {
 
     @Test func aReceiptIdentifierNamesItsReceipt() {
         let center = ReceiptCenter()
-        center.currentRunRowID = { nil }
         let receipt = Self.receipt()
         center.taskFinished(receipt)
         #expect(center.receipt(forNotificationIdentifier: ReceiptNotifier.identifier(for: receipt)) == receipt)

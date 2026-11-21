@@ -21,7 +21,7 @@ enum ReceiptWireMapper {
               let raw = wire.outcome, let outcome = TaskOutcome(rawValue: raw) else { return nil }
         let operations = wire.operations.compactMap(operation)
         let counts = counts(wire.counts)
-        let truncated = wire.operationsDropped > 0
+        let truncated = wire.operationsDropped > 0 || operations.count < wire.operations.count
         let problems = wire.problems.compactMap(problem)
         let created = wire.created.compactMap(created)
         let started = date(wire.startedAtMs)
@@ -45,6 +45,18 @@ enum ReceiptWireMapper {
         receipt.wireID = wire.taskID
         receipt.counts = counts
         receipt.operationsTruncated = truncated
+        let sectionSizes: [(ReceiptSection, Int, Int, Int)] = [
+            (.changes, operations.count, wire.operations.count, wire.operationsDropped),
+            (.commands, receipt.commands.count, wire.commands.count, wire.commandsDropped),
+            (.approvals, receipt.approvals.count, wire.approvals.count, wire.approvalsDropped),
+            (.created, created.count, wire.created.count, wire.createdDropped),
+        ]
+        var totals: [ReceiptSection: Int] = [:]
+        for (section, visible, received, omitted) in sectionSizes {
+            let (total, overflow) = received.addingReportingOverflow(max(0, omitted))
+            if !overflow && visible < total { totals[section] = total }
+        }
+        receipt.incompleteSectionTotals = totals.isEmpty ? nil : totals
         receipt.usageRecorded = wire.usage != nil
         return receipt
     }

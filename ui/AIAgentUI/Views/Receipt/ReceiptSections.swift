@@ -88,24 +88,17 @@ struct ReceiptBand: View {
                     .foregroundStyle(style.tone)
             }
             .frame(width: metrics.iconBox, height: metrics.iconBox)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(style.caps)
-                    .font(.system(size: 10.5, weight: .bold))
-                    .tracking(0.5)
-                    .foregroundStyle(style.ink)
-                    .contentTransition(.opacity)
-                Text(model.receipt.title)
-                    .font(.system(size: metrics.titleSize, weight: .semibold))
-                    .tracking(-0.2)
-                    .foregroundStyle(Theme.fg1)
-                    .lineLimit(2)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    titleBlock.frame(minWidth: 120, maxWidth: .infinity, alignment: .leading)
+                    timestamp
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    titleBlock
+                    timestamp
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Text(model.whenLine)
-                .font(.system(size: 11.5, weight: .medium).monospaced())
-                .foregroundStyle(Theme.fg2)
-                .lineLimit(1)
-                .fixedSize()
             if let openWindow {
                 Button(action: openWindow) {
                     Icon(.win, size: 13)
@@ -125,6 +118,32 @@ struct ReceiptBand: View {
         .background(bandShape.fill(style.tone.tint(9)))
         .animation(Motion.resolved(Motion.crossFade, reduceMotion: reduceMotion), value: model.receipt.outcome)
         .accessibilityElement(children: .contain)
+    }
+
+    private var titleBlock: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(model.style.caps)
+                .font(.system(size: 10.5, weight: .bold))
+                .tracking(0.5)
+                .foregroundStyle(model.style.ink)
+                .contentTransition(.opacity)
+            Text(verbatim: model.receipt.title)
+                .font(.system(size: metrics.titleSize, weight: .semibold))
+                .tracking(-0.2)
+                .foregroundStyle(Theme.fg1)
+                .lineLimit(2)
+                .help(model.receipt.title)
+                .accessibilityAddTraits(.isHeader)
+        }
+    }
+
+    @ViewBuilder private var timestamp: some View {
+        if !model.whenLine.isEmpty {
+            Text(model.whenLine)
+                .font(.system(size: 11.5, weight: .medium).monospaced())
+                .foregroundStyle(Theme.fg2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private var bandShape: UnevenRoundedRectangle {
@@ -151,6 +170,7 @@ struct ReceiptSentence: View {
             .font(.system(size: size, weight: .medium))
             .lineSpacing(cssLineSpacing(size: size, lineHeight: lineHeight))
             .foregroundStyle(color)
+            .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentTransition(.opacity)
@@ -219,10 +239,25 @@ struct ReceiptTabContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            switch model.visibleTab {
-            case .changes: ReceiptChangesList(model: model)
-            case .commands: ReceiptCommandsList(commands: model.receipt.commands, openInTerminal: actions.openInTerminal)
-            case .approvals: ReceiptApprovalsList(approvals: model.receipt.approvals, clock: model.clock)
+            let receipt = model.receipt
+            let section = model.visibleTab
+            let limit = receipt.detailLimitText(for: section)
+            if let limit {
+                Text(limit)
+                    .font(.caption)
+                    .foregroundStyle(Theme.fg2)
+            }
+            switch section {
+            case .changes:
+                if limit == nil || !receipt.operations.isEmpty { ReceiptChangesList(model: model) }
+            case .commands:
+                if limit == nil || !receipt.commands.isEmpty {
+                    ReceiptCommandsList(commands: receipt.commands, openInTerminal: actions.openInTerminal)
+                }
+            case .approvals:
+                if limit == nil || !receipt.approvals.isEmpty {
+                    ReceiptApprovalsList(approvals: receipt.approvals, clock: model.clock)
+                }
             case .created: ReceiptCreatedList(items: model.receipt.created, detail: model.createdDetail, open: actions.openCreated)
             case .usage: ReceiptUsageGrid(rows: model.usageRows)
             }
@@ -322,11 +357,13 @@ struct ReceiptChangeGroupView: View {
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(Theme.fg1)
                     .lineLimit(1)
-                Text(group.path)
+                Text(verbatim: group.path)
                     .font(.system(size: 11, weight: .medium).monospaced())
                     .foregroundStyle(Theme.fg2)
                     .lineLimit(1)
-                    .truncationMode(.tail)
+                    .truncationMode(.middle)
+                    .help(group.path)
+                    .textSelection(.enabled)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Text(group.meta)
@@ -371,11 +408,12 @@ struct ReceiptFileRow: View {
     var body: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(row.name)
+                Text(verbatim: row.name)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(row.isUndone ? Theme.fg2 : Theme.fg1)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .help(row.operation.destination)
                 if let note = row.note {
                     HStack(spacing: 5) {
                         switch row.noteTone {
@@ -383,7 +421,7 @@ struct ReceiptFileRow: View {
                         case .undo: Icon(.undo, size: 11)
                         case .muted: EmptyView()
                         }
-                        Text(note).lineLimit(1)
+                        Text(note).lineLimit(2).help(note)
                     }
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(noteColor)
@@ -394,6 +432,14 @@ struct ReceiptFileRow: View {
         }
         .padding(EdgeInsets(top: 6, leading: 34, bottom: 6, trailing: 10))
         .frame(minHeight: 34)
+        .contextMenu {
+            if !row.operation.source.isEmpty && row.operation.source != row.operation.destination {
+                Button("Copy Source Path") { ReceiptPasteboard.copy(row.operation.source) }
+            }
+            if !row.operation.destination.isEmpty {
+                Button("Copy Destination Path") { ReceiptPasteboard.copy(row.operation.destination) }
+            }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)
         .accessibilityActions {
@@ -451,7 +497,8 @@ struct ReceiptFileRow: View {
 
 struct ReceiptCommandsList: View {
     let commands: [CommandRecord]
-    var openInTerminal: (@MainActor () -> Void)?
+    var openInTerminal: (@MainActor (String) -> Void)?
+    @ObservedObject private var shell = ShellState.shared
 
     var body: some View {
         if commands.isEmpty {
@@ -462,21 +509,25 @@ struct ReceiptCommandsList: View {
             ReceiptGroupBox {
                 ForEach(Array(commands.enumerated()), id: \.element.id) { index, command in
                     if index > 0 { RowDivider() }
-                    ReceiptCommandRow(command: command)
+                    HStack {
+                        ReceiptCommandRow(command: command)
+                        if let openInTerminal, let id = command.runID {
+                            let available = shell.runs.contains { $0.id == id }
+                            Button {
+                                openInTerminal(id)
+                            } label: {
+                                Icon(.ext, size: 13)
+                                    .frame(width: 28, height: 28)
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(!available)
+                            .help(available ? "Open this command in Terminal" : "Output is no longer in Terminal.")
+                            .accessibilityLabel("Open \(command.command) in Terminal")
+                            .padding(.trailing, 6)
+                        }
+                    }
                 }
             }
-        }
-        if let openInTerminal {
-            Button(action: openInTerminal) {
-                HStack(spacing: 4) {
-                    Text("Open in Terminal Tab")
-                    Icon(.ext, size: 11)
-                }
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(Theme.accent)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
         }
     }
 }
@@ -593,10 +644,10 @@ struct ReceiptCreatedList: View {
     var open: (@MainActor (CreatedItem) -> Void)?
 
     var body: some View {
-        ForEach(items, id: \.self) { item in
+        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
             let shape = RoundedRectangle(cornerRadius: Theme.Radius.group, style: .continuous)
             HStack(spacing: 10) {
-                Icon(.note, size: 15)
+                Icon(item.kind == .folder ? .folder : item.kind == .file ? .file : .note, size: 15)
                     .foregroundStyle(Theme.warning)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(item.name)
@@ -612,13 +663,15 @@ struct ReceiptCreatedList: View {
                         .buttonStyle(.plain)
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(Theme.accent)
+                        .disabled(!item.hasOpenDestination)
+                        .help(item.hasOpenDestination ? "Open \(item.name)" : "This receipt has no link to the note.")
                         .accessibilityLabel("Open \(item.name)")
                 }
             }
             .padding(EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
             .background(shape.fill(Theme.inputBackground))
             .overlay(shape.strokeBorder(Theme.depthSurfaceStroke, lineWidth: Theme.Size.hairline))
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: .contain)
         }
     }
 }

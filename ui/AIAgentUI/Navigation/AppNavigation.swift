@@ -67,11 +67,20 @@ final class AppNavigation: ObservableObject {
 
     // MARK: Windows
 
+    @Published var terminalRunID: String?
+
+    func openTerminal(selectingRun id: String) {
+        terminalRunID = id
+        openFullWindowHandler?(.terminal)
+    }
+
     func openFullWindow(tab: TerminalWindowTab) {
+        terminalRunID = nil
         openFullWindowHandler?(tab)
     }
 
     func openReceiptWindow(_ receipt: TaskReceipt? = nil) {
+        ReceiptCenter.shared.cancelPendingOpen()
         openReceiptWindowHandler?(receipt)
     }
 
