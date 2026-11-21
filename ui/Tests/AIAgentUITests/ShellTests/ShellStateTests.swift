@@ -908,11 +908,14 @@ private func displayed(_ chunks: [String], window: Int = ShellState.defaultDispl
             .appendingPathComponent("AIAgentUI/State/AppState.swift")
         let source = try String(contentsOf: url, encoding: .utf8)
         let start = try #require(source.range(of: "func handleSystemEvent(_ event: IPCSystemEvent)"))
-        let body = String(source[start.lowerBound...].prefix(900))
-        let route = try #require(body.range(of: "routeShellEvent(event)"))
-        let seqGuard = try #require(body.range(of: "lastLifecycleSeq"))
-        #expect(route.lowerBound < seqGuard.lowerBound)
-        #expect(body[route.upperBound...].prefix(80).contains("return"))
+        let handler = source[start.upperBound...]
+        let end = try #require(handler.range(of: "\n    }"))
+        let body = handler[..<end.lowerBound]
+        let route = try #require(body.range(
+            of: #"(?m)^\s*if\s+Self\.routeShellEvent\(event\)\s*\{\s*return\s*\}"#,
+            options: .regularExpression))
+        let seqGuard = try #require(body.range(of: "guard seq > lastLifecycleSeq"))
+        #expect(route.upperBound <= seqGuard.lowerBound)
     }
 }
 
