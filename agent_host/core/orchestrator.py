@@ -146,6 +146,15 @@ _PERMISSION_TOOL_ALIASES: dict[str, str] = {
 _PERMISSION_GRANT_MAX_SESSIONS = 512
 
 
+def _shell_display(execution: dict[str, Any]) -> tuple[str, str]:
+    """Host-authored command status for the fallback reply and its compact tool card."""
+    status = "Shell action completed." if execution.get("ok") else "Shell action failed."
+    summary = str(execution.get("summary") or execution.get("error") or status)[:200]
+    if execution.get("run_id") and execution.get("exit_code") is not None:
+        return f"{summary}\n\nSee the command in the Terminal tab for its output.", summary
+    return summary, summary
+
+
 def inject_owner_notes(history: list[types.Content], notes: list[str]) -> None:
     """Add a run's owner notes as text parts of the last user turn (a new one after a model
     turn). Replaces the last Content instead of mutating it, so earlier references keep
@@ -595,8 +604,8 @@ class PromptOrchestrator:
         show_tool_call_card: bool,
         session_id: str = "",
         execution_mode: Any = None,
-    ) -> tuple[list[types.Part], str]:
-        """Run parallel-safe calls together; one function response per call, in order."""
+    ) -> tuple[list[types.Part], str, str]:
+        """Return ordered model responses, fallback chat text and the progress checkpoint."""
 
         # Scheduler children must retain the exact parent prompt's delivery authority.
         # The bound sender rechecks ownership/cancellation after durable preparation.
@@ -654,16 +663,17 @@ class PromptOrchestrator:
                 client=client, request_id=request_id, session_id=session_id,
                 execution_mode=execution_mode))
             if isinstance(result, Failure):
-                return {"tool": "shell", "ok": False, "output": str(result.error.message)}
+                return {"tool": "shell", "ok": False, "output": str(result.error.message),
+                        "summary": str(result.error.message)}
             return {"tool": "shell", **dict(result.value)}
 
-        async def run_one(call: Any, index: int) -> tuple[dict[str, Any], str]:
+        async def run_one(call: Any, index: int) -> tuple[dict[str, Any], str, str]:
             bind_tool_call_id(new_tool_call_id())
             try:
                 self._validator.validate_tool_call(call.name, call.arguments)
             except (SchemaNotFoundError, ValidationFailedError) as exc:
                 text = f"Tool call validation failed: {exc}"
-                return {"tool": call.name, "ok": False, "output": {"error": text}}, text
+                return {"tool": call.name, "ok": False, "output": {"error": text}}, text, text
             try:
                 if call.name == "files":
                     execution = await run_files(call, index)
@@ -675,14 +685,17 @@ class PromptOrchestrator:
             except ToolExecutionError as exc:
                 execution = {"tool": call.name, "ok": False, "output": {"error": str(exc)},
                              "error": str(exc)}
-            content, summary = _format_tool_execution_output(call.name, execution)
+            checkpoint, summary = _format_tool_execution_output(call.name, execution)
+            content = checkpoint
+            if call.name == "shell":
+                content, summary = _shell_display(execution)
             await _card(
                 ToolCallNotification.success(request_id, call.name, call.arguments, summary)
                 if execution.get("ok") else
                 ToolCallNotification.failed(request_id, call.name, call.arguments,
                                             summary or "execution failed")
             )
-            return execution, content
+            return execution, content, checkpoint
 
         jobs = [(parallel_invocation(call, index),
                  (lambda call=call, index=index: run_one(call, index)))
@@ -710,20 +723,23 @@ class PromptOrchestrator:
             await asyncio.gather(*notices, return_exceptions=True)
         parts: list[types.Part] = []
         contents: list[str] = []
+        checkpoints: list[str] = []
         for call, result in zip(calls, scheduled, strict=True):
             if result.ok:
-                execution, content = result.value
+                execution, content, checkpoint = result.value
             else:
                 error = f"{type(result.error).__name__}: {result.error}"
                 execution, content = {"ok": False, "output": {"error": error}}, (
                     f"I couldn't complete `{call.name}`.\n\n- Error: {error}")
+                checkpoint = content
             parts.append(types.Part.from_function_response(
                 name=call.name,
                 response={"ok": bool(execution.get("ok")),
                           "output": _json_safe(execution.get("output"))},
             ))
+            checkpoints.append(checkpoint)
             contents.append(content)
-        return parts, "\n\n".join(contents)
+        return parts, "\n\n".join(contents), "\n\n".join(checkpoints)
 
     @staticmethod
     def _model_content_for_tool_calls(response: Any, calls: list[Any]) -> types.Content:
@@ -2331,7 +2347,7 @@ class PromptOrchestrator:
                             else "Reading files...")
                     try:
                         async with self._step_scope(run_hooks):
-                            batch_parts, batch_content = await self._run_parallel_batch(
+                            batch_parts, batch_content, batch_checkpoint = await self._run_parallel_batch(
                                 all_tool_calls,
                                 client=client,
                                 request_id=request_id,
@@ -2344,14 +2360,14 @@ class PromptOrchestrator:
                         batch_parts = [types.Part.from_function_response(
                             name=call.name, response={"ok": False, "output": INTERRUPTED_TEXT},
                         ) for call in all_tool_calls]
-                        batch_content = INTERRUPTED_TEXT
+                        batch_content = batch_checkpoint = INTERRUPTED_TEXT
                     if not self._ipc_bridge.is_request_in_flight(request_id):
                         logger.info(
                             "Skipping late parallel tool results for inactive request: %s",
                             request_id,
                         )
                         return
-                    await _save_progress(f"tool:{chain_depth}", batch_content)
+                    await _save_progress(f"tool:{chain_depth}", batch_checkpoint)
                     last_non_terminal_result = (
                         batch_content,
                         {"name": tool_call.name, "arguments": tool_call.arguments}
@@ -2956,16 +2972,18 @@ class PromptOrchestrator:
                             )
                         from agent_host.contracts.types.result import Failure as _ShF
                         if isinstance(_shell_result, _ShF):
-                            _shell_execution = {"ok": False,
-                                                "output": str(_shell_result.error.message)}
+                            message = str(_shell_result.error.message)
+                            _shell_execution = {"ok": False, "output": message, "summary": message}
                         else:
                             _shell_execution = dict(_shell_result.value)
                     except StepInterrupted:
                         # The shell plugin's cancel path already sent shell.stop (Ctrl-C).
-                        _shell_execution = {"ok": False, "output": INTERRUPTED_TEXT}
+                        _shell_execution = {"ok": False, "output": INTERRUPTED_TEXT,
+                                            "summary": INTERRUPTED_TEXT}
                     except Exception as exc:
                         logger.error("shell failed (request %s): %s", request_id, exc)
-                        _shell_execution = {"ok": False, "output": f"shell failed: {exc}"}
+                        message = f"shell failed: {exc}"
+                        _shell_execution = {"ok": False, "output": message, "summary": message}
                     await _save_progress(
                         f"tool:{chain_depth}",
                         f"shell: ok={bool(_shell_execution.get('ok'))}; "
@@ -2982,9 +3000,8 @@ class PromptOrchestrator:
                         + f"output={_shell_execution.get('output', '')}",
                     )
                     # The card preview is the backend's summary, never the command output.
-                    _shell_summary = str(
-                        _shell_execution.pop("summary", "") or _shell_execution.get("output", "")
-                    )[:200]
+                    shell_fallback, _shell_summary = _shell_display(_shell_execution)
+                    _shell_execution.pop("summary", None)
                     conversation_history.append(model_content)
                     conversation_history.append(
                         types.Content(
@@ -3011,11 +3028,12 @@ class PromptOrchestrator:
                                     else ToolCallStatus.FAILED
                                 ),
                                 result=_shell_summary,
+                                error=None if _shell_execution.get("ok") else _shell_summary,
                             ).to_bytes(),
                             require_in_flight=True,
                         )
                     last_non_terminal_result = (
-                        str(_shell_execution.get("output", "")),
+                        shell_fallback,
                         {
                             "name": tool_call.name,
                             "arguments": tool_call.arguments,
