@@ -39,6 +39,20 @@ struct PaletteModelTests {
         #expect(groups.last?.items.first?.title == "“deep”")
     }
 
+    @Test func exactMultiwordCommandRunsTheCommandAndLeavesAskAvailable() {
+        let model = PaletteModel(isOpen: true, query: "  open   TERMINAL panel ")
+        #expect(model.currentItem(in: idle)?.title == "Open Terminal Panel")
+        #expect(model.groups(in: idle).last?.kind == .ask)
+        model.handle(.enter, in: idle)
+        #expect(model.toast?.text == "Terminal panel opened")
+    }
+
+    @Test func typingAPreviousPromptStillOffersAskFirst() {
+        let model = PaletteModel(isOpen: true, query: "Clean up Downloads")
+        #expect(model.groups(in: idle).first?.kind == .ask)
+        #expect(model.flatItems(in: idle).contains { $0.title == "Clean up Downloads" })
+    }
+
     @Test func typingASentencePutsAskTheAgentOnTop() {
         let model = PaletteModel(isOpen: true, query: "find my tax return from last year")
         let groups = model.groups(in: idle)
@@ -114,6 +128,53 @@ struct PaletteModelTests {
         #expect(model.query.isEmpty)
         #expect(model.currentItem(in: idle)?.title == "Standard")
         #expect(model.isOpen)
+    }
+
+    @Test func backRestoresSearchAndItsOriginalRowAfterCatalogChanges() throws {
+        var catalog = idle
+        let model = PaletteModel(isOpen: true, query: "switch")
+        let source = try #require(model.flatItems(in: catalog).first { $0.drill == "mode" })
+        model.run(source, alt: false, in: catalog)
+        #expect(model.scrollRequest == 1)
+        model.setQuery("plan")
+        #expect(model.scrollRequest == 2)
+
+        // A newly available sibling pushes the source row down while the menu is open.
+        let sibling = PaletteItem(id: "appearance", group: source.group, icon: .plus, title: "Switch Appearance")
+        catalog.items.insert(sibling, at: 0)
+        model.handle(.escape, in: catalog)
+        #expect(model.stack.isEmpty)
+        #expect(model.query == "switch")
+        #expect(model.currentItem(in: catalog)?.id == source.id)
+        #expect(model.selection > 0)
+        #expect(model.scrollRequest == 3)
+        #expect(model.focusRequest == 2)
+    }
+
+    @Test func removedLiveMenuCanGoBackWithoutRunningAnUnrelatedCommand() throws {
+        var catalog = idle
+        let model = PaletteModel(isOpen: true, query: "thinking")
+        let source = try #require(model.flatItems(in: catalog).first { $0.drill == "think" })
+        model.run(source, alt: false, in: catalog)
+        catalog.menus["think"] = nil
+        #expect(model.crumb(in: catalog) == "Thinking Level")
+        #expect(model.currentItem(in: catalog) == nil)
+        model.handle(.enter, in: catalog)
+        #expect(model.isOpen && model.toast == nil)
+        model.handle(.escape, in: catalog)
+        #expect(model.query == "thinking" && model.currentItem(in: catalog)?.id == source.id)
+    }
+
+    @Test func clearQueryKeepsTheMenuOpenAndRefocusesItsField() {
+        let model = PaletteModel(isOpen: true, stack: ["mode"])
+        model.setQuery("absent")
+        #expect(model.flatItems(in: idle).isEmpty)
+        let scroll = model.scrollRequest
+        model.clearQuery()
+        #expect(model.isOpen && model.stack == ["mode"])
+        #expect(model.query.isEmpty && model.selection == 0)
+        #expect(!model.flatItems(in: idle).isEmpty)
+        #expect(model.scrollRequest == scroll + 1 && model.focusRequest == 1)
     }
 
     @Test func rightArrowDrillsIn() {
@@ -197,6 +258,53 @@ struct PaletteModelTests {
         model.handle(.commandEnter, in: catalog)
         #expect(model.isOpen)
         #expect(model.toast == nil)
+    }
+
+    @Test func pendingAskIgnoresDuplicateSubmitAndKeepsFailedTextForRetry() throws {
+        let model = PaletteModel(isOpen: true, query: "find the report")
+        var completions: [@MainActor (Bool, String?) -> Void] = []
+        let ask = PaletteItem(id: "ask", group: .ask, icon: .brain, title: "Ask", run: { context in
+            completions.append(context.finishAsk)
+            return .stayOpen
+        })
+        model.run(ask, alt: false, in: idle)
+        model.run(ask, alt: false, in: idle)
+        #expect(model.isAwaitingAsk && model.isOpen && completions.count == 1)
+        let firstReply = try #require(completions.first)
+        firstReply(false, "Couldn’t send")
+        #expect(model.isOpen && model.query == "find the report" && !model.isAwaitingAsk)
+        #expect(model.toast?.isFailure == true)
+        model.run(ask, alt: false, in: idle)
+        #expect(completions.count == 2)
+        let secondReply = try #require(completions.last)
+        secondReply(true, "Sent")
+        #expect(!model.isOpen && model.toast?.text == "Sent" && model.toast?.isFailure == false)
+    }
+
+    @Test func lateCompletionsLeaveANewerInteractionAlone() throws {
+        let model = PaletteModel(isOpen: true, query: "first words")
+        var askContext: PaletteActionContext?
+        let ask = PaletteItem(id: "ask", group: .ask, icon: .brain, title: "Ask", run: { context in
+            askContext = context
+            return .stayOpen
+        })
+        model.run(ask, alt: false, in: idle)
+        model.setQuery("different words")
+        let oldAsk = try #require(askContext)
+        oldAsk.finishAsk(true, "Sent")
+        #expect(model.query == "different words" && model.isOpen && model.toast == nil)
+
+        var noteContext: PaletteActionContext?
+        let note = PaletteItem(id: "note", group: .pinned, icon: .note, title: "Save", run: { context in
+            noteContext = context
+            return .close
+        })
+        model.run(note, alt: false, in: idle)
+        model.open()
+        model.setQuery("next search")
+        let oldNote = try #require(noteContext)
+        oldNote.showToast("Saved")
+        #expect(model.isOpen && model.query == "next search" && model.toast == nil)
     }
 
     @Test func toastDismissesOnlyItself() {

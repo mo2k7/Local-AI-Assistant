@@ -196,6 +196,8 @@ enum PaletteOutcome: Equatable, Sendable {
     case close
     /// Close and show a toast (`flash`).
     case toast(String)
+    /// Keep the typed request until its delivery callback finishes.
+    case stayOpen
     /// Open a sub-list in place.
     case drill(String)
 }
@@ -203,6 +205,7 @@ enum PaletteOutcome: Equatable, Sendable {
 /// Lets an action show a toast later (e.g. once a note has been saved).
 struct PaletteActionContext {
     let showToast: @MainActor (String) -> Void
+    let finishAsk: @MainActor (_ sent: Bool, _ message: String?) -> Void
 }
 
 typealias PaletteRun = @MainActor (PaletteActionContext) -> PaletteOutcome
@@ -309,6 +312,11 @@ enum PaletteSearch {
         return 0
     }
 
+    /// A complete command label takes precedence over word-prefix matches. Recent task
+    /// titles can themselves be prompts, so they keep the ordinary sentence behavior.
+    private static let exactCommandScore: Double = 110
+    private static let commandGroups: Set<PaletteGroupKind> = [.run, .screen, .pinned, .actions, .tools, .settings, .skills]
+
     /// The words of a query.
     static func words(_ query: String) -> [String] {
         query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -317,12 +325,14 @@ enum PaletteSearch {
 
     /// True when the query reads as a sentence for the agent rather than a command search.
     static func isSentence(words: [String], best: Double) -> Bool {
-        words.count >= 3 || (words.count >= 2 && best < 80)
+        best < exactCommandScore && (words.count >= 3 || (words.count >= 2 && best < 80))
     }
 
     /// The groups to show for `query`, or the open sub-list's items.
     static func groups(catalog: PaletteCatalog, query: String, stack: [String]) -> [PaletteGroup] {
-        if let key = stack.last, let menu = catalog.menu(key) {
+        if let key = stack.last {
+            // A live menu may disappear before its owner presses Return.
+            guard let menu = catalog.menu(key) else { return [] }
             let words = words(query)
             let items = words.isEmpty ? menu.items : menu.items.filter { item in
                 words.allSatisfy { score(item, word: $0) > 0 }
@@ -342,7 +352,13 @@ enum PaletteSearch {
             }
         }
 
+        let labelPunctuation = CharacterSet(charactersIn: "….")
+        let commandLabel = words.joined(separator: " ").trimmingCharacters(in: labelPunctuation)
         var scored: [(item: PaletteItem, score: Double, index: Int)] = all.enumerated().compactMap { index, item in
+            if commandGroups.contains(item.group),
+               Self.words(item.title).joined(separator: " ").trimmingCharacters(in: labelPunctuation) == commandLabel {
+                return (item, exactCommandScore, index)
+            }
             let value = words.map { score(item, word: $0) }.min() ?? 0
             return value > 0 ? (item, value, index) : nil
         }
@@ -380,6 +396,7 @@ enum PaletteSearch {
 struct PaletteToast: Equatable, Identifiable {
     let id = UUID()
     let text: String
+    var isFailure = false
 }
 
 /// The keys the search field forwards (KEYS row of the task spec).
@@ -391,37 +408,55 @@ enum PaletteKey: Equatable, Sendable {
 @MainActor
 @Observable
 final class PaletteModel {
+    /// A reply belongs only to the action and interaction that requested it.
+    private var interaction = 0
+    private var pendingAsk: Int?
+    var isAwaitingAsk: Bool { pendingAsk != nil }
+
     private(set) var isOpen: Bool
     private(set) var query: String = ""
     private(set) var selection: Int = 0
-    /// Open sub-lists, innermost last (`stack`).
-    private(set) var stack: [String] = []
+    private struct DrillLevel {
+        let key: String
+        var title: String?
+        var parentQuery = ""
+        var sourceID: String?
+    }
+
+    private var levels: [DrillLevel]
+    /// Open sub-lists, innermost last.
+    var stack: [String] { levels.map(\.key) }
     private(set) var toast: PaletteToast?
     /// Bumped to put the caret in the search field.
     private(set) var focusRequest = 0
-    /// Bumped when the keyboard moved the selection, so the list scrolls to it
-    /// (instantly; the mouse never scrolls the list).
+    /// Selection changes from typing or navigating should scroll immediately.
+    /// Mouse hover selects a row without scrolling.
     private(set) var scrollRequest = 0
 
     init(isOpen: Bool = false, query: String = "", selection: Int = 0, stack: [String] = []) {
         self.isOpen = isOpen
         self.query = query
         self.selection = selection
-        self.stack = stack
+        self.levels = stack.map { DrillLevel(key: $0) }
     }
 
     // MARK: Open and close
 
     /// Opens fresh (empty query, top item, no sub-list) and focuses the field.
     func open() {
+        interaction += 1
+        pendingAsk = nil
+        toast = nil
         query = ""
         selection = 0
-        stack = []
+        levels = []
         isOpen = true
         focusRequest += 1
     }
 
     func close() {
+        interaction += 1
+        pendingAsk = nil
         isOpen = false
     }
 
@@ -434,12 +469,22 @@ final class PaletteModel {
 
     func setQuery(_ text: String) {
         guard text != query else { return }
+        interaction += 1
+        pendingAsk = nil
+        if toast?.isFailure == true { toast = nil }
         query = text
         selection = 0
+        scrollRequest += 1
+    }
+
+    func clearQuery() {
+        setQuery("")
+        focusRequest += 1
     }
 
     func select(_ index: Int) {
         guard index != selection else { return }
+        interaction += 1
         selection = index
     }
 
@@ -453,7 +498,7 @@ final class PaletteModel {
 
     /// The selection clamped to the visible rows (`sel = min(v.sel, flat.length - 1)`).
     func clampedSelection(count: Int) -> Int {
-        min(selection, max(0, count - 1))
+        max(0, min(selection, count - 1))
     }
 
     func currentItem(in catalog: PaletteCatalog) -> PaletteItem? {
@@ -464,7 +509,8 @@ final class PaletteModel {
 
     /// The open sub-list's title (the back chip), if any.
     func crumb(in catalog: PaletteCatalog) -> String? {
-        stack.last.flatMap { catalog.menu($0)?.title }
+        guard let level = levels.last else { return nil }
+        return catalog.menu(level.key)?.title ?? level.title ?? level.key
     }
 
     func placeholder(in catalog: PaletteCatalog) -> String {
@@ -487,11 +533,11 @@ final class PaletteModel {
         let current = clampedSelection(count: count)
         switch key {
         case .down:
-            selection = (current + 1) % max(1, count)
+            select((current + 1) % max(1, count))
             scrollRequest += 1
             return true
         case .up:
-            selection = (current - 1 + max(1, count)) % max(1, count)
+            select((current - 1 + max(1, count)) % max(1, count))
             scrollRequest += 1
             return true
         case .enter, .commandEnter:
@@ -499,17 +545,16 @@ final class PaletteModel {
             return true
         case .escape:
             if !stack.isEmpty {
-                back()
+                back(in: catalog)
             } else if !query.isEmpty {
-                query = ""
-                selection = 0
+                clearQuery()
             } else {
                 close()
             }
             return true
         case .backspaceOnEmpty:
             guard query.isEmpty, !stack.isEmpty else { return false }
-            back()
+            back(in: catalog)
             return true
         case .rightAtEnd:
             guard count > 0, flat[current].drill != nil else { return false }
@@ -519,17 +564,23 @@ final class PaletteModel {
     }
 
     /// The back chip and Esc / ⌫ inside a sub-list.
-    func back() {
-        guard !stack.isEmpty else { return }
-        stack.removeLast()
-        query = ""
-        selection = 0
+    func back(in catalog: PaletteCatalog) {
+        guard let level = levels.popLast() else { return }
+        interaction += 1
+        pendingAsk = nil
+        query = level.parentQuery
+        selection = level.sourceID.flatMap { sourceID in
+            flatItems(in: catalog).firstIndex { $0.id == sourceID }
+        } ?? 0
+        focusRequest += 1
+        scrollRequest += 1
     }
 
     // MARK: Running
 
     /// `exec(it, alt)`: runs the item (or its ⌘⏎ action), then drills, toasts or closes.
     func run(_ item: PaletteItem, alt: Bool, in catalog: PaletteCatalog) {
+        guard isOpen, item.group != .ask || !isAwaitingAsk else { return }
         let action: PaletteRun?
         if alt {
             action = item.isEnabled ? item.alt?.run : nil
@@ -537,19 +588,40 @@ final class PaletteModel {
             action = item.run
         }
         guard let action else { return }
-        let context = PaletteActionContext(showToast: { [weak self] text in self?.flash(text) })
+        interaction += 1
+        let request = interaction
+        let context = PaletteActionContext(
+            showToast: { [weak self] text in
+                guard let self, self.interaction == request else { return }
+                self.flash(text)
+            },
+            finishAsk: { [weak self] sent, message in
+                self?.finishAsk(request, sent: sent, message: message)
+            })
         switch action(context) {
+        case .stayOpen:
+            // An injected client may have already completed synchronously.
+            if interaction == request { pendingAsk = request }
         case .drill(let key):
             guard let menu = catalog.menu(key) else { return }
-            stack.append(key)
+            levels.append(DrillLevel(key: key, title: menu.title, parentQuery: query, sourceID: item.id))
             query = ""
-            selection = max(0, menu.items.firstIndex(where: \.isCurrent) ?? 0)
+            selection = menu.items.firstIndex(where: \.isCurrent) ?? 0
+            scrollRequest += 1
             focusRequest += 1
         case .toast(let text):
             flash(text)
         case .close:
             resetAndClose()
         }
+    }
+
+    private func finishAsk(_ request: Int, sent: Bool, message: String?) {
+        if pendingAsk == request { pendingAsk = nil }
+        guard isOpen, interaction == request else { return }
+        interaction += 1
+        if sent { resetAndClose() } else { focusRequest += 1 }
+        if let message { toast = PaletteToast(text: message, isFailure: !sent) }
     }
 
     /// Closes the palette and shows `text` for 2.3 s (`flash`).
@@ -565,9 +637,10 @@ final class PaletteModel {
     }
 
     private func resetAndClose() {
+        pendingAsk = nil
         isOpen = false
         query = ""
-        stack = []
+        levels = []
         selection = 0
     }
 }
