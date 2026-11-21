@@ -38,6 +38,18 @@ enum PreviewWorkspace {
         RunPresentation.timeline(events: store.entry("run-demo-1")?.events ?? [], isLive: true)
     }
 
+    static var commandRows: some View {
+        let items: [RunTimelineItem] = [
+            .tool(id: "start", name: "shell", status: "executing", summary: "swift test --filter InvoiceTests"),
+            .tool(id: "end", name: "shell", status: "success", summary: "All 8 invoice tests passed."),
+            .tool(id: "failure", name: "shell", status: "failed", summary: "The requested folder is unavailable.")
+        ]
+        return VStack(alignment: .leading, spacing: Theme.Spacing.s) {
+            ForEach(items.compactMap(RunCommandUpdate.init)) { RunCommandUpdateRow(update: $0) }
+        }
+        .frame(width: 360)
+    }
+
     static func inbox() -> InboxListModel {
         let model = InboxListModel()
         model.update(RunInboxSource.rows(store: store))
@@ -221,6 +233,18 @@ enum PreviewWorkspace {
     RunTerminalPanel(items: PreviewWorkspace.timeline).frame(width: 360)
         .redesignPreviewCanvas()
         .preferredColorScheme(.light).forceReducedMotion()
+}
+
+#Preview("RunCommandUpdateRow · Light") {
+    PreviewWorkspace.commandRows.redesignPreviewCanvas().preferredColorScheme(.light)
+}
+
+#Preview("RunCommandUpdateRow · Dark") {
+    PreviewWorkspace.commandRows.redesignPreviewCanvas().preferredColorScheme(.dark)
+}
+
+#Preview("RunCommandUpdateRow · Reduce Motion") {
+    PreviewWorkspace.commandRows.redesignPreviewCanvas().preferredColorScheme(.light).forceReducedMotion()
 }
 
 #Preview("RunTimelinePanel · Light") {
