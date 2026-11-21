@@ -285,7 +285,7 @@ private struct TimelineCommandDetails: View {
                 }
             }
             if let result = call.result, !result.isEmpty { commandBlock(result) }
-            if let error = call.error, !error.isEmpty { commandBlock(error) }
+            if let error = call.error, !error.isEmpty, error != call.result { commandBlock(error) }
         }
         .padding(Theme.Spacing.s)
         .background(Theme.cardBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.field))
