@@ -39,6 +39,7 @@ from agent_host.contracts.types.errors import (
     ToolExecutionError,
 )
 from agent_host.contracts.types.tool_context import FileToolContext
+from agent_host.contracts.types.receipts import UndoReason
 from agent_host.contracts.types.result import Failure, Result, Success
 
 
@@ -204,7 +205,7 @@ class FilesPlugin:
         self.home = (home if home is not None else Path.home()).expanduser().resolve()
         self.changes = FileChanges(
             self.allowed_roots, plan_store=plan_store, operation_journal=operation_journal,
-            home=self.home, blocked=self._blocked,
+            home=self.home, blocked=self._blocked, undo_access=self._undo_access,
         )
         self.trash_directory = self.changes.engine._trash_directory()
         self.changes.engine._trash_override = lambda: self.trash_directory
@@ -290,12 +291,11 @@ class FilesPlugin:
             paths += [str(record.path)] + ([str(record.original)] if record.original else [])
         return paths
 
-    def _project_scope(self) -> _ProjectScope | None:
+    def _project_scope(self, workspace: str | None) -> _ProjectScope | None:
         """The folders of the project this run is bound to (any workspace but general that
         the owner set up); None: general, a workspace never set up, or no access store,
         which keep every granted folder. A project without folders gets none (fail closed)."""
         access = getattr(self, "access", None)
-        workspace = current_workspace()
         if access is None or workspace is None or workspace == GENERAL_WORKSPACE_ID:
             return None
         if not access.configured(workspace):
@@ -315,11 +315,31 @@ class FilesPlugin:
                 write.append(real)
         return _ProjectScope(tuple(read), tuple(write))
 
+    def _undo_access(self, workspace: str | None, paths: Sequence[str]) -> UndoReason | None:
+        """Use the recorded workspace and today's editable folders for every reversal."""
+        access = getattr(self, "access", None)
+        if access is None:
+            return "blocked" if workspace is not None else None
+        if not getattr(access, "receipt_undo_policy_available", True):
+            return "blocked"
+        if workspace is not None and access.mode_for(workspace) == AccessMode.READ_ONLY:
+            return "blocked"
+        touched = [os.path.realpath(path) for path in paths]
+        # Moving or removing an ancestor also moves the read-only folder it contains.
+        read_only = access.read_only_folders()
+        if any(inside_any(path, read_only) for path in touched) or any(
+                inside_any(folder, touched) for folder in read_only):
+            return "blocked"
+        scope = self._project_scope(workspace)
+        if scope is not None and any(not inside_any(path, list(scope.write)) for path in touched):
+            return "outside_roots"
+        return None
+
     def _check_project_scope(self, arguments: Mapping[str, Any]) -> None:
         """Refuses, before any card, a read outside the project's folders or a change
         outside its editable ones (every path a change touches, its plan's or undo
         record's included; one that can't be found refuses)."""
-        scope = self._project_scope()
+        scope = self._project_scope(current_workspace())
         action = arguments.get("action")
         if scope is None:
             return
@@ -503,7 +523,7 @@ class FilesPlugin:
             if arguments.get("action") == "find":
                 if not str(arguments.get("query", "")).strip():
                     raise ValueError("find requires a non-empty query")
-                scope = self._project_scope()
+                scope = self._project_scope(current_workspace())
                 return Success(asyncio.run(self.finder.find(
                     arguments, within=scope.read if scope is not None else None)))
             if arguments.get("action") in {"read", "info"}:
