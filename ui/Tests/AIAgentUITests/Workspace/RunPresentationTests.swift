@@ -23,14 +23,49 @@ struct RunPresentationTests {
         #expect(items == [.you(id: "e1", text: "Prefer refurbished", how: "next_step")])
     }
 
-    @Test func toolExecutingThenSuccessMergeIntoOneRow() {
+    @Test func nonCommandToolUpdatesStillMergeIntoOneRow() {
         let items = RunPresentation.timeline(events: [
-            ev(1, .tool, ["name": .string("shell"), "status": .string("executing"), "summary": .string("pytest")]),
-            ev(2, .tool, ["name": .string("shell"), "status": .string("success"), "summary": .string("9 passed")]),
-            ev(3, .tool, ["name": .string("files"), "status": .string("executing"), "summary": .string("read")]),
+            ev(1, .tool, ["name": .string("files"), "status": .string("executing"), "summary": .string("read")]),
+            ev(2, .tool, ["name": .string("files"), "status": .string("success"), "summary": .string("Read 1 file")]),
         ], isLive: true)
-        #expect(items == [.tool(id: "e1", name: "shell", status: "success", summary: "9 passed"),
-                          .tool(id: "e3", name: "files", status: "executing", summary: "read")])
+        #expect(items == [.tool(id: "e1", name: "files", status: "success", summary: "Read 1 file")])
+    }
+
+    @Test func parallelCommandStartsAndResultsKeepTheirIDsAndBeginSeparateGroupsAtApprovals() throws {
+        func shell(_ seq: Int, _ status: String, _ summary: String) -> AgentRunEvent {
+            ev(seq, .tool, ["name": .string("shell"), "status": .string(status), "summary": .string(summary)])
+        }
+        let events = [
+            shell(1, "executing", "pwd"),
+            shell(2, "executing", "ls"),
+            ev(3, .approval, ["approval_id": .string("approval-7"), "title": .string("Review")]),
+            shell(4, "failed", "Permission denied"),
+            shell(5, "success", "Finished"),
+            ev(6, .text, ["delta": .string("All done")]),
+        ]
+        let items = RunPresentation.timeline(events: events, isLive: false)
+        let groups = RunTimelineSection.group(items)
+        try #require(groups.count == 4)
+        #expect(groups.map(\.id) == ["e1", "approval-7", "e4", "e6"])
+        guard case .commands(_, let starts) = groups.first,
+              case .commands(_, let results) = groups[2] else {
+            Issue.record("Expected the pending approval to separate command groups")
+            return
+        }
+        #expect(starts.map(\.id) == ["e1", "e2"])
+        #expect(starts.map(\.summary) == ["pwd", "ls"])
+        #expect(results.map(\.id) == ["e4", "e5"])
+        #expect(results.map(\.label) == ["Failed", "Succeeded"])
+        #expect(results.map(\.summary) == ["Permission denied", "Finished"])
+        #expect(RunTimelineSection.group(Array(items.prefix(1))).first?.id == groups.first?.id)
+    }
+
+    @Test func terminalOnlyHistoryRetainsAResultWithoutInventingACommand() throws {
+        let item = RunTimelineItem.tool(id: "e9", name: "shell", status: "success", summary: "Exit 0")
+        let update = try #require(RunCommandUpdate(item))
+        #expect(update.label == "Succeeded")
+        #expect(update.summary == "Exit 0")
+        #expect(RunTimelineSection.group([item]) == [.commands(id: "e9", updates: [update])])
     }
 
     @Test func checkpointRowsCarryRewindID() {

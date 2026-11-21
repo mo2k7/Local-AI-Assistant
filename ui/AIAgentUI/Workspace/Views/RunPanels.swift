@@ -84,40 +84,49 @@ struct RunEmptyPanel: View {
 
 /// The run's shell commands, newest last.
 struct RunTerminalPanel: View, Equatable {
-    let lines: [Line]
+    let lines: [RunCommandUpdate]
 
-    init(lines: [Line]) { self.lines = lines }
+    init(lines: [RunCommandUpdate]) { self.lines = lines }
     init(items: [RunTimelineItem]) { self.lines = Self.lines(items) }
 
-    struct Line: Equatable { let id: String; let status: String; let summary: String }
-
-    static func lines(_ items: [RunTimelineItem]) -> [Line] {
-        items.compactMap { item in
-            guard case .tool(let id, let name, let status, let summary) = item,
-                  name.contains("shell") || name.contains("terminal") else { return nil }
-            return Line(id: id, status: status, summary: summary)
-        }
+    static func lines(_ items: [RunTimelineItem]) -> [RunCommandUpdate] {
+        items.compactMap(RunCommandUpdate.init)
     }
 
     var body: some View {
         if lines.isEmpty {
             RunEmptyPanel(kind: "terminal")
         } else {
-            VStack(alignment: .leading, spacing: 3) {
-                ForEach(lines.suffix(40), id: \.id) { line in
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(verbatim: "$").foregroundStyle(Theme.fg3)
-                        Text(verbatim: line.summary).foregroundStyle(Theme.fg1).lineLimit(2)
-                        Spacer(minLength: 0)
-                        Image(systemName: line.status == "failed" ? "xmark" : (line.status == "success" ? "checkmark" : "ellipsis"))
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(line.status == "failed" ? Theme.danger : (line.status == "success" ? Theme.success : Theme.fg3))
-                    }
-                    .font(Theme.Fonts.mono)
-                    .textSelection(.enabled)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Theme.Spacing.s) {
+                    ForEach(lines) { update in RunCommandUpdateRow(update: update) }
                 }
+                .padding(10)
             }
-            .padding(10)
+            .defaultScrollAnchor(.bottom)
         }
+    }
+}
+
+/// Each row shows the complete summary supplied by the host. A completion-only event
+/// from a resumed run is shown as a result without inventing a command to go with it.
+struct RunCommandUpdateRow: View {
+    let update: RunCommandUpdate
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: update.label)
+                .font(Theme.Fonts.caption)
+                .foregroundStyle(update.status == "failed" ? Theme.danger : Theme.fg2)
+            if !update.summary.isEmpty {
+                Text(verbatim: ApprovalDisplayText.visible(update.summary))
+                    .font(update.status == "executing" ? Theme.Fonts.mono : Theme.Fonts.secondaryBody)
+                    .foregroundStyle(Theme.fg1)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }
