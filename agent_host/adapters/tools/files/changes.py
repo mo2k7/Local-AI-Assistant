@@ -1,13 +1,14 @@
 """Reviewed plans and small reversible changes using the established operation engine."""
 
 import copy
+import errno
 import time
 import hashlib
 import json
 import os
 import threading
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -20,11 +21,13 @@ from agent_host.adapters.tools.files.plan import FilePlanBuilder
 from agent_host.adapters.tools.files import protected as _protected
 from agent_host.adapters.tools.files.protected import live_git_hook
 from agent_host.adapters.tools.files.sensitive import sensitive_read
-from agent_host.adapters.tools.files.plan_undo import PlanUndoLedger, UndoEngine, undo_since
+from agent_host.adapters.tools.files.plan_undo import PlanOp, PlanUndoLedger, UndoEngine, undo_since
 from agent_host.adapters.tools.files.undo import UndoStore, fingerprint
+from agent_host.contracts.ports.access import current_workspace
 from agent_host.contracts.ports.file_undo import ExternalUndo, PlanUndoResult
 from agent_host.observability import get_request_context
 from agent_host.contracts.types.approval import ApprovalRequest
+from agent_host.contracts.types.receipts import UndoActor, UndoReason, UndoSpec
 from agent_host.contracts.ports.roots import BlockedSet
 from agent_host.contracts.types.result import Failure
 
@@ -163,6 +166,7 @@ class FileChanges:
         self, roots: Sequence[Path], *, plan_store: Any, operation_journal: Any = None,
         home: Path | None = None,
         blocked: BlockedSet | None = None,
+        undo_access: Callable[[str | None, Sequence[str]], UndoReason | None],
     ):
         self._blocked = blocked if blocked is not None else default_blocked_set()
         self.roots = tuple(roots)
@@ -177,6 +181,8 @@ class FileChanges:
         self.undo = UndoStore()
         # An approved plan's ops, captured as they land, for an owner's undo (a rewind).
         self.plan_undo = PlanUndoLedger()
+        self.undo_access = undo_access
+        self.active_undo: UndoSpec | None = None  # only under the mutation lock
         self.undo_engine = UndoEngine(self)
         # Ruling 81a (third addendum): the engine asks before every single mutation.
         self._approved_paths: frozenset[str] = frozenset()
@@ -450,6 +456,9 @@ class FileChanges:
         the allowed folders, a planted live hook, or a protected path the approved card
         did not show (Ruling 81a, fourth addendum; Ruling 83c for repos)."""
         path = _under(root, relative)
+        if relative == Path(".") and self.active_undo is not None:
+            if self.undo_access(self.active_undo.workspace_id, [str(path)]) is not None:
+                raise _GuardStop("Workspace access no longer allows this undo")
         self.engine._check_blocked(path)
         if not path_within_roots(path, self.roots):
             raise _GuardStop(f"{_display(str(path))} resolves outside the allowed folders")
@@ -514,7 +523,7 @@ class FileChanges:
         walk is judged here like every other."""
         depth = len(relative.parts)
         root = written if depth == 0 else written.parents[depth - 1]
-        self._judge(root, relative, created=True, directory=directory)
+        self._judge(root, relative, created=op_kind != "delete", directory=directory)
         if removed is not None and op_kind in ("move", "rename"):
             origin = removed if depth == 0 else removed.parents[depth - 1]
             self._judge(origin, relative, created=False, directory=directory)
@@ -581,7 +590,14 @@ class FileChanges:
                     pass
         self._approved_paths = approved_paths if approved_owner_auth else frozenset()
         request_id = str(get_request_context().get("request_id") or "")
-        self.engine._op_observer = self.plan_undo.observer(plan_id, request_id)
+        observed: set[tuple[int, str]] = set()
+
+        def landed(event: Mapping[str, Any], op: PlanOp) -> None:
+            recording.record_landed(plan_id, event, op)
+            cause = "overwrite" if event.get("phase") == "after_overwrite_cleanup" else "op"
+            observed.add((int(event["index"]), cause))
+
+        self.engine._op_observer = self.plan_undo.observer(plan_id, request_id, landed)
         try:
             result = self.engine.execute(
                 {
@@ -609,7 +625,7 @@ class FileChanges:
             recording.record_failed_call()
             raise ValueError(result.error.message)
         recording.record_plan_results(result.value.get("results", []), plan_id=plan_id,
-                                      plan_ops=ops, now_ms=int(time.time() * 1000))
+                                      plan_ops=ops, now_ms=int(time.time() * 1000), observed=observed)
         self.completed[plan_id] = copy.deepcopy(result.value)
         while len(self.completed) > 200:
             self.completed.pop(next(iter(self.completed)))
@@ -658,11 +674,11 @@ class FileChanges:
             if source.exists() or not source.parent.is_dir():
                 raise ValueError("Folder already exists or its parent is missing")
             self.engine._journal({"phase": "before_mutation", "op": action, "path": str(source)})
-            self.engine.create_folder(source)
-            token = self.undo.add(action, source)
+            folder_identity = self.engine.create_folder(source)
             self.engine._journal({"phase": "after_mutation", "op": action, "path": str(source)})
-            recording.record_direct(action=action, source=source, destination=source,
-                                    now_ms=int(time.time() * 1000))
+            entry = recording.record_direct(action=action, source=source, destination=source,
+                                            now_ms=int(time.time() * 1000), expected_identity=folder_identity)
+            token = self.undo.add(action, source, entry=entry, expected_identity=folder_identity)
             return {"ok": True, "path": str(source), "undo_token": token}
         self._single_file(source, action)
         if source.is_symlink() or Path(str(arguments["path"])).expanduser().is_symlink():
@@ -704,12 +720,13 @@ class FileChanges:
             results=results,
         )
         if action == "rename":
-            self.engine._apply_move_rename(op_kind="rename", **options)
+            identity = self.engine._apply_move_rename(op_kind="rename", **options)
         else:
-            self.engine._apply_copy(**options)
-        token = self.undo.add(action, destination, source if action == "rename" else None)
-        recording.record_direct(action=action, source=source, destination=destination,
-                                now_ms=int(time.time() * 1000))
+            identity = self.engine._apply_copy(**options)
+        entry = recording.record_direct(action=action, source=source, destination=destination,
+                                        now_ms=int(time.time() * 1000), expected_identity=identity)
+        token = self.undo.add(action, destination, source if action == "rename" else None,
+                              entry=entry, expected_identity=identity)
         return {"ok": True, "path": str(destination), "undo_token": token}
 
     def _refuse_protected(self, destination: Path) -> None:
@@ -726,40 +743,35 @@ class FileChanges:
         return undo_since(self, since_ms=since_ms, tokens=tokens, proposed_plans=proposed_plans,
                           request_ids=request_ids, now_ms=now_ms, external=external)
 
-    def reverse(self, token: str) -> dict[str, Any]:
+    def reverse(self, token: str, *, by: UndoActor = "model") -> dict[str, Any]:
         pending = self.undo.records.get(token)
         if pending is not None:
+            if by == "model" and current_workspace() != pending.spec.workspace_id:
+                raise ValueError("This undo token belongs to a different workspace")
             self.engine._check_blocked_tree(pending.path)
             if pending.original is not None:
                 self.engine._check_blocked(pending.original)
+                self._refuse_protected(pending.original)
+        # Preserve the token's one-hour monotonic expiry and its original tree fingerprint.
         record = self.undo.get(token)
-        current = self.item_path(str(record.path))
-        if record.original is not None:
-            original = self.path(str(record.original), exists=False)
-            self._refuse_protected(original)
-            if original.exists() or original.is_symlink():
+        now_ms = int(time.time() * 1000)
+        attempt = self.undo_engine.undo(record.spec, now_ms=now_ms, task_id=record.task_id,
+                                        op_id=record.op_id)
+        if attempt.outcome == "cant_undo":
+            if attempt.reason == "changed":
+                raise ValueError("Cannot undo: the item changed after the original operation")
+            if attempt.reason == "occupied":
                 raise ValueError("Cannot undo: original path now contains another item")
-            results: list[dict[str, Any]] = []
-            self.engine._apply_move_rename(
-                op_kind="rename",
-                src_path=current,
-                dest_path=original,
-                overwrite_policy_raw="fail",
-                dry_run=False,
-                verify_after=True,
-                operation_index=0,
-                results=results,
-            )
-        else:
-            self.engine._journal({"phase": "before_mutation", "op": "undo", "path": str(current)})
-            trashed = self.engine._move_path_to_trash(current)
-            self.engine._journal(
-                {
-                    "phase": "after_mutation",
-                    "op": "undo",
-                    "path": str(current),
-                    "trashed_to": str(trashed),
-                }
-            )
+            raise ValueError(f"Cannot undo: {attempt.reason}")
+        if attempt.outcome == "failed":
+            if attempt.failure == "permission":
+                raise PermissionError("Cannot undo: permission denied")
+            code = errno.ENOSPC if attempt.failure == "disk_full" else errno.EIO
+            raise OSError(code, "Cannot undo the file change")
         self.undo.records.pop(token, None)
+        if record.recorder is not None and record.op_id:
+            record.recorder.mark_undone(record.task_id, record.op_id, by=by,
+                                        at_ms=now_ms, trashed_to=attempt.trashed_to)
+        if by == "model":
+            recording.record_model_undo(record.spec, trashed_to=attempt.trashed_to, now_ms=now_ms)
         return {"ok": True, "undone": record.action}

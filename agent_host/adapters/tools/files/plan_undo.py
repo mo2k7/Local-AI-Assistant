@@ -1,19 +1,15 @@
-"""Undo an approved plan's file changes (Phase 2's ``FileUndoPort``, a strict subset of
-docs/backend-plan/03 §6.3.2), for an owner's rewind.
+"""Fingerprint and undo the files engine's changes for receipts and run rewind.
 
-Each op an approved plan runs is captured right after it lands (the engine's
-after_mutation / after_overwrite_cleanup events): how to reverse it and a fingerprint of
-the item as the op left it. Nothing here is ever shown to the model: undoing an approved
-plan is an owner action. The ledger lives in memory for tonight (Phase 2's sealed receipt
-store persists it later); after a restart a plan's ops report ``restarted``, never
-nothing.
+The running task seals each landed operation's reversal in its receipt. Run rewind
+also indexes approved plans in memory; its checkpoint can report lost plans after
+a restart. Both paths use the same guarded mutation engine.
 
 An undo re-checks everything at undo time, in a fixed order (§6.3.2): still undoable and in
 time; the item where the op left it, inside the folders the agent may change and not
 blocked; exactly as the op left it; its old place inside those folders, its folder there,
 nothing in its place. Only then does it move, through the engine's one move primitive
 (staged, fd-relative, never replacing anything, the item's identity checked right before
-the rename); a copy's undo and nothing else goes to the Trash. Nothing is hard-deleted.
+the rename); undoing a copy or a new folder sends it to the Trash. Nothing is hard-deleted.
 """
 
 from __future__ import annotations
@@ -34,8 +30,11 @@ from agent_host.adapters.tools.files.operation_engine import FileChangedError, _
 from agent_host.adapters.tools.files.undo import (
     HashBudget, capture_undo_fingerprint, quick_matches, verify_full,
 )
+from agent_host.contracts.ports.access import current_workspace
 from agent_host.contracts.ports.file_undo import ExternalUndo, PlanUndoResult, UndoAttempt, UndoCheck
 from agent_host.contracts.ports.roots import BLOCKED_REASON
+from agent_host.contracts.ports.task_recorder import TaskRecorder
+from agent_host.contracts.types.task_context import current_task
 from agent_host.contracts.types.receipts import (
     UNDO_WINDOW_MS, FileOpKind, ReceiptLimits, UndoAction, UndoFailure, UndoReason, UndoSpec, new_op_id,
 )
@@ -51,6 +50,8 @@ class PlanOp:
     kind: FileOpKind
     spec: UndoSpec
     at_ms: int
+    task_id: str
+    recorder: TaskRecorder | None
 
 
 #: Plans let go after their undo window, remembered by id so a rewind still says why.
@@ -75,7 +76,7 @@ class PlanUndoLedger:
         #: When this backend started keeping the ledger: anything before it was lost.
         self.started_ms = self._clock_ms()
         self._plans: dict[str, _Plan] = {}
-        self._live: dict[str, int] = {}             # op id -> until_ms, for ops still undoable
+        self._live: dict[str, str] = {}             # op id -> plan id, for ops still undoable
         self._expiries: list[tuple[int, str]] = []  # heap of (until_ms, op id)
         self._expired: OrderedDict[str, str] = OrderedDict()  # plan id -> its request id
         self._seq = 0
@@ -95,7 +96,10 @@ class PlanUndoLedger:
         while len(self._expired) > MAX_EXPIRED_PLANS:
             self._expired.popitem(last=False)
 
-    def observer(self, plan_id: str, request_id: str) -> Callable[[Mapping[str, Any]], None]:
+    def observer(
+        self, plan_id: str, request_id: str,
+        record: Callable[[Mapping[str, Any], PlanOp], None] | None = None,
+    ) -> Callable[[Mapping[str, Any]], None]:
         """The engine's ``_op_observer`` while ``plan_id`` runs (one hash budget per call)."""
         now_ms = self._clock_ms()
         with self._lock:
@@ -115,20 +119,27 @@ class PlanUndoLedger:
             reason: UndoReason | None
             if capped:
                 fingerprint, reason = None, "cap"
+            elif not (identity := event.get("landed_identity")):
+                fingerprint, reason = None, "interrupted"
             else:
-                capture = capture_undo_fingerprint(Path(path), budget)
+                capture = capture_undo_fingerprint(Path(path), budget, expected_identity=identity)
                 fingerprint, reason = capture.fingerprint, capture.reason
             spec = UndoSpec(action=action, path=path, original=original, fingerprint=fingerprint,
-                            until_ms=at_ms + UNDO_WINDOW_MS, not_undoable=reason)
+                            until_ms=at_ms + UNDO_WINDOW_MS, not_undoable=reason,
+                            workspace_id=current_workspace())
             with self._lock:
                 self._seq += 1
-                op = PlanOp(new_op_id(), self._seq, kind, spec, at_ms)
+                ctx = current_task()
+                op = PlanOp(new_op_id(), self._seq, kind, spec, at_ms,
+                            ctx.task_id if ctx else "", ctx.recorder if ctx else None)
                 entry = self._plans.setdefault(plan_id, _Plan(request_id, [], spec.until_ms))
                 entry.ops.append(op)
                 entry.until_ms = max(entry.until_ms, spec.until_ms)
                 if reason is None:
-                    self._live[op.op_id] = spec.until_ms
+                    self._live[op.op_id] = plan_id
                     heapq.heappush(self._expiries, (spec.until_ms, op.op_id))
+            if record is not None:
+                record(event, op)
 
         return observe
 
@@ -143,11 +154,11 @@ class PlanUndoLedger:
         with self._lock:
             return self._expired.get(plan_id)
 
-    def forget(self, plan_id: str, op_id: str) -> None:
+    def forget_op(self, op_id: str) -> None:
         """An op that was undone can't be undone again."""
         with self._lock:
-            self._live.pop(op_id, None)
-            entry = self._plans.get(plan_id)
+            plan_id = self._live.pop(op_id, None)
+            entry = self._plans.get(plan_id) if plan_id is not None else None
             if entry is not None:
                 entry.ops = [op for op in entry.ops if op.op_id != op_id]
 
@@ -181,14 +192,41 @@ class UndoEngine:
     # -- FileUndoPort ---------------------------------------------------------------
 
     def undo(self, spec: UndoSpec, *, now_ms: int, task_id: str, op_id: str) -> UndoAttempt:
+        started = time.monotonic()
+
+        def elapsed_ms() -> int:
+            return now_ms + int((time.monotonic() - started) * 1000)
+
+        def before_commit() -> None:
+            if elapsed_ms() > spec.until_ms:
+                raise OSError(errno.ETIMEDOUT, "Undo has expired")
+            if self._access(spec) is not None:
+                raise _GuardStop("Workspace access no longer allows this undo")
+
         with self._changes.lock:
             try:
-                return self._undo(spec, now_ms=now_ms)
+                self._changes.active_undo = spec
+                with self._changes.engine.recording_undo(
+                    task_id, op_id, spec.fingerprint, before_commit=before_commit
+                ):
+                    attempt = self._undo(spec, now_ms=elapsed_ms())
+                if attempt.outcome == "undone":
+                    self._changes.undo.forget_op(task_id, op_id)
+                    self._changes.plan_undo.forget_op(op_id)
+                return attempt
             except PermissionError:
                 return UndoAttempt("failed", failure="permission")
             except OSError as exc:
+                if exc.errno == errno.ETIMEDOUT:
+                    return UndoAttempt("cant_undo", reason="expired")
+                if exc.errno == errno.EXDEV:
+                    return UndoAttempt("cant_undo", reason="cross_volume")
+                if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                    return UndoAttempt("cant_undo", reason="changed")
                 failure: UndoFailure = "disk_full" if exc.errno in (errno.ENOSPC, errno.EDQUOT) else "io"
                 return UndoAttempt("failed", failure=failure)
+            finally:
+                self._changes.active_undo = None
 
     def quick_check_many(self, specs: Sequence[tuple[str, UndoSpec]], *, now_ms: int,
                          budget_s: float) -> dict[str, UndoCheck]:
@@ -203,6 +241,9 @@ class UndoEngine:
                 problem = self._precheck(spec, now_ms=now_ms, full=False)
             except PermissionError:
                 problem = "blocked"
+            except OSError:
+                checks[key] = UndoCheck("unknown")
+                continue
             checks[key] = UndoCheck("available") if problem is None else UndoCheck("unavailable", problem)
         return checks
 
@@ -211,43 +252,71 @@ class UndoEngine:
     def _current(self, spec: UndoSpec) -> Path | UndoReason:
         if spec.action == "put_back":
             current = Path(spec.path)
-            folders = {Path(os.path.realpath(folder)) for folder in
-                       self._changes.engine._trash_directory_candidates(src_path=Path(spec.original or "/"))}
-            if Path(os.path.realpath(current.parent)) not in folders or not os.path.lexists(current):
+            if not spec.original or not self._changes.engine._is_undo_trash_path(
+                    current, Path(spec.original)):
+                return "changed"
+            try:
+                self._changes.engine._check_blocked(current)
+            except PathRefused:
+                return "blocked"
+            if not os.path.lexists(current):
                 return "changed"
             return current
         if not os.path.lexists(spec.path):
             return "changed"
         try:
-            return self._changes.item_path(spec.path)
+            location = self._changes.item_path(spec.path)
+            # Engine paths were canonical when recorded. A redirected parent is
+            # a different location even if its new target is also inside a grant.
+            return location if location == Path(spec.path) else "changed"
         except PathRefused as refused:
             return _refusal(refused)
         except ValueError:
             return "outside_roots"
 
     def _original(self, spec: UndoSpec) -> Path | UndoReason:
-        assert spec.original is not None
+        if spec.original is None:
+            return "interrupted"
         try:
             original = self._changes.path(spec.original, exists=False)
         except PathRefused as refused:
             return _refusal(refused)
         except ValueError:
             return "outside_roots"
-        if not original.parent.is_dir() or original.parent.is_symlink():
+        if original.parent != Path(spec.original).parent or not original.parent.is_dir():
             return "changed"
         if os.path.lexists(original):
             return "occupied"
         return original
+
+    def _access(self, spec: UndoSpec) -> UndoReason | None:
+        paths = [spec.path] if spec.action != "put_back" else []
+        if spec.original is not None:
+            paths.append(spec.original)
+        return self._changes.undo_access(spec.workspace_id, paths)
 
     def _precheck(self, spec: UndoSpec, *, now_ms: int, full: bool) -> UndoReason | None:
         if spec.not_undoable is not None:
             return spec.not_undoable
         if now_ms > spec.until_ms:
             return "expired"
+        if spec.fingerprint is None or (
+                spec.fingerprint.kind == "dir" and not spec.fingerprint.tree_sha256):
+            return "interrupted"
+        if (refusal := self._access(spec)) is not None:
+            return refusal
         current = self._current(spec)
         if isinstance(current, str):
             return current
-        assert spec.fingerprint is not None
+        directory = spec.fingerprint.kind == "dir"
+        if spec.action != "put_back" and self._changes._entry_protected(
+                current, Path("."), directory=directory):
+            return "blocked"
+        if full and directory:
+            try:
+                self._changes.engine._check_blocked_tree(current)
+            except (PathRefused, _GuardStop):
+                return "blocked"
         same = verify_full(current, spec.fingerprint) if full else quick_matches(current, spec.fingerprint)
         if not same:
             return "changed"
@@ -255,6 +324,10 @@ class UndoEngine:
             original = self._original(spec)
             if isinstance(original, str):
                 return original
+            if self._changes._entry_protected(original, Path("."), directory=directory):
+                return "blocked"
+            if original.parent.stat().st_dev != spec.fingerprint.dev:
+                return "cross_volume"
         return None
 
     def _undo(self, spec: UndoSpec, *, now_ms: int) -> UndoAttempt:
@@ -262,14 +335,18 @@ class UndoEngine:
         if problem is not None:
             return UndoAttempt("cant_undo", reason=problem)
         current = self._current(spec)
-        assert isinstance(current, Path) and spec.fingerprint is not None
+        if isinstance(current, str):
+            return UndoAttempt("cant_undo", reason=current)
+        assert spec.fingerprint is not None
         identity = (spec.fingerprint.dev, spec.fingerprint.ino)
         engine = self._changes.engine
         try:
             if spec.action == "to_trash":
-                return UndoAttempt("undone", trashed_to=str(engine._move_path_to_trash(current)))
+                trashed = engine._trash_for_undo(current, expect_identity=identity)
+                return UndoAttempt("undone", trashed_to=str(trashed))
             original = self._original(spec)
-            assert isinstance(original, Path)
+            if isinstance(original, str):
+                return UndoAttempt("cant_undo", reason=original)
             if spec.action == "move_back":
                 engine._apply_move_rename(
                     op_kind="move", src_path=current, dest_path=original, overwrite_policy_raw="fail",
@@ -303,7 +380,7 @@ def _reverse(changes: FileChanges, token: str) -> tuple[str, str | None]:
     """A direct change's undo through the files tool's own ``reverse`` (owner-initiated)."""
     try:
         with changes.lock:
-            changes.reverse(token)
+            changes.reverse(token, by="owner")
         return "undone", None
     except PathRefused as refused:
         return "cant_undo", _refusal(refused)
@@ -356,7 +433,7 @@ def undo_since(changes: FileChanges, *, since_ms: int, tokens: Sequence[str],
             if ops:
                 results.append(PlanUndoResult("its approved changes", "cant_undo", "not_this_run"))
             continue
-        items.extend((op.at_ms, op.seq, "op", (plan_id, request_id, op)) for op in ops if op.at_ms >= since_ms)
+        items.extend((op.at_ms, op.seq, "op", op) for op in ops if op.at_ms >= since_ms)
     items.extend((step.at_ms, -order, "external", step) for order, step in enumerate(external)
                  if step.at_ms >= since_ms)
     for _at, _order, kind, what in sorted(items, key=lambda item: (item[0], item[1]), reverse=True):
@@ -368,11 +445,13 @@ def undo_since(changes: FileChanges, *, since_ms: int, tokens: Sequence[str],
             outcome, reason = _reverse(changes, token)
             results.append(PlanUndoResult(Path(place).name, outcome, reason))  # type: ignore[arg-type]
             continue
-        plan_id, request_id, op = what
-        attempt = changes.undo_engine.undo(op.spec, now_ms=now_ms, task_id=request_id, op_id=op.op_id)
+        op = what
+        attempt = changes.undo_engine.undo(op.spec, now_ms=now_ms, task_id=op.task_id, op_id=op.op_id)
         name = Path(op.spec.original or op.spec.path).name
         if attempt.outcome == "undone":
-            ledger.forget(plan_id, op.op_id)
+            if op.recorder is not None:
+                op.recorder.mark_undone(op.task_id, op.op_id, by="owner", at_ms=now_ms,
+                                        trashed_to=attempt.trashed_to)
             results.append(PlanUndoResult(name, "undone"))
         elif attempt.outcome == "cant_undo":
             results.append(PlanUndoResult(name, "cant_undo", attempt.reason))

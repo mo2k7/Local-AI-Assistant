@@ -280,7 +280,7 @@ async def test_trash_failure_never_hard_deletes(files, tmp_path, monkeypatch):
     def refuse(_path):
         raise OSError("Trash unavailable")
 
-    monkeypatch.setattr(files[0].changes.engine, "_move_path_to_trash", refuse)
+    monkeypatch.setattr(files[0].changes.engine, "_trash_with_identity", refuse)
     result = await apply(files, plan["plan_id"])
     assert not result["output"]["ok"]
     assert source.read_text() == "safe"

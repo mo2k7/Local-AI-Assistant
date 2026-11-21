@@ -19,6 +19,10 @@ import shutil
 import secrets
 import stat
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
@@ -27,6 +31,8 @@ from agent_host.adapters.tools._path_security import (
 )
 from agent_host.contracts.ports.roots import BlockedSet
 from agent_host.adapters.tools.files.io import open_directory, open_regular
+from agent_host.adapters.tools.files.undo import verify_full
+from agent_host.contracts.types.receipts import UndoFingerprint
 from agent_host.contracts.types.errors import AgentError, ErrorCode
 from agent_host.contracts.types.result import Failure, Result, Success
 
@@ -43,6 +49,14 @@ _APPLY_IDEMPOTENCY_CACHE_MAX = 200
 # ---------------------------------------------------------------------------
 # Plugin
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _UndoContext:
+    task_id: str
+    op_id: str
+    fingerprint: UndoFingerprint | None
+    before_commit: Callable[[], None] | None
 
 
 class FileOperationEngine:
@@ -68,6 +82,9 @@ class FileOperationEngine:
         ]
         self._idempotency_cache: dict[str, dict] = {}
         self._operation_journal = operation_journal
+        self._undo_origin: ContextVar[_UndoContext | None] = (
+            ContextVar("undo_origin", default=None)
+        )
         self._trash_override: Callable[[], Path] | None = None
         self._check_active: Callable[[], None] | None = None
         # Ruling 81a (third addendum): called right before every mutation with
@@ -155,16 +172,41 @@ class FileOperationEngine:
     def health_check(self) -> Result[bool]:
         return Success(True)
 
+    @contextmanager
+    def recording_undo(self, task_id: str, op_id: str,
+                       fingerprint: UndoFingerprint | None = None,
+                       before_commit: Callable[[], None] | None = None) -> Iterator[None]:
+        """Mark reversals so receipt recovery never treats one as a new change."""
+        if _RENAMEATX_NP is None:
+            raise OSError(errno.ENOTSUP, "Undo requires atomic, no-replace rename support")
+        token = self._undo_origin.set(_UndoContext(task_id, op_id, fingerprint, before_commit))
+        try:
+            yield
+        finally:
+            self._undo_origin.reset(token)
+
     def _journal(self, event: Mapping[str, Any]) -> None:
         check = getattr(self, "_check_active", None)
         if str(event.get("phase", "")).startswith("before") and check is not None:
             check()
+        origin = self._undo_origin.get()
+        if origin is not None:
+            event = {**event, "undo_of_task_id": origin.task_id, "op_id": origin.op_id}
         observer = self._op_observer
-        if observer is not None and event.get("phase") in ("after_mutation", "after_overwrite_cleanup"):
+        if origin is None and observer is not None and event.get("phase") in ("after_mutation", "after_overwrite_cleanup"):
             observer(event)
         if self._operation_journal is None:
             return
-        self._operation_journal.record({"tool": "files", **dict(event)})
+        if "landed_identity" in event:
+            event = {key: value for key, value in event.items() if key != "landed_identity"}
+        try:
+            self._operation_journal.record({"tool": "files", **dict(event)})
+        except Exception:
+            if origin is None or event.get("phase") != "after_mutation":
+                raise
+            # The verified rename already landed. Persist its true outcome in the
+            # receipt even if the separate post-mutation operation log is unavailable.
+            logger.warning("Could not journal a completed file undo")
 
     # ------------------------------------------------------------------
     # Internal — trash helpers
@@ -205,7 +247,77 @@ class FileOperationEngine:
 
         return trash_dir / f"{stem}-{uuid.uuid4().hex}{suffix}"
 
-    def _move_path_to_trash(self, src_path: Path) -> Path:
+    def _trash_for_undo(self, current: Path, *, expect_identity: tuple[int, int]) -> Path:
+        """Trash only the checked item, using its current unapproved deletion rights."""
+        self._guard("delete", current, None, False)
+        self._journal({"phase": "before_mutation", "op": "undo", "path": str(current)})
+        destination = self._move_path_to_trash(current, expect_identity=expect_identity)
+        self._journal({"phase": "after_mutation", "op": "undo", "path": str(current),
+                       "trashed_to": str(destination)})
+        return destination
+
+    def _trash_checked_at(self, source: int, name: str, trash: int,
+                          expect_identity: tuple[int, int]) -> Path:
+        origin = _fd_path(source) / name
+        self._guard("delete", origin, None, False)
+        if _fd_path(source) == _fd_path(trash):
+            raise FileChangedError(f"{origin} is already in the Trash")
+
+        def check_entry(written: Path, removed: Path | None, relative: Path,
+                        directory: bool) -> None:
+            self._check_blocked(written)
+            if self._entry_guard is not None:
+                # Judge each entry at its original location, where undo removes it.
+                self._entry_guard("delete", written, None, relative, directory)
+
+        # A verified undo never copies then unlinks. If this Trash is on a different
+        # volume the rename returns EXDEV, leaving the source for the root-local Trash.
+        _require_identity(source, name, expect_identity)
+        trash_directory = _fd_path(trash)
+        staged = _STAGING_PREFIX + secrets.token_hex(16)
+        _rename_excl(source, name, trash, staged)
+        try:
+            _require_identity(trash, staged, expect_identity)
+            _judge_staged(trash, staged, origin, origin, check_entry)
+            if _fd_path(source) != origin.parent or _fd_path(trash) != trash_directory:
+                raise FileChangedError("A checked folder moved during undo")
+            context = self._undo_origin.get()
+            _require_identity(trash, staged, expect_identity, context.fingerprint if context else None)
+            destination, _ = self._land_in_trash(
+                trash, staged, trash, name, before_commit=context.before_commit if context else None)
+            return destination
+        except Exception:
+            try:
+                _undo_staging(trash, staged, source, name)
+            except OSError as exc:
+                raise _OpError(f"Could not restore {origin}; the item is at "
+                               f"{_fd_path(trash) / staged}") from exc
+            raise
+
+    def _land_in_trash(self, source: int, entry: str, trash: int, name: str, *,
+                       before_commit: Callable[[], None] | None = None) -> tuple[Path, tuple[int, int]]:
+        for attempt in range(_TRASH_COLLISION_ATTEMPTS + 1):
+            final = name if attempt == 0 else f"{name}-{uuid.uuid4().hex}"
+            destination = _fd_path(trash) / final
+            self._check_blocked(destination)
+            if before_commit is not None:
+                before_commit()
+            try:
+                identity = _identity(os.stat(entry, dir_fd=source, follow_symlinks=False))
+                _rename_excl(source, entry, trash, final)
+                return destination, identity
+            except FileExistsError:
+                continue
+        raise FileExistsError("Trash has too many filename collisions")
+
+    def _move_path_to_trash(self, src_path: Path, *,
+                            expect_identity: tuple[int, int] | None = None) -> Path:
+        destination, _ = self._trash_with_identity(src_path, expect_identity=expect_identity)
+        return destination
+
+    def _trash_with_identity(self, src_path: Path, *,
+                             expect_identity: tuple[int, int] | None = None
+                             ) -> tuple[Path, tuple[int, int] | None]:
         """Move a path to trash, trying candidates in order.
 
         Returns the final trash path on success.
@@ -232,22 +344,19 @@ class FileOperationEngine:
                 source = _open_dir(src_path.parent)
                 kernel_source = _fd_path(source) / src_path.name
                 self._check_blocked_tree(kernel_source)
+                if expect_identity is not None:
+                    return self._trash_checked_at(source, src_path.name, trash, expect_identity), expect_identity
                 if _fd_path(source) == _fd_path(trash):
-                    return kernel_source
+                    return kernel_source, None
                 # Exclusive rename is atomic and never overwrites a collision or
                 # copies then unlinks owner data. EXDEV tries the root-local Trash.
-                for attempt in range(_TRASH_COLLISION_ATTEMPTS + 1):
-                    name = src_path.name if attempt == 0 else f"{src_path.name}-{uuid.uuid4().hex}"
-                    destination = _fd_path(trash) / name
-                    self._check_blocked(destination)
-                    try:
-                        _rename_excl(source, src_path.name, trash, name)
-                        return destination
-                    except FileExistsError:
-                        continue
-                raise FileExistsError("Trash has too many filename collisions")
+                return self._land_in_trash(source, src_path.name, trash, src_path.name)
             except (OSError, _GuardStop) as exc:
+                if expect_identity is not None and isinstance(exc, OSError) and exc.errno == errno.ETIMEDOUT:
+                    raise
                 if isinstance(exc, _GuardStop):
+                    if expect_identity is not None and source >= 0:
+                        raise  # Source policy refusals apply to every Trash candidate.
                     exc = OSError(str(exc))
                 move_errors.append(exc)
                 continue
@@ -768,13 +877,31 @@ class FileOperationEngine:
         finally:
             os.close(top)
 
-    def create_folder(self, path: Path) -> None:
+    def create_folder(self, path: Path) -> tuple[int, int]:
         """Create one folder relative to its held parent; no string-based mkdir."""
         parent = _open_dir(path.parent)
         try:
             actual = _fd_path(parent) / path.name
             self._guard("create_folder", actual, actual, False)
-            os.mkdir(path.name, dir_fd=parent)
+            descriptor = _create_directory_at(parent, path.name, 0o777)
+            try:
+                return _identity(os.fstat(descriptor))
+            finally:
+                os.close(descriptor)
+        finally:
+            os.close(parent)
+
+    def _is_undo_trash_path(self, item: Path, original: Path) -> bool:
+        """Check a receipt's Trash parent without resolving a redirected Trash."""
+        candidates = self._trash_directory_candidates(src_path=original)
+        if item.parent not in candidates:
+            return False
+        try:
+            parent = _open_dir(item.parent)  # no-follow, current user's directory
+        except _GuardStop:
+            return False
+        try:
+            return _fd_path(parent) == item.parent
         finally:
             os.close(parent)
 
@@ -785,14 +912,13 @@ class FileOperationEngine:
         directly in one of the Trash folders this engine uses for ``original``; the
         destination meets the files rules (write guard, blocked set, every entry judged);
         it never replaces anything; the item must still be the one that was trashed."""
-        trash_folders = {_resolved(folder) for folder in self._trash_directory_candidates(src_path=original)}
-        if _resolved(trash_item.parent) not in trash_folders:
+        if not self._is_undo_trash_path(trash_item, original):
             raise FileChangedError(f"{trash_item} is not in the Trash any more")
         self._check_blocked(original)
         self._guard("copy", trash_item, original, False)
 
         def verify(kernel_src: Path, kernel_dest: Path) -> None:
-            if kernel_src.parent not in trash_folders:
+            if kernel_src.parent != trash_item.parent:
                 raise FileChangedError(f"{kernel_src} is not in the Trash any more")
             self._guard("copy", kernel_src, kernel_dest, False)
 
@@ -806,7 +932,7 @@ class FileOperationEngine:
         self._journal({"phase": "before_mutation", "op": "put_back", "src": str(trash_item),
                        "dest": str(original)})
         _move_fd_relative(trash_item, original, verify, check_entry, self._move_path_to_trash,
-                          expect_identity=expect_identity)
+                          expect_identity=expect_identity, undo=self._undo_origin.get())
         self._journal({"phase": "after_mutation", "op": "put_back", "src": str(trash_item),
                        "dest": str(original)})
 
@@ -841,7 +967,7 @@ class FileOperationEngine:
         operation_index: int,
         results: list[dict[str, Any]],
         expect_identity: tuple[int, int] | None = None,
-    ) -> None:
+    ) -> tuple[int, int] | None:
         """Apply a move or rename operation. ``expect_identity`` (an undo): the source's
         (st_dev, st_ino) must still be these right before it moves."""
         if dest_path is None:
@@ -874,7 +1000,7 @@ class FileOperationEngine:
                     "will_overwrite": will_overwrite,
                 }
             )
-            return
+            return None
 
         self._guard(op_kind, src_path, resolved_dest,
                     bool(destination_conflict and overwrite_policy_raw == "overwrite"))
@@ -889,7 +1015,7 @@ class FileOperationEngine:
                         "path": str(resolved_dest),
                     }
                 )
-                overwritten_trashed = self._move_path_to_trash(resolved_dest)
+                overwritten_trashed, overwritten_identity = self._trash_with_identity(resolved_dest)
                 self._journal(
                     {
                         "phase": "after_overwrite_cleanup",
@@ -897,6 +1023,7 @@ class FileOperationEngine:
                         "index": operation_index,
                         "path": str(resolved_dest),
                         "trashed_to": str(overwritten_trashed),
+                        "landed_identity": overwritten_identity,
                     }
                 )
             except (PermissionError, OSError) as overwrite_exc:
@@ -917,7 +1044,8 @@ class FileOperationEngine:
                 "dest": str(resolved_dest),
             }
         )
-        self._prepare_parents(op_kind, src_path, resolved_dest)
+        if expect_identity is None:
+            self._prepare_parents(op_kind, src_path, resolved_dest)
 
         def verify(kernel_src: Path, kernel_dest: Path) -> None:
             self._guard(op_kind, kernel_src, kernel_dest, False)
@@ -932,11 +1060,12 @@ class FileOperationEngine:
             if entry_guard is not None:
                 entry_guard(op_kind, written, removed, relative, directory)
 
-        _move_fd_relative(src_path, resolved_dest, verify, check_entry, self._move_path_to_trash,
-                          expect_identity=expect_identity)
+        identity = _move_fd_relative(src_path, resolved_dest, verify, check_entry, self._move_path_to_trash,
+                          expect_identity=expect_identity, undo=self._undo_origin.get())
         self._journal(
             {
                 "phase": "after_mutation",
+                "landed_identity": identity,
                 "op": op_kind,
                 "index": operation_index,
                 "src": str(src_path),
@@ -950,7 +1079,9 @@ class FileOperationEngine:
                 src_path=src_path,
                 dest_path=resolved_dest,
             )
-            if verify_after
+            # For an undo the exclusive rename has already landed the verified item.
+            # A later user change to either path cannot undo that fact.
+            if verify_after and expect_identity is None
             else None
         )
         if verification_error:
@@ -970,6 +1101,7 @@ class FileOperationEngine:
         }
         result_entry.update(overwrite_details)
         results.append(result_entry)
+        return identity
 
     def _apply_copy(
         self,
@@ -981,7 +1113,7 @@ class FileOperationEngine:
         verify_after: bool,
         operation_index: int,
         results: list[dict[str, Any]],
-    ) -> None:
+    ) -> tuple[int, int] | None:
         """Apply a copy operation."""
         if dest_path is None:
             raise _OpError("Missing destination path")
@@ -1013,7 +1145,7 @@ class FileOperationEngine:
                     "will_overwrite": will_overwrite,
                 }
             )
-            return
+            return None
 
         self._guard("copy", src_path, resolved_dest,
                     bool(destination_conflict and overwrite_policy_raw == "overwrite"))
@@ -1028,7 +1160,7 @@ class FileOperationEngine:
                         "path": str(resolved_dest),
                     }
                 )
-                overwritten_trashed = self._move_path_to_trash(resolved_dest)
+                overwritten_trashed, overwritten_identity = self._trash_with_identity(resolved_dest)
                 self._journal(
                     {
                         "phase": "after_overwrite_cleanup",
@@ -1036,6 +1168,7 @@ class FileOperationEngine:
                         "index": operation_index,
                         "path": str(resolved_dest),
                         "trashed_to": str(overwritten_trashed),
+                        "landed_identity": overwritten_identity,
                     }
                 )
             except (PermissionError, OSError) as overwrite_exc:
@@ -1071,12 +1204,13 @@ class FileOperationEngine:
                 entry_guard("copy", written, removed, relative, directory)
 
         if src_path.is_dir():
-            _copy_tree_nofollow(src_path, resolved_dest, verify, check_entry)
+            identity = _copy_tree_nofollow(src_path, resolved_dest, verify, check_entry)
         else:
-            _copy_file_nofollow(src_path, resolved_dest, verify, self._check_blocked)
+            identity = _copy_file_nofollow(src_path, resolved_dest, verify, self._check_blocked)
         self._journal(
             {
                 "phase": "after_mutation",
+                "landed_identity": identity,
                 "op": "copy",
                 "index": operation_index,
                 "src": str(src_path),
@@ -1110,6 +1244,7 @@ class FileOperationEngine:
         }
         result_entry.update(overwrite_details)
         results.append(result_entry)
+        return identity
 
     def _apply_delete(
         self,
@@ -1158,7 +1293,7 @@ class FileOperationEngine:
                     "delete_mode": "trash",
                 }
             )
-            trashed_path = self._move_path_to_trash(src_path)
+            trashed_path, identity = self._trash_with_identity(src_path)
             self._journal(
                 {
                     "phase": "after_mutation",
@@ -1167,6 +1302,7 @@ class FileOperationEngine:
                     "src": str(src_path),
                     "delete_mode": "trash",
                     "trashed_to": str(trashed_path),
+                    "landed_identity": identity,
                 }
             )
             verification_error = (
@@ -1256,7 +1392,32 @@ def _copy_times(source_status: os.stat_result, fd: int) -> None:
         os.utime(fd, ns=(source_status.st_atime_ns, source_status.st_mtime_ns))
 
 
-def _copy_file_at(source_fd: int, dest_name: str, dest_dir_fd: int) -> None:
+def _identity(status: os.stat_result) -> tuple[int, int]:
+    return status.st_dev, status.st_ino
+
+
+def _create_directory_at(parent: int, name: str, mode: int) -> int:
+    """Create and open a directory before exposing its final name."""
+    staged = _STAGING_PREFIX + secrets.token_hex(16)
+    os.mkdir(staged, mode, dir_fd=parent)
+    descriptor = _open_dir(staged, parent)
+    try:
+        _rename_excl(parent, staged, parent, name)
+    except BaseException:
+        # Leave any replacement untouched. Only discard our own empty staging folder.
+        try:
+            entry = os.stat(staged, dir_fd=parent, follow_symlinks=False)
+            if os.path.samestat(entry, os.fstat(descriptor)):
+                os.rmdir(staged, dir_fd=parent)
+        except OSError:
+            pass
+        finally:
+            os.close(descriptor)
+        raise
+    return descriptor
+
+
+def _copy_file_at(source_fd: int, dest_name: str, dest_dir_fd: int) -> tuple[int, int]:
     """Copy an open regular file into a new name of an open folder (O_EXCL|O_NOFOLLOW)."""
     if not stat.S_ISREG(os.fstat(source_fd).st_mode):
         raise _GuardStop("Source changed; not a regular file")
@@ -1267,6 +1428,7 @@ def _copy_file_at(source_fd: int, dest_name: str, dest_dir_fd: int) -> None:
                 os.fdopen(fd, "wb", closefd=False) as target:
             shutil.copyfileobj(source, target, 1024 * 1024)
         _copy_times(os.fstat(source_fd), fd)
+        return _identity(os.fstat(fd))
     finally:
         os.close(fd)
 
@@ -1387,7 +1549,7 @@ def _open_parent(dest: Path, verify: Callable[[Path], None] | None) -> int:
 
 def _copy_file_nofollow(src: Path, dest: Path,
                         verify: Callable[[Path], None] | None = None,
-                        verify_source: Callable[[Path], None] | None = None) -> None:
+                        verify_source: Callable[[Path], None] | None = None) -> tuple[int, int]:
     """``shutil.copy2`` for one file, without following a link at either end: the source
     opens with O_NOFOLLOW, the destination is created with O_EXCL | O_NOFOLLOW relative
     to its verified folder."""
@@ -1396,14 +1558,14 @@ def _copy_file_nofollow(src: Path, dest: Path,
         try:
             if verify_source is not None:
                 verify_source(_fd_path(source.fileno()))
-            _copy_file_at(source.fileno(), dest.name, parent_fd)
+            return _copy_file_at(source.fileno(), dest.name, parent_fd)
         finally:
             os.close(parent_fd)
 
 
 def _copy_tree_nofollow(src: Path, dest: Path,
                         verify: Callable[[Path], None] | None = None,
-                        check: EntryCheck | None = None) -> None:
+                        check: EntryCheck | None = None) -> tuple[int, int]:
     """Copy a folder tree fd-relative on both sides (Ruling 81a, fifth addendum). No
     step re-resolves a path string after its first open; a symlink met anywhere stops
     the copy; each folder's descriptors are closed as the walk leaves it. ``check``
@@ -1412,15 +1574,13 @@ def _copy_tree_nofollow(src: Path, dest: Path,
     try:
         parent_fd = _open_parent(dest, verify)
         try:
-            os.mkdir(dest.name, 0o700, dir_fd=parent_fd)
-            if _after_mkdir is not None:
-                _after_mkdir(parent_fd, dest.name)
-            dst_fd = _open_dir(dest.name, parent_fd)
+            dst_fd = _create_directory_at(parent_fd, dest.name, 0o700)
         finally:
             os.close(parent_fd)
         try:
             _copy_dir_at(src_fd, dst_fd, 0, check, origin=_fd_path(src_fd))
             _copy_times(os.fstat(src_fd), dst_fd)
+            return _identity(os.fstat(dst_fd))
         finally:
             os.close(dst_fd)
     finally:
@@ -1520,19 +1680,28 @@ def _with_note(stop: BaseException, note: str) -> BaseException:
     return _OpError(f"{stop} ({note})")
 
 
-def _resolved(path: Path) -> Path:
-    return Path(os.path.realpath(path))
-
-
 class FileChangedError(Exception):
     """The item, or its folder, is not the one that was checked (an undo stops)."""
+
+
+def _require_identity(parent: int, name: str, expected: tuple[int, int],
+                      fingerprint: UndoFingerprint | None = None) -> None:
+    try:
+        status = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        raise FileChangedError("The checked item is gone") from None
+    if (status.st_dev, status.st_ino) != expected:
+        raise FileChangedError("The item is not the one that was checked")
+    if fingerprint is not None and not verify_full(_fd_path(parent) / name, fingerprint):
+        raise FileChangedError("The item changed after it was checked")
 
 
 def _move_fd_relative(src: Path, dest: Path,
                       verify: Callable[[Path, Path], None] | None = None,
                       check: EntryCheck | None = None,
                       trash: Callable[[Path], Path] | None = None,
-                      *, expect_identity: tuple[int, int] | None = None) -> None:
+                      *, expect_identity: tuple[int, int] | None = None,
+                      undo: _UndoContext | None = None) -> tuple[int, int]:
     """Move/rename fail-closed (Ruling 83d addendum). Both folders are opened once
     (O_NOFOLLOW) and judged by their kernel paths. The source is renamed, exclusively,
     to a hidden staging name in the destination's folder; ``check`` judges every entry
@@ -1550,27 +1719,30 @@ def _move_fd_relative(src: Path, dest: Path,
             if verify is not None:
                 verify(kernel_src, kernel_dest)
             if expect_identity is not None:
-                # An undo moves only the item it checked: same (dev, ino), read through the
-                # held folder right before the rename, never through the path string.
-                try:
-                    current = os.stat(src.name, dir_fd=src_parent, follow_symlinks=False)
-                except FileNotFoundError:
-                    raise FileChangedError(f"{kernel_src} is gone") from None
-                if (current.st_dev, current.st_ino) != expect_identity:
-                    raise FileChangedError(f"{kernel_src} is not the item that was checked")
+                _require_identity(src_parent, src.name, expect_identity)
+            identity = _identity(os.stat(src.name, dir_fd=src_parent, follow_symlinks=False))
             staged = _STAGING_PREFIX + secrets.token_hex(8)
             try:
                 _rename_excl(src_parent, src.name, dst_parent, staged)
             except OSError as exc:
-                if exc.errno != errno.EXDEV:
+                # A receipt reversal can move only the verified inode. Copying across
+                # volumes would change its identity and break chained undo checks.
+                if exc.errno != errno.EXDEV or expect_identity is not None:
                     raise
-                _move_across_volumes(src_parent, src.name, dst_parent, dest.name,
-                                     kernel_src, kernel_dest, check, trash)
-                return
+                return _move_across_volumes(src_parent, src.name, dst_parent, dest.name,
+                                            kernel_src, kernel_dest, check, trash)
             try:
                 if check is not None:
                     _judge_staged(dst_parent, staged, kernel_src, kernel_dest, check)
+                if expect_identity is not None:
+                    if _fd_path(src_parent) != kernel_src.parent or _fd_path(dst_parent) != kernel_dest.parent:
+                        raise FileChangedError("A checked folder moved during undo")
+                    _require_identity(dst_parent, staged, expect_identity,
+                                      undo.fingerprint if undo else None)
+                    if undo is not None and undo.before_commit is not None:
+                        undo.before_commit()
                 _rename_excl(dst_parent, staged, dst_parent, dest.name)
+                return identity
             except Exception as stop:
                 try:
                     _undo_staging(dst_parent, staged, src_parent, src.name)
@@ -1578,6 +1750,8 @@ def _move_fd_relative(src: Path, dest: Path,
                     note = (f"the move could not be undone ({exc}); "
                             + _quarantine(dst_parent, staged, trash))
                 else:
+                    if expect_identity is not None:
+                        raise
                     note = "the move was undone"
                 raise _with_note(stop, note) from stop
         finally:
@@ -1588,7 +1762,7 @@ def _move_fd_relative(src: Path, dest: Path,
 
 def _move_across_volumes(src_parent: int, src_name: str, dst_parent: int, dest_name: str,
                          kernel_src: Path, kernel_dest: Path, check: EntryCheck | None,
-                         trash: Callable[[Path], Path] | None) -> None:
+                         trash: Callable[[Path], Path] | None) -> tuple[int, int]:
     """Ruling 83d (addendum): a move to another volume is a checked fd-relative copy into
     staging, renamed into place once complete, then the source to the Trash."""
     if trash is None:
@@ -1610,6 +1784,7 @@ def _move_across_volumes(src_parent: int, src_name: str, dst_parent: int, dest_n
                 try:
                     _copy_dir_at(src_fd, dst_fd, 0, check, Path("."), kernel_dest, kernel_src)
                     _copy_times(os.fstat(src_fd), dst_fd)
+                    identity = _identity(os.fstat(dst_fd))
                 finally:
                     os.close(dst_fd)
             finally:
@@ -1620,7 +1795,7 @@ def _move_across_volumes(src_parent: int, src_name: str, dst_parent: int, dest_n
             try:
                 if check is not None:
                     check(kernel_dest, _fd_path(source_fd), Path("."), False)
-                _copy_file_at(source_fd, staged, dst_parent)
+                identity = _copy_file_at(source_fd, staged, dst_parent)
             finally:
                 os.close(source_fd)
         _rename_excl(dst_parent, staged, dst_parent, dest_name)
@@ -1637,6 +1812,7 @@ def _move_across_volumes(src_parent: int, src_name: str, dst_parent: int, dest_n
     except OSError as exc:
         raise _OpError(f"Copied to {kernel_dest}, but the original could not be moved to "
                        f"the Trash: {exc}") from exc
+    return identity
 
 
 class _OpError(Exception):
