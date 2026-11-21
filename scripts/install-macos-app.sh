@@ -22,7 +22,7 @@ xcodebuild -quiet -project ui/AIAgent.xcodeproj -scheme AIAgentApp -configuratio
     -destination 'platform=macOS,arch=arm64' -derivedDataPath "$derived" ARCHS=arm64 build
 product="$derived/Build/Products/Release/AI Agent.app"
 codesign --verify --deep --strict "$product"
-identity="$(codesign -dv --verbose=4 "$product" 2>&1 | sed -n '/^Authority=/{s/^Authority=//;p;q;}')"
+identity="$(codesign -dv --verbose=4 "$product" 2>&1 | awk '/^Authority=/ && !found {sub(/^Authority=/, ""); print; found=1}')"
 if [[ -z "$identity" ]]; then
     echo "Xcode must sign the application with a development or distribution identity." >&2
     exit 1
