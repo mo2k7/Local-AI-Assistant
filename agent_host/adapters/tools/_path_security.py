@@ -60,7 +60,7 @@ def _packaged_install_paths(root: Path) -> tuple[Path, ...]:
     if bundle.suffix != ".app":
         return ()
     runtimes = Path.home() / "Library/Application Support/AIAgent/InstalledRuntimes"
-    paths = (bundle, runtimes)
+    paths: tuple[Path, ...] = (bundle, runtimes)
     if sys.prefix != sys.base_prefix:
         paths += (Path(sys.prefix),)
     return paths
