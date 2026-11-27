@@ -604,6 +604,7 @@ struct ComposerView: View {
     private func configureVoice() {
         voice.onFinal = { words in text = ComposerText.appendingSpeech(words, to: text) }
         voice.onUnavailable = { reason in flash(.muted(reason)) }
+        voice.prepare()
         voiceArmed = isHovering && isEditable
         #if os(macOS)
         voice.startFnMonitor { [armed = $voiceArmed] in armed.wrappedValue }
