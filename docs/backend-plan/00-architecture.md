@@ -559,6 +559,63 @@ this list wins.
   re-verify every cited `path:line` against the current `main` before implementing, and adapt to
   code that already exists. Never re-implement or weaken it.
 
+## Accepted amendments (2026-10-23, owner decisions: access levels and the agent home)
+
+Specified in `10-phase9-access-levels-agent-home.md` (P9). Where these conflict with a decision
+above, a phase spec, or a `CLAUDE.md` Security Invariant, **these win**: the owner gave the
+explicit direction the invariants require. WP9.13 updates `CLAUDE.md` and `AGENTS.md` to match.
+
+- **A-24 (owner): access levels.** One global level: **Read Only / Auto / Full**, plus **Custom**
+  when any action differs from the chosen preset. Default **Auto** for new installs and upgrades
+  (upgrades stay `legacy` until the owner has seen the one-time notice). Shown as a pill next to
+  Mode in the composer and in Tool Permissions. Presets are data over P4's catalogue; loosening
+  needs owner auth, tightening is instant (P4 rule).
+- **A-25 (owner): tiers.** Routine (runs), risky (Auto asks with a plain card, Full runs), very
+  risky (always a Touch ID card above Read Only; Read Only refuses). Very risky ≡ catalogue
+  `high_risk` ≡ never Allow ≡ never "Always" ≡ never task-scoped. The very-risky list: deleting a
+  lot or permanently; sudo, writing outside the folders, `~/Library`, dotfiles, system settings and
+  app permissions; sending things out (uploads, email and messages, posting, purchases); passwords,
+  keys and credentials; live git hooks and code-running git settings.
+- **A-26: catalogue changes.** New actions `files.trash.bulk`, `files.secret`, `shell.read`,
+  `shell.open`, `shell.rm`, `shell.send`, `shell.gitexec`, `computer.risky`, `computer.send`,
+  `computer.delete`, `memory.write`; raised maxima for `files.change`, `files.trash` (no longer
+  high risk; bulk split off), `shell.in`, `shell.net`, `computer.app`; `web.dl` available. This
+  supersedes D-08's "`files.change`: max askFirst. Apply always cards" and P4-D1's "every shell
+  run matches `shell.in`" (a proven read-only run matches `shell.read`).
+  It also widens D-21's model surface by exactly two owner-approved capabilities: the `memory`
+  tool (A-30) and `browse_web`'s `download` op (`web.dl`). A damaged permissions store applies the
+  Read Only preset (P9-D21), replacing A-20's "allow-default actions stay at their default" for
+  this catalogue.
+- **A-27 (owner): card-free apply.** `files apply` runs without a card when every action it
+  matches is at `allow`. It stays journaled with Undo and re-checked at run time. Plan Mode's plan
+  approval (D-12) always cards. Amends the CLAUDE.md invariant "files apply runs only after the
+  owner approves that exact reviewed plan".
+- **A-28 (owner): git is not very risky.** Ordinary git (commit, branch, merge, fetch, push, clone,
+  safe `git config`) follows the level like any change or network command. Only live hooks and the
+  code-running config keys listed in P9-D11 are very risky (`shell.gitexec`).
+- **A-29 (owner): the agent home `~/.aiagent`.** Hidden, local, 0700. Holds `AGENT.md`, `memory/`,
+  `notes/`, `receipts/`, `work/`, `downloads/`, `.versions/`. The agent can always write `work/`
+  and `downloads/` (every level, `files` and `shell`); `AGENT.md` and `memory/` change only through
+  the `memory` tool, versioned and shown with diff + Undo; `.versions/` is host-only. The home is not
+  in D-07's always-blocked set; the sealed stores stay under `memory_root.parent`. Adds error
+  reasons `looks_like_secret`, `changed_on_disk`, `home_unsafe` to D-24.
+- **A-30 (owner): memory is markdown.** One file per memory (`user`/`feedback`/`project`/
+  `reference`), a host-generated index, ranked recall. The regex extractor is retired; existing
+  semantic memories migrate once. Memory is not deleted with chat history; Privacy gets Delete All
+  Memories (signed from P8).
+- **A-31 (owner): folder `AGENT.md`.** Read from granted folders only after the owner approves that
+  exact content (once per SHA-256; a change asks again). Its text is fenced guidance and can never
+  change permissions.
+- **A-32 (owner): notes are markdown files** in `~/.aiagent/notes` (source of truth). Supersedes
+  the storage parts of D-06, D-18 and A-10 (no note-library key); their behaviour stays (notes
+  survive history deletion; metadata as D-18; note text stays reference material, C29).
+- **A-33 (owner): readable receipt copies** in `~/.aiagent/receipts`, written by the host after the
+  sealed receipt, without command text (D-04), purged with it.
+- **Conflict log.** WP9.13 adds one `handoff/status/CONFLICTS.md` entry per weakened invariant
+  (card-free apply, network without a card at Full, CU `run_shell` without a click at `allow`,
+  `unknown`/`discard_unsaved` without Touch ID, the writable `~/.aiagent/work` and `downloads`, the
+  two new model capabilities), each citing the amendment above as the owner's direction.
+
 ## Accepted amendment A-34 (owner decision, 2026-10-25)
 
 This was A-24 on the backend branch. It is renumbered A-34 during integration

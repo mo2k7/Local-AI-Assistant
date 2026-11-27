@@ -40,6 +40,7 @@ for an implementation agent (Codex) working in this repository with no other con
 | P6 | `07-phase6-rerun-notes-privacy.md` | Terminal re-run and history, note library and metadata, privacy settings | P2, P4 |
 | P7 | `08-phase7-documents.md` | Verified document citations, edited copies | P2, P3 |
 | P8 | `09-phase8-signed-owner-auth.md` | Secure Enclave–signed owner approval, required by default | P4 (WP8.4 also P3, P5) |
+| P9 | `10-phase9-access-levels-agent-home.md` | **Access levels** (Read Only / Auto / Full / Custom; cards only for very-risky actions) and the **agent home** `~/.aiagent` (AGENT.md, markdown memory, work/downloads, notes and receipt files, folder AGENT.md). WP9.0 is an independent hotfix (embeddings 404). | WP9.0: –; rest per its §3 (P0, P2, P4, P6) |
 | – | `90-interfaces.md` | Cross-phase interface registry (names, signatures, owners) | – |
 | – | `99-traceability.md` | Stubs, decisions, threats → WPs; WP order and critical path | – |
 

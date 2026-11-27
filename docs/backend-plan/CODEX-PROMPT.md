@@ -72,6 +72,11 @@ options and a recommendation, then continue with other WPs.
 ## Order of work
 - **P0 → P1 → P2 → P3 → P4 → P5 → P6 → P7 → P8**, with WPs inside each phase in the order and
   dependencies the spec and `99-traceability.md` give.
+- **P9** (`10-phase9-access-levels-agent-home.md`, owner decisions A-24…A-33) slots in by its
+  §3 preconditions: **WP9.0 (embeddings hotfix) right after P0 WP0.1/0.1b**; WP9.1–9.5 after P0;
+  WP9.11 after P2; WP9.6–9.9 straight after P4 (they replace P4's per-action-only behaviour, so do
+  them before P5); WP9.10 with/after P6 WP6.4 (it replaces P6's note storage: implement P6's
+  notes behaviour on files, skip the note-library key); WP9.12/9.13 last.
 - **Ship first:** P0 WP0.1 plus WP0.1b, the always-blocked hotfix and the shell sensitive-read
   rule (review C1). They close live holes, so merge them into `codex/backend-plan` before anything
   else.
